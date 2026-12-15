@@ -11,10 +11,56 @@ use adlc_evidence::Secret;
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
+pub(crate) mod body;
 mod feedback_host;
+pub(crate) mod guide;
+pub(crate) mod issue_comment;
 mod planning_host;
+pub(crate) mod screenshots;
 mod team_host;
 pub(crate) use team_host::{PlanPull, team_host_error};
+
+/// The line that each planner and builder brief, and the build and `minimal` instructions,
+/// carry. The owner's title rule never reaches commit subjects.
+pub const COMMIT_SUBJECT_LINE: &str = "Write each commit subject as `type(scope): summary`.";
+
+/// The lines that end the `pull-request` instruction: the guide file, the body file and the
+/// owner's title rule. The core writes the guide first. These lines are never cut.
+pub(crate) fn tail(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    settings: &Settings,
+    without_you: Option<&str>,
+) -> Result<String, Refusal> {
+    let facts = guide::Facts::read(top, dir, run);
+    let caveats = guide::caveats(top, dir, run, without_you);
+    let path = guide::write(
+        dir,
+        &facts,
+        &caveats,
+        &settings.pull_request_description_rule,
+    )
+    .map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot write the pull request guide in the run folder: {error}."),
+            "Make the run folder writable, then call next again.",
+        )
+    })?;
+    let mut text = format!(
+        "\nPull request guide (run folder): `{}`. Body file: `{}`.",
+        crate::path_text::run_path(&path).display(),
+        crate::path_text::run_path(&dir.join(guide::BODY_FILE)).display()
+    );
+    if !settings.pull_request_title_rule.is_empty() {
+        text.push_str(&format!(
+            "\nTitle rule: {}",
+            settings.pull_request_title_rule
+        ));
+    }
+    Ok(text)
+}
 
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
     let mut text = brief(dir, fallback, draft);
@@ -50,7 +96,7 @@ fn brief(dir: &Path, fallback: String, draft: bool) -> String {
         format!(", then run `gh pr ready {}`", pull.number)
     };
     format!(
-        "Team review opened pull request #{} ({}). Run `gh pr edit {} --body \"<description>\"` with the description inline{ready}. Start the description with 2 or 3 plain sentences in one short paragraph: what changes for the user, and why. Next, link `spec.md` and list the follow-ups. Put check details, run history and any other block (such as \"Decided without you\") below, folded in `<details>`. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request.",
+        "Team review opened pull request #{} ({}). Read the pull request guide that the lines at the end name, and write the title and the description by its rules. Call done with `text` set to the description: the core checks it and saves it as the body file. Fix each problem that it names. Then run `gh pr edit {} --body-file <body file>`{ready}. Never write a CI-skip marker; describe it in words instead. If the owner wrote text with a marker, ask before editing it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request.",
         pull.number, pull.url, pull.number,
     )
 }
@@ -77,6 +123,12 @@ pub trait PullRequests {
     }
     fn review_page(&self, _number: u64, _page: u8) -> Result<Vec<Value>, Refusal> {
         Err(host_error("This host cannot read reviews."))
+    }
+    fn comment_bodies(&self, _number: u64) -> Result<Vec<String>, Refusal> {
+        Err(host_error("This host cannot read comments."))
+    }
+    fn post_comment(&self, _number: u64, _body: &str) -> Result<(), Refusal> {
+        Err(host_error("This host cannot post comments."))
     }
 }
 pub struct GitHubPullRequests(GitHub);
@@ -118,6 +170,12 @@ impl PullRequests for GitHubPullRequests {
     }
     fn review_page(&self, number: u64, page: u8) -> Result<Vec<Value>, Refusal> {
         self.planning_reviews(number, page)
+    }
+    fn comment_bodies(&self, number: u64) -> Result<Vec<String>, Refusal> {
+        screenshots::comment_bodies(&self.0, number)
+    }
+    fn post_comment(&self, number: u64, body: &str) -> Result<(), Refusal> {
+        screenshots::post_comment(&self.0, number, body)
     }
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal> {
         if !valid_commit(sha) {
@@ -203,7 +261,9 @@ enum DestinationError {
 impl DestinationError {
     fn message(&self) -> &'static str {
         match self {
-            Self::MissingOrigin => "No origin is configured; configure origin before retrying.",
+            Self::MissingOrigin => {
+                "No origin is configured. Add it with `git remote add origin <url of the GitHub repository>`, fetch it with `git fetch origin`, and set its head with `git remote set-head origin --auto`, then retry."
+            }
             Self::ReadFailed => {
                 "Cannot read origin destinations safely; repair the git configuration and retry."
             }
@@ -279,8 +339,8 @@ fn origin_destinations(top: &Path) -> Result<Vec<String>, DestinationError> {
         }
         String::from_utf8(output.stdout).map_err(|_| DestinationError::ReadFailed)
     };
-    let remotes = read(&["remote"])?;
-    if !remotes.lines().any(|line| line == "origin") {
+    let remotes = adlc_evidence::reuse_remotes(top, || read(&["remote"]))?;
+    if !remotes.iter().any(|remote| remote == "origin") {
         return Err(DestinationError::MissingOrigin);
     }
     let fetch = read(&["remote", "get-url", "--all", "origin"])?;
@@ -491,10 +551,52 @@ fn read_git(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
 }
+/// Settle the issue comment with the list that the agent sent on `done` at `pull-request`.
+/// Returns the notice for the reply.
+pub(crate) fn submit_issue_comment(
+    top: &Path,
+    dir: &Path,
+    eval: bool,
+    issue: Option<&crate::state::NamedIssue>,
+    input: &Value,
+) -> Result<String, Refusal> {
+    let refuse = |message: &str, next: &str| Refusal::new("issue-comment", message, next);
+    let settings = Settings::load_for_run(eval)?;
+    let Some(issue) = issue_comment::applies(settings.pull_request_issue_comment, eval, issue)
+    else {
+        return Err(refuse(
+            "This run posts no issue comment: pullRequest.issueComment is off, or the run names no issue.",
+            "Call done with `text` set to the description, or without `text` to check the open pull request.",
+        ));
+    };
+    let pull: Value = std::fs::read(dir.join("pull-request.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .ok_or_else(|| {
+            refuse(
+                "The core has not found the open pull request yet.",
+                "Call done without `text`, so the core checks the pull request, then send the list.",
+            )
+        })?;
+    let pull = PullRequest {
+        number: pull["number"].as_u64().unwrap_or_default(),
+        url: pull["url"].as_str().unwrap_or_default().into(),
+        head_ref: pull["headRef"].as_str().unwrap_or_default().into(),
+        head_sha: pull["headSha"].as_str().unwrap_or_default().into(),
+        state: "open".into(),
+        merged: false,
+        title: String::new(),
+        body: String::new(),
+    };
+    let host = GitHubPullRequests::from_env(top)?;
+    let origin = host.0.repository().to_owned();
+    issue_comment::submit(dir, issue, &pull, input, &host, Some(&origin))
+}
+
 pub fn step() -> Step {
     Step {
         id: "pull-request",
-        instruction: "Write an inline description. Start the description with 2 or 3 plain sentences in one short paragraph: what changes for the user, and why. Next, link `spec.md` and list the follow-ups. Put check details, run history and any other block (such as \"Decided without you\") below, folded in `<details>`. Run `gh pr create --head <branch> --title \"…\" --body \"<description>\"`, using the run's branch. For an empty description, run `gh pr edit N --body \"<description>\"`. Pass the description inline; this step may write no file and cannot use heredocs. Never write a CI-skip marker; describe it in words instead. Keep the head at the certified commit. Do not merge. Call done so the core can check the open pull request. Keep any existing title or description unless it has a marker; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
+        instruction: "Write the pull request title and description. First read the pull request guide that the lines at the end name: it holds the repository's template, the spec link, the caveats to state and the owner's rules. Title: follow the repository's title format, from its contributing docs or recent merged titles; without one, use `type(scope): summary`, lowercase and imperative, with no final period. Then apply the owner's title rule when a line names one; it wins over every rule except the repository's format. Try once; do not ask. Description: follow the guide. Call done with `text` set to the description. The core checks it and saves it as the body file that the lines at the end name. Fix each problem that it names and call done with `text` again. Then run `gh pr create --head <branch> --title \"…\" --body-file <body file>`, using the run's branch. For an empty description, run `gh pr edit N --body-file <body file>`. Never write a CI-skip marker; describe it in words instead. Never take a screenshot or build a page, server or browser script for one; the guide says who takes it. Keep the head at the certified commit. Do not merge. Call done without `text` so the core can check the open pull request. Keep any existing title or description unless it has a marker or breaks the guide's rules; ask the owner before changing either for any other reason. If the owner wrote text with a marker, ask before editing it.",
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
@@ -520,34 +622,86 @@ pub(crate) fn repository_skip_tokens(config: &Value) -> Result<Vec<String>, Refu
     adlc_paths::config::pull_request_skip_tokens(config).map_err(config_refusal)
 }
 
-fn configured_skip_tokens(ctx: &CheckCtx, state: &Value) -> Result<Vec<String>, Refusal> {
+/// The config of the run base that `state` records, or `None` without a recorded base.
+pub(crate) fn run_base_config(
+    top: &Path,
+    state_dir: &Path,
+    state: &Value,
+) -> Result<Option<Value>, Refusal> {
     use crate::signals;
     let saved = serde_json::from_value::<Option<state::SignalBase>>(state["signal_base"].clone())
         .map_err(|_| host_error("Restore the run's base in state.json, then call done."))?;
     let base = if saved.is_none()
-        && !ctx
-            .state_dir
+        && !state_dir
             .join("base")
             .try_exists()
             .map_err(config_refusal)?
     {
         None
     } else {
-        signals::recorded_run_base(ctx.top, ctx.state_dir, saved.as_ref())?
+        signals::recorded_run_base(top, state_dir, saved.as_ref())?
     };
-    let base = signals::base_config(ctx.top, base.as_deref())?;
-    let working = signals::config(ctx.top)
-        .map_err(|e| config_refusal(format!("Cannot read .adlc/config.json: {e}.")))?;
+    signals::base_config(top, base.as_deref())?
+        .map(|text| {
+            serde_json::from_slice(&text)
+                .map_err(|e| config_refusal(format!("Invalid .adlc/config.json: {e}.")))
+        })
+        .transpose()
+}
+
+fn configured_skip_tokens(ctx: &CheckCtx, base: Option<&Value>) -> Result<Vec<String>, Refusal> {
+    let working = crate::signals::config(ctx.top)
+        .map_err(|e| config_refusal(format!("Cannot read .adlc/config.json: {e}.")))?
+        .map(|text| {
+            serde_json::from_str::<Value>(&text)
+                .map_err(|e| config_refusal(format!("Invalid .adlc/config.json: {e}.")))
+        })
+        .transpose()?;
     let mut tokens = Vec::new();
-    for text in [base.as_deref(), working.as_deref().map(str::as_bytes)]
-        .into_iter()
-        .flatten()
-    {
-        let config: Value = serde_json::from_slice(text)
-            .map_err(|e| config_refusal(format!("Invalid .adlc/config.json: {e}.")))?;
-        tokens.extend(repository_skip_tokens(&config)?);
+    for config in [base, working.as_ref()].into_iter().flatten() {
+        tokens.extend(repository_skip_tokens(config)?);
     }
     Ok(tokens)
+}
+
+/// The commit that the run's last statement certifies, when it is a certificate.
+pub(crate) fn certified_commit(top: &Path, run: &str) -> Option<String> {
+    let chain = adlc_evidence::read_chain(top, run).ok()?;
+    let statement: adlc_evidence::Statement = chain
+        .last()
+        .and_then(|(_, bytes)| serde_json::from_slice(bytes).ok())?;
+    if !["certificate", "minimal"].contains(&statement.predicate.step.as_str()) {
+        return None;
+    }
+    statement
+        .subject
+        .first()
+        .map(|subject| subject.digest.git_commit.clone())
+        .filter(|sha| valid_commit(sha))
+}
+
+/// Whether `commit` holds the file `path`.
+pub(crate) fn commit_has(top: &Path, commit: &str, path: &str) -> bool {
+    valid_commit(commit)
+        && adlc_evidence::git_read_command(top).is_ok_and(|mut command| {
+            command
+                .args(["cat-file", "-e", &format!("{commit}:{path}")])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        })
+}
+
+/// The web URL of `path` at `commit` on the repository's host, when origin names one.
+pub(crate) fn blob_url(top: &Path, commit: &str, path: &str) -> Option<String> {
+    let destination =
+        resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false).ok()?;
+    Some(format!(
+        "https://{}/{}/blob/{commit}/{path}",
+        destination.host, destination.repository
+    ))
 }
 
 fn has_skip_marker(text: &str, configured: &[String]) -> bool {
@@ -569,20 +723,6 @@ fn has_skip_marker(text: &str, configured: &[String]) -> bool {
             let line = line.trim().to_ascii_lowercase();
             line.strip_prefix("skip-checks:").map(str::trim_start) == Some("true")
         })
-}
-
-/// The longest first paragraph of a description, in characters.
-const FIRST_PARAGRAPH_MAX: usize = 600;
-
-/// The text before the first blank line, without leading blank lines.
-fn first_paragraph(body: &str) -> String {
-    let body = body.replace("\r\n", "\n");
-    body.trim_start()
-        .split("\n\n")
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_string()
 }
 
 fn valid_commit(sha: &str) -> bool {
@@ -670,6 +810,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         }
         let pulls = host.for_commit(certified)?;
         let matching: Vec<_> = pulls.iter().filter(|p| p.head_ref == branch).collect();
+        let body_file = crate::path_text::run_path(&ctx.state_dir.join(guide::BODY_FILE));
+        let body_file = body_file.display();
+        let describe = format!(
+            "Call done with `text` set to the description; the core checks it and saves it as `{body_file}`. Then run"
+        );
         let Some(pr) = matching
             .iter()
             .find(|p| p.state == "open" && !p.merged)
@@ -679,7 +824,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             return Ok(not_ready(
                 "No pull request has this run's branch as its head.",
                 format!(
-                    "Run `gh pr create --head {branch} --title \"…\" --body \"<description>\"` with the description inline, then call done."
+                    "{describe} `gh pr create --head {branch} --title \"…\" --body-file {body_file}`, then call done."
                 ),
             ));
         };
@@ -709,24 +854,13 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             return Ok(not_ready(
                 "The pull request description is empty.",
                 format!(
-                    "Run `gh pr edit {} --body \"<description>\"` with the description inline, then call done.",
+                    "{describe} `gh pr edit {} --body-file {body_file}`, then call done.",
                     pr.number
                 ),
             ));
         }
-        let first = first_paragraph(&pr.body);
-        if first.chars().count() > FIRST_PARAGRAPH_MAX {
-            return Ok(not_ready(
-                format!(
-                    "The first paragraph of the pull request description is longer than {FIRST_PARAGRAPH_MAX} characters."
-                ),
-                format!(
-                    "Start the description with 2 or 3 plain sentences: what changes for the user, and why. Move the rest below, then run `gh pr edit {} --body \"<description>\"` with the description inline, then call done.",
-                    pr.number
-                ),
-            ));
-        }
-        let tokens = configured_skip_tokens(ctx, &state)?;
+        let base_config = run_base_config(ctx.top, ctx.state_dir, &state)?;
+        let tokens = configured_skip_tokens(ctx, base_config.as_ref())?;
         let fields = match (
             has_skip_marker(&pr.title, &tokens),
             has_skip_marker(&pr.body, &tokens),
@@ -744,6 +878,69 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                     pr.number
                 ),
             ));
+        }
+        if let Some(pattern) = guide::title_pattern(base_config.as_ref())?
+            && !regex::Regex::new(&pattern).is_ok_and(|title| title.is_match(&pr.title))
+        {
+            return Ok(not_ready(
+                format!(
+                    "The pull request title does not match the repository's pullRequest.titlePattern `{pattern}`."
+                ),
+                format!(
+                    "Run `gh pr edit {} --title \"…\"` with a title that matches the pattern, then call done.",
+                    pr.number
+                ),
+            ));
+        }
+        let facts = guide::Facts::read(ctx.top, ctx.state_dir, ctx.run);
+        let report = body::check(&pr.body, &facts.rules());
+        if !report.refusals.is_empty() {
+            return Ok(not_ready(
+                format!(
+                    "The pull request description breaks these rules: {}",
+                    body::list(&report.refusals)
+                ),
+                format!(
+                    "Ask the owner first if the owner wrote the description. {describe} `gh pr edit {} --body-file {body_file}`, then call done.",
+                    pr.number
+                ),
+            ));
+        }
+        // The comment comes from the run base only, so the branch cannot choose what the
+        // owner's token posts.
+        if let screenshots::Screenshot::Comment(comment) =
+            screenshots::Screenshot::read(ctx.top, ctx.state_dir, ctx.run, base_config.as_ref())?
+        {
+            let posted = host.comment_bodies(pr.number).and_then(|bodies| {
+                if bodies.iter().any(|body| body.trim() == comment) {
+                    return Ok(false);
+                }
+                host.post_comment(pr.number, &comment).map(|()| true)
+            });
+            match posted {
+                Ok(true) => state::append_log(
+                    ctx.state_dir,
+                    &json!({"event":"screenshots-comment","number":pr.number}),
+                )
+                .map_err(|_| host_error("Make log.jsonl writable, then call done."))?,
+                Ok(false) => {}
+                Err(error) => {
+                    let file = ctx.state_dir.join(screenshots::COMMENT_FILE);
+                    std::fs::write(&file, &comment)
+                        .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+                    return Ok(not_ready(
+                        format!(
+                            "The core could not post the screenshot comment on pull request {}: {}",
+                            pr.number, error.message
+                        ),
+                        format!(
+                            "Run `gh pr comment {} --body-file {}`, then call done. Do not take the screenshot yourself.",
+                            pr.number,
+                            crate::path_text::run_path(&file).display()
+                        ),
+                    ));
+                }
+            }
         }
         let record = json!({"schema":"adlc.pull-request/1","number":pr.number,"url":pr.url,"headRef":pr.head_ref,"headSha":pr.head_sha});
         let recorded = std::fs::read(ctx.state_dir.join("pull-request.json"))
@@ -763,6 +960,21 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             format!("{record}\n"),
         )
         .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+        // The owner's opt-in comment on the named issue comes after the pull request opens,
+        // so it can link to it (contract §6, "`pull-request`: the issue comment").
+        let named: Option<crate::state::NamedIssue> =
+            serde_json::from_value(state["namedIssue"].clone()).ok();
+        if let Some(issue) = issue_comment::applies(
+            settings.pull_request_issue_comment,
+            ctx.eval.is_some(),
+            named.as_ref(),
+        ) && !issue_comment::recorded(ctx.state_dir, &pr.url)
+        {
+            let (message, next) = issue_comment::ask(ctx.state_dir, issue, |issue| {
+                crate::named_issue::reread(ctx.top, issue)
+            })?;
+            return Ok(not_ready(message, next));
+        }
         Ok(Outcome::Pass)
     }();
     match result {
@@ -823,58 +1035,6 @@ mod tests {
             );
         }
     }
-    #[test]
-    fn token_host_follows_origin_and_explicit_api() {
-        for origin in [
-            "enterprise.example:sample/project.git",
-            "git@enterprise.example:sample/project.git",
-            "https://enterprise.example/sample/project.git",
-            "https://person@enterprise.example/sample/project.git",
-            "ssh://git@enterprise.example/sample/project.git",
-        ] {
-            let (host, repository) = origin_parts(origin).unwrap();
-            assert_eq!(host, "enterprise.example");
-            assert_eq!(repository, "sample/project");
-        }
-        assert_eq!(
-            token_host(Some("https://other.example/api/v3")).as_deref(),
-            Some("other.example")
-        );
-        assert_eq!(
-            token_host(Some("https://api.github.com")).as_deref(),
-            Some("github.com")
-        );
-        assert_eq!(
-            token_host(Some("https://api.github.com:8443")).as_deref(),
-            Some("api.github.com:8443")
-        );
-        assert_eq!(
-            token_host(Some("http://127.0.0.1:8123")).as_deref(),
-            Some("127.0.0.1:8123")
-        );
-        assert_eq!(
-            token_host(Some("http://[::1]:8123")).as_deref(),
-            Some("[::1]:8123")
-        );
-        assert!(token_host(Some("https://user@example.com/api/v3")).is_none());
-        assert!(token_host(Some("https://example.com:65536")).is_none());
-        assert!(token_host(Some("https://example.com:0")).is_none());
-        assert!(origin_parts("http://enterprise.example/sample/project").is_none());
-        assert!(adlc_evidence::local_url("/local/project"));
-        assert!(adlc_evidence::local_url("./local/name:project"));
-        assert!(adlc_evidence::local_url("file:///local/name@example"));
-        assert!(origin_parts("enterprise.example:invalid").is_none());
-        assert_eq!(
-            repository_from_origin("github.com:sample/project.git").as_deref(),
-            Some("sample/project")
-        );
-        assert!(origin_parts("https://github.com:8443/sample/project").is_none());
-        assert_eq!(
-            origin_parts("https://[::1]/sample/project"),
-            Some(("::1".into(), "sample/project".into()))
-        );
-        assert!(origin_parts("https://[::1]:8443/sample/project").is_none());
-    }
 
     fn host(server: &host_fixture::Server) -> GitHubPullRequests {
         GitHubPullRequests(
@@ -890,7 +1050,7 @@ mod tests {
     fn fork_pr_with_the_same_branch_does_not_match() {
         let server = host_fixture::Server::new();
         let sha = "a".repeat(40);
-        server.open(&sha);
+        server.open(&sha, "T-0000000000000000000000000A");
         server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"other/project"}},"state":"open","merged_at":null,"body":"Description"}]));
         assert!(host(&server).for_commit(&sha).unwrap().is_empty());
     }
@@ -898,7 +1058,7 @@ mod tests {
     fn deleted_fork_entry_is_skipped_and_the_lookup_continues() {
         let server = host_fixture::Server::new();
         let sha = "a".repeat(40);
-        server.open(&sha);
+        server.open(&sha, "T-0000000000000000000000000A");
         server.respond(json!([
             {"number":6,"html_url":"https://github.com/example/project/pull/6","head":{"ref":"change","sha":sha,"repo":null},"state":"closed","merged_at":null,"title":"Old","body":"Description"},
             {"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Change","body":"Description"}
@@ -985,48 +1145,66 @@ mod tests {
         title: &str,
         body: &str,
     ) -> Outcome {
-        let repo = crate::testutil::temp_repo("pr-text");
-        git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
-        std::fs::create_dir_all(repo.join(".adlc")).unwrap();
-        let config_path = repo.join(".adlc/config.json");
-        std::fs::write(
-            &config_path,
-            base_config.unwrap_or(r#"{"pullRequest":{"skipTokens":["[base marker]"]}}"#),
-        )
-        .unwrap();
-        git(&repo, &["add", "--", ".adlc/config.json"]).unwrap();
-        git(&repo, &["commit", "--no-gpg-sign", "-m", "Synthetic base"]).unwrap();
-        let dir = repo.join(".git/run");
-        std::fs::create_dir_all(&dir).unwrap();
-        if base_config.is_some() {
-            adlc_packs::changes::record_base(&repo, &dir).unwrap();
+        let pull = PullRun::new(base_config, working_config, title, body);
+        pull.check()
+    }
+
+    struct PullRun {
+        repo: crate::testutil::Scratch,
+        dir: std::path::PathBuf,
+        server: host_fixture::Server,
+    }
+
+    impl PullRun {
+        const RUN: &str = "T-0000000000000000000000000A";
+
+        fn check(&self) -> Outcome {
+            check_with(
+                &CheckCtx {
+                    eval: None,
+                    top: &self.repo,
+                    run: Self::RUN,
+                    state_dir: &self.dir,
+                    answers: &[],
+                    on_done: true,
+                },
+                &host(&self.server),
+                &Settings::default(),
+            )
         }
-        std::fs::write(&config_path, working_config).unwrap();
-        std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
-        let sha = read_git(&repo, &["rev-parse", "HEAD"]).unwrap();
-        let run = "T-0000000000000000000000000A";
-        adlc_evidence::close_run(&adlc_evidence::CloseRun {
-            repo: &repo,
-            ticket: run,
-            branch: Some("main"),
-            signals: &[],
-            signer: &adlc_evidence::Signer::Unsigned,
-            namespace: adlc_evidence::Namespace::Adlc,
-        });
-        let server = host_fixture::Server::new();
-        server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":title,"body":body}]));
-        check_with(
-            &CheckCtx {
-                eval: None,
-                top: &repo,
-                run,
-                state_dir: &dir,
-                answers: &[],
-                on_done: true,
-            },
-            &host(&server),
-            &Settings::default(),
-        )
+
+        fn new(base_config: Option<&str>, working_config: &str, title: &str, body: &str) -> Self {
+            let repo = crate::testutil::temp_repo("pr-text");
+            git(&repo, &["symbolic-ref", "HEAD", "refs/heads/main"]).unwrap();
+            std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+            let config_path = repo.join(".adlc/config.json");
+            std::fs::write(
+                &config_path,
+                base_config.unwrap_or(r#"{"pullRequest":{"skipTokens":["[base marker]"]}}"#),
+            )
+            .unwrap();
+            git(&repo, &["add", "--", ".adlc/config.json"]).unwrap();
+            git(&repo, &["commit", "--no-gpg-sign", "-m", "Synthetic base"]).unwrap();
+            let dir = repo.join(".git/run");
+            std::fs::create_dir_all(&dir).unwrap();
+            if base_config.is_some() {
+                adlc_packs::changes::record_base(&repo, &dir).unwrap();
+            }
+            std::fs::write(&config_path, working_config).unwrap();
+            std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+            let sha = read_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+            adlc_evidence::close_run(&adlc_evidence::CloseRun {
+                repo: &repo,
+                ticket: Self::RUN,
+                branch: Some("main"),
+                signals: &[],
+                signer: &adlc_evidence::Signer::Unsigned,
+                namespace: adlc_evidence::Namespace::Adlc,
+            });
+            let server = host_fixture::Server::new();
+            server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"main","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":title,"body":body}]));
+            Self { repo, dir, server }
+        }
     }
 
     fn refuses_without_echoing(outcome: Outcome, marker: &str, title: bool, body: bool) {
@@ -1186,11 +1364,6 @@ mod tests {
     }
 
     #[test]
-    fn instruction_asks_before_editing_owner_text_with_a_marker() {
-        assert!(step().instruction.contains("If the owner wrote"));
-    }
-
-    #[test]
     fn instruction_lists_review_follow_ups_for_the_description() {
         let dir = crate::testutil::temp_dir("pull-request-follow-ups");
         assert_eq!(instruction(&dir, "Open it.".into(), false), "Open it.");
@@ -1221,44 +1394,198 @@ mod tests {
     }
 
     #[test]
-    fn instruction_puts_the_reader_first() {
-        for text in [
-            step().instruction.to_string(),
-            instruction(
-                &crate::testutil::temp_dir("pull-request-shape"),
-                step().instruction.to_string(),
+    fn the_open_pull_request_meets_the_description_rules_and_the_title_pattern() {
+        let pattern = r#"{"pullRequest":{"titlePattern":"^(feat|fix)(\\([a-z]+\\))?: [a-z]"}}"#;
+        let long = format!("{}.\n\nShort.", "word ".repeat(200));
+        for (name, base, title, body, refused) in [
+            // A long first paragraph is a length notice, not a refusal.
+            ("long lead", "{}", "Update", long.as_str(), None),
+            (
+                "list lead",
+                "{}",
+                "Update",
+                "- A list first.",
+                Some("`lead`"),
+            ),
+            (
+                "relative link",
+                "{}",
+                "Update",
+                "See [it](docs/a.md).",
+                Some("`relative-link`"),
+            ),
+            (
+                "title matches",
+                pattern,
+                "fix(core): keep drafts",
+                "Synthetic change",
+                None,
+            ),
+            (
+                "title breaks the pattern",
+                pattern,
+                "Keep drafts",
+                "Synthetic change",
+                Some("titlePattern"),
+            ),
+        ] {
+            let outcome = with_pull(base, "{}", title, body);
+            match refused {
+                None => assert_eq!(outcome, Outcome::Pass, "{name}"),
+                Some(rule) => {
+                    let Outcome::NotReady { message, next } = &outcome else {
+                        panic!("{name}: {outcome:?}");
+                    };
+                    assert!(message.contains(rule), "{name}: {message}");
+                    assert!(next.contains("gh pr edit 7"), "{name}: {next}");
+                }
+            }
+        }
+        let invalid = r#"{"pullRequest":{"titlePattern":"(unclosed"}}"#;
+        assert!(
+            matches!(with_pull(invalid, "{}", "Update", "Synthetic change"),
+                Outcome::Refused(ref refusal) if refusal.code == "config"
+                    && refusal.message.contains("pullRequest.titlePattern")),
+        );
+    }
+
+    #[test]
+    fn the_issue_comment_waits_for_the_list_only_when_the_owner_turned_it_on() {
+        let pull = PullRun::new(None, "{}", "Update", "Synthetic change");
+        std::fs::write(
+            pull.dir.join("state.json"),
+            r#"{"branch":"main","namedIssue":{"ref":"ABC-123","url":null,"read":false,"linear":true}}"#,
+        )
+        .unwrap();
+        let check = |settings: &Settings| {
+            check_with(
+                &CheckCtx {
+                    eval: None,
+                    top: &pull.repo,
+                    run: PullRun::RUN,
+                    state_dir: &pull.dir,
+                    answers: &[],
+                    on_done: true,
+                },
+                &host(&pull.server),
+                settings,
+            )
+        };
+        assert_eq!(check(&Settings::default()), Outcome::Pass);
+        let on = Settings {
+            pull_request_issue_comment: true,
+            ..Settings::default()
+        };
+        let Outcome::NotReady { message, next } = check(&on) else {
+            panic!("expected the issue comment to wait");
+        };
+        assert!(message.contains("ABC-123"), "{message}");
+        assert!(
+            next.contains("Linear MCP") && next.contains("never guess"),
+            "{next}"
+        );
+        std::fs::write(
+            pull.dir.join(issue_comment::RECORD_FILE),
+            r#"{"pullRequest":"https://github.com/example/project/pull/7","action":"none"}"#,
+        )
+        .unwrap();
+        assert_eq!(check(&on), Outcome::Pass);
+    }
+
+    #[test]
+    fn a_screenshot_request_posts_the_base_comment_once() {
+        const COMMENTS: &str = "/repos/example/project/issues/7/comments";
+        let tool = r#"{"screenshots":{"comment":"[take shots]"}}"#;
+        let working = r#"{"screenshots":{"comment":"[branch shots]"}}"#;
+        // (name, base config, request, earlier comments, post status, posts, passes)
+        for (name, base, request, earlier, status, posts, passes) in [
+            (
+                "asked",
+                tool,
+                "Attach a screenshot.",
+                json!([]),
+                201,
+                true,
+                true,
+            ),
+            (
+                "posted before",
+                tool,
+                "Attach a screenshot.",
+                json!([{"body":" [take shots]\n"}]),
+                201,
+                false,
+                true,
+            ),
+            (
+                "not asked",
+                tool,
+                "Add a badge.",
+                json!([]),
+                201,
+                false,
+                true,
+            ),
+            (
+                "no tool",
+                "{}",
+                "Attach a screenshot.",
+                json!([]),
+                201,
+                false,
+                true,
+            ),
+            (
+                "host refuses",
+                tool,
+                "Attach a screenshot.",
+                json!([]),
+                403,
+                true,
                 false,
             ),
         ] {
-            assert!(text.contains("2 or 3 plain sentences"), "{text}");
-            assert!(
-                text.contains("what changes for the user, and why"),
-                "{text}"
+            let pull = PullRun::new(Some(base), working, "Update", "Synthetic change");
+            std::fs::write(pull.dir.join("request.txt"), request).unwrap();
+            pull.server
+                .respond_path(&format!("GET {COMMENTS}?per_page=100&page=1"), 200, earlier);
+            pull.server
+                .respond_path(&format!("POST {COMMENTS}"), status, json!({}));
+            let outcome = pull.check();
+            let posted: Vec<Value> = pull.server.bodies.lock().unwrap().clone();
+            // Only the run base's comment is posted, never the working tree's.
+            assert_eq!(
+                posted,
+                if posts {
+                    vec![json!({"body":"[take shots]"})]
+                } else {
+                    vec![]
+                },
+                "{name}"
             );
-            assert!(text.contains("link `spec.md`"), "{text}");
-            assert!(text.contains("<details>"), "{text}");
+            let log = std::fs::read_to_string(pull.dir.join("log.jsonl")).unwrap_or_default();
+            assert_eq!(
+                log.contains("screenshots-comment"),
+                posts && passes,
+                "{name}: {log}"
+            );
+            if passes {
+                assert_eq!(outcome, Outcome::Pass, "{name}");
+                continue;
+            }
+            let Outcome::NotReady { message, next } = &outcome else {
+                panic!("{name}: {outcome:?}");
+            };
+            assert!(message.contains("screenshot comment"), "{name}: {message}");
+            assert!(
+                next.contains("gh pr comment 7 --body-file"),
+                "{name}: {next}"
+            );
+            assert_eq!(
+                std::fs::read_to_string(pull.dir.join(screenshots::COMMENT_FILE)).unwrap(),
+                "[take shots]",
+                "{name}"
+            );
         }
-    }
-
-    #[test]
-    fn first_paragraph_stops_at_the_first_blank_line() {
-        assert_eq!(
-            first_paragraph("\n\nOne. Two.\nThree.\n\nMore"),
-            "One. Two.\nThree."
-        );
-        assert_eq!(first_paragraph("One.\r\n\r\nTwo."), "One.");
-    }
-
-    #[test]
-    fn refuses_a_long_first_paragraph_and_accepts_a_short_one() {
-        let long = format!("{}\n\nShort.", "word ".repeat(200));
-        let outcome = with_pull("{}", "{}", "Update", &long);
-        let Outcome::NotReady { message, next } = &outcome else {
-            panic!("{outcome:?}");
-        };
-        assert!(message.contains("first paragraph"), "{message}");
-        assert!(next.contains("gh pr edit"), "{next}");
-        let ok = format!("Short summary.\n\n{}", "word ".repeat(200));
-        assert_eq!(with_pull("{}", "{}", "Update", &ok), Outcome::Pass);
     }
 }

@@ -37,7 +37,11 @@ pub(crate) fn question(
         .collect::<Vec<_>>();
     // Invalid settings are not a missing command; keep their normal refusals.
     if !matches!(
-        adlc_packs::config::select_test_command(&repo.top, &files),
+        adlc_packs::config::select_test_command(
+            &repo.top,
+            adlc_packs::config::At::Worktree,
+            &files
+        ),
         Ok(None)
     ) {
         return Ok(None);
@@ -135,7 +139,11 @@ pub(crate) fn answer(repo: &Repo, st: &mut RunState, text: &str) -> Result<(), R
                 "Fix the Git error, restore only .adlc/config.json to HEAD (index and working tree), then answer again.",
             )
         };
-        let output = command.output().map_err(|e| failed(&e.to_string()))?;
+        let output = {
+            let _refs = adlc_evidence::git_runs(command);
+            command.output()
+        }
+        .map_err(|e| failed(&e.to_string()))?;
         if !output.status.success() {
             return Err(failed(String::from_utf8_lossy(&output.stderr).trim()));
         }
@@ -392,7 +400,7 @@ pub(crate) fn verify_repair(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     }
     Err(Refusal::new(
         "not-ready",
-        "The test-first recovery changed more than test.command since the freeze base.",
+        "The test-first recovery changed more than test.command since the run base.",
         "Restore the other .adlc/config.json settings from the run's base, commit only the test command fix, then call done test-first.",
     ))
 }

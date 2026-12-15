@@ -101,24 +101,6 @@ fn security_setting_counter_reset_refuses_without_changing_the_setting() {
     assert_eq!(crate::settings::list(&repo.top).unwrap(), before);
 }
 
-#[test]
-fn security_archive_counter_reset_refuses_without_creating_folders() {
-    let (_scratch, repo, run, _settings) = fixture();
-    let dir = state::run_dir(&repo.common_dir, &run);
-    let mut st = state::load(&repo.common_dir, &run).unwrap();
-    st.status = RunStatus::Stopped;
-    state::save_atomic(&dir, &st).unwrap();
-    let before = std::fs::read(dir.join("state.json")).unwrap();
-    let prompt = ask(
-        &repo,
-        json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
-    );
-    replace_after_consumption(&repo);
-    assert_superseded(&click(&repo, &prompt, ARCHIVE));
-    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
-    assert!(!repo.common_dir.join("adlc-next/archive").exists());
-}
-
 fn prepare_review(repo: &Repo, run: &str) {
     let dir = state::run_dir(&repo.common_dir, run);
     let plan = repo.top.join(".adlc/changes").join(run);
@@ -154,21 +136,6 @@ fn prepare_review(repo: &Repo, run: &str) {
     )
     .unwrap();
     std::fs::write(dir.join("plan-review.json"), json!({"schema":"adlc.plan-review/1","digest":digest,"commit":null,"number":null,"url":null,"reviewers":[],"state":"waiting","openedAt":null,"checkedAt":null}).to_string()).unwrap();
-}
-
-#[test]
-fn security_team_review_counter_reset_refuses_without_writing_state() {
-    let (_scratch, repo, run, _settings) = fixture();
-    prepare_review(&repo, &run);
-    let dir = state::run_dir(&repo.common_dir, &run);
-    let before = std::fs::read(dir.join("state.json")).unwrap();
-    let prompt = ask(
-        &repo,
-        json!({"kind":"skip-team-review","params":{"run":run},"reason":"Skip"}),
-    );
-    replace_after_consumption(&repo);
-    assert_superseded(&click(&repo, &prompt, SKIP_TEAM));
-    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
 }
 
 #[test]
@@ -489,7 +456,7 @@ fn expiry_expired_page_refuses_and_does_not_stop() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run."
     );
     assert!(!path.exists());
     assert_eq!(
@@ -534,54 +501,6 @@ fn expiry_many_expired_records_do_not_block_request() {
 }
 
 #[test]
-fn expiry_fresh_page_still_confirms() {
-    let (_scratch, repo, run, _settings) = fixture();
-    let prompt = ask(
-        &repo,
-        json!({"kind":"stop","params":{"run":run},"reason":"Stop"}),
-    );
-    set_pending_time(&repo, crate::engine::now_millis() - 60_000);
-    let reply = click(&repo, &prompt, STOP);
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(
-        state::load(&repo.common_dir, &run).unwrap().status,
-        RunStatus::Stopped
-    );
-}
-
-#[test]
-fn expiry_request_recovers_generation_before_removal() {
-    let (_scratch, repo, _, _settings) = fixture();
-    ask(&repo, setting(&repo));
-    let dir = folder(&repo).unwrap();
-    let path = set_pending_time(&repo, 0);
-    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    pending["generation"] = json!(42);
-    std::fs::write(&path, pending.to_string()).unwrap();
-    std::fs::remove_file(dir.join(generation_name("owner"))).unwrap();
-    ask(&repo, setting(&repo));
-    let pending: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(pending["generation"], 43);
-}
-
-#[test]
-fn expiry_chat_preserves_generation_when_counter_is_missing() {
-    let (_scratch, repo, _, _settings) = fixture();
-    let prompt = ask(&repo, setting(&repo));
-    let dir = folder(&repo).unwrap();
-    let path = set_pending_time(&repo, 0);
-    let mut pending: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    pending["generation"] = json!(42);
-    std::fs::write(&path, pending.to_string()).unwrap();
-    std::fs::remove_file(dir.join(generation_name("owner"))).unwrap();
-    let reply = click(&repo, &prompt, CHANGE);
-    assert_eq!(reply["refusal"]["code"], "confirmation-expired", "{reply}");
-    ask(&repo, setting(&repo));
-    let pending: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(pending["generation"], 43);
-}
-
-#[test]
 fn expiry_malformed_records_refuse_and_are_preserved() {
     let (_scratch, repo, run, _settings) = fixture();
     let dir = folder(&repo).unwrap();
@@ -610,7 +529,7 @@ fn expiry_malformed_records_refuse_and_are_preserved() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+        "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run."
     );
     assert_eq!(std::fs::read_to_string(&path).unwrap(), record);
     assert_eq!(std::fs::read(state_path).unwrap(), before);

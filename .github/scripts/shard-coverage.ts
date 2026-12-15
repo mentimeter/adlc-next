@@ -54,6 +54,9 @@ function unescapeXml(value: string): string {
 
 // Nextest writes one testsuite per binary, named by its binary ID, and names each
 // testcase by its test name, as checked against nextest 0.9.151 output.
+// Each shard also writes a testsuite named "@setup-script:<name>" for every setup script
+// that it ran. A setup script is not a test, so it is not counted; a failed one still fails.
+const SETUP_SCRIPT = "@setup-script:";
 function junitTests(xml: string): Counts {
   const counts: Counts = new Map();
   const stack: { name: string; suite?: string }[] = [];
@@ -103,7 +106,7 @@ function junitTests(xml: string): Counts {
     }
     if (name === "testcase") {
       if (parent?.name !== "testsuite" || !suite || !attrs.name) throw new Error("Invalid JUnit XML testcase.");
-      add(counts, `${suite} ${attrs.name}`);
+      if (!suite.startsWith(SETUP_SCRIPT)) add(counts, `${suite} ${attrs.name}`);
     }
     if (["failure", "error", "skipped"].includes(name) && parent?.name === "testcase") {
       throw new Error(`JUnit testcase has a ${name} element.`);

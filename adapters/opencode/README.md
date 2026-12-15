@@ -13,7 +13,7 @@ after it replaces the binary. Both respect a disabled integration. See
 
 | File | Installed at |
 |---|---|
-| [`index.ts`](index.ts), [`package.json`](package.json), `binary.json` | `<config>/plugins/adlc-next/` |
+| [`index.ts`](index.ts), [`undo.mjs`](undo.mjs), [`package.json`](package.json), `binary.json` | `<config>/plugins/adlc-next/` |
 | [Report skill](skills/adlc-next-report-issue/SKILL.md) | `<config>/skills/adlc-next-report-issue/` |
 | Personal settings skill | `<config>/skills/adlc-next-user-config/` |
 
@@ -31,7 +31,9 @@ Doctor warns when OpenCode reads a different config folder, for example because 
 | `/adlc-next bug-report` | Loads the report skill, without starting a run. |
 
 The agent talks to the core through the `adlc_next` tool. The tool forwards `start`, `next`, `done`, `answer`,
-`confirm`, `status` and `why`.
+`approve`, `confirm`, `status`, `why` and `rebase`. `approve` relays the owner's own chat words for a plan approval, a
+re-pin or a feedback round. `confirm` asks for the core's page for every other owner decision, such as a grant, a move
+or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-decisions).
 
 ## What the plugin does
 
@@ -39,19 +41,40 @@ The agent talks to the core through the `adlc_next` tool. The tool forwards `sta
 - **At the end of each turn**, the plugin tells the core. The core can send a nudge to keep the run moving.
 - **For model dispatch**, the plugin reports the session's provider. The core returns the exact model and agent names
   to use.
-- **At plan approval**, the plugin shows the core's approval prompt. It forwards the answer to
-  `adlc-next approve --chat`. The core decides what the answer means.
+- **At plan approval**, the agent writes the core's plan text once, and the plugin opens the spec. The agent then
+  asks the core's one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the
+  nonces that the core issued before that prompt opened. The core decides what the answer means.
 - **For session titles**, the plugin sets the title that the core supplies. If you rename a session after the first
   30 seconds, the plugin keeps your title.
 
 ### When the core is not available
 
+The plugin starts a second `serve` process on demand when a request on the first process announces an extended time
+limit. The second process handles tool checks, status calls and undo checks during that wait. Usage reports, turn ends
+and undo events stay on the first process.
+
+The second process stays open until the plugin closes. When the extended request ends and the second process has
+answered its pending calls, new requests go to the first process again.
+
 If the core cannot start, stops, or sends an invalid reply:
 
-- Reads (`read`, `glob`, `grep`, `list`) still work.
-- Other tools stay blocked while any run entry exists in the repository. This includes finished and stopped runs, and
-  runs of other worktrees, because the plugin cannot check their state without the core.
+- Every tool still works, and the session gets one warning that the guard cannot check calls.
+- The `adlc_next` tool needs the core, so it fails. With `ADLC_NEXT_EVAL` set, every call is denied.
 - The plugin tries again on a later call, at least five seconds after the failure.
+- A new core can start slowly. So a request's time limit starts only when the core first answers. The plugin waits up
+  to 60 s for that first answer.
+
+These rules apply to each process. A time limit error also names the stalled request, how long it waited and how many
+other requests were waiting on that process.
+
+The error names the cause, so you can tell the failures apart:
+
+| The error starts with | What happened |
+|---|---|
+| `adlc-next did not answer after its time limit` | The core is running but sent no reply in time. The plugin stopped it. |
+| `adlc-next exited` | The core crashed or exited. The error gives the exit code or signal when the plugin can read it. |
+| `adlc-next refused to serve:` | The core refused before it read a request, for example at its launch check. The error quotes the core's reason and its next action. |
+| `adlc-next sent a reply that is not JSON or breaks the protocol` | The core sent a line that the plugin cannot use. The plugin stopped it. |
 
 Run `adlc-next doctor` if the problem continues.
 
@@ -69,6 +92,7 @@ Run doctor again after you move the binary.
 | Option | What it does |
 |---|---|
 | `modelProvider` | The provider id to report when the session's model has none. |
+| `openSpec` | Opens the spec when the plan approval asks for it. With OpenChamber's own tool, the agent opens it with `file.open`. Otherwise the plugin runs the system opener: `cursor`, `code`, then `open`, `explorer.exe` or `xdg-open`. It never runs under CI or over SSH. The default is on. Set `false` to never open it. |
 | `judgeDispatch` | Lets the signal judge run as a subagent at `start` and `done` when no provider key is set. The plugin forwards the agent's `judgeReplies`. The default is on. Set `false` to add the signals that need a judgment without asking. See [contract §5](../../docs/contract.md#the-judge-through-the-harness). |
 
 ## Known limitation
@@ -82,10 +106,12 @@ This plugin cannot see that change. Only load plugins that you trust.
 The tests use a fake OpenCode context, [test/fake-context.mjs](test/fake-context.mjs). They make no model calls.
 
 ```sh
-cargo test -p adlc-core --test adapter_ops --test opencode_adapter --test doctor
-cargo test -p adlc-core --test dispatch_vectors
+cargo test -p adlc-core --test it -- adapter_ops:: opencode_adapter:: doctor::
+cargo test -p adlc-core --test it dispatch_vectors::
 cargo test -p adlc-conformance adapter_binary_missing
 ```
+
+[`index.ts`](index.ts) only registers the OpenCode hooks. [`undo.mjs`](undo.mjs) holds what each hook does.
 
 Node runs `index.ts` as plain JavaScript, without a TypeScript loader. Without Node, the local shim tests print a
 skip. In CI, they fail instead.

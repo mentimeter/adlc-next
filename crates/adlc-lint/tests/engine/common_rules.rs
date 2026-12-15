@@ -36,6 +36,7 @@ fn common_rules_compile_match_exactly_and_cover_the_table() {
             "lint-off-blanket",
             "lint-off-comment",
             "test-reads-source-file",
+            "test-names-mutation-switch",
         ],
         &[
             "secret-named-file-maybe",

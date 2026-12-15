@@ -362,22 +362,13 @@ fn spend_file(common: &Path) -> Result<PathBuf, Refusal> {
     let dir = root.join(crate::ids::new_ticket_id());
     std::fs::create_dir(&dir).map_err(|_| failure())?;
     let path = dir.join("spend.jsonl");
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-        .map_err(|_| failure())?;
-    file.sync_all().map_err(|_| failure())?;
+    create_synced(&path, b"").map_err(|_| failure())?;
     // Even a transport failure or a process exit can hide whether the provider billed.
-    let marker = dir.join("attempted");
-    std::fs::write(
-        &marker,
+    create_synced(
+        &dir.join("attempted"),
         b"A provider call may have been billed. Check spend.jsonl.\n",
     )
     .map_err(|_| failure())?;
-    std::fs::File::open(&marker)
-        .and_then(|file| file.sync_all())
-        .map_err(|_| failure())?;
     #[cfg(unix)]
     for directory in [&dir, &root, &common.join("adlc-next"), common] {
         std::fs::File::open(directory)
@@ -385,6 +376,18 @@ fn spend_file(common: &Path) -> Result<PathBuf, Refusal> {
             .map_err(|_| failure())?;
     }
     Ok(path)
+}
+
+// Sync through the handle that wrote the file. Windows cannot flush a handle that
+// was opened only for reading, so a separate read-only open fails there.
+fn create_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 fn judge(
@@ -482,9 +485,8 @@ pub(crate) fn classify(
     };
     let budget =
         adlc_models::call::judge_wall_limit(&config).min(crate::signals::START_JUDGE_LIMIT);
-    let Ok(spend) = spend_file(&repo.common_dir) else {
-        return Ok(Relation::Unclear);
-    };
+    // Fail closed: no paid judge call without durable accounting.
+    let spend = spend_file(&repo.common_dir)?;
     let provider = provider.with_deadline(Instant::now() + budget);
     let limit = budget + Duration::from_secs(10);
     if phased {
@@ -699,17 +701,36 @@ mod tests {
     }
 
     #[test]
+    fn spend_file_syncs_both_records_through_writable_handles() {
+        let dir = crate::testutil::temp_dir("relation-spend-sync");
+        let spend = spend_file(&dir).unwrap();
+        assert_eq!(std::fs::read(&spend).unwrap(), b"");
+        let marker = std::fs::read_to_string(spend.with_file_name("attempted")).unwrap();
+        assert!(marker.contains("Check spend.jsonl"));
+        let path = dir.join("synced");
+        create_synced(&path, b"data").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"data");
+        // A second create must not reuse or truncate an existing record.
+        assert!(create_synced(&path, b"other").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"data");
+    }
+
+    #[test]
+    fn spend_file_failure_refuses_with_its_own_reason() {
+        let dir = crate::testutil::temp_dir("relation-spend-blocked");
+        // A file where the accounting folder must be blocks every platform.
+        std::fs::create_dir_all(dir.join("adlc-next")).unwrap();
+        std::fs::write(dir.join("adlc-next/relation-spend"), b"blocked").unwrap();
+        let error = spend_file(&dir).unwrap_err();
+        assert_eq!(error.code, "relation-spend");
+        assert!(error.message.contains("durable accounting"));
+        assert!(error.next.contains("writable"));
+    }
+
+    #[test]
     fn git_reads_both_sides_of_a_rename_without_model_access() {
         let top = crate::testutil::temp_repo("relation-paths");
-        let git = |args: &[&str]| {
-            let output = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(&top)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "git failed");
-            String::from_utf8(output.stdout).unwrap().trim().to_owned()
-        };
+        let git = |args: &[&str]| crate::testutil::git(&top, args).unwrap().trim().to_owned();
         std::fs::write(top.join("old.txt"), "before").unwrap();
         git(&["add", "--", "old.txt"]);
         git(&["commit", "-qm", "first"]);

@@ -9,7 +9,9 @@ pub(crate) const READ_ONLY: &[&str] = &[
 ];
 
 /// Programs that only read in some forms: [`reads_only`] checks their arguments.
-pub(crate) const READ_ONLY_FORMS: &[&str] = &["date", "sed", "awk", "jq", "python3", "python"];
+pub(crate) const READ_ONLY_FORMS: &[&str] = &[
+    "date", "sed", "awk", "jq", "python3", "python", "node", "rg", "find", "tree",
+];
 
 /// Whether a program from [`READ_ONLY`] or [`READ_ONLY_FORMS`] only reads with these literal arguments.
 pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
@@ -18,9 +20,44 @@ pub(crate) fn reads_only(program: &str, args: &[&str]) -> bool {
         "sed" => sed_prints(args),
         "awk" => awk_reads(args),
         "jq" => jq_reads(args),
-        "python3" | "python" => json_tool(args) == Some(JsonTool::Isolated),
+        "python3" | "python" => {
+            json_tool(args) == Some(JsonTool::Isolated) || super::inline::python_inline_reads(args)
+        }
+        "node" => super::inline::node_inline_reads(args),
+        "rg" => rg_reads(args),
+        "find" => find_reads(args),
+        "tree" => tree_reads(args),
         _ => READ_ONLY.contains(&program),
     }
+}
+
+/// `rg` without an option that runs a program: `--pre`, `--pre-glob` and `--hostname-bin`.
+pub(super) fn rg_reads(args: &[&str]) -> bool {
+    !args
+        .iter()
+        .take_while(|arg| **arg != "--")
+        .any(|arg| arg.starts_with("--pre") || arg.starts_with("--hostname-bin"))
+}
+
+/// The `find` actions that delete, run a program or write a file.
+pub(super) const FIND_WRITING: &[&str] = &[
+    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+];
+
+/// `find` without an action from [`FIND_WRITING`].
+pub(super) fn find_reads(args: &[&str]) -> bool {
+    !args.iter().any(|arg| FIND_WRITING.contains(arg))
+}
+
+/// `tree` without an option that names an output file: `-o`, in a cluster or alone, and
+/// `--output`.
+pub(super) fn tree_reads(args: &[&str]) -> bool {
+    args.iter().all(|arg| match arg.strip_prefix("--") {
+        Some(long) => {
+            !(long.starts_with("o") && "output".starts_with(long.split('=').next().unwrap_or(long)))
+        }
+        None => !(arg.starts_with('-') && arg.len() > 1 && arg[1..].contains('o')),
+    })
 }
 
 /// Whether `printf` may assign a shell variable: `printf -v NAME` sets a variable, such as
@@ -34,11 +71,11 @@ pub(super) fn printf_may_assign(args: &[Word]) -> bool {
     })
 }
 
-/// `jq` that only prints: a filter, input files and options from a fixed list. `-i`,
-/// `--in-place` (an edit in place in some jq versions) and every other option stay unknown.
-/// A file may not start with `-`.
+/// `jq` that only prints: a filter, input files and options from a fixed list, or
+/// `jq --version` alone. `-i`, `--in-place` (an edit in place in some jq versions) and
+/// every other option stay unknown. A file may not start with `-`.
 pub(super) fn jq_reads(args: &[&str]) -> bool {
-    jq_operands(args).is_some_and(|operands| operands > 0)
+    args == ["--version"] || jq_operands(args).is_some_and(|operands| operands > 0)
 }
 
 /// The number of operands of a `jq` call with only read-form options: the filter and the
@@ -62,11 +99,12 @@ pub(super) fn jq_operands(args: &[&str]) -> Option<usize> {
             | "--raw-input"
             | "--sort-keys"
             | "--monochrome-output"
+            | "--color-output"
             | "--ascii-output"
             | "--tab" => true,
             option if option.starts_with('-') => {
                 let flags = &option[1..];
-                !flags.is_empty() && flags.chars().all(|c| "rjcesnRSMa".contains(c))
+                !flags.is_empty() && flags.chars().all(|c| "rjcesnRSCMa".contains(c))
             }
             _ => {
                 operands += 1;
@@ -464,6 +502,39 @@ pub(super) fn date_reads(args: &[&str]) -> bool {
     true
 }
 
+/// A part that may follow an agent verb in a command list: `date` in its read form without
+/// a reference file, `echo` with literal words, `pwd` or `true`, with no assignment and no
+/// redirect. It reads no file, no folder and no state of the run, so the verb's change of
+/// step cannot change its decision (contract section 8, "Agent verbs in a command list").
+pub(crate) fn reads_no_state(part: &str) -> bool {
+    if part.contains(['`', '\\', '\0', '\r', '$']) {
+        return false;
+    }
+    let Ok(commands) = tokenise(part).and_then(split_commands) else {
+        return false;
+    };
+    let [cmd] = commands.as_slice() else {
+        return false;
+    };
+    if !cmd.redirects.is_empty() || cmd.words.iter().any(|word| word.assignment) {
+        return false;
+    }
+    let Some(words) = literal_texts(&cmd.words) else {
+        return false;
+    };
+    match words.split_first() {
+        Some((&"date", args)) => {
+            date_reads(args)
+                && !args.iter().any(|arg| {
+                    matches!(*arg, "-r" | "--reference") || arg.starts_with("--reference=")
+                })
+        }
+        Some((&"echo", _)) => true,
+        Some((&("pwd" | "true"), [])) => true,
+        _ => false,
+    }
+}
+
 /// `sed -n 'LINESp' FILE…`: print a line or a range of lines. `LINES` is `N`, `$`, `N,M` or `N,$`. Every
 /// other script can write or run a program (`w`, `e`, `s///w`), so it stays unknown.
 pub(super) fn sed_prints(args: &[&str]) -> bool {
@@ -559,6 +630,79 @@ pub(super) const GIT_READ_ONLY: &[&str] = &[
     "rev-list",
     "describe",
 ];
+
+/// Why a git command from [`GIT_READ_ONLY`] may write or run a program with these arguments,
+/// or `None` when it only reads. `rest` holds the words after the git command.
+pub(super) fn git_read_writes<'a>(
+    sub: &str,
+    rest: impl Iterator<Item = &'a str> + Clone,
+) -> Option<String> {
+    // `--output=<file>` writes a file, and a git that reads short forms reads `--out` the
+    // same way. A longer name, such as `--output-indicator-new`, is a display option.
+    if rest.clone().any(|a| {
+        a.strip_prefix("--").is_some_and(|long| {
+            spells_long_option(
+                long.split_once('=').map_or(long, |(key, _)| key),
+                &["output"],
+            )
+        })
+    }) {
+        return Some(format!("git {sub} with an output file"));
+    }
+    // `git grep -O<program>` runs the program. Git reads the long name by any unique prefix.
+    if sub == "grep"
+        && rest.take_while(|a| *a != "--").any(|a| {
+            // The option may sit in a cluster of short options, such as `-nO`.
+            (a.starts_with('-') && !a.starts_with("--") && a.contains('O'))
+                || a.strip_prefix("--").is_some_and(|long| {
+                    spells_long_option(
+                        long.split_once('=').map_or(long, |(key, _)| key),
+                        &["open-files-in-pager"],
+                    )
+                })
+        })
+    {
+        return Some("git grep with a program to open files".into());
+    }
+    None
+}
+
+/// Whether `git` with these literal arguments runs a command from [`GIT_READ_ONLY`] that
+/// only reads. An option before the command is refused, such as `-C` or `-c`.
+pub(crate) fn git_reads(args: &[&str]) -> bool {
+    args.split_first().is_some_and(|(sub, rest)| {
+        GIT_READ_ONLY.contains(sub) && git_read_writes(sub, rest.iter().copied()).is_none()
+    })
+}
+
+/// Whether `git` with these literal arguments prints only object names or branch names:
+/// `git rev-parse` with `--short`, `--verify`, `--quiet` or `--abbrev-ref`, and revisions that
+/// do not start with `-` and hold no blank. So its output, split into words, never holds an
+/// option.
+pub(crate) fn git_names_revision(args: &[&str]) -> bool {
+    let Some(("rev-parse", rest)) = args.split_first().map(|(sub, rest)| (*sub, rest)) else {
+        return false;
+    };
+    let mut revisions = 0;
+    for arg in rest {
+        match *arg {
+            "--short" | "--verify" | "-q" | "--quiet" | "--abbrev-ref" => {}
+            short
+                if short
+                    .strip_prefix("--short=")
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) => {}
+            revision
+                if !revision.is_empty()
+                    && !revision.starts_with('-')
+                    && !revision.chars().any(char::is_whitespace) =>
+            {
+                revisions += 1;
+            }
+            _ => return false,
+        }
+    }
+    revisions > 0
+}
 
 #[cfg(test)]
 mod tests {

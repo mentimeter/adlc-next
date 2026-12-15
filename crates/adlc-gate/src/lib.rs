@@ -1,6 +1,9 @@
 //! Pull request verification using only trusted-base policy and git objects.
 use adlc_evidence::{HostVerifier, Secret};
+mod base_move;
 pub mod bots;
+mod broad_tests;
+mod capabilities;
 mod checks;
 pub mod cli;
 pub mod comment;
@@ -9,13 +12,13 @@ mod flaky;
 pub mod git;
 mod mode;
 pub mod policy;
-mod refreeze;
 mod report;
 mod review_eval;
 pub mod stack;
 mod ticket;
 mod times;
 mod unproven;
+pub use broad_tests::{CiCheck, CiState};
 pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
 pub use mode::Mode;
@@ -104,8 +107,9 @@ fn verify_scoped(
     let mut stacked = None;
     let mut bot = None;
     let mut bot_note = None;
+    let mut broad_tests = None;
     let checked = (|| {
-        let merge = git::text(&view.path, &["merge-base", &view.base, &view.head])?;
+        let merge = git::merge_base(&view.path, &view.base, &view.head)?;
         let mut diff =
             adlc_signals::diff_between(&view.path, &merge, &view.head).map_err(|_| {
                 git::error(
@@ -149,7 +153,7 @@ fn verify_scoped(
             eval_report = Some(chain.signatures);
         }
         let clock = times::Clock::at(now.to_string(), comments, input.pr);
-        checks::check(
+        let mut checked = checks::check(
             &view,
             &id,
             &ticket,
@@ -159,7 +163,17 @@ fn verify_scoped(
             input.secret,
             git,
             &clock,
-        )
+        )?;
+        // Broad tests that CI runs need their CI checks on the certified commit (contract §10).
+        broad_tests = crate::broad_tests::check(
+            &view,
+            &id,
+            git,
+            comments,
+            input.secret,
+            &mut checked.findings,
+        );
+        Ok(checked)
     })();
     // Eval refusal fails even in warn mode.
     let refused_eval = checked
@@ -170,9 +184,11 @@ fn verify_scoped(
         existing_work: summary,
         express_approved,
         config_only_no_test,
-        refrozen,
+        changed_tests,
+        changed_checks,
         flaky,
         unproven,
+        reviews,
         checks_not_frozen,
         waived,
         violations,
@@ -180,6 +196,7 @@ fn verify_scoped(
         grant,
         trust_root_opened,
         delegated,
+        countersigned,
     } = checked.unwrap_or_else(|e| checks::Checked {
         findings: vec![e.to_string()],
         ..checks::Checked::default()
@@ -247,11 +264,19 @@ fn verify_scoped(
             (Some(id), count) => format!(", {count} under grant {}", report::name(id)),
             (None, count) => format!(", {count} under a grant"),
         };
+        // A proxy answer is never a person's, so the report names it apart.
+        let proxy = match record.counts.proxy {
+            0 => String::new(),
+            count => format!(", {count} answered by a proxy, not a person"),
+        };
         text.push_str(&format!(
-            "Human gates: {} decided by a person, {} by the policy{granted}.\n",
+            "Human gates: {} decided by a person, {} by the policy{granted}{proxy}.\n",
             record.counts.person, record.counts.policy
         ));
-        for decision in &record.decisions {
+        // An older run's decision on a gate that no longer exists shows no line.
+        for decision in record.decisions.iter().filter(|decision| {
+            !adlc_signals::gates::OBSOLETE_GATES.contains(&decision.gate.as_str())
+        }) {
             let under = decision
                 .grant
                 .as_deref()
@@ -284,6 +309,13 @@ fn verify_scoped(
             report::name(id)
         ));
     }
+    if let Some((id, commit)) = &countersigned {
+        text.push_str(&format!(
+            "Countersigned by the owner: remote decision {} binds the closing statement {}.\n",
+            report::name(id),
+            report::name(commit)
+        ));
+    }
     if express_approved {
         text.push_str("Plan approved by the express lane; no person approved the plan.\n");
     }
@@ -302,29 +334,25 @@ fn verify_scoped(
     if checks_not_frozen {
         text.push_str("Plan approved before approvals recorded the Appendix checks; the gate did not compare them with the approved checks.\n");
     }
-    for refrozen in &refrozen {
-        // The re-freeze evidence names the grant when the policy accepted the change.
-        let by = refrozen.grant.as_deref().map_or_else(
-            || {
-                if refrozen.prompt {
-                    "the owner's confirmation from the harness's question prompt".to_string()
-                } else {
-                    "the owner's confirmation".to_string()
-                }
-            },
-            |id| {
-                format!(
-                    "the human gate policy's confirmation (model, grant {})",
-                    report::name(id)
-                )
-            },
-        );
+    if !changed_tests.is_empty() {
         text.push_str(&format!(
-            "Frozen tests changed at build with {by}. Reason: {}\n",
-            report::quoted(&refrozen.reason, 200)
+            "Tests changed after test-first: {}. Review them with the change.\n",
+            changed_tests
+                .iter()
+                .map(|path| report::name(&input.secret.scrub(path)))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
-    for line in flaky.iter().chain(&unproven) {
+    if changed_checks {
+        text.push_str("The Appendix checks in spec.md differ from the checks the owner approved. Build ran the current checks.\n");
+    }
+    for line in flaky
+        .iter()
+        .chain(&unproven)
+        .chain(&reviews)
+        .chain(&broad_tests)
+    {
         text.push_str(line);
         text.push('\n');
     }

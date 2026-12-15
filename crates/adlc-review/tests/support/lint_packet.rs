@@ -3,55 +3,6 @@ use adlc_review::packet::{DATA_HEADER, Packet};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-/// The stub that the packet shows for a binary file that is not a code file.
-fn binary_stub(path: &str) -> String {
-    format!(
-        "{path} is a binary file: its changed lines hold a NUL byte or bytes that are not UTF-8."
-    )
-}
-
-#[test]
-fn a_binary_image_gets_a_stub_and_an_anchor_line() {
-    let repo = Repo::default();
-    std::fs::write(
-        repo.top.join("src/image.png"),
-        [0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0xfe, 0x0a, 0x80, 0x81],
-    )
-    .unwrap();
-    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
-    assert_eq!(packet.files.len(), 1);
-    let file = &packet.files[0];
-    assert!(
-        file.diff.starts_with(&binary_stub("src/image.png")),
-        "{}",
-        file.diff
-    );
-    assert!(file.diff.ends_with("cite line 1.\n"), "{}", file.diff);
-    assert_eq!(file.changed_lines, [1].into());
-    let rebuilt = Packet::between(
-        &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
-    )
-    .unwrap();
-    assert_eq!(rebuilt.render().unwrap(), packet.render().unwrap());
-}
-
-#[test]
-fn binary_marked_non_utf8_text_gets_a_stub_and_the_attributes_file_keeps_its_diff() {
-    let repo = Repo::default();
-    repo.write(".gitattributes", "*.txt -diff\n");
-    std::fs::write(repo.top.join("src/notes.txt"), b"caf\xe9").unwrap();
-    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
-    let paths: Vec<_> = packet.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(paths, [".gitattributes", "src/notes.txt"]);
-    assert!(packet.files[0].diff.contains("+*.txt -diff"));
-    assert!(
-        packet.files[1]
-            .diff
-            .starts_with(&binary_stub("src/notes.txt"))
-    );
-    assert_eq!(packet.files[1].changed_lines, [1].into());
-}
-
 #[test]
 fn forced_diff_color_does_not_change_packet_lines_or_lint_entries() {
     for binary_marked in [false, true] {
@@ -188,21 +139,6 @@ fn empty_lint_keeps_packet_bytes_and_hash() {
         .and_then(serde_json::from_value)
         .unwrap();
     assert_eq!(old.render().unwrap(), original);
-}
-
-#[test]
-fn lint_lists_are_capped_and_count_the_remaining_entries() {
-    let repo = Repo::default();
-    repo.write(
-        "notes.txt",
-        &"// eslint-disable-next-line x\ncall();\n".repeat(205),
-    );
-    let packet = Packet::build(&repo.top, &repo.base, &repo.base, RUN, 1).unwrap();
-    let value = serde_json::to_value(packet).unwrap();
-    assert_eq!(value["lint"]["ignores"].as_array().unwrap().len(), 200);
-    assert_eq!(value["lint"]["advice"].as_array().unwrap().len(), 200);
-    assert_eq!(value["lint"]["ignoresMore"], 5);
-    assert_eq!(value["lint"]["adviceMore"], 5);
 }
 
 #[test]

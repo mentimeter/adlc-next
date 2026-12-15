@@ -150,7 +150,7 @@ fn windows_metadata_aliases_are_unsafe() {
 }
 pub(super) fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
     safe_path(path)?;
-    crate::freeze::no_symlink(top, path)
+    crate::test_record::no_symlink(top, path)
 }
 pub(crate) struct Tree {
     temp: Temp,

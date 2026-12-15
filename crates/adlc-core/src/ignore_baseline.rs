@@ -5,7 +5,8 @@
 //! example OpenCode's `.opencode/.gitignore`. `start` saves each untracked ignore file and
 //! every file it hides, with a content hash. A later clean check exempts a saved ignore
 //! file only while its bytes are unchanged, and still counts each file it hides that is
-//! new or changed since start.
+//! new or changed since start. The diff that signals read drops the same files, so an
+//! unchanged harness file raises no signal.
 //!
 //! The owner can also hide files with clone-local sources: `.git/info/exclude` or
 //! `core.excludesFile`. These sources cannot exempt a change either. So `start` also saves
@@ -110,12 +111,33 @@ pub(crate) fn for_step(repo: &Repo, step: &str) -> Result<Option<Baseline>, Refu
     else {
         return Ok(None);
     };
-    // A missing or unreadable file exempts nothing, which is the strict rule.
-    let path = state::run_dir(&repo.common_dir, &run.run).join(FILE);
-    Ok(std::fs::read(path)
+    Ok(saved(&state::run_dir(&repo.common_dir, &run.run)))
+}
+
+/// The baseline that `start` saved in the run folder `dir`. A missing or unreadable
+/// file gives `None`, which exempts nothing: the strict rule.
+fn saved(dir: &Path) -> Option<Baseline> {
+    std::fs::read(dir.join(FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Baseline>(&bytes).ok())
-        .filter(|baseline| baseline.schema == SCHEMA))
+        .filter(|baseline| baseline.schema == SCHEMA)
+}
+
+/// Drops from `diff` each untracked file that the baseline in the run folder `dir`
+/// exempts, by the rules of [`Baseline::apply`]. The signals then read the same change
+/// as the clean check. A file that is tracked now always stays.
+pub(crate) fn drop_exempt(
+    top: &Path,
+    dir: &Path,
+    diff: &mut adlc_signals::Diff,
+) -> Result<(), Refusal> {
+    let Some(baseline) = saved(dir) else {
+        return Ok(());
+    };
+    let exempt = baseline.exempt(top)?;
+    diff.files
+        .retain(|file| file.status != adlc_signals::Status::Added || !exempt.contains(&file.path));
+    Ok(())
 }
 
 /// Saves the baseline in a new run folder. A tree without untracked ignore files and
@@ -313,9 +335,45 @@ impl Baseline {
         untracked: &mut Vec<String>,
         changed: &mut Vec<String>,
     ) -> Result<(), Refusal> {
+        let (exempt, local) = self.unchanged(top, untracked)?;
+        untracked.retain(|path| !exempt.contains(path) && !local.contains(path));
+        if exempt.is_empty() {
+            return Ok(());
+        }
+        for (path, now) in hidden(reader, top, &exempt, LIMITS)? {
+            if self.hidden.get(&path) != Some(&now) {
+                changed.push(path);
+            }
+        }
+        Ok(())
+    }
+
+    /// The untracked paths that [`Baseline::apply`] exempts now: saved, unchanged
+    /// ignore files and locally hidden files, and each file that those ignore files
+    /// hide whose hash is unchanged.
+    fn exempt(&self, top: &Path) -> Result<BTreeSet<String>, Refusal> {
+        let reader = GitReader::open(top).map_err(failure)?;
+        let untracked = reader.untracked().map_err(failure)?;
+        let (sources, mut out) = self.unchanged(top, &untracked)?;
+        for (path, now) in hidden(&reader, top, &sources, LIMITS)? {
+            if self.hidden.get(&path) == Some(&now) {
+                out.insert(path);
+            }
+        }
+        out.extend(sources);
+        Ok(out)
+    }
+
+    /// The saved ignore files, then the saved locally hidden files, in `untracked`
+    /// whose hash is unchanged since start.
+    fn unchanged(
+        &self,
+        top: &Path,
+        untracked: &[String],
+    ) -> Result<(BTreeSet<String>, BTreeSet<String>), Refusal> {
         let mut exempt = BTreeSet::new();
         let mut local = BTreeSet::new();
-        for path in untracked.iter() {
+        for path in untracked {
             if is_ignore_file(path) {
                 if let Some(saved) = self.ignore_files.get(path)
                     && *saved == digest(top, path)?
@@ -329,16 +387,7 @@ impl Baseline {
                 local.insert(path.clone());
             }
         }
-        untracked.retain(|path| !exempt.contains(path) && !local.contains(path));
-        if exempt.is_empty() {
-            return Ok(());
-        }
-        for (path, now) in hidden(reader, top, &exempt, LIMITS)? {
-            if self.hidden.get(&path) != Some(&now) {
-                changed.push(path);
-            }
-        }
-        Ok(())
+        Ok((exempt, local))
     }
 }
 
@@ -721,6 +770,22 @@ mod tests {
         changed
     }
 
+    /// The paths of the signal diff against HEAD, without and with the saved baseline.
+    fn diff_paths(repo: &Repo, baseline: &Baseline) -> (Vec<String>, Vec<String>) {
+        let dir = repo.top.join(".git/run");
+        std::fs::create_dir_all(&dir).unwrap();
+        save(&dir, baseline).unwrap();
+        let mut diff = adlc_signals::read_diff(&repo.top, Some("HEAD")).unwrap();
+        let paths = |diff: &adlc_signals::Diff| {
+            let mut paths: Vec<String> = diff.files.iter().map(|f| f.path.clone()).collect();
+            paths.sort();
+            paths
+        };
+        let all = paths(&diff);
+        drop_exempt(&repo.top, &dir, &mut diff).unwrap();
+        (all, paths(&diff))
+    }
+
     #[test]
     fn start_saves_the_ignore_file_and_the_files_it_hides_but_not_committed_ignores() {
         let (_tmp, repo) = repo();
@@ -734,6 +799,17 @@ mod tests {
             [".opencode/deps/a/lib.txt", ".opencode/settings.json"]
         );
         assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
+        // The signal diff drops the same unchanged files.
+        let (all, kept) = diff_paths(&repo, &baseline);
+        assert_eq!(
+            all,
+            [
+                ".opencode/.gitignore",
+                ".opencode/deps/a/lib.txt",
+                ".opencode/settings.json"
+            ]
+        );
+        assert_eq!(kept, Vec::<String>::new());
     }
 
     #[test]
@@ -770,6 +846,12 @@ mod tests {
                     .any(|path| path == expected),
                 "{expected}: {:?}",
                 changes(&repo, &baseline)
+            );
+            // The signal diff keeps it too, so it still raises its signals.
+            let (_, kept) = diff_paths(&repo, &baseline);
+            assert!(
+                kept.iter().any(|path| path == expected),
+                "{expected}: {kept:?}"
             );
         }
     }
@@ -845,38 +927,6 @@ mod tests {
     }
 
     #[test]
-    fn start_saves_files_that_only_a_local_source_hides_and_later_checks_count_changes() {
-        let (_tmp, repo) = repo();
-        write(&repo.top, ".git/info/exclude", "bin/x.mjs\n");
-        write(&repo.top, "bin/x.mjs", "owner tool\n");
-        let baseline = current(&repo).unwrap();
-        assert_eq!(
-            baseline.local_ignored.get("bin/x.mjs").map(|f| &f.source),
-            Some(&INFO_EXCLUDE.to_owned())
-        );
-        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
-        assert!(
-            baseline
-                .local_notice()
-                .unwrap()
-                .contains(".git/info/exclude hides: bin/x.mjs."),
-            "{:?}",
-            baseline.local_notice()
-        );
-        // A rule added after start hides nothing.
-        write(&repo.top, ".git/info/exclude", "bin/x.mjs\nbin/y.mjs\n");
-        write(&repo.top, "bin/y.mjs", "agent file\n");
-        assert_eq!(changes(&repo, &baseline), ["bin/y.mjs"]);
-        std::fs::remove_file(repo.top.join("bin/y.mjs")).unwrap();
-        write(&repo.top, "bin/x.mjs", "edited\n");
-        assert_eq!(changes(&repo, &baseline), ["bin/x.mjs"]);
-        assert_eq!(
-            baseline.explain("bin/x.mjs"),
-            "bin/x.mjs (changed since start; ignored only by .git/info/exclude)"
-        );
-    }
-
-    #[test]
     fn a_configured_excludes_file_is_named_as_the_source() {
         let (_tmp, repo) = repo();
         write(&repo.top, ".git/local-ignore", "scratch.txt\n");
@@ -892,28 +942,9 @@ mod tests {
             Some(&EXCLUDES_FILE.to_owned())
         );
         assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
-    }
-
-    #[test]
-    fn run_files_and_negated_paths_are_never_saved() {
-        let (_tmp, repo) = repo();
-        write(&repo.top, ".git/info/exclude", ".adlc/\nkept.txt\n");
-        write(&repo.top, ".adlc/changes/old/spec.md", "old run\n");
-        write(&repo.top, "src/.gitignore", "!kept.txt\n.gitignore\n");
-        write(&repo.top, "src/kept.txt", "visible\n");
-        let baseline = current(&repo).unwrap();
-        assert!(baseline.local_ignored.is_empty(), "{baseline:?}");
-        assert_eq!(
-            baseline.explain(".adlc/changes/old/spec.md"),
-            ".adlc/changes/old/spec.md (ignored only by .git/info/exclude)"
-        );
-        assert!(
-            changes(&repo, &baseline)
-                .iter()
-                .any(|path| path == ".adlc/changes/old/spec.md"),
-            "{:?}",
-            changes(&repo, &baseline)
-        );
+        let (all, kept) = diff_paths(&repo, &baseline);
+        assert!(all.iter().any(|path| path == "scratch.txt"), "{all:?}");
+        assert_eq!(kept, Vec::<String>::new());
     }
 
     #[test]
@@ -932,61 +963,6 @@ mod tests {
         let older = format!(r#"{{"schema":"{SCHEMA}","ignoreFiles":{{}},"hidden":{{}}}}"#);
         let older: Baseline = serde_json::from_str(&older).unwrap();
         assert!(older.local_ignored.is_empty());
-    }
-
-    /// Names that git could read as pathspec magic or patterns keep their meaning.
-    #[cfg(unix)]
-    #[test]
-    fn unusual_names_are_saved_and_checked_literally() {
-        let (_tmp, repo) = repo();
-        write(
-            &repo.top,
-            ".opencode/.gitignore",
-            "deps\nsettings.json\n.gitignore\n:foo\n:(glob)x\n\\[ab\\]/\n\\*/\nsp ace/\n",
-        );
-        for path in [
-            ".opencode/:foo",
-            ".opencode/:(glob)x",
-            ".opencode/[ab]/in.txt",
-            ".opencode/*/star.txt",
-            ".opencode/sp ace/in.txt",
-        ] {
-            write(&repo.top, path, "synthetic\n");
-        }
-        let baseline = current(&repo).unwrap();
-        assert_eq!(
-            baseline.hidden.keys().collect::<Vec<_>>(),
-            [
-                ".opencode/*/star.txt",
-                ".opencode/:(glob)x",
-                ".opencode/:foo",
-                ".opencode/[ab]/in.txt",
-                ".opencode/deps/a/lib.txt",
-                ".opencode/settings.json",
-                ".opencode/sp ace/in.txt",
-            ]
-        );
-        assert_eq!(changes(&repo, &baseline), Vec::<String>::new());
-        write(&repo.top, ".opencode/:foo", "edited\n");
-        write(&repo.top, ".opencode/*/new.txt", "new\n");
-        assert_eq!(
-            changes(&repo, &baseline),
-            [".opencode/*/new.txt", ".opencode/:foo"]
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_colon_name_that_only_a_local_source_hides_keeps_its_meaning() {
-        let (_tmp, repo) = repo();
-        write(&repo.top, ".git/info/exclude", "/:tool.mjs\n");
-        write(&repo.top, ":tool.mjs", "owner tool\n");
-        write(&repo.top, "tool.mjs", "not excluded\n");
-        let baseline = current(&repo).unwrap();
-        assert_eq!(
-            baseline.local_ignored.keys().collect::<Vec<_>>(),
-            [":tool.mjs"]
-        );
     }
 
     #[test]

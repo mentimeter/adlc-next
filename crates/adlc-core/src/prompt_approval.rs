@@ -82,6 +82,9 @@ pub struct Code {
     /// Why the last prompt signed nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// The last prompt signed nothing because no person may have answered it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unattended: bool,
 }
 
 impl Code {
@@ -143,12 +146,12 @@ pub fn open(repo: &Repo, st: &RunState) -> Option<(Covered, String)> {
         .then_some((covered, id))
 }
 
-/// The prompt's one entry for `covered` with `code`. The text is the chat approval
-/// question's text, so the person reads the same plan, then the plan's short digest and
-/// the code.
+/// The prompt's one entry for `covered` with `code`. The person reads the plan once, in the
+/// approval reply text above the prompt. The entry names the plan's short digest and the
+/// code, which bind the prompt to the plan.
 pub fn entry(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<Value> {
-    // The plan text must still render, so the prompt holds only for the current notices.
-    crate::approve::required_question_body(covered, repo, st).ok()?;
+    // The notices must still render, so the prompt holds only for the current notices.
+    crate::approve::prompt_notices(repo, st).ok()?;
     Some(json!({
         "question": QUESTION,
         "header": HEADER,
@@ -175,19 +178,13 @@ pub fn short_digest(digest: &str) -> String {
     format!("sha256:{}…{}", &hex[..8], &hex[hex.len() - 4..])
 }
 
-/// The core's own text of the plan that the approval prompt approves, for the harness to
-/// show the person beside the prompt. The agent does not write it.
-pub fn plan_message(repo: &Repo, st: &RunState, covered: &Covered, code: &str) -> Option<String> {
-    let body = crate::approve::required_question_body(covered, repo, st).ok()?;
-    // The plan sections are the planner's words. Control characters, such as terminal
-    // escapes, could hide or rewrite what the person reads, so they go.
-    let body: String = body
-        .chars()
-        .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-        .collect();
+/// What the harness shows the person beside the approval prompt. The plan is in the reply
+/// text above the prompt, once, so this names only the spec, not the plan text.
+pub fn plan_message(repo: &Repo, st: &RunState, _covered: &Covered, _code: &str) -> Option<String> {
+    crate::approve::prompt_notices(repo, st).ok()?;
     Some(format!(
-        "adlc-next: the plan that this prompt approves, as the core renders it.\n\n{body}\n\nPlan {} · code {code}.",
-        covered.hash()
+        "adlc-next: this prompt approves the plan above. Full spec: {}",
+        crate::approve::spec_path(repo, &st.run).display()
     ))
 }
 
@@ -207,6 +204,7 @@ fn current_code(dir: &Path, id: &str, digest: &str, base: &str, now: u64) -> Opt
         return Some(code);
     }
     let random = crate::forward::random().ok()?;
+    let old = read(dir);
     let code = Code {
         code: random[..6].iter().map(|b| format!("{b:02x}")).collect(),
         question: id.to_string(),
@@ -216,7 +214,8 @@ fn current_code(dir: &Path, id: &str, digest: &str, base: &str, now: u64) -> Opt
         used: false,
         allowed: None,
         // A refusal of the last prompt stays readable for the next packet.
-        refused: read(dir).and_then(|old| old.refused),
+        refused: old.as_ref().and_then(|old| old.refused.clone()),
+        unattended: old.is_some_and(|old| old.unattended),
     };
     write(dir, &code).ok()?;
     Some(code)
@@ -248,6 +247,9 @@ pub fn packet(repo: &Repo, st: &RunState) -> Option<Value> {
     });
     if let Some(reason) = code.refused {
         field["refused"] = json!(reason);
+        if code.unattended {
+            field["unattended"] = json!(true);
+        }
     }
     Some(field)
 }
@@ -256,6 +258,9 @@ pub fn packet(repo: &Repo, st: &RunState) -> Option<Value> {
 pub fn instruction(field: &Value) -> String {
     let mut text = String::new();
     if let Some(reason) = field["refused"].as_str() {
+        if field["unattended"] == true {
+            return format!("The last approval prompt signed nothing: {reason} {UNATTENDED_NEXT}");
+        }
         text.push_str(&format!(
             "The last approval prompt signed nothing: {reason} "
         ));
@@ -315,6 +320,24 @@ fn check(
     covered: &Covered,
     id: &str,
 ) -> Result<(), String> {
+    bound(repo, st, session, completed, covered, id)?;
+    // Fail closed: a prompt that can return without a person never signs.
+    match crate::native_question::unattended_reason(completed) {
+        Some(reason) => Err(reason),
+        None => Ok(()),
+    }
+}
+
+/// The checks of [`check`] that bind the prompt to the open approval, without the
+/// check that a person could answer it.
+fn bound(
+    repo: &Repo,
+    st: &RunState,
+    session: &str,
+    completed: &Value,
+    covered: &Covered,
+    id: &str,
+) -> Result<(), String> {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if !allowed_by_base(repo, st) {
         return Err("The trusted base does not allow plan approval through the prompt (humanGates.promptApproval).".into());
@@ -359,11 +382,17 @@ fn check(
 
 /// Keeps the reason for the next packet.
 fn remember_refusal(repo: &Repo, st: &RunState, reason: &str) {
+    remember(repo, st, reason, false);
+}
+
+/// Keeps the reason, and whether no person may have answered the prompt, for the next packet.
+fn remember(repo: &Repo, st: &RunState, reason: &str, unattended: bool) {
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if let Ok(_lock) = state::lock(&dir)
         && let Some(mut code) = read(&dir)
     {
         code.refused = Some(reason.to_string());
+        code.unattended = unattended;
         let _ = write(&dir, &code);
     }
 }
@@ -393,6 +422,7 @@ impl crate::approve::Confirm for PromptConfirm<'_> {
             .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
         code.used = true;
         code.refused = None;
+        code.unattended = false;
         write(&dir, &code).map_err(|_| {
             Refusal::new(
                 "state-io",
@@ -422,6 +452,7 @@ fn stop(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookTex
             .ok_or_else(|| Refusal::new("prompt-approval", "The approval code is gone.", AGAIN))?;
         used.used = true;
         used.refused = None;
+        used.unattended = false;
         write(&dir, &used).map_err(|_| {
             Refusal::new(
                 "state-io",
@@ -480,11 +511,41 @@ fn refused(reason: &str) -> HookText {
     }
 }
 
+/// What the agent does after an approval prompt that no person may have answered.
+const UNATTENDED_NEXT: &str = "Do not ask through the approval prompt again in this session. Tell the owner that the plan waits for their approval: in their own words in this chat, which you relay where the run base allows a relayed chat approval (humanGates.chatApproval); on the approval page; on the core's remote-decision page in an OpenCode chat on their own clone; with `adlc-next approve --remote` from that clone; or with `adlc-next approve` in a terminal. Then end your turn.";
+
+/// The texts for an approval prompt that no person may have answered, for `reason`.
+/// The agent does not ask through the prompt again: the owner approves another way.
+fn unattended(repo: &Repo, st: &RunState, reason: &str) -> HookText {
+    remember(repo, st, reason, true);
+    let reason: String = reason.chars().filter(|c| !c.is_control()).collect();
+    HookText {
+        agent: Some(format!(
+            "adlc-next signed nothing from this prompt: {reason} {UNATTENDED_NEXT}"
+        )),
+        person: Some(format!(
+            "adlc-next: this plan approval prompt signed nothing. {reason} Approve in your own words in this chat where the run base allows it, on the approval page, on the core's remote-decision page in an OpenCode chat on your own clone, with `adlc-next approve --remote`, or with `adlc-next approve` in a terminal."
+        )),
+    }
+}
+
 /// Handles one completed approval prompt of `session`: signs the plan approval for the
 /// person's `Approve plan`, or says why it signed nothing. Returns the text for the agent
 /// and, when the person's answer acted on nothing, the text for the person.
 pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) -> HookText {
     let Some((covered, id)) = open(repo, st) else {
+        if crate::approve::already_signed(repo, st) {
+            return HookText {
+                agent: Some(format!(
+                    "adlc-next: {} {}",
+                    crate::approve::ALREADY_APPROVED,
+                    crate::approve::ALREADY_APPROVED_NEXT
+                )),
+                person: Some(
+                    "adlc-next: your earlier approval of this plan is already signed and counts. The run moves on to the next step.".into(),
+                ),
+            };
+        }
         return HookText {
             agent: Some(format!(
                 "adlc-next signed nothing from this prompt: the run has no open plan approval. {AGAIN}"
@@ -494,9 +555,13 @@ pub fn complete(repo: &Repo, st: &RunState, session: &str, completed: &Value) ->
             ),
         };
     };
-    if let Err(reason) = check(repo, st, session, completed, &covered, &id) {
+    // A forged or stale prompt keeps its own reason.
+    if let Err(reason) = bound(repo, st, session, completed, &covered, &id) {
         remember_refusal(repo, st, &reason);
         return refused(&reason);
+    }
+    if let Some(reason) = crate::native_question::unattended_reason(completed) {
+        return unattended(repo, st, &reason);
     }
     let text = completed["questions"][0]["question"]
         .as_str()
@@ -580,6 +645,7 @@ mod tests {
             used: false,
             allowed: None,
             refused: None,
+            unattended: false,
         };
         assert!(code.holds("approval-aaaaaaaaaaaa", "sha256:x", "b1", 1_000));
         assert!(code.holds(

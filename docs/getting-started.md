@@ -13,7 +13,7 @@ Use a small repository and a small request for your first run.
 | Need | Details |
 |---|---|
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
-| Tools | git, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). |
+| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). |
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
@@ -104,19 +104,22 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 
 </details>
 
-**Update later.** Run `adlc-next update` in a terminal and pick one of the newest releases. It checks the download,
-replaces the binary and runs doctor. `adlc-next update v0.1.0-alpha.6` asks, then installs a named release. Update
-works only in a terminal.
+**Update later.** Ask the agent to update the core, or run `adlc-next update` yourself. In a terminal, it lets you
+pick one of the newest releases and asks before it installs. Without a terminal, such as in the agent's shell, it
+installs the release or branch that the command names, for example `adlc-next update v0.1.0-alpha.6` or
+`adlc-next update main`, without a question. A release install checks the download. Each install replaces the binary,
+removes the idle worktrees that the tool made for the repository you are in, and runs doctor. A worktree with
+changes, unpushed commits or an open run stays.
 
 To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
-`adlc-next update main` with another branch name. It asks before it builds, and it needs Rust. The version line of a
-branch build names the branch, the commit and the commit time.
+`adlc-next update main` with another branch name. On a terminal it asks before it builds, and it needs Rust. The
+version line of a branch build names the branch, the commit and the commit time.
 
 An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
 
 From chat, ask the agent to update the core. The core then shows a confirmation page with the executable, the
-release or the main-branch commit, and its checksum. Only your click on that page installs it. Agents cannot run
-`adlc-next update` themselves.
+release or the main-branch commit, and its checksum. Only your click on that page installs it. While a run is open in
+the session, agents cannot run `adlc-next update` themselves.
 
 After any update, restart every OpenCode instance and start a new Claude Code session. Until then, a running
 instance keeps the old core and plugin.
@@ -230,7 +233,9 @@ Say what to change and how you will know it is done. For example:
 
 While the run works:
 
-- The session title shows the request and the current step. `⏳` means the run waits for you.
+- The session title shows the phase and the change, such as `P4 Build · Make --name optional`. `⏳` means the run
+  waits for you, and the title says for what. Subagent sessions name their work, such as `P3 Test · Write failing
+  tests`.
 - Answer questions in the prompt that the chat shows. For plan approval, you can also reply in chat.
 - If the chat stops, or you close the harness, type `/adlc-next` on the same branch to continue.
 
@@ -238,19 +243,20 @@ While the run works:
 
 Some changes need your approval, for example sensitive code, changes to CI or agent instructions, and unclear
 requests.
-For these, OpenCode shows an approval prompt with the plan. Claude Code has no such prompt: approve in a terminal
-with `adlc-next approve`.
+For these, the agent shows the plan once in the chat. Under OpenCode, the full `spec.md` also opens in your editor,
+and a one-line prompt asks `Approve the plan above?`. Under Claude Code, reply in the chat in your own words, and the
+agent relays them, unless the base closes chat approval.
 
-1. Read the plan. You approve all of `spec.md` above the `---` line:
+1. Read the plan in the chat. You approve all of `spec.md` above the `---` line:
    - **Intent**: why the change is needed.
    - **Done when**: how you will know it is done.
    - **Behavior choices**: the choices you can see, if any.
    - **Out of scope**: what the run does not change.
    - **Known gaps**, **Changed tests** and **Outside states**, when the plan has them.
-2. Pick **Approve** or tell the agent in chat that you approve. The core signs the plan with your git key.
-   Pick **Change** or ask for edits in chat to change the plan.
+2. Pick **Approve** in the prompt, or reply `approve` in chat. The core signs the plan with your git key.
+   Pick **Change** or ask for edits in chat to change the plan. After a change, the chat shows only what changed.
 
-You can also approve in a terminal. The command shows the plan and asks you to type `approve`:
+As a last route, you can approve in a terminal. The command shows the plan and asks you to type `approve`:
 
 ```sh
 adlc-next approve
@@ -267,19 +273,61 @@ After the checks pass, the core signs a certificate and pushes the branch. The a
 
 ## Optional: verify pull requests in CI
 
-The pull request gate checks the certificate of a pull request. Run it in CI with the binary built from your base
-branch, in a workflow that a pull request cannot change. The job needs the full history (`fetch-depth: 0`).
-[This repository's gate workflow](../.github/workflows/gate.yml) is an example.
+The pull request gate checks the certificate of a pull request. `adlc-next init --verify-ci` adds a workflow that runs
+it on each pull request: `.github/workflows/adlc-verify.yml`. Init never overwrites the file when it is there.
+
+Init pins the newest published release that has the Linux archive
+`adlc-next-<version>-x86_64-unknown-linux-musl.tar.gz` and `SHA256SUMS`. It lists the releases with your GitHub token
+(`GH_TOKEN`, `GITHUB_TOKEN` or `gh auth login`). When no release has both files, init writes nothing and tells you to
+publish a release first.
+
+**The job installs `adlc-next` from a public release.** It downloads the release with the repository's own
+`GITHUB_TOKEN`, and that token can read a release of another repository only when the release is public. For a private
+release, replace the install step with another way to put the binary in `$RUNNER_TEMP/adlc-bin`. `adlc-next doctor`
+prints a `verify-ci` line that warns when the pinned release does not have the archive.
+
+The workflow does these steps:
+
+1. It downloads the pinned `adlc-next` release, with `SHA256SUMS` from the same release. It checks the archive against
+   `SHA256SUMS` before it runs anything.
+2. It checks out the base commit of the pull request and fetches the head commit. It never runs a file from the head.
+3. It runs `adlc-next verify` and posts one status comment on the pull request.
+
+The gate reads its mode from `gate.mode` in the base branch's `.adlc/config.json`. Without that key, and without an
+organisation policy that sets a mode, the mode is `warn`: the gate reports and does not fail. To make the gate fail a
+pull request, set `"gate": {"mode": "enforce"}` in that file.
+
+**The pull request that the gate checks must not be able to change the workflow.** The template keeps to these rules:
+
+- It runs on `pull_request_target`, so GitHub reads the workflow from the repository's own branch, never from the pull
+  request. Do not change the trigger to `pull_request`.
+- It reads the policy from the base commit, and it never checks out or runs the head of the pull request.
+- Its default permissions are empty. The job gets only `contents: read`, `pull-requests: write`, `checks: read` and
+  `statuses: read`.
+- It pins each action to a full commit SHA, and the `adlc-next` release to one version.
+
+To make the check block a merge:
+
+1. Commit the workflow to the default branch. A pull request that adds it does not run it.
+2. Open a pull request, so that the check runs once and GitHub knows its name.
+3. In the repository settings, open **Rules**, then **Rulesets**. Add a branch ruleset for the default branch.
+4. Turn on **Require status checks to pass**. Add the `adlc-next verify` check.
+5. Protect the workflow file too: require a pull request review for changes to `.github/workflows/`, for example with
+   a code owner for that folder.
+6. Set `"gate": {"mode": "enforce"}` in `.adlc/config.json` on the default branch.
+
+To update the pinned release, change `ADLC_NEXT_VERSION` in the workflow, or remove the file and run
+`adlc-next init --verify-ci` again. You can also set `ADLC_NEXT_SHA256` to the archive's SHA-256, so that
+the job checks the archive against that value as well.
+
+To run the gate yourself, use the binary built from your base branch, in a clone with the full history:
 
 ```sh
 adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mode enforce
 ```
 
 `--mode` applies only when neither an organisation policy nor `gate.mode` in the base branch's `.adlc/config.json`
-sets a mode. To make sure the gate fails a pull request, set `"gate": {"mode": "enforce"}` in that file.
-
-It needs `GITHUB_TOKEN` with read access to the repository and write access to pull requests.
-It posts one status comment on the pull request.
+sets a mode. It needs `GITHUB_TOKEN` with read access to the repository and write access to pull requests.
 See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
 
 ## Disable or uninstall

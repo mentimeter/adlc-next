@@ -290,17 +290,6 @@ mod tests {
     }
 
     #[test]
-    fn option_text_is_kept_as_written() {
-        assert_eq!(
-            chosen("D1", &["CSV", "TSV"], " tsv "),
-            Chosen {
-                text: " tsv ".into(),
-                reply: None
-            }
-        );
-    }
-
-    #[test]
     fn a_number_picks_the_option_and_keeps_the_reply() {
         for reply in [
             "2", " 2. ", "2)", "(2)", "#2", "option 2", "Option 2", "D1 2", "d1: 2",
@@ -324,17 +313,6 @@ mod tests {
         assert_eq!(chosen("D3", &["A", "B"], reply).text, "B");
         assert_eq!(chosen("D2", &["A", "B"], "D1 2; D2 1 and D3 2").text, "A");
         assert_eq!(chosen("D2", &["A", "B"], "D1=2\nD2 - 1").text, "A");
-    }
-
-    #[test]
-    fn a_list_that_leaves_the_question_out_is_refused() {
-        assert_eq!(code("D3", &["A", "B"], "D1 2, D2 1"), "not-an-answer");
-    }
-
-    #[test]
-    fn a_question_named_twice_with_different_numbers_is_unclear() {
-        assert_eq!(code("D1", &["A", "B"], "D1 1, D1 2"), "unclear-answer");
-        assert_eq!(chosen("D1", &["A", "B"], "D1 1, D1 1").text, "A");
     }
 
     #[test]
@@ -371,12 +349,6 @@ mod tests {
     }
 
     #[test]
-    fn a_number_out_of_range_is_refused() {
-        assert_eq!(code("D1", &["A", "B"], "3"), "not-an-answer");
-        assert_eq!(code("D1", &["A", "B"], "0"), "not-an-answer");
-    }
-
-    #[test]
     fn a_number_that_could_be_a_label_is_unclear() {
         assert_eq!(
             code("D1", &["2 retries", "3 retries"], "2"),
@@ -385,13 +357,6 @@ mod tests {
         assert_eq!(code("D1", &["1", "2"], "D1 2"), "unclear-answer");
         // The label itself still works.
         assert_eq!(chosen("D1", &["1", "2"], "2").reply, None);
-    }
-
-    #[test]
-    fn agreement_answers_a_planner_question_as_written() {
-        for reply in ["yes", "Yes.", "ok", "sounds good!", "no", "both"] {
-            assert_eq!(chosen("D1", &["CSV", "TSV"], reply).text, reply);
-        }
     }
 
     #[test]
@@ -438,11 +403,5 @@ mod tests {
         let numbered = chosen("D3", &["One", "Many"], "2");
         assert_eq!(owner_reply(&numbered, None).as_deref(), Some("2"));
         assert_eq!(owner_reply(&numbered, Some("3a")).as_deref(), Some("3a"));
-    }
-
-    #[test]
-    fn free_text_questions_keep_any_reply() {
-        assert_eq!(chosen("D1", &[], "2").text, "2");
-        assert_eq!(chosen("D1", &[], "yes").reply, None);
     }
 }

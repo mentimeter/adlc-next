@@ -7,7 +7,7 @@
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
-use crate::serve::serve;
+use crate::serve::{ParentWatch, serve_watched};
 use crate::steps;
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
@@ -149,7 +149,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(crate::refusal::Refusal::new(
                     "person-reopen-required",
                     "Only a person can reopen a run for a feedback round.",
-                    "Show the person the items from adlc-next feedback. The person runs adlc-next reopen with the ids to address, in a terminal.",
+                    "Show the person the items from adlc-next feedback. When the person says in chat which items to address, relay their words with the approve action and reopen.question from adlc-next feedback, or ask for the core's page in an OpenCode chat (confirm kind reopen). Otherwise the person runs adlc-next reopen with the ids in a terminal.",
                 ));
             }
             let table = select_table(
@@ -333,13 +333,26 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     if verb == "doctor" {
         let (mut run_static_checks, mut run_base_tests) = (false, false);
-        for flag in &rest {
+        let mut scope = Vec::new();
+        let mut words = rest.iter();
+        while let Some(flag) = words.next() {
+            if flag == "--scope" {
+                match words.next() {
+                    Some(path) if !path.starts_with("--") => scope.push(path.clone()),
+                    _ => {
+                        return Err(usage(
+                            "doctor --scope takes a path, for example doctor --run-base-tests --scope src/lib.rs.",
+                        ));
+                    }
+                }
+                continue;
+            }
             let seen = match flag.as_str() {
                 "--run-static-checks" => &mut run_static_checks,
                 "--run-base-tests" => &mut run_base_tests,
                 _ => {
                     return Err(usage(
-                        "doctor takes no arguments except --run-static-checks and --run-base-tests.",
+                        "doctor takes no arguments except --run-static-checks, --run-base-tests and --scope <path>.",
                     ));
                 }
             };
@@ -347,14 +360,25 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 return Err(usage(&format!("doctor takes {flag} once.")));
             }
         }
+        if !scope.is_empty() && !run_base_tests {
+            return Err(usage(
+                "doctor --scope limits the base tests, so it needs --run-base-tests. Use doctor --run-base-tests --scope <path>.",
+            ));
+        }
         // Doctor reports a bad eval config itself, so it runs before eval mode loads.
-        return Ok(crate::doctor::run(
-            &mut io::stdout().lock(),
-            crate::doctor::Runs {
-                static_checks: run_static_checks,
-                base_tests: run_base_tests,
-            },
-        ));
+        let runs = crate::doctor::Runs {
+            static_checks: run_static_checks,
+            base_tests: run_base_tests,
+            base_test_scope: scope,
+        };
+        // Agents and scripts read the plain lines; a person at a terminal gets the sectioned view.
+        if io::stdout().is_terminal() {
+            let style = crate::dashboard::render::Style::from_env(true, false);
+            let cols = crate::dashboard::render::terminal_columns(true);
+            let mut view = crate::doctor_view::View::new(io::stdout().lock(), style, cols);
+            return Ok(crate::doctor::run(&mut view, runs));
+        }
+        return Ok(crate::doctor::run(&mut io::stdout().lock(), runs));
     }
     if verb == "hook" {
         let [event] = rest.as_slice() else {
@@ -380,23 +404,64 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     }
     // Under Claude Code, the session-start hook names the harness and the session.
     let claude = crate::claude_code::cli_harness(|name| std::env::var(name).ok()).map_err(Usage)?;
+    // A call that names a session that the session-start hook recorded comes from Claude Code,
+    // even when its harness marker was removed. It must keep the marker (contract §8).
+    if claude.is_none() {
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let named = if explicit_session {
+            Some(session.clone())
+        } else {
+            env(crate::claude_code::SESSION_ENV).or_else(|| env("CLAUDE_CODE_SESSION_ID"))
+        };
+        // Reading files only: a plain call keeps its single repository discovery.
+        // The record may be under any `.git` entry above the folder, so each one is read.
+        let common_dirs = match &named {
+            Some(_) => crate::launch_env::common_dirs_by_files(&cwd),
+            None => Ok(Vec::new()),
+        };
+        let common_dirs = match &common_dirs {
+            Ok(dirs) => Ok(dirs.as_slice()),
+            Err(why) => Err(why.as_str()),
+        };
+        if let Some(refusal) = crate::launch_env::unmarked_session(common_dirs, named.as_deref()) {
+            println!("{}", refusal.to_json());
+            return Ok(2);
+        }
+    }
     if let Some(claude) = &claude
         && !explicit_session
         && let Some(id) = &claude.session
     {
         session = id.clone();
     }
+    // Under Claude Code, a verb that changes run state runs only in the repository that the
+    // session was started for, wherever the shell line ran it from (contract §8).
+    if let Some(claude) = &claude
+        && let Some(refusal) =
+            crate::claude_code::project_repo_refusal(&verb, &cwd, claude.project.as_deref())
+    {
+        println!("{}", refusal.to_json());
+        return Ok(2);
+    }
     // Under Claude Code, the agent's shell starts the core. A grant or eval value counts only
     // when the session-start hook saw it in Claude Code's launch environment (contract §8).
     // The route variables must match the launch environment too.
     if claude.is_some() {
         let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
-        if let Err(refusal) = crate::launch_env::check(
+        if let Err(refusal) = crate::launch_env::check_markers(
             common_dir.as_deref(),
             &session,
-            std::env::var_os(crate::grant::VARIABLE).as_deref(),
-            crate::eval::process_env().as_deref(),
+            crate::claude_code::HARNESS,
+            claude.as_ref().and_then(|claude| claude.project.as_deref()),
         )
+        .and_then(|()| {
+            crate::launch_env::check(
+                common_dir.as_deref(),
+                &session,
+                std::env::var_os(crate::grant::VARIABLE).as_deref(),
+                crate::eval::process_env().as_deref(),
+            )
+        })
         .and_then(|()| {
             crate::launch_env::check_routes(
                 common_dir.as_deref(),
@@ -422,7 +487,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         .map_err(|e| usage(&format!("{} {}", e.message, e.next)))?;
     let mut request = json!({ "session": session, "op": verb });
     match verb.as_str() {
-        "approve" | "stop" | "archive" | "reopen" | "answer" | "update"
+        "approve" | "stop" | "archive" | "reopen" | "answer" | "update" | "delegate"
+        | "countersign" | "repin"
             if rest.iter().any(|arg| arg == "--remote") =>
         {
             return remote_decision(&verb, &rest, run_id, explicit_session, eval.is_some());
@@ -430,6 +496,16 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "archive" => {
             return Err(usage(
                 "archive works only with --remote: adlc-next archive --remote --run ID [--key PATH]. In a chat, ask for the confirm action with kind archive.",
+            ));
+        }
+        "delegate" => {
+            return Err(usage(
+                "delegate works only with --remote, in the owner's own clone: adlc-next delegate --remote --run ID [--key PATH].",
+            ));
+        }
+        "countersign" => {
+            return Err(usage(
+                "countersign works only with --remote, in the owner's own clone: adlc-next countersign --remote --run ID [--key PATH].",
             ));
         }
         "dashboard" | "dash" => {
@@ -592,6 +668,59 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
+        "repin" => {
+            const FORM: &str = "Use adlc-next repin [--run ID] --address NAME=ADDRESS..., or repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH], without --session. Copy the command from the route-changed refusal.";
+            if explicit_session || repeated_run {
+                return Err(usage(FORM));
+            }
+            let mut addresses = Vec::new();
+            let mut words = rest.iter();
+            while let Some(word) = words.next() {
+                match word.as_str() {
+                    "--run" if run_id.is_none() => {
+                        run_id = Some(words.next().ok_or_else(|| usage(FORM))?.clone());
+                    }
+                    "--address" => {
+                        addresses.push(words.next().ok_or_else(|| usage(FORM))?.clone());
+                    }
+                    _ => return Err(usage(FORM)),
+                }
+            }
+            if addresses.is_empty() {
+                return Err(usage(FORM));
+            }
+            let result = (|| {
+                if eval.is_some() {
+                    return Err(crate::approve::eval_refusal());
+                }
+                // Only the owner re-pins: the agent's shell has no terminal.
+                if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    return Err(crate::refusal::Refusal::new(
+                        "person-repin-required",
+                        "adlc-next repin needs the owner at a terminal. The agent never re-pins.",
+                        String::from("Show the owner the route-changed refusal. The owner accepts the re-pin in chat, which you relay with the approve action, or on the core's page in an OpenCode chat (confirm kind repin). Otherwise the owner signs the repin --remote command from their own clone, runs adlc-next repin in their own terminal, or stops the run."),
+                    )
+                    .for_owner());
+                }
+                let repo = crate::git::discover(&cwd)?;
+                crate::repin::terminal(&repo, run_id.as_deref(), &addresses, &mut |text| {
+                    // Keep stdout for the JSON reply.
+                    eprintln!(
+                        "{text}\n\nType {} to accept this re-pin:",
+                        crate::repin::CONFIRM_WORD
+                    );
+                    if io::stderr().flush().is_err() {
+                        return false;
+                    }
+                    let mut line = String::new();
+                    io::stdin().read_line(&mut line).is_ok()
+                        && line.trim() == crate::repin::CONFIRM_WORD
+                })
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+            println!("{reply}");
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
         "stop" => {
             if explicit_session {
                 return Err(usage(
@@ -610,8 +739,10 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         "Only a person can stop a run.",
                         if eval.is_some() {
                             crate::approve::EVAL_STOP_NEXT
+                        } else if in_claude_code() {
+                            "While a question is open in the run and the run base allows a relayed chat approval, call adlc_next with action chat-stop when the owner says in chat to stop the run, with that question's id as question and their words verbatim as reply. Otherwise the owner stops the run from an OpenCode chat: in this repository with confirm kind remote-run, action stop, or in their own clone with confirm kind remote-decision, action stop. adlc-next stop in a terminal is the last route."
                         } else {
-                            "Ask the owner to use the `confirm` action with kind `stop` to stop the run, or run adlc-next stop in a terminal."
+                            "When the owner asks in chat to stop the run, call confirm with kind stop and the run id, then relay their go-ahead verbatim in reply, or show the page that it returns. Otherwise the owner runs adlc-next stop in a terminal."
                         },
                     ));
                 }
@@ -632,6 +763,46 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             })();
             let reply = result.unwrap_or_else(|refusal| refusal.to_json());
             print_reply(&verb, &reply, force_json);
+            return Ok(if reply["ok"] == true { 0 } else { 1 });
+        }
+        "move" => {
+            if explicit_session {
+                return Err(usage(
+                    "move takes no --session. Run adlc-next move without --session; use --run ID to select a run.",
+                ));
+            }
+            match rest.as_slice() {
+                [] => {}
+                [flag, id] if flag == "--run" && run_id.is_none() => run_id = Some(id.clone()),
+                _ => return Err(usage("move takes only --run ID.")),
+            }
+            let result = (|| {
+                if eval.is_some() {
+                    return Err(crate::refusal::Refusal::new(
+                        "move-eval",
+                        "An eval run cannot move onto a newer base.",
+                        "Stop the eval run and start a new one on the current default branch.",
+                    ));
+                }
+                if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+                    // Only a person confirms the handoff and the signing of replayed commits.
+                    return Err(crate::refusal::Refusal::new(
+                        "person-move-required",
+                        "Only a person can move an approved run onto a newer base.",
+                        "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run adlc-next move in a terminal.",
+                    ));
+                }
+                let cwd = std::env::current_dir().map_err(|_| {
+                    crate::refusal::Refusal::new(
+                        "no-repo",
+                        "Cannot read the current folder.",
+                        "Run adlc-next move from a git repository.",
+                    )
+                })?;
+                crate::base_move::run(&cwd, run_id.as_deref(), &mut TerminalMove)
+            })();
+            let reply = result.unwrap_or_else(|refusal| refusal.to_json());
+            println!("{reply}");
             return Ok(if reply["ok"] == true { 0 } else { 1 });
         }
         "grant" => {
@@ -685,8 +856,8 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             let reply = if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
                 crate::refusal::Refusal::new(
                     "person-grant-required",
-                    "Only a person can grant a run, in a terminal.",
-                    "Ask the owner to run adlc-next grant in their terminal.",
+                    "adlc-next grant needs a person at a terminal.",
+                    "Ask the owner to grant the run on the core's page in an OpenCode chat (confirm kind grant with params scope and expires), or to run adlc-next grant in their terminal.",
                 )
                 .to_json()
             } else {
@@ -854,7 +1025,13 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             while let [flag, value, more @ ..] = rest {
                 let field = match flag.as_str() {
                     "--step" if request.get("step").is_none() => "step",
-                    "--frozen-test-wrong" if request.get("text").is_none() => "text",
+                    flag if (flag == "--test-report"
+                        || flag == "--description"
+                        || flag == crate::verbs::OLD_TEST_REPORT_FLAG)
+                        && request.get("text").is_none() =>
+                    {
+                        "text"
+                    }
                     _ => break,
                 };
                 request[field] = json!(value);
@@ -862,7 +1039,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !rest.is_empty() {
                 return Err(usage(
-                    "done takes only `--step ID` and `--frozen-test-wrong <report>`.",
+                    "done takes only `--step ID`, and one of `--test-report <report>` and `--description <text>`.",
                 ));
             }
         }
@@ -887,20 +1064,34 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         }
         "init" => {
             use crate::learn::ci::Signing;
-            let flags: Vec<&str> = rest.iter().map(String::as_str).collect();
-            let learn_ci = match flags.as_slice() {
-                [] => None,
-                ["--learn-ci"] => Some(Signing::Signed),
-                ["--learn-ci", "--unsigned"] | ["--unsigned", "--learn-ci"] => {
-                    Some(Signing::Unsigned)
-                }
-                _ => {
-                    return Err(usage(
-                        "Use adlc-next init, adlc-next init --learn-ci, or adlc-next init --learn-ci --unsigned.",
-                    ));
-                }
+            let init_usage = || {
+                usage(
+                    "Use adlc-next init, with --learn-ci [--unsigned] to add the learn job and --verify-ci to add the pull request verify job.",
+                )
             };
-            return Ok(crate::init::run(&mut io::stdout().lock(), learn_ci));
+            let (mut learn, mut unsigned, mut verify_ci) = (false, false, false);
+            for flag in &rest {
+                let seen = match flag.as_str() {
+                    "--learn-ci" => &mut learn,
+                    "--unsigned" => &mut unsigned,
+                    "--verify-ci" => &mut verify_ci,
+                    _ => return Err(init_usage()),
+                };
+                if std::mem::replace(seen, true) {
+                    return Err(init_usage());
+                }
+            }
+            let learn_ci = match (learn, unsigned) {
+                (false, false) => None,
+                (true, false) => Some(Signing::Signed),
+                (true, true) => Some(Signing::Unsigned),
+                (false, true) => return Err(init_usage()),
+            };
+            return Ok(crate::init::run(
+                &mut io::stdout().lock(),
+                learn_ci,
+                verify_ci,
+            ));
         }
         other => return Err(usage(&format!("`{other}` is not a verb."))),
     }
@@ -912,7 +1103,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             request["capabilities"] = crate::claude_code::capabilities();
         }
         if matches!(verb.as_str(), "start" | "next") {
-            request["harness"] = crate::claude_code::harness_report(claude.model.as_deref());
+            // The hook's model comes first. Without it, the session's transcript names it.
+            let model = claude.model.clone().or_else(|| {
+                let common_dir = crate::git::discover(&cwd).ok().map(|repo| repo.common_dir);
+                crate::claude_code::recorded_session_model(common_dir.as_deref(), &session).ok()
+            });
+            request["harness"] = crate::claude_code::harness_report(model.as_deref());
         }
     }
     let engine = engine()?
@@ -1020,7 +1216,7 @@ fn approve_chat() -> i32 {
 
 /// `approve --remote BRANCH`, `stop --remote`, `archive --remote`, `reopen --remote
 /// ITEM...`, `answer --remote --generation G --answers N QUESTION ANSWER` and `update --remote
-/// --target TARGET TAG`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on
+/// --target TARGET TAG` and `delegate --remote`, each with `--run ID` and an optional `--key PATH` (contract §7.1, "Act on
 /// a run from another machine").
 fn remote_decision(
     verb: &str,
@@ -1040,6 +1236,11 @@ fn remote_decision(
         "update" => {
             "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."
         }
+        "delegate" => "Use delegate --remote --run ID [--key PATH].",
+        "countersign" => "Use countersign --remote --run ID [--key PATH].",
+        "repin" => {
+            "Use repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]."
+        }
         _ => "Use archive --remote --run ID [--key PATH].",
     };
     if explicit_session {
@@ -1053,6 +1254,8 @@ fn remote_decision(
     let mut answers = None;
     let mut target = None;
     let mut downgrade = false;
+    let mut routes = None;
+    let mut addresses = Vec::new();
     let mut words = Vec::new();
     let mut options = rest.iter();
     while let Some(flag) = options.next() {
@@ -1080,6 +1283,12 @@ fn remote_decision(
                 answers = Some(count.parse::<u64>().map_err(|_| usage(form))?)
             }
             "--downgrade" if verb == "update" && !downgrade => downgrade = true,
+            "--routes" if verb == "repin" && routes.is_none() => {
+                routes = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
+            "--address" if verb == "repin" => {
+                addresses.push(options.next().ok_or_else(|| usage(form))?.clone())
+            }
             "--target" if verb == "update" && target.is_none() => {
                 target = Some(options.next().ok_or_else(|| usage(form))?.clone())
             }
@@ -1099,6 +1308,10 @@ fn remote_decision(
     if verb == "answer" && (words.len() != 2 || generation.is_none() || answers.is_none()) {
         return Err(usage(form));
     }
+    // A re-pin names the re-pin digest from the route-changed refusal.
+    if verb == "repin" && (routes.is_none() || addresses.is_empty()) {
+        return Err(usage(form));
+    }
     // An update names one release tag and the target of the agent's machine.
     if verb == "update" && (words.len() != 1 || target.is_none()) {
         return Err(usage(form));
@@ -1109,6 +1322,9 @@ fn remote_decision(
         "reopen" => Action::Reopen,
         "answer" => Action::Answer,
         "update" => Action::UpdateCore,
+        "delegate" => Action::Delegate,
+        "countersign" => Action::Countersign,
+        "repin" => Action::Repin,
         _ => Action::Archive,
     };
     let reply = if eval {
@@ -1117,8 +1333,8 @@ fn remote_decision(
         // Only a person signs a remote decision; the agent's shell has no terminal.
         crate::refusal::Refusal::new(
             "person-remote-required",
-            "Only a person can sign a remote decision, in a terminal.",
-            "Ask the owner to run this command in their own terminal.",
+            "A --remote command needs a person at a terminal: only a person signs a remote decision.",
+            "Ask the owner to sign on the core's page in an OpenCode chat on their own clone (confirm kind remote-decision with the same values), or to run this command in their own terminal.",
         )
         .to_json()
     } else {
@@ -1140,6 +1356,8 @@ fn remote_decision(
                 .flatten(),
             target: target.as_deref(),
             downgrade,
+            routes: routes.as_deref(),
+            addresses: &addresses,
         };
         crate::remote_decision::create(&cwd, &request, &mut TerminalAsk)
             .unwrap_or_else(|refusal| refusal.to_json())
@@ -1161,6 +1379,22 @@ impl crate::remote_decision::Ask for TerminalAsk {
         }
         let mut line = String::new();
         io::stdin().read_line(&mut line).is_ok() && line.trim() == word
+    }
+}
+
+struct TerminalMove;
+impl crate::base_move::Confirm for TerminalMove {
+    fn confirm(&mut self, text: &str) -> bool {
+        // Keep stdout for the JSON reply.
+        eprintln!(
+            "{text}\n\nType {} to move this run:",
+            crate::base_move::CONFIRM_WORD
+        );
+        if io::stderr().flush().is_err() {
+            return false;
+        }
+        let mut line = String::new();
+        io::stdin().read_line(&mut line).is_ok() && line.trim() == crate::base_move::CONFIRM_WORD
     }
 }
 
@@ -1668,6 +1902,11 @@ fn hook_stdio(
     };
     // Whether Claude Code loaded the adapter's MCP server, for the session-start context only.
     let mut mcp = || mcp_at_start(folder.as_deref());
+    // The real top-level folder of the project's repository, for the project verbs.
+    let project = folder
+        .as_deref()
+        .and_then(|folder| crate::git::discover(folder).ok())
+        .map(|repo| repo.top);
     let output = crate::claude_code::hook_at_start(
         event,
         &input,
@@ -1678,6 +1917,7 @@ fn hook_stdio(
             .map(|file| file as &mut dyn crate::claude_code::EnvFile),
         &mut learnings,
         &mut mcp,
+        project.as_deref(),
     );
     if let Some(text) = output.stdout {
         println!("{text}");
@@ -1746,7 +1986,19 @@ fn record_launch(input: &str) {
     let Some(repo) = cwd.and_then(|cwd| crate::git::discover(&cwd).ok()) else {
         return;
     };
-    if let Err(error) = crate::launch_env::record_from_env(&repo.common_dir, &session) {
+    // Claude Code names the session's transcript in the hook input. The record keeps it, so
+    // that `start` and `next` can read the session model (contract §8).
+    let transcript = serde_json::from_str::<Value>(input).ok().and_then(|input| {
+        input["transcript_path"]
+            .as_str()
+            .map(std::path::PathBuf::from)
+    });
+    if let Err(error) = crate::launch_env::record_from_env(
+        &repo.common_dir,
+        &session,
+        &repo.top,
+        transcript.as_deref(),
+    ) {
         eprintln!(
             "adlc-next: cannot record the launch environment in {}: {error}. A launch grant or eval mode will not apply in this session. Fix the folder, then restart Claude Code.",
             crate::launch_env::records_dir(&repo.common_dir).display()
@@ -1806,13 +2058,19 @@ fn mcp_stdio() -> i32 {
                             .with_eval(eval)
                             .with_grant(grant)
                             .with_cloud_session(cloud_session())
+                            .with_claude_mcp()
                     })
                     .map_err(|Usage(message)| {
                         crate::refusal::Refusal::new("usage", message, "Run adlc-next doctor.")
                     })
             });
         match engine {
-            Ok(engine) => engine.handle(request),
+            Ok(engine) => {
+                // The server does not see the hook's model. The session's transcript names it.
+                let mut request = request.clone();
+                crate::claude_code::add_session_model(&mut request, common_dir.as_deref());
+                engine.handle(&request)
+            }
             Err(refusal) => refusal.to_json(),
         }
     };
@@ -1848,7 +2106,7 @@ fn serve_stdio(
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
-    match serve(&engine, stdin.lock(), stdout.lock()) {
+    match serve_watched(&engine, stdin.lock(), stdout.lock(), ParentWatch::start()) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("adlc-next: serve stopped: {e}. Restart `adlc-next serve`.");
@@ -1894,6 +2152,11 @@ fn answer_args(rest: &[String]) -> Result<(&str, Option<String>, Option<&str>), 
     Ok((question, text, reply))
 }
 
+/// Whether the command runs under Claude Code, whose `adlc_next` tool has no `confirm` action.
+fn in_claude_code() -> bool {
+    crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1919,24 +2182,6 @@ mod tests {
             answer_args(&rest).unwrap(),
             ("Q1", Some("keep rows".to_string()), None)
         );
-    }
-
-    #[test]
-    fn answer_help_says_reply_takes_the_owner_exact_words_only() {
-        let answer = crate::verbs::VERBS
-            .iter()
-            .find(|verb| verb.name == "answer")
-            .unwrap();
-        assert!(
-            answer
-                .help
-                .contains("--reply takes the owner's exact words only"),
-            "{}",
-            answer.help
-        );
-        let skill = include_str!("../../../adapters/claude-code/commands/adlc-next.md");
-        assert!(skill.contains("owner's exact words only"), "{skill}");
-        assert!(skill.contains("Never put your own summary or paraphrase in `--reply`"));
     }
 
     #[test]

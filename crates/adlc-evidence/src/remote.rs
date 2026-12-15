@@ -29,6 +29,23 @@ pub fn remote_decision_ref(run: &str, name: &str) -> Result<String, Error> {
     Ok(format!("{}/{name}", crate::git::reference("remote", run)?))
 }
 
+/// The ref of the owner's countersignature of a run's closing statement (contract §10,
+/// "Owner countersignature"): `refs/adlc/countersign/<run>/<commit>`, where `commit` is
+/// the full id of the closing statement commit at the tip of the run's certificate chain.
+/// Each closing statement has its own ref, so a new round never replaces an older one.
+pub fn countersign_ref(run: &str, commit: &str) -> Result<String, Error> {
+    if !crate::object_id(commit) {
+        return Err(Error::new(
+            "The countersigned commit is not 40 or 64 lowercase hex digits.",
+            "Read the run's certificate from origin again, then countersign it.",
+        ));
+    }
+    Ok(format!(
+        "{}/{commit}",
+        crate::git::reference("countersign", run)?
+    ))
+}
+
 /// The commit that a local ref names, or `None` when the ref is missing.
 pub fn resolve_ref(repo: &Path, reference: &str) -> Result<Option<String>, Error> {
     crate::git::resolve(repo, reference)
@@ -218,6 +235,57 @@ pub fn write_remote_decision(
     Ok(commit)
 }
 
+/// Writes the owner's countersignature of the closing statement `commit` of `run` as a
+/// decision commit (contract §10, "Owner countersignature") and pushes it to origin.
+/// The ref is [`countersign_ref`]. A new signature for the same closing statement, such
+/// as after the first one expired, replaces the old one, here and on origin. Returns the
+/// decision commit and the ref on origin.
+pub fn publish_countersignature(
+    repo: &Path,
+    run: &str,
+    commit: &str,
+    decision: &[u8],
+    signature: &[u8],
+) -> Result<(String, String), Error> {
+    let reference = countersign_ref(run, commit)?;
+    let decision_blob = crate::git::blob(repo, decision)?;
+    let signature_blob = crate::git::blob(repo, signature)?;
+    let tree = crate::git::tree(
+        repo,
+        format!(
+            "100644 blob {decision_blob}\t{DECISION_FILE}\0100644 blob {signature_blob}\t{SIGNATURE_FILE}\0"
+        )
+        .as_bytes(),
+    )?;
+    let written = crate::git::text(
+        repo,
+        &[
+            "commit-tree",
+            &tree,
+            "--no-gpg-sign",
+            "-m",
+            "Owner countersignature",
+        ],
+        &[],
+    )?;
+    crate::git::run(repo, &["update-ref", &reference, &written], &[])?;
+    let publisher = crate::program::Publisher::new(repo)?;
+    let pushed = match crate::evidence::push_specs(
+        &publisher,
+        "origin",
+        &[format!("+{reference}:{reference}")],
+    ) {
+        Ok(()) => reference,
+        Err(first) => {
+            let mirror = reference.replacen("refs/adlc/", "refs/heads/adlc/", 1);
+            crate::evidence::push_specs(&publisher, "origin", &[format!("+{reference}:{mirror}")])
+                .map(|()| mirror)
+                .map_err(|_| first)?
+        }
+    };
+    Ok((written, pushed))
+}
+
 /// Pushes a decision's local ref to origin: first to `refs/adlc/…`, then, when origin
 /// refuses that, to the branch mirror `refs/heads/adlc/…`. Returns the ref on origin.
 pub fn push_remote_decision(repo: &Path, reference: &str) -> Result<String, Error> {
@@ -334,7 +402,7 @@ pub fn fetch_origin_chain(repo: &Path, run: &str) -> Result<Vec<(String, Vec<u8>
     }
     args.extend(["origin", &spec]);
     publisher.bounded_text(&args, LIMIT)?.ok_or_else(late)?;
-    if crate::git::resolve(repo, &local)?.as_deref() != Some(oid) {
+    if crate::git::resolve_live(repo, &local)?.as_deref() != Some(oid) {
         return Err(Error::new(
             format!("origin's {name} moved while it was read."),
             "Retry.",

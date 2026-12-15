@@ -143,6 +143,16 @@ pub(crate) enum StopSource<'a> {
         code: &'a str,
         check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
     },
+    /// The owner's word to stop in the chat, relayed with the `adlc_next` tool's
+    /// `chat-stop` action and bound to a question that is open in the run (contract §8,
+    /// "Stop in the chat under Claude Code"). `check` runs under the run lock and rechecks
+    /// the trusted base's opt-in, the session and the open question.
+    ChatRelay {
+        session: &'a str,
+        question: &'a str,
+        words: &'a str,
+        check: &'a mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+    },
 }
 
 pub(crate) fn stop_confirmed(
@@ -180,6 +190,10 @@ pub(crate) fn stop_confirmed(
         StopSource::Prompt { code, .. } => Some(*code),
         _ => None,
     };
+    let question = match &source {
+        StopSource::ChatRelay { question, .. } => Some(*question),
+        _ => None,
+    };
     let (source, session, confirmation, words) = match source {
         StopSource::Terminal | StopSource::Dashboard => ("terminal", "cli", None, None),
         StopSource::Signed { .. } => ("remote-signed", "remote", None, None),
@@ -190,6 +204,15 @@ pub(crate) fn stop_confirmed(
         StopSource::Remote { session, check } => {
             check(&st)?;
             ("remote-page", session, None, None)
+        }
+        StopSource::ChatRelay {
+            session,
+            words,
+            check,
+            ..
+        } => {
+            check(&st)?;
+            ("chat", session, None, Some(words))
         }
         StopSource::Chat {
             session,
@@ -245,6 +268,10 @@ pub(crate) fn stop_confirmed(
         request["code"] = json!(code);
         request["holder"] = json!(st.session);
     }
+    if let Some(question) = question {
+        request["question"] = json!(question);
+        request["holder"] = json!(st.session);
+    }
     if let Some(words) = words {
         request["words"] = json!(words);
     }
@@ -269,7 +296,7 @@ pub(crate) fn stop_confirmed(
     Ok(reply)
 }
 
-fn require_open(st: &RunState) -> Result<(), Refusal> {
+pub(crate) fn require_open(st: &RunState) -> Result<(), Refusal> {
     let (code, message) = match st.status {
         RunStatus::Open => return Ok(()),
         RunStatus::Finished => (

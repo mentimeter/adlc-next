@@ -1,0 +1,56 @@
+[
+  {
+    "id": "D1",
+    "text": "How should the core tell that a branch's pull request is already merged?",
+    "options": [
+      "Local Git: after reading origin's latest default branch, merging the branch into it changes nothing",
+      "GitHub: a merged pull request for this branch has the branch's current commit as its head",
+      "Either one"
+    ],
+    "recommended": "Local Git: after reading origin's latest default branch, merging the branch into it changes nothing",
+    "reason": "It needs no token, catches squash and rebase merges, and keeps commits added after the merge as existing work."
+  },
+  {
+    "id": "D2",
+    "text": "What should start do on a merged branch when the hand-off cannot happen: worktree.mode off, eval mode, a failed hand-off, or a linked worktree outside OpenChamber?",
+    "options": [
+      "Refuse with branch-merged and name the commands that start new work from origin's default branch; OpenChamber still moves from a linked worktree",
+      "Start a normal run here, as today",
+      "Refuse with branch-merged everywhere the hand-off does not already apply, including OpenChamber linked worktrees"
+    ],
+    "recommended": "Refuse with branch-merged and name the commands that start new work from origin's default branch; OpenChamber still moves from a linked worktree",
+    "reason": "A run here would reuse merged commits; OpenChamber creates its own worktree, so a linked session can still move."
+  },
+  {
+    "id": "D3",
+    "text": "What should start with no request do on a merged branch?",
+    "options": [
+      "Refuse, say the branch is already merged, and suggest a request for new work",
+      "Hand off with no request"
+    ],
+    "recommended": "Refuse, say the branch is already merged, and suggest a request for new work",
+    "reason": "A blank start asks to check existing work, and a fresh worktree has none."
+  },
+  {
+    "id": "D4",
+    "text": "Should /adlc-next <request> also treat a merged branch as new work, without the question 'this branch or new work' and without the worktree.mode ask question?",
+    "options": [
+      "Yes, both questions are skipped on a merged branch",
+      "Only the 'this branch or new work' question is skipped; ask mode still asks",
+      "No, only start changes"
+    ],
+    "recommended": "Yes, both questions are skipped on a merged branch",
+    "reason": "The request says without asking, and the command step runs before start."
+  },
+  {
+    "id": "D5",
+    "text": "The local ref of origin's default branch can be stale, as in the run that led to this request. How should start read origin's latest tip for this check?",
+    "options": [
+      "Fetch origin's default branch without moving any local ref, with the hand-off's 20-second limit",
+      "Fetch and move the local ref, as the hand-off already does",
+      "Use only the local ref"
+    ],
+    "recommended": "Fetch origin's default branch without moving any local ref, with the hand-off's 20-second limit",
+    "reason": "It catches the stale-ref case and keeps the rule that start never moves the run base by itself."
+  }
+]

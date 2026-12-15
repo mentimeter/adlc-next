@@ -1,0 +1,10 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "covered",
+      "by": "docs/contract.md §9.3 specifies that the branch name comes from the clone's local default ref; origin supplies that branch's latest tip."
+    }
+  ]
+}

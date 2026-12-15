@@ -308,9 +308,22 @@ pub(crate) fn repair_for_start(
         .status
         .success()
     {
-        // Preserve the existing unborn-branch refusal; never create its first commit.
-        crate::existing_work::local::gather(repo)?;
-        return Err(refused("Cannot read HEAD before repairing .gitignore."));
+        // Never create a branch's first commit. Keep the refusals that rank above this
+        // one, such as a detached HEAD or an open run. The unborn-branch refusal ranks
+        // below it and would hide the ignore rule, so name that rule instead.
+        match crate::existing_work::local::gather(repo) {
+            Err(error) if error.code != "no-existing-work" => return Err(error),
+            Ok(_) => return Err(refused("Cannot read HEAD before repairing .gitignore.")),
+            Err(_) => {}
+        }
+        return Err(Refusal::new(
+            "run-documents-ignored",
+            format!(
+                ".adlc/changes/ is ignored by `{}`, and this branch has no commit, so start cannot commit a .gitignore repair.",
+                ignored.source
+            ),
+            start_fix_text(&ignored),
+        ));
     }
     let git = || {
         adlc_evidence::git_publish_command(&repo.top)
@@ -445,6 +458,7 @@ pub(crate) fn repair_for_start(
         if !unchanged {
             return Err(failure(verb, ".gitignore changed during the repair"));
         }
+        let _refs = adlc_evidence::git_runs(command);
         let output = command
             .output()
             .map_err(|e| failure(verb, &e.to_string()))?;
@@ -646,17 +660,10 @@ mod tests {
     fn repo(rule: &str) -> crate::testutil::Scratch {
         let top = crate::testutil::temp_dir("run-documents");
         for args in [
-            vec!["init", "--quiet", "--initial-branch=master"],
-            vec!["config", "core.excludesFile", "empty-excludes"],
+            &["init", "--quiet", "--initial-branch=master"][..],
+            &["config", "core.excludesFile", "empty-excludes"],
         ] {
-            let output = adlc_conformance::test_env::git()
-                .current_dir(&top)
-                .env("GIT_CONFIG_GLOBAL", top.join("absent-global"))
-                .env("GIT_CONFIG_NOSYSTEM", "1")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(output.status.success(), "{output:?}");
+            crate::testutil::git(&top, args).unwrap();
         }
         fs::write(top.join("empty-excludes"), "").unwrap();
         fs::write(top.join(".gitignore"), rule).unwrap();

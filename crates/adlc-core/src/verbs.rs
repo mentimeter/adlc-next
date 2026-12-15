@@ -74,6 +74,10 @@ const fn flag(name: &'static str) -> Flag {
     }
 }
 
+/// The older name of `done --test-report`. The parser still takes it; help and completion
+/// name only the new flag.
+pub(crate) const OLD_TEST_REPORT_FLAG: &str = "--frozen-test-wrong";
+
 const fn valued(name: &'static str, value: Values) -> Flag {
     Flag {
         name,
@@ -121,8 +125,9 @@ pub const VERBS: &[Verb] = &[
         flags: &[valued("--grant", Values::Free)],
         args: &[Values::Free],
         help: "  start [--grant ID] [<request…>]
-                          begin a run on this branch, with a person's grant;
-                          with no request, for the branch's existing commits",
+                          begin a run, with an optional grant; with no request,
+                          check existing commits. From a merged branch, hand off
+                          to a worktree at origin's default tip when possible",
     },
     Verb {
         name: "next",
@@ -136,12 +141,15 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[
             valued("--step", Values::Steps),
-            valued("--frozen-test-wrong", Values::Free),
+            valued("--test-report", Values::Free),
+            valued("--description", Values::Free),
         ],
         args: &[],
-        help: "  done [--step ID] [--frozen-test-wrong REPORT]
-                          report the open step finished; at build, --frozen-test-wrong
-                          reports a wrong frozen test and asks the owner instead",
+        help: "  done [--step ID] [--test-report REPORT] [--description TEXT]
+                          report the open step finished; at build, --test-report
+                          reports a failing test outside the change and asks the owner;
+                          at pull-request, --description checks the description and
+                          saves it as the body file",
     },
     Verb {
         name: "answer",
@@ -174,6 +182,14 @@ pub const VERBS: &[Verb] = &[
         flags: &[],
         args: &[],
         help: "  rebase                  move a run with no commits onto the newest default branch",
+    },
+    Verb {
+        name: "move",
+        aliases: &[],
+        flags: &[valued("--run", Values::Runs)],
+        args: &[],
+        help: "  move [--run ID]         move an approved run at build onto the newest default branch,
+                          in a separate worktree, in a person's terminal",
     },
     Verb {
         name: "dashboard",
@@ -283,6 +299,32 @@ pub const VERBS: &[Verb] = &[
                           sign an archive of a stopped run on another machine, in a person's terminal",
     },
     Verb {
+        name: "delegate",
+        aliases: &[],
+        flags: &[
+            flag("--remote"),
+            valued("--run", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  delegate --remote --run ID [--key PATH]
+                          delegate the signer key of an express or policy run on another machine,
+                          in a person's terminal",
+    },
+    Verb {
+        name: "countersign",
+        aliases: &[],
+        flags: &[
+            flag("--remote"),
+            valued("--run", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  countersign --remote --run ID [--key PATH]
+                          countersign the certificate of a finished run for the gate, in a
+                          person's terminal",
+    },
+    Verb {
         name: "report",
         aliases: &[],
         flags: &[valued("--run", Values::Runs)],
@@ -311,6 +353,23 @@ pub const VERBS: &[Verb] = &[
                           sign a reopen for a run on another machine, in a person's terminal",
     },
     Verb {
+        name: "repin",
+        aliases: &[],
+        flags: &[
+            valued("--run", Values::Runs),
+            flag("--remote"),
+            valued("--routes", Values::Free),
+            valued("--address", Values::Free),
+            valued("--key", Values::Free),
+        ],
+        args: &[],
+        help: "  repin [--run ID] --address NAME=ADDRESS...
+                          accept a run's changed proxy address as its new route pin,
+                          in the owner's own terminal
+  repin --remote --run ID --routes DIGEST --address NAME=ADDRESS... [--key PATH]
+                          sign a re-pin for a run on another machine, in the owner's own terminal",
+    },
+    Verb {
         name: "learn",
         aliases: &[],
         flags: &[
@@ -337,7 +396,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[flag("--json")],
         args: &[],
-        help: "  stats [--json]          show cost and items raised per judgment check in this repository's runs (read-only)",
+        help: "  stats [--json]          show cost and items per judgment check, and time and repeats per step, in this repository's runs (read-only)",
     },
     Verb {
         name: "verify",
@@ -390,11 +449,16 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "doctor",
         aliases: &[],
-        flags: &[flag("--run-static-checks"), flag("--run-base-tests")],
+        flags: &[
+            flag("--run-static-checks"),
+            flag("--run-base-tests"),
+            valued("--scope", Values::Free),
+        ],
         args: &[],
         help: "  doctor                  install the OpenCode plugin, report skill and shell completion; check signing, gateway key and gh
   doctor --run-static-checks  also run the repository's own static check commands once and check their output
-  doctor --run-base-tests  also run the test command once on HEAD, before a run, and record the tests that already fail",
+  doctor --run-base-tests  also run the test command once on HEAD, before a run, and record the tests that already fail
+  doctor --run-base-tests --scope PATH  run only the test command that build selects for a change to PATH (repeat for more)",
     },
     Verb {
         name: "enable",
@@ -426,12 +490,13 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "init",
         aliases: &[],
-        flags: &[flag("--learn-ci"), flag("--unsigned")],
+        flags: &[flag("--learn-ci"), flag("--unsigned"), flag("--verify-ci")],
         args: &[],
-        help: "  init [--learn-ci [--unsigned]]
+        help: "  init [--learn-ci [--unsigned]] [--verify-ci]
                           add missing repository test, signing and model settings;
                           --learn-ci also adds the weekly learn job to CI, which signs its learn
-                          statements unless --unsigned",
+                          statements unless --unsigned; --verify-ci also adds a CI job that
+                          checks each pull request's certificate with the newest public release",
     },
     Verb {
         name: "settings",
@@ -457,7 +522,7 @@ pub const VERBS: &[Verb] = &[
         ],
         args: &[Values::Free],
         help: "  update [v<version> | <branch>]
-                          install a release, or build a branch in a person's terminal
+                          install a release, or build a branch; without a terminal it asks nothing
   update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]
                           sign a release install for a run's machine elsewhere, in a person's terminal",
     },

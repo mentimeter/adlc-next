@@ -176,7 +176,13 @@ pub(crate) fn for_point(
                 .dispatch(brief, harness.as_ref()),
             None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
         };
-        dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(&step, "judge"));
+        // The judge at start decides the signals before the plan, so its title names the plan.
+        let titled = if verb == "start" { "plan" } else { &step };
+        dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(
+            titled,
+            "judge",
+            crate::session_title::Marks::default()
+        ));
         dispatch
     };
     Some(HarnessJudge::new(
@@ -195,7 +201,6 @@ pub(crate) fn guard_denial(
     tool: &str,
     args: &Value,
 ) -> Option<adlc_paths::decide::Decision> {
-    use adlc_paths::decide::{Decision, StepContext, decide};
     let common = repo
         .common_dir
         .canonicalize()
@@ -208,25 +213,12 @@ pub(crate) fn guard_denial(
         .to_string_lossy()
         .replace('\\', "/");
     let folder = format!("{parent}/judge");
-    let context = StepContext {
-        harness: "opencode".into(),
-        root: repo.top.to_string_lossy().into_owned(),
-        step: "start".into(),
-        may_write: vec!["**".into()],
-        frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
-        harness_owned: vec![],
-        scratchpad: None,
-    };
-    // The step guard names the protected path it would change. Act only on the judge folder.
-    let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
-        return None;
-    };
-    (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`"))).then(|| {
-        Decision::Deny {
-            reason: "Agents must not write the signal judge's packet folder.".into(),
-            next:
-                "Return the judge's reply as text, and pass it to start or done in `judgeReplies`."
-                    .into(),
-        }
+    let root = crate::launch_env::plain_root(&repo.top);
+    crate::launch_env::writes_guarded_folder(&root, &parent, &folder, tool, args).map(|write| {
+        crate::launch_env::guarded_denial(
+            write,
+            "the signal judge's packet folder",
+            "Return the judge's reply as text, and pass it to start or done in `judgeReplies`.",
+        )
     })
 }

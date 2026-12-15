@@ -449,6 +449,10 @@ fn sync_answers(
     ticket_written: &mut dyn FnMut(TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Result<(), CheckError> {
     let mut saved = baselines(state_dir)?;
+    // A recorded answer needs no write, so it needs no write permission: a late
+    // signal can reopen plan approval after the ticket is locked.
+    let recorded = ticket::decisions(&plan.ticket);
+    let mut new = Vec::new();
     for question in questions {
         if let Some((_, answer)) = answers.iter().find(|(id, _)| *id == question.id) {
             if saved.get(&question.id).is_none() {
@@ -461,21 +465,69 @@ fn sync_answers(
                 ticket::write_json(&state_dir.join("decisions.json"), &saved)
                     .map_err(|e| io_problem("decisions.json", e))?;
             }
-            let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
-            let written = ticket::record_answer(
-                &plan.change_dir.join("ticket.json"),
+            if !recorded.iter().any(|d| d.id == question.id) {
+                let stated = stated_section(plan, &saved[&question.id], question, answer);
+                new.push((question, *answer, stated));
+            }
+        }
+    }
+    // The core links new answers only when it can link all of them. Otherwise the planner
+    // changes the spec, and a confirmed link to a section it then edits would break.
+    if new.iter().any(|(_, _, stated)| stated.is_none()) {
+        for entry in &mut new {
+            entry.2 = None;
+        }
+    }
+    for (question, answer, stated) in new {
+        let expected = ticket_written(TicketWrite::Before).map_err(CheckError::Write)?;
+        let path = plan.change_dir.join("ticket.json");
+        let written = match stated {
+            Some(section) => ticket::record_confirmed_answer(
+                &path,
+                &question.id,
+                &question.text,
+                answer,
+                section.name(),
+                expected.as_deref(),
+            ),
+            None => ticket::record_answer(
+                &path,
                 &question.id,
                 &question.text,
                 answer,
                 expected.as_deref(),
-            )
-            .map_err(CheckError::Write)?;
-            if let Some(digest) = written {
-                ticket_written(TicketWrite::After(digest)).map_err(CheckError::Write)?;
-            }
+            ),
+        }
+        .map_err(CheckError::Write)?;
+        if let Some(digest) = written {
+            ticket_written(TicketWrite::After(digest)).map_err(CheckError::Write)?;
         }
     }
     Ok(())
+}
+
+/// The first section above the `---` line that already states an answer, so that the core can
+/// record a confirmed link without a planner. Only the recommended answer, byte for byte, qualifies:
+/// another option or added owner conditions need the planner to change the spec. The section must
+/// be unchanged since the answer's baseline and must reflect the answer.
+fn stated_section(
+    plan: &Plan,
+    baseline: &Value,
+    question: &Question,
+    answer: &str,
+) -> Option<Section> {
+    if question.recommended.as_deref() != Some(answer) {
+        return None;
+    }
+    Section::ALL.into_iter().find(|section| {
+        section.is_human()
+            && baseline[section.name()].as_str()
+                == Some(section_hash(&plan.spec, *section).as_str())
+            && plan
+                .spec
+                .section(*section)
+                .is_some_and(|text| reflects(text, answer, &question.options))
+    })
 }
 
 pub fn check_step(
@@ -536,7 +588,8 @@ pub fn check_step_with_coverage(
             return Err(problems.into());
         }
     }
-    if matches!(stage, Stage::Questions) {
+    // A question that a re-plan adds at plan approval is asked before a new approval request.
+    if matches!(stage, Stage::Questions | Stage::Approval) {
         let questions = questions(&plan)?;
         sync_answers(&plan, state_dir, &questions, answers, ticket_written)?;
         plan.ticket = ticket::load(&plan.change_dir.join("ticket.json"), run)?;

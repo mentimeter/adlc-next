@@ -1,7 +1,8 @@
 use super::{Engine, Refusal, Repo, RunState, RunStatus, Settings, WaitingFor, state};
-use crate::session_title::{End, root_title};
+use crate::session_title::{End, Open, Wait, root_title, task_name};
 use adlc_evidence::local_commit_ref;
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -76,35 +77,60 @@ impl Engine {
             return;
         }
         let deadline = Instant::now() + TITLE_BUDGET;
-        let Some(label) = settings.session_title(&st.request, &repo.top, &st.run, || {
-            self.title_certificates.ticket_title(repo, st, deadline)
-        }) else {
-            return;
-        };
-        let waiting = st.waiting_for == WaitingFor::Owner;
-        let step = match self.open_step(st, repo).map(|step| step.id) {
-            Some("plan-approval")
-                if waiting
-                    && crate::team_review::stored(&state::run_dir(&repo.common_dir, &st.run))
-                        .is_some_and(|review| review.open_for(st) && review.blocks_approval()) =>
-            {
-                "team review"
+        // The ticket is read at most once, for the title and the task name.
+        let ticket = OnceCell::new();
+        let read_ticket = || -> io::Result<Option<String>> {
+            match ticket.get_or_init(|| {
+                self.title_certificates
+                    .ticket_title(repo, st, deadline)
+                    .map_err(|error| error.kind())
+            }) {
+                Ok(title) => Ok(title.clone()),
+                Err(kind) => Err((*kind).into()),
             }
-            Some("plan-approval") => "plan approval",
-            Some(step) => step,
-            None => "finished",
+        };
+        let label = settings.session_title(&st.request, &repo.top, &st.run, read_ticket);
+        let task = (!st.eval
+            && crate::worktree::Host::detect() == crate::worktree::Host::OpenChamber
+            && repo.top.join(".git").is_file())
+        .then(|| settings.task_name(&st.request, &repo.top, &st.run, read_ticket))
+        .flatten();
+        if label.is_none() && task.is_none() {
+            return;
+        }
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let step = self.open_step(st, repo).map(|step| step.id);
+        let wait = match (st.status, st.waiting_for) {
+            (RunStatus::Open, WaitingFor::Owner) => Some(match step {
+                Some("plan-approval")
+                    if crate::team_review::stored(&dir)
+                        .is_some_and(|review| review.open_for(st) && review.blocks_approval()) =>
+                {
+                    Wait::TeamReview
+                }
+                Some("plan-approval") => Wait::Approval,
+                _ => Wait::Answer,
+            }),
+            (RunStatus::Open, WaitingFor::Engineer) => Some(Wait::Engineer),
+            _ => None,
+        };
+        let open = Open {
+            step,
+            wait,
+            round: crate::reopen::round_number(&dir, st.open),
         };
         let end = match st.status {
             RunStatus::Stopped => Some(End::Stopped),
             RunStatus::Finished => self.title_certificates.finished(repo, st, deadline),
             RunStatus::Open => None,
         };
-        reply["sessionTitle"] = json!(root_title(
-            &label,
-            step,
-            waiting && st.status == RunStatus::Open,
-            end
-        ));
+        if let Some(task) = task {
+            let pull = self.title_certificates.pull_number(repo, st, deadline);
+            reply["taskName"] = json!(task_name(&task, pull));
+        }
+        if let Some(label) = label {
+            reply["sessionTitle"] = json!(root_title(&label, open, end));
+        }
     }
 }
 
@@ -127,6 +153,15 @@ impl CertificateMemo {
         let ticket = adlc_ticket::ticket::from_bytes(&bytes, &st.run)
             .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
         Ok(ticket["title"].as_str().map(str::to_owned))
+    }
+
+    /// The number of the run's pull request, once the `pull-request` step recorded it.
+    fn pull_number(&self, repo: &Repo, st: &RunState, deadline: Instant) -> Option<u64> {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let bytes = self
+            .read_record(dir.join("pull-request.json"), deadline, 0)
+            .ok()??;
+        serde_json::from_slice::<Value>(&bytes).ok()?["number"].as_u64()
     }
 
     fn finished(&self, repo: &Repo, st: &RunState, deadline: Instant) -> Option<End> {

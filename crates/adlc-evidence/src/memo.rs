@@ -1,8 +1,11 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 type Key = (PathBuf, Vec<String>);
+
+/// A change diff: the repository, git's resolved head and base commit ids, and the run.
+type DiffKey = (PathBuf, String, String, String);
 
 #[derive(Clone, Eq, Hash, PartialEq)]
 pub(crate) struct SubjectKey {
@@ -16,11 +19,40 @@ pub(crate) struct SubjectKey {
 struct Memo {
     depth: usize,
     reads: HashMap<Key, Vec<u8>>,
+    /// Outputs of reuse_object_output. Like batch object bytes, they outlive a
+    /// check boundary and a program start: they name an object by full id.
+    outputs: HashMap<Key, Vec<u8>>,
+    /// The full object id width of each repository in this request, or none when git
+    /// could not name the object format. A repository keeps its object format, so the
+    /// width lasts for the whole request.
+    widths: HashMap<PathBuf, Option<usize>>,
+    /// What [`reuse_layout`] kept: the folders of each checkout top, for the whole request.
+    layouts: HashMap<PathBuf, String>,
+    /// Blob bytes of reuse_blob_bytes, for each repository and full blob id. They
+    /// outlive a check boundary and a program start, as `outputs` do.
+    blobs: HashMap<(PathBuf, Vec<u8>), Vec<u8>>,
     subjects: HashMap<SubjectKey, crate::Digest>,
+    commits: HashSet<(PathBuf, String)>,
+    diffs: HashMap<DiffKey, Vec<u8>>,
     batches: HashMap<PathBuf, crate::batch::Batch>,
     objects: HashMap<PathBuf, crate::batch::Objects>,
     publishers: HashMap<PathBuf, std::rc::Rc<crate::program::Publisher>>,
+    /// Ancestry answers between two commit ids that git resolved in this scope.
+    ancestry: HashMap<(PathBuf, String, String), bool>,
+    /// Merge bases of two full commit ids in this read phase.
+    merge_bases: HashMap<(PathBuf, String, String), String>,
+    /// Keys of request steps that [`once_per_request`] finished.
+    done: HashSet<String>,
+    /// Open [`reuse_writes`] scopes.
+    write_depth: usize,
+    writers: HashMap<PathBuf, std::rc::Rc<crate::program::Writer>>,
+    /// Filter and hook scans of this read phase, for each repository and scan form.
+    readers: HashMap<(PathBuf, bool), ReaderScan>,
+    /// `git remote` lists of this read phase, for each repository.
+    remotes: HashMap<PathBuf, Vec<String>>,
 }
+
+type ReaderScan = (crate::program::GitReader, crate::program::CheckoutSettings);
 
 thread_local! {
     static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
@@ -34,10 +66,25 @@ impl Drop for Scope {
             memo.depth -= 1;
             if memo.depth == 0 {
                 memo.reads.clear();
+                memo.outputs.clear();
+                memo.widths.clear();
+                memo.layouts.clear();
+                memo.blobs.clear();
                 memo.subjects.clear();
+                memo.commits.clear();
+                memo.diffs.clear();
                 memo.batches.clear();
                 memo.objects.clear();
                 memo.publishers.clear();
+                memo.ancestry.clear();
+                memo.merge_bases.clear();
+                memo.done.clear();
+                memo.readers.clear();
+                memo.remotes.clear();
+                crate::refs::clear();
+                if memo.write_depth == 0 {
+                    memo.writers.clear();
+                }
             }
         });
     }
@@ -51,11 +98,21 @@ pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
 
 /// End the read phase before running code that can change the repository.
 pub fn reset_request_reads() {
+    crate::batch::trace(serde_json::json!({"event":"adlc_read_phase_ended"}));
     MEMO.with_borrow_mut(|memo| {
         memo.batches.clear();
         memo.reads.clear();
         memo.subjects.clear();
+        memo.commits.clear();
+        memo.diffs.clear();
         memo.publishers.clear();
+        memo.writers.clear();
+        memo.ancestry.clear();
+        memo.merge_bases.clear();
+        memo.done.clear();
+        memo.readers.clear();
+        memo.remotes.clear();
+        crate::refs::clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
     });
@@ -97,7 +154,7 @@ pub(crate) fn publisher(
 ) -> Result<std::rc::Rc<crate::program::Publisher>, crate::Error> {
     // This is a read-phase snapshot, not immutable object data. Check boundaries
     // discard it. The engine's first build must happen after the person's check;
-    // done_builds_its_first_publisher_after_the_check pins that ordering.
+    // checked_done_reads_once_and_runs_the_check_without_live_batches pins that ordering.
     if !active() {
         return build().map(std::rc::Rc::new);
     }
@@ -110,6 +167,98 @@ pub(crate) fn publisher(
             .insert(repo.to_path_buf(), publisher.clone());
         Ok(publisher)
     })
+}
+
+/// The filter and hook scan of `repo` in one form: `checkout` adds the checkout settings.
+/// Like [`publisher`], it is a snapshot for one read phase of a request, because the
+/// person's check can change config: check boundaries discard it. Outside a request each
+/// call scans again. A failed scan is never kept.
+pub(crate) fn reader_scan(
+    repo: &Path,
+    checkout: bool,
+    scan: impl FnOnce() -> Result<ReaderScan, crate::Error>,
+) -> Result<ReaderScan, crate::Error> {
+    if !active() {
+        return scan();
+    }
+    let key = (repo.to_path_buf(), checkout);
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.readers.get(&key).cloned()) {
+        return Ok(kept);
+    }
+    let fresh = scan()?;
+    MEMO.with_borrow_mut(|memo| memo.readers.insert(key, fresh.clone()));
+    Ok(fresh)
+}
+
+/// The names of the remotes of `repo`, as `git remote` lists them. Inside a request, the
+/// list is a snapshot for one read phase, like [`reader_scan`]: check boundaries discard
+/// it, because the person's check can add or remove a remote. Outside a request, `read`
+/// runs on every call. `read` runs git and returns its output. A failure is never kept.
+pub fn reuse_remotes<E>(
+    repo: &Path,
+    read: impl FnOnce() -> Result<String, E>,
+) -> Result<Vec<String>, E> {
+    let list = |text: String| {
+        text.lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    if !active() {
+        return read().map(list);
+    }
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.remotes.get(repo).cloned()) {
+        return Ok(kept);
+    }
+    let names = list(read()?);
+    MEMO.with_borrow_mut(|memo| memo.remotes.insert(repo.to_path_buf(), names.clone()));
+    Ok(names)
+}
+
+/// Run `f` as one local write, such as one statement or one evidence entry. Its git
+/// writes share one read of the identity and signing settings.
+pub(crate) fn reuse_writes<T>(f: impl FnOnce() -> T) -> T {
+    struct Writes;
+    impl Drop for Writes {
+        fn drop(&mut self) {
+            MEMO.with_borrow_mut(|memo| {
+                memo.write_depth -= 1;
+                if memo.write_depth == 0 && memo.depth == 0 {
+                    memo.writers.clear();
+                }
+            });
+        }
+    }
+    MEMO.with_borrow_mut(|memo| memo.write_depth += 1);
+    let _writes = Writes;
+    f()
+}
+
+/// The identity and signing settings for local git writes. Like [`publisher`], they are
+/// a snapshot for one request or one [`reuse_writes`] scope, which check boundaries
+/// discard. Outside both, each write reads the settings again.
+pub(crate) fn writer(
+    repo: &Path,
+    build: impl FnOnce() -> Result<crate::program::Writer, crate::Error>,
+) -> Result<std::rc::Rc<crate::program::Writer>, crate::Error> {
+    let shared = MEMO.with_borrow(|memo| memo.depth > 0 || memo.write_depth > 0);
+    if !shared {
+        return build().map(std::rc::Rc::new);
+    }
+    if let Some(writer) = MEMO.with_borrow(|memo| memo.writers.get(repo).cloned()) {
+        return Ok(writer);
+    }
+    let writer = std::rc::Rc::new(build()?);
+    MEMO.with_borrow_mut(|memo| {
+        memo.writers.insert(repo.to_path_buf(), writer.clone());
+    });
+    Ok(writer)
+}
+
+#[cfg(test)]
+pub(crate) fn writer_count() -> usize {
+    MEMO.with_borrow(|memo| memo.writers.len())
 }
 
 #[cfg(test)]
@@ -139,11 +288,19 @@ fn from_batch<T>(
     if !active() || !crate::object_id(oid) || crate::git_deadline().is_some() {
         return None;
     }
+    // The batch needs the object id width. Read it before the memo is borrowed.
+    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(repo)) {
+        None
+    } else {
+        full_width(repo)
+    };
     Some(MEMO.with_borrow_mut(|memo| {
         if !memo.batches.contains_key(repo) {
             let objects = memo.objects.entry(repo.to_path_buf()).or_default().clone();
-            memo.batches
-                .insert(repo.to_path_buf(), crate::batch::Batch::new(repo, objects)?);
+            memo.batches.insert(
+                repo.to_path_buf(),
+                crate::batch::Batch::new(repo, objects, width)?,
+            );
         }
         let result = read(memo.batches.get_mut(repo).expect("opened batch"));
         if result.is_err() {
@@ -212,6 +369,362 @@ pub(crate) fn insert_subject(key: SubjectKey, digest: crate::Digest, resolved_ba
     }
 }
 
+/// Whether git already resolved `reference` to itself as a commit in this scope.
+/// Only git's own output is kept, so a 40-character abbreviation of a SHA-256
+/// id never matches, and a ref name never qualifies.
+pub(crate) fn known_commit(repo: &Path, reference: &str) -> bool {
+    crate::object_id(reference)
+        && MEMO.with_borrow(|memo| {
+            memo.depth > 0
+                && memo
+                    .commits
+                    .contains(&(repo.to_path_buf(), reference.to_string()))
+        })
+}
+
+/// Keep a commit id that git printed for a successful `^{commit}` resolution.
+pub(crate) fn insert_commit(repo: &Path, commit: &str) {
+    MEMO.with_borrow_mut(|memo| {
+        if memo.depth > 0 && crate::object_id(commit) {
+            memo.commits
+                .insert((repo.to_path_buf(), commit.to_string()));
+        }
+    });
+}
+
+/// The commit id of `reference` in `repo`. Inside a request, a full id that git already
+/// printed for a `^{commit}` resolution in this repository is returned without git.
+/// `resolve` runs git; its output is kept for later calls.
+pub fn reuse_commit<E>(
+    repo: &Path,
+    reference: &str,
+    resolve: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
+    if known_commit(repo, reference) {
+        return Ok(reference.to_string());
+    }
+    let commit = resolve()?;
+    insert_commit(repo, &commit);
+    Ok(commit)
+}
+
+/// Whether `ancestor` is an ancestor of `descendant` in `repo`. Inside a request, the
+/// answer for two full ids that git already resolved as commits in this repository is
+/// kept: the ancestry of two commit objects cannot change. `check` runs git. A failure
+/// is never kept.
+pub fn reuse_ancestry<E>(
+    repo: &Path,
+    ancestor: &str,
+    descendant: &str,
+    check: impl FnOnce() -> Result<bool, E>,
+) -> Result<bool, E> {
+    let key = (known_commit(repo, ancestor) && known_commit(repo, descendant)).then(|| {
+        (
+            repo.to_path_buf(),
+            ancestor.to_string(),
+            descendant.to_string(),
+        )
+    });
+    if let Some(answer) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.ancestry.get(key).copied()))
+    {
+        return Ok(answer);
+    }
+    let answer = check()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.ancestry.insert(key, answer));
+    }
+    Ok(answer)
+}
+
+/// The merge base of `base` and `head` in `repo`, as `git merge-base <base> <head>` prints
+/// it. Inside a request, the answer is kept until the next check boundary when git already
+/// printed both ids as commits in this repository, the same rule as [`reuse_ancestry`]:
+/// the history of two commit objects cannot change within one read phase. Other text, such
+/// as a ref name, an abbreviation or a full-width id that git did not print, runs git every
+/// time. `read` runs git. A failure is never kept.
+pub fn reuse_merge_base<E>(
+    repo: &Path,
+    base: &str,
+    head: &str,
+    read: impl FnOnce() -> Result<String, E>,
+) -> Result<String, E> {
+    let key = (known_commit(repo, base) && known_commit(repo, head))
+        .then(|| (repo.to_path_buf(), base.to_string(), head.to_string()));
+    if let Some(merge) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.merge_bases.get(key).cloned()))
+    {
+        return Ok(merge);
+    }
+    let merge = read()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.merge_bases.insert(key, merge.clone()));
+    }
+    Ok(merge)
+}
+
+/// Runs `step` once per request for `key`, for a step whose success holds for the rest of
+/// the request, such as copying a ref into a request's own view. Outside a request, or
+/// after a failure, `step` runs on every call.
+pub fn once_per_request<E>(key: &str, step: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+    if MEMO.with_borrow(|memo| memo.depth > 0 && memo.done.contains(key)) {
+        return Ok(());
+    }
+    step()?;
+    MEMO.with_borrow_mut(|memo| {
+        if memo.depth > 0 {
+            memo.done.insert(key.to_string());
+        }
+    });
+    Ok(())
+}
+
+/// The key of a change diff between two commit ids that git resolved.
+pub(crate) fn diff_key(repo: &Path, head: &str, change: crate::Change<'_>) -> Option<DiffKey> {
+    (active() && known_commit(repo, head) && known_commit(repo, change.base)).then(|| {
+        (
+            repo.to_path_buf(),
+            head.to_string(),
+            change.base.to_string(),
+            change.run.to_string(),
+        )
+    })
+}
+
+pub(crate) fn diff(key: &DiffKey) -> Option<Vec<u8>> {
+    MEMO.with_borrow(|memo| memo.diffs.get(key).cloned())
+}
+
+pub(crate) fn insert_diff(key: DiffKey, bytes: Vec<u8>) {
+    MEMO.with_borrow_mut(|memo| memo.diffs.insert(key, bytes));
+}
+
+/// The raw diff of two committed trees, as `adlc_signals::diff_between` reads it.
+const TREE_DIFF: [&str; 8] = [
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-renames",
+    "--ignore-submodules=none",
+    "--raw",
+    "--no-abbrev",
+    "-z",
+];
+
+/// The key of a read whose output depends only on objects that it names by full id.
+fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
+    if !active() {
+        return None;
+    }
+    let peeled = |spec: &str| {
+        spec.strip_suffix("^{tree}")
+            .or_else(|| spec.strip_suffix("^{commit}"))
+            .map(str::to_owned)
+    };
+    // A full id, or a path in the tree of a full id, such as `<id>:.adlc/config.json`.
+    let named = |spec: &str| spec.split_once(':').map_or(spec, |(oid, _)| oid).to_owned();
+    // Options that change how git prints names, not which objects it reads.
+    let mut read = args;
+    let mut literal = false;
+    while let ["-c", "core.quotePath=false", rest @ ..] | ["--literal-pathspecs", rest @ ..] = read
+    {
+        literal |= read[0] == "--literal-pathspecs";
+        read = rest;
+    }
+    // A path names the same entries with and without `--literal-pathspecs`, which the
+    // read command may add, when it has no pathspec magic.
+    let plain = |path: &str| {
+        !path.is_empty()
+            && (literal || !path.starts_with(':') && !path.contains(['*', '?', '[', '\\']))
+    };
+    let oids: Vec<String> = match read {
+        ["cat-file", "commit" | "blob" | "-t", spec] | ["show", spec] => vec![named(spec)],
+        ["ls-tree", options @ .., oid] if listing(options) => vec![(*oid).into()],
+        ["ls-tree", options @ .., oid, "--", path] if listing(options) && plain(path) => {
+            vec![(*oid).into()]
+        }
+        ["rev-parse", "--verify", spec] | ["rev-parse", "--verify", "--end-of-options", spec] => {
+            vec![peeled(spec)?]
+        }
+        [diff @ .., from, to, "--"] if *diff == TREE_DIFF => vec![(*from).into(), (*to).into()],
+        _ => return None,
+    };
+    // `show` of a bare id formats a commit with config such as log options: keep only
+    // a path in a tree.
+    if matches!(read, ["show", spec] if !spec.contains(':')) {
+        return None;
+    }
+    // A 40-character id is an abbreviation in a SHA-256 repository, so only
+    // the repository's own full width qualifies.
+    let width = full_width(repo)?;
+    if !oids
+        .iter()
+        .all(|oid| oid.len() == width && crate::object_id(oid))
+    {
+        return None;
+    }
+    Some((
+        repo.to_path_buf(),
+        args.iter().map(|s| s.to_string()).collect(),
+    ))
+}
+
+/// Whether `options` of `ls-tree` only choose which entries of the tree it lists and how
+/// it prints them.
+fn listing(options: &[&str]) -> bool {
+    options.contains(&"-z")
+        && options
+            .iter()
+            .all(|option| matches!(*option, "-z" | "-r" | "-l" | "--name-only" | "--full-tree"))
+}
+
+/// The length of a full object id in `repo`: 40 for SHA-1 and 64 for SHA-256.
+/// Git names the object format once per request. Without an answer, no read of
+/// `repo` is kept.
+pub(crate) fn full_width(repo: &Path) -> Option<usize> {
+    if let Some(width) = MEMO.with_borrow(|memo| memo.widths.get(repo).copied()) {
+        return width;
+    }
+    let width = crate::git_read_command(repo).ok().and_then(|mut command| {
+        let out = crate::git_output(command.args(["rev-parse", "--show-object-format"]), &[])
+            .ok()
+            .filter(|out| out.status.success())?;
+        width_of(out.stdout.strip_suffix(b"\n")?)
+    });
+    if active() {
+        MEMO.with_borrow_mut(|memo| memo.widths.insert(repo.to_path_buf(), width));
+    }
+    width
+}
+
+fn width_of(format: &[u8]) -> Option<usize> {
+    match format {
+        b"sha1" => Some(40),
+        b"sha256" => Some(64),
+        _ => None,
+    }
+}
+
+/// The object format of `repo`, `sha1` or `sha256`, as [`full_width`] keeps it. `None`
+/// when git named no format that this tool knows.
+pub(crate) fn object_format(repo: &Path) -> Option<&'static str> {
+    match full_width(repo)? {
+        40 => Some("sha1"),
+        _ => Some("sha256"),
+    }
+}
+
+/// Keeps the object format that git printed for `repo`, such as `sha1`, for the rest of the
+/// request, so that no later read asks git again. A read that already knows the format, such
+/// as the repository lookup, calls it. Outside a request it does nothing.
+pub fn note_object_format(repo: &Path, format: &str) {
+    if active() {
+        let width = width_of(format.as_bytes());
+        MEMO.with_borrow_mut(|memo| {
+            memo.widths.entry(repo.to_path_buf()).or_insert(width);
+        });
+    }
+}
+
+/// Runs `read` once per request for the checkout at `top`, and gives its output to every
+/// later call in the request. Use it only for the layout of a checkout, such as its git
+/// folders: a request does not move them. Outside a request, `read` runs on every call. A
+/// failure is never kept.
+pub fn reuse_layout<E>(top: &Path, read: impl FnOnce() -> Result<String, E>) -> Result<String, E> {
+    if !active() {
+        return read();
+    }
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.layouts.get(top).cloned()) {
+        return Ok(kept);
+    }
+    let text = read()?;
+    MEMO.with_borrow_mut(|memo| memo.layouts.insert(top.to_path_buf(), text.clone()));
+    Ok(text)
+}
+
+/// Runs a git read once per request scope when its output depends only on
+/// objects that it names by full id: a blob, commit or tree listing, a tree or
+/// commit id peeled from a full id, and the raw diff of two full ids. Other
+/// reads, and reads outside a scope, always run. Git reads these without
+/// replace objects, so, like the batch's object bytes, the output stays for the
+/// whole request, across check boundaries and program starts. A failed read is
+/// not kept. `repo` is the folder that the read runs in, with the repository's
+/// own object store.
+pub fn reuse_object_output<E>(
+    repo: &Path,
+    args: &[&str],
+    read: impl FnOnce() -> Result<Vec<u8>, E>,
+) -> Result<Vec<u8>, E> {
+    let key = output_key(repo, args);
+    if let Some(bytes) = key
+        .as_ref()
+        .and_then(|key| MEMO.with_borrow(|memo| memo.outputs.get(key).cloned()))
+    {
+        return Ok(bytes);
+    }
+    let bytes = read()?;
+    if let Some(key) = key {
+        MEMO.with_borrow_mut(|memo| memo.outputs.insert(key, bytes.clone()));
+    }
+    Ok(bytes)
+}
+
+/// The bytes of each blob in `ids`, in order, read once per request scope. A blob is
+/// kept only when its id has the full width of `repo`'s object format, so an
+/// abbreviation is never a key. Its bytes cannot change: git reads them without replace
+/// objects. Like [`reuse_object_output`], they stay across check boundaries and program
+/// starts. `read` runs git for the ids that are not kept yet, each id once, and returns
+/// their bytes in the order that it got them. Outside a scope, `read` gets every id. A
+/// failure is never kept. `repo` is the folder that the read runs in, with the
+/// repository's own object store.
+pub fn reuse_blob_bytes<E>(
+    repo: &Path,
+    ids: &[&[u8]],
+    read: impl FnOnce(&[&[u8]]) -> Result<Vec<Vec<u8>>, E>,
+) -> Result<Vec<Vec<u8>>, E> {
+    if !active() {
+        return read(ids);
+    }
+    let key = |id: &[u8]| (repo.to_path_buf(), id.to_vec());
+    let kept = |id: &[u8]| MEMO.with_borrow(|memo| memo.blobs.get(&key(id)).cloned());
+    let mut missing: Vec<&[u8]> = Vec::new();
+    for id in ids {
+        if kept(id).is_none() && !missing.contains(id) {
+            missing.push(id);
+        }
+    }
+    let mut fresh: HashMap<&[u8], Vec<u8>> = HashMap::new();
+    if !missing.is_empty() {
+        let bytes = read(&missing)?;
+        assert_eq!(bytes.len(), missing.len(), "one result for each blob id");
+        if let Some(width) = full_width(repo) {
+            let full = |id: &[u8]| {
+                id.len() == width && std::str::from_utf8(id).is_ok_and(crate::object_id)
+            };
+            MEMO.with_borrow_mut(|memo| {
+                for (id, bytes) in missing.iter().zip(&bytes) {
+                    if full(id) {
+                        memo.blobs.insert(key(id), bytes.clone());
+                    }
+                }
+            });
+        }
+        fresh.extend(missing.into_iter().zip(bytes));
+    }
+    Ok(ids
+        .iter()
+        .map(|id| {
+            fresh
+                .get(id)
+                .cloned()
+                .or_else(|| kept(id))
+                .expect("a kept or fresh blob")
+        })
+        .collect())
+}
+
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {
     MEMO.with_borrow(|memo| memo.reads.get(key).cloned())
 }
@@ -223,6 +736,37 @@ pub(crate) fn insert(key: Key, bytes: Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_step_runs_once_after_its_first_success() {
+        let runs = std::cell::Cell::new(0);
+        let step = |result: Result<(), ()>| {
+            let runs = &runs;
+            move || {
+                runs.set(runs.get() + 1);
+                result
+            }
+        };
+        once_per_request("copy", step(Ok(()))).unwrap();
+        once_per_request("copy", step(Ok(()))).unwrap();
+        assert_eq!(runs.get(), 2, "outside a request every call runs");
+        reuse_object_reads(|| {
+            runs.set(0);
+            assert!(once_per_request("copy", step(Err(()))).is_err());
+            once_per_request("copy", step(Ok(()))).unwrap();
+            once_per_request("copy", step(Ok(()))).unwrap();
+            assert_eq!(runs.get(), 2, "a failure runs again; a success runs once");
+            once_per_request("another", step(Ok(()))).unwrap();
+            assert_eq!(runs.get(), 3);
+            reset_request_reads();
+            once_per_request("copy", step(Ok(()))).unwrap();
+            assert_eq!(runs.get(), 4, "a check boundary runs the step again");
+        });
+        reuse_object_reads(|| {
+            once_per_request("copy", step(Ok(()))).unwrap();
+        });
+        assert_eq!(runs.get(), 5, "each request runs the step again");
+    }
 
     #[test]
     fn subject_keys_require_full_ids_and_keep_repository_head_and_base_separate() {
@@ -295,45 +839,150 @@ mod tests {
         reuse_object_reads(|| assert!(subject(&key()).is_none()));
     }
 
+    /// Reads `args` through the memo and returns whether git would have run.
+    fn ran(repo: &Path, args: &[&str]) -> bool {
+        let mut ran = false;
+        reuse_object_output(repo, args, || {
+            ran = true;
+            Ok::<_, ()>(b"synthetic output".to_vec())
+        })
+        .unwrap();
+        ran
+    }
+
+    /// The filter and hook scan and the remote list are snapshots for one read phase. A
+    /// config change, such as one that a person's check makes, shows after a check boundary
+    /// and in the next request.
     #[test]
-    fn only_exact_full_id_reads_with_empty_input_qualify() {
-        let repo = Path::new("synthetic");
-        let oid = "a".repeat(40);
-        assert!(key(repo, &["cat-file", "commit", &oid], &[]).is_none());
+    fn config_snapshots_last_until_the_next_check_boundary() {
+        let repo = crate::git::fixtures::Repo::new();
+        let top = repo.0.as_path();
+        let blanks_filter = |form: bool| {
+            let reader = if form {
+                crate::program::GitReader::open_with_settings(top)
+                    .unwrap()
+                    .0
+            } else {
+                crate::program::GitReader::open(top).unwrap()
+            };
+            reader
+                .command()
+                .get_envs()
+                .any(|(_, value)| value.is_some_and(|v| v == "filter.synthetic.clean"))
+        };
+        let remotes = || {
+            reuse_remotes(top, || {
+                Ok::<_, ()>(crate::git::fixtures::git(top, &["remote"]))
+            })
+            .unwrap()
+        };
+        let change = |n: usize| {
+            crate::git::fixtures::git(top, &["config", "filter.synthetic.clean", "cat"]);
+            crate::git::fixtures::git(
+                top,
+                &[
+                    "remote",
+                    "add",
+                    &format!("r{n}"),
+                    "https://example.invalid/r.git",
+                ],
+            );
+        };
         reuse_object_reads(|| {
-            for width in [40, 64] {
-                let oid = "a".repeat(width);
-                let path = format!("{oid}:statement.json");
-                for args in [
-                    vec!["cat-file", "commit", &oid],
-                    vec!["ls-tree", "-z", &oid],
-                    vec!["show", "-s", "--format=%B", &oid],
-                    vec!["show", &path],
-                ] {
-                    assert!(key(repo, &args, &[]).is_some());
-                    assert!(key(repo, &args, b"input").is_none());
-                    let mut extra = args;
-                    extra.push("--");
-                    assert!(key(repo, &extra, &[]).is_none());
-                }
+            for form in [false, true] {
+                assert!(!blanks_filter(form));
             }
-            for oid in [
-                "HEAD".into(),
-                "a".repeat(39),
-                "a".repeat(41),
-                "A".repeat(40),
-                "g".repeat(40),
-            ] {
-                assert!(key(repo, &["cat-file", "commit", &oid], &[]).is_none());
+            assert!(remotes().is_empty());
+            change(1);
+            for form in [false, true] {
+                assert!(!blanks_filter(form), "one read phase keeps its scan");
             }
-            assert!(key(repo, &["show", &format!("{oid}:other.json")], &[]).is_none());
-            assert!(key(repo, &["cat-file", "blob", &oid], &[]).is_none());
-            assert!(key(repo, &["rev-parse", &oid], &[]).is_none());
-            let first = key(repo, &["cat-file", "commit", &oid], &[]).unwrap();
-            insert(first.clone(), b"synthetic bytes".to_vec());
-            assert_eq!(get(&first).unwrap(), b"synthetic bytes");
-            let other = key(Path::new("other"), &["cat-file", "commit", &oid], &[]).unwrap();
-            assert!(get(&other).is_none());
+            assert!(remotes().is_empty(), "one read phase keeps its remote list");
+            check_boundary(|| {
+                assert!(blanks_filter(false) && blanks_filter(true));
+                assert_eq!(remotes(), ["r1"]);
+                change(2);
+            });
+            for form in [false, true] {
+                assert!(blanks_filter(form), "a check boundary scans again");
+            }
+            assert_eq!(remotes(), ["r1", "r2"], "a check boundary lists again");
         });
+        change(3);
+        assert_eq!(
+            remotes(),
+            ["r1", "r2", "r3"],
+            "outside a request each call reads"
+        );
+    }
+
+    #[test]
+    fn a_folder_without_an_object_format_keeps_no_output() {
+        let owner = crate::git::fixtures::Repo::empty();
+        let missing = owner.0.join("missing");
+        let args = ["ls-tree", "-r", "-z", &"a".repeat(40)];
+        reuse_object_reads(|| {
+            assert!(ran(&missing, &args) && ran(&missing, &args));
+        });
+        // A format that the repository lookup noted needs no git.
+        reuse_object_reads(|| {
+            note_object_format(&missing, "sha1");
+            assert!(ran(&missing, &args) && !ran(&missing, &args));
+        });
+    }
+
+    /// A read runs once per request only when its output depends on objects that it names
+    /// by full id.
+    #[test]
+    fn object_reads_by_full_id_run_once_per_request() {
+        let repo = crate::git::fixtures::Repo::empty();
+        let oid = "a".repeat(40);
+        let spec = format!("{oid}:.adlc/config.json");
+        let rows: [(&str, &[&str], bool); 10] = [
+            ("blob at a path", &["cat-file", "blob", &spec], true),
+            ("show of a path", &["show", &spec], true),
+            (
+                "entry at a path",
+                &["ls-tree", "-z", &oid, "--", ".adlc"],
+                true,
+            ),
+            (
+                "quoted listing",
+                &["-c", "core.quotePath=false", "ls-tree", "-r", "-z", &oid],
+                true,
+            ),
+            (
+                "literal pattern",
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-l",
+                    "-z",
+                    &oid,
+                    "--",
+                    "*.rs",
+                ],
+                true,
+            ),
+            ("pattern", &["ls-tree", "-z", &oid, "--", "*.rs"], false),
+            ("show of a commit", &["show", &oid], false),
+            ("listing without -z", &["ls-tree", &oid], false),
+            (
+                "listing with a format",
+                &["ls-tree", "-z", "--format=%(path)", &oid],
+                false,
+            ),
+            (
+                "a ref",
+                &["cat-file", "blob", "HEAD:.adlc/config.json"],
+                false,
+            ),
+        ];
+        for (name, args, kept) in rows {
+            reuse_object_reads(|| {
+                assert!(ran(&repo.0, args), "{name}: the first read runs");
+                assert_eq!(!ran(&repo.0, args), kept, "{name}");
+            });
+        }
     }
 }

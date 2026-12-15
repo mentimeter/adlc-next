@@ -69,6 +69,7 @@ fn ignores_only_listed_data_for_the_current_run() {
         "review-verdicts.json",
         "second-opinion-verdicts.json",
         "premortem.json",
+        "premortem-cover.json",
         "review-r1-correctness.json",
         "review-r255-tests.json",
     ];

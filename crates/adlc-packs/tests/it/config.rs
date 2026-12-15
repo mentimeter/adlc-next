@@ -1,0 +1,749 @@
+use crate::support;
+use adlc_packs::config::test_command;
+
+#[test]
+fn test_scopes_reject_unknown_keys_and_bad_patterns() {
+    use serde_json::json;
+    let top = support::scratch("bad-test-scopes");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let entry = json!({"paths":["src/**"],"command":"git --version"});
+    let mut cases = vec![
+        (json!({"command":"git --version","scope":[]}), "test.scope"),
+        (
+            json!({"command":"git --version","scopes":{}}),
+            "test.scopes",
+        ),
+        (
+            json!({"command":null,"scopes":[entry.clone()]}),
+            "test.command",
+        ),
+        (json!({"scopes":[entry.clone()]}), "test.command"),
+        (json!({"command":5}), "test.command"),
+        (json!({"command":"  "}), "test.command"),
+        (
+            json!({"command":"git --version","broadTests":"remote"}),
+            "test.broadTests",
+        ),
+        (
+            json!({"command":"git --version","broadTests":"ci"}),
+            "test.ciChecks",
+        ),
+        (
+            json!({"command":"git --version","ciChecks":["tests"]}),
+            "test.ciChecks",
+        ),
+    ];
+    for checks in [
+        json!([]),
+        json!([""]),
+        json!(["tests", "tests"]),
+        json!("tests"),
+        json!(["line\nbreak"]),
+    ] {
+        cases.push((
+            json!({"command":"git --version","broadTests":"ci","ciChecks":checks}),
+            "test.ciChecks",
+        ));
+    }
+    for bad in [
+        json!({"path":["src/**"],"command":"git --version"}),
+        json!({"paths":[],"command":"git --version"}),
+        json!({"paths":"x","command":"git --version"}),
+        json!({"paths":["src/**"],"command":"  "}),
+        json!({"paths":["src/**"],"command":5}),
+        json!({"paths":["src/**"]}),
+        json!({"paths":["src/**"],"command":"git --version","extra":true}),
+    ] {
+        cases.push((
+            json!({"command":"git --version","scopes":[bad]}),
+            "test.scopes",
+        ));
+    }
+    for pattern in ["", "/abs", "./x", "a/../b", "a//b", "a\\b", "a:b"] {
+        cases.push((json!({"command":"git --version","scopes":[{"paths":[pattern],"command":"git --version"}]}), "test.scopes"));
+    }
+    for (test, key) in cases {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":test}).to_string(),
+        )
+        .unwrap();
+        let error = test_command(&top, adlc_packs::config::At::Worktree)
+            .expect_err("invalid test config must refuse");
+        assert!(error.message.contains(".adlc/config.json"), "{error}");
+        assert!(error.message.contains(key), "{error}");
+        assert!(!error.next.trim().is_empty());
+        assert!(
+            error.next.contains(key),
+            "{}: {}",
+            error.message,
+            error.next
+        );
+        if key == "test.scope" {
+            assert_eq!(
+                error.next,
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests and ciChecks, then call done."
+            );
+        }
+    }
+}
+
+#[test]
+fn ci_checks_name_the_checks_only_when_broad_tests_run_in_ci() {
+    use adlc_packs::config::ci_checks_from;
+    use serde_json::json;
+    for (config, expected) in [
+        (json!({}), None),
+        (json!({"test":{"command":"git --version"}}), None),
+        (
+            json!({"test":{"command":"git --version","broadTests":"local"}}),
+            None,
+        ),
+        (
+            json!({"test":{"command":"git --version","broadTests":"ci","ciChecks":["tests (ubuntu-latest)","tests (windows-latest)"]}}),
+            Some(vec!["tests (ubuntu-latest)", "tests (windows-latest)"]),
+        ),
+    ] {
+        let expected = expected.map(|names| names.into_iter().map(String::from).collect());
+        assert_eq!(
+            ci_checks_from(&config.to_string()).unwrap(),
+            expected,
+            "{config}"
+        );
+    }
+}
+
+#[test]
+fn test_scope_selection_needs_one_entry_covering_every_file() {
+    use adlc_packs::config::select_test_command;
+    use serde_json::json;
+    let top = support::scratch("select-test-scope");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let gate = json!({"paths":["crates/gate/**"],"command":"gate"});
+    let other = json!({"paths":["crates/other/**"],"command":"other"});
+    for (scopes, files, expected) in [
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", "crates/gate/tests/new.rs"],
+            "gate",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", "Cargo.lock"],
+            "full",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", ".adlc/changes/T-000/ticket.json"],
+            "gate",
+        ),
+        (
+            json!([gate, other]),
+            vec![".adlc/changes/T-000/ticket.json"],
+            "full",
+        ),
+        (json!([gate, other]), vec![], "full"),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", ".adlc/changes/T/x/deep.json"],
+            "full",
+        ),
+        (
+            json!([gate,{"paths":["crates/**"],"command":"overlap"}]),
+            vec!["crates/gate/src/lib.rs"],
+            "full",
+        ),
+        (
+            json!([gate, other]),
+            vec!["crates/gate/src/lib.rs", ".adlc/config.json"],
+            "full",
+        ),
+        (
+            json!([{"paths":["**"],"command":"broad"}]),
+            vec!["crates/gate/src/lib.rs", ".adlc/config.json"],
+            "full",
+        ),
+        (
+            json!([{"paths":[".adlc/**"],"command":"config"}]),
+            vec![".adlc/config.json"],
+            "full",
+        ),
+    ] {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"full","scopes":scopes}}).to_string(),
+        )
+        .unwrap();
+        let selected = select_test_command(
+            &top,
+            adlc_packs::config::At::Worktree,
+            &files.into_iter().map(String::from).collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(selected.command, expected);
+        assert_eq!(
+            selected.paths,
+            (expected == "gate").then(|| vec!["crates/gate/**".into()])
+        );
+        assert!(selected.more.is_empty());
+    }
+}
+
+#[test]
+fn test_scope_selection_covers_a_change_with_several_entries() {
+    use adlc_packs::config::select_test_command;
+    use serde_json::json;
+    let top = support::scratch("select-several-test-scopes");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let gate = json!({"paths":["crates/gate/**"],"command":"gate"});
+    let other = json!({"paths":["crates/other/**"],"command":"other"});
+    let a = json!({"paths":["a/**","shared/**"],"command":"A"});
+    let b = json!({"paths":["b/**","shared/**"],"command":"B"});
+    let c = json!({"paths":["shared/**"],"command":"C"});
+    let a_tie = json!({"paths":["a/**","s/**"],"command":"A"});
+    let b_tie = json!({"paths":["b/**","s/**"],"command":"B"});
+    let select = |scopes: serde_json::Value, files: &[&str]| {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"full","scopes":scopes}}).to_string(),
+        )
+        .unwrap();
+        select_test_command(
+            &top,
+            adlc_packs::config::At::Worktree,
+            &files.iter().map(|f| f.to_string()).collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let gate_and_other = ["crates/gate/src/lib.rs", "crates/other/src/lib.rs"];
+    for (case, scopes, files, expected) in [
+        // (a) Two entries, each for part of the change.
+        (
+            "a",
+            json!([gate, other]),
+            gate_and_other.to_vec(),
+            vec!["gate", "other"],
+        ),
+        // (d) The entry that covers the most uncovered files wins; C is not needed.
+        (
+            "d",
+            json!([a, b, c]),
+            vec!["a/x", "b/y", "shared/z"],
+            vec!["A", "B"],
+        ),
+        // (e) On a tie the earlier entry is picked first.
+        (
+            "e",
+            json!([a_tie, b_tie]),
+            vec!["s/z", "a/x", "b/y"],
+            vec!["A", "B"],
+        ),
+        // (f) Picks in reverse config order still run in config order.
+        (
+            "f",
+            json!([
+                {"paths":["x/**"],"command":"X"},
+                {"paths":["y/**","z/**"],"command":"YZ"}
+            ]),
+            vec!["y/1", "z/1", "x/1"],
+            vec!["X", "YZ"],
+        ),
+    ] {
+        let selected = select(scopes, &files);
+        assert_eq!(selected.commands(), expected, "case ({case})");
+        assert_eq!(selected.label(), expected.join(" && "), "case ({case})");
+    }
+    let selected = select(json!([gate, other]), &gate_and_other);
+    assert_eq!(selected.command, "gate");
+    assert_eq!(selected.paths, Some(vec!["crates/gate/**".to_string()]));
+    assert_eq!(selected.more.len(), 1);
+    assert_eq!(selected.more[0].command, "other");
+    assert_eq!(
+        selected.scope_evidence(),
+        Some(json!({"scopes":[
+            {"command":"gate","paths":["crates/gate/**"]},
+            {"command":"other","paths":["crates/other/**"]}
+        ]}))
+    );
+    // (e) A tie whose winner changes the result: the earlier entry A covers 1 and 2,
+    // so B finishes the change and C is never needed. A later winner would add C.
+    let selected = select(
+        json!([
+            {"paths":["1","2"],"command":"A"},
+            {"paths":["3","4"],"command":"B"},
+            {"paths":["2","3"],"command":"C"}
+        ]),
+        &["1", "2", "3", "4"],
+    );
+    assert_eq!(selected.commands(), ["A", "B"]);
+    // (g) Two selected entries with one command string run it once and keep both entries.
+    let selected = select(
+        json!([
+            {"paths":["crates/gate/**"],"command":"same"},
+            {"paths":["crates/other/**"],"command":"same"}
+        ]),
+        &gate_and_other,
+    );
+    assert_eq!(selected.commands(), ["same"]);
+    assert_eq!(selected.label(), "same");
+    assert_eq!(
+        selected.scope_evidence(),
+        Some(json!({"scopes":[
+            {"command":"same","paths":["crates/gate/**"]},
+            {"command":"same","paths":["crates/other/**"]}
+        ]}))
+    );
+    // One entry keeps today's evidence shape.
+    let selected = select(json!([gate, other]), &["crates/gate/src/lib.rs"]);
+    assert_eq!(
+        selected.scope_evidence(),
+        Some(json!({"command":"gate","paths":["crates/gate/**"]}))
+    );
+}
+
+#[test]
+fn skipped_test_first_refuses_invalid_scopes() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    for prepare in [false, true] {
+        let s = support::TypeScriptScenario::new(
+            "bad-skipped-test-scope",
+            false,
+            "git --version",
+            json!({}),
+        );
+        std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{"command":"git --version","scopes":[{"paths":[],"command":"git --version"}]}}).to_string()).unwrap();
+        support::commit_config(&s.top);
+        support::refusal(
+            if prepare {
+                steps::prepare_without_test_first(&s.ctx())
+            } else {
+                steps::test_first(&s.ctx())
+            },
+            "test.scopes",
+        );
+    }
+}
+
+#[test]
+fn passing_static_checks_record_only_replacements_that_ran() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    let s = support::TypeScriptScenario::new(
+        "record-replacements",
+        false,
+        "git --version",
+        json!({
+            "typescript/typecheck":"git --version",
+            "typescript/security-lint":"git --version",
+            "rust/format":"git --version"
+        }),
+    );
+    s.spec("git --version", "git --version");
+    // A no-op still passes even for code the security lint would reject.
+    s.change_source("\nexport function risky() { return eval('1'); }\n");
+    s.built();
+    assert_eq!(steps::static_checks(&s.ctx()), steps::Verdict::Pass);
+    let replaced = steps::replaced_checks(&s.state).unwrap();
+    assert_eq!(
+        serde_json::to_value(replaced).unwrap(),
+        json!([
+            {"check":"typescript/typecheck","command":"git --version"},
+            {"check":"typescript/security-lint","command":"git --version"}
+        ])
+    );
+    let mut ctx = s.ctx();
+    ctx.deadline = std::time::Instant::now();
+    support::refusal(steps::static_checks(&ctx), "time budget");
+    assert!(!s.state.join("static-checks.json").exists());
+    let error = steps::replaced_checks(&s.state).unwrap_err();
+    assert_eq!(error.next, "Call done to rerun static checks.");
+}
+
+#[test]
+fn config_reads_only_test_command_and_rejects_wrong_shapes() {
+    let top = support::scratch("config");
+    assert_eq!(
+        test_command(&top, adlc_packs::config::At::Worktree).unwrap(),
+        None
+    );
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let file = top.join(".adlc/config.json");
+    for text in ["{}", r#"{"test":{"command":null}}"#] {
+        std::fs::write(&file, text).unwrap();
+        assert_eq!(
+            test_command(&top, adlc_packs::config::At::Worktree).unwrap(),
+            None
+        );
+    }
+    std::fs::write(
+        &file,
+        r#"{"test":{"command":"cargo test --offline"},"other":true}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        test_command(&top, adlc_packs::config::At::Worktree)
+            .unwrap()
+            .as_deref(),
+        Some("cargo test --offline")
+    );
+    for text in [
+        "[]",
+        "{",
+        r#"{"test":1}"#,
+        r#"{"test":{"command":5}}"#,
+        r#"{"test":{"command":"  "}}"#,
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let error = test_command(&top, adlc_packs::config::At::Worktree).unwrap_err();
+        assert!(error.message.contains(".adlc/config.json"));
+        assert!(!error.next.is_empty());
+        assert_eq!(
+            error.next,
+            "Set test.command to a nonempty command, such as cargo test --offline, then call done."
+        );
+    }
+}
+
+#[test]
+fn test_first_refuses_unknown_static_override() {
+    use adlc_packs::steps;
+    use serde_json::json;
+    if !support::needs_node("test_first_refuses_unknown_static_override", false) {
+        return;
+    }
+    for required in [false, true] {
+        let s = support::TypeScriptScenario::new(
+            "unknown-before-freeze",
+            required,
+            "node --test test/failing.test.ts",
+            json!({"typescript/security-lnit":"node --version"}),
+        );
+        let next = support::refusal(steps::test_first(&s.ctx()), "typescript/security-lnit");
+        assert!(next.contains("staticChecks"), "{next}");
+    }
+}
+
+fn review_commands(top: &std::path::Path, test: serde_json::Value, files: &[&str]) -> Vec<String> {
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        serde_json::json!({"test":test}).to_string(),
+    )
+    .unwrap();
+    let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+    let tests =
+        adlc_packs::config::select_review_tests(top, adlc_packs::config::At::Worktree, &files)
+            .unwrap()
+            .unwrap();
+    assert!(!tests.full);
+    tests.commands
+}
+
+#[test]
+fn review_tests_add_dependents_of_each_covering_scope_transitively() {
+    use serde_json::json;
+    let top = support::scratch("review-dependents");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let scopes = json!([
+        {"paths":["app/**"],"command":"app","name":"app"},
+        {"paths":["core/**"],"command":"core","name":"core","dependents":["api"]},
+        {"paths":["api/**"],"command":"api","name":"api","dependents":["app"]},
+        {"paths":["docs/**"],"command":"docs"}
+    ]);
+    let test = json!({"command":"full","scopes":scopes});
+    assert_eq!(
+        review_commands(&top, test.clone(), &["core/lib.rs"]),
+        ["app", "core", "api"]
+    );
+    assert_eq!(
+        review_commands(&top, test.clone(), &["api/lib.rs"]),
+        ["app", "api"]
+    );
+    assert_eq!(
+        review_commands(&top, test.clone(), &["app/lib.rs"]),
+        ["app"]
+    );
+    assert_eq!(review_commands(&top, test, &["docs/a.md"]), ["docs"]);
+}
+
+#[test]
+fn test_scope_dependents_refuse_unknown_names_repeats_and_cycles() {
+    use serde_json::json;
+    let top = support::scratch("bad-scope-dependents");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let scope = |name: &str, dependents: serde_json::Value| json!({"paths":[format!("{name}/**")],"command":name,"name":name,"dependents":dependents});
+    for (scopes, expected) in [
+        (json!([scope("a", json!(["missing"]))]), "`missing`"),
+        (
+            json!([scope("a", json!([])), scope("a", json!([]))]),
+            "repeats",
+        ),
+        (
+            json!([{"paths":["a/**"],"command":"a","name":""}]),
+            "test.scopes[0].name",
+        ),
+        (
+            json!([{"paths":["a/**"],"command":"a","dependents":"b"}]),
+            "test.scopes[0].dependents",
+        ),
+        (
+            json!([{"paths":["a/**"],"command":"a","dependents":[5]}]),
+            "test.scopes[0].dependents",
+        ),
+        (json!([scope("a", json!(["a"]))]), "cycle: `a` -> `a`"),
+        (
+            json!([
+                scope("a", json!(["b"])),
+                scope("b", json!(["c"])),
+                scope("c", json!(["a"]))
+            ]),
+            "cycle: `a` -> `b` -> `c` -> `a`",
+        ),
+    ] {
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":"full","scopes":scopes}}).to_string(),
+        )
+        .unwrap();
+        let error = test_command(&top, adlc_packs::config::At::Worktree)
+            .expect_err("invalid dependents must refuse");
+        assert!(error.message.contains(".adlc/config.json"), "{error}");
+        assert!(error.message.contains(expected), "{error}");
+        assert!(error.next.contains("call done"), "{error}");
+    }
+}
+
+#[test]
+fn mutation_workers_default_to_one_and_refuse_values_outside_one_to_eight() {
+    use adlc_packs::config::mutation_workers_from;
+    use serde_json::json;
+    for (config, workers) in [
+        (json!({}), 1),
+        (json!({"mutation":{}}), 1),
+        (json!({"mutation":{"workers":1}}), 1),
+        (json!({"mutation":{"workers":4}}), 4),
+        (json!({"mutation":{"workers":8}}), 8),
+    ] {
+        assert_eq!(mutation_workers_from(&config.to_string()).unwrap(), workers);
+    }
+    for value in [
+        json!(0),
+        json!(9),
+        json!(2.5),
+        json!("4"),
+        json!(-1),
+        json!(null),
+    ] {
+        let error =
+            mutation_workers_from(&json!({"mutation":{"workers":value}}).to_string()).unwrap_err();
+        assert!(error.message.contains("mutation.workers"), "{error}");
+        assert!(error.next.contains("from 1 to 8"), "{error}");
+    }
+}
+
+#[test]
+fn step_budget_defaults_to_1500_s_and_refuses_values_outside_300_to_3600() {
+    use adlc_packs::config::{At, step_budget_from};
+    use serde_json::json;
+    use std::time::Duration;
+    for (config, seconds) in [
+        (json!({}), 1500),
+        (json!({"test":{"command":"git --version"}}), 1500),
+        (json!({"test":{"budgetSeconds":300}}), 300),
+        (
+            json!({"test":{"command":"git --version","budgetSeconds":3600}}),
+            3600,
+        ),
+    ] {
+        assert_eq!(
+            step_budget_from(&config.to_string()).unwrap(),
+            Duration::from_secs(seconds)
+        );
+    }
+    let top = support::scratch("bad-step-budget");
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    for value in [
+        json!(299),
+        json!(3601),
+        json!(0),
+        json!(-1),
+        json!(600.5),
+        json!("600"),
+        json!(null),
+    ] {
+        let config = json!({"test":{"command":"git --version","budgetSeconds":value}});
+        let error = step_budget_from(&config.to_string()).unwrap_err();
+        assert!(error.message.contains("test.budgetSeconds"), "{error}");
+        assert!(error.next.contains("from 300 to 3600"), "{error}");
+        // The reader of the test settings refuses the same value.
+        std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        let error = test_command(&top, At::Worktree).unwrap_err();
+        assert!(error.next.contains("from 300 to 3600"), "{error}");
+    }
+}
+
+#[test]
+fn mutation_workers_can_follow_the_cores() {
+    use adlc_packs::config::{auto_workers, cores, mutation_workers_from};
+    use serde_json::json;
+    // `auto` takes half of the cores that the process may use, from 1 to 8.
+    assert_eq!(
+        mutation_workers_from(&json!({"mutation":{"workers":"auto"}}).to_string()).unwrap(),
+        auto_workers(cores())
+    );
+    for (cores, workers) in [(1, 1), (2, 1), (3, 1), (4, 2), (8, 4), (16, 8), (64, 8)] {
+        assert_eq!(auto_workers(cores), workers, "{cores} cores");
+    }
+    let error =
+        mutation_workers_from(&json!({"mutation":{"workers":"all"}}).to_string()).unwrap_err();
+    assert!(error.next.contains("\"auto\""), "{error}");
+}
+
+#[test]
+fn mutation_workers_come_from_the_config_at_the_run_base() {
+    let top = support::scratch("mutation-workers-base");
+    std::fs::write(top.join("README.md"), "base\n").unwrap();
+    support::commit(&top);
+    let first = support::git(&top, &["rev-parse", "HEAD"]);
+    assert_eq!(
+        adlc_packs::mutation::workers_at_base(&top, &first).unwrap(),
+        1
+    );
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"mutation":{"workers":3}}"#,
+    )
+    .unwrap();
+    support::commit(&top);
+    let base = support::git(&top, &["rev-parse", "HEAD"]);
+    // A later change in the working tree cannot raise the run's setting.
+    std::fs::write(
+        top.join(".adlc/config.json"),
+        r#"{"mutation":{"workers":8}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        adlc_packs::mutation::workers_at_base(&top, &base).unwrap(),
+        3
+    );
+}
+
+#[test]
+fn mutation_runaway_minutes_come_from_the_config_at_the_run_base() {
+    use adlc_packs::{changes, config::mutation_runaway_minutes};
+    use serde_json::json;
+
+    let top = support::scratch("mutation-runaway-base");
+    let path = top.join(".adlc/config.json");
+    let state = top.join(".git/run");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    for (setting, expected) in [
+        (None, Ok(None)),
+        (Some(json!(0)), Ok(Some(0))),
+        (Some(json!(30)), Ok(Some(30))),
+        (Some(json!(1440)), Ok(Some(1440))),
+        (Some(json!(1441)), Err(())),
+        (Some(json!(-1)), Err(())),
+        (Some(json!(0.5)), Err(())),
+        (Some(json!("30")), Err(())),
+    ] {
+        let base = match &setting {
+            Some(value) => json!({"mutation":{"runawayMinutes":value}}),
+            None => json!({}),
+        };
+        std::fs::write(&path, base.to_string()).unwrap();
+        support::commit(&top);
+        changes::record_base(&top, &state).unwrap();
+
+        // A later commit and an uncommitted edit must not change the limit.
+        std::fs::write(&path, r#"{"mutation":{"runawayMinutes":60}}"#).unwrap();
+        support::commit(&top);
+        std::fs::write(&path, r#"{"mutation":{"runawayMinutes":120}}"#).unwrap();
+        let actual = mutation_runaway_minutes(&top, &state);
+        match expected {
+            Ok(expected) => assert_eq!(actual.unwrap(), expected, "{base}"),
+            Err(()) => {
+                let error = actual.unwrap_err();
+                let text = format!("{} {}", error.message, error.next);
+                for part in ["mutation.runawayMinutes", "default"] {
+                    assert!(text.contains(part), "missing {part}: {text}");
+                }
+                let numbers: Vec<_> = error.next.split(|c: char| !c.is_ascii_digit()).collect();
+                assert!(
+                    numbers.contains(&"0") && numbers.contains(&"1440"),
+                    "{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_run_reads_its_config_at_the_base_and_a_repaired_command_at_head() {
+    use adlc_packs::config::{At, test_command};
+    let top = support::scratch("run-config-base");
+    let git = |args: &[&str]| {
+        let output = adlc_conformance::test_env::git()
+            .args(args)
+            .current_dir(&top)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    };
+    let commit = |config: &str| {
+        std::fs::write(top.join(".adlc/config.json"), config).unwrap();
+        git(&["add", ".adlc/config.json"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "Config",
+        ]);
+    };
+    git(&["init", "--quiet", "--initial-branch=master"]);
+    std::fs::create_dir_all(top.join(".adlc")).unwrap();
+    let state = top.join(".git/run");
+    std::fs::create_dir_all(&state).unwrap();
+    for (base, head, worktree, expected) in [
+        // The base command counts; a later commit or a worktree edit changes nothing.
+        (
+            r#"{"test":{"command":"base"}}"#,
+            r#"{"test":{"command":"later"}}"#,
+            r#"{"test":{"command":"edit"}}"#,
+            Some("base"),
+        ),
+        // Without a command at the base, the command that an older run committed counts.
+        (
+            "{}",
+            r#"{"test":{"command":"repaired"}}"#,
+            r#"{"test":{"command":"edit"}}"#,
+            Some("repaired"),
+        ),
+        ("{}", "{}", r#"{"test":{"command":"edit"}}"#, None),
+    ] {
+        commit(base);
+        adlc_packs::changes::record_base(&top, &state).unwrap();
+        commit(head);
+        std::fs::write(top.join(".adlc/config.json"), worktree).unwrap();
+        assert_eq!(
+            test_command(&top, At::Run(&state)).unwrap().as_deref(),
+            expected,
+            "{base} / {head}"
+        );
+        assert_eq!(
+            test_command(&top, At::Worktree).unwrap().as_deref(),
+            Some("edit")
+        );
+    }
+}

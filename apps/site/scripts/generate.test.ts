@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { brokenLinks, inside, type Site } from "./check-links.ts";
-import { buildPages, code, fence, readRuleSources, rewriteLinks, sitePath, splitTitle } from "./generate.ts";
+import {
+  buildPages, code, dateInWords, factoryData, fence, llmsText, readPost, readPosts, readRuleSources, readStepRules, renderDiagrams,
+  rewriteLinks, sitePath, splitTitle, STEPS_FILE, stepsFor, summary,
+} from "./generate.ts";
 
 const noDirs = () => false;
 
@@ -38,6 +41,7 @@ test("a new lint rule gets its own page with no change to the site", () => {
       "contract.md",
       "decisions/sample.md",
       "guides/getting-started.md",
+      "posts/index.md",
       "rules/common/sample-rule.md",
       "rules/demo/sample-rule.md",
       "rules/index.md",
@@ -55,6 +59,54 @@ test("a new lint rule gets its own page with no change to the site", () => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("a new post file gets its own page with no change to the site", () => {
+  const root = fixture();
+  try {
+    const before = buildPages(root);
+    assert.match(before.find((entry) => entry.path === "posts/index.md")!.text, /There are no posts yet\./);
+    mkdirSync(join(root, "apps/site/posts"), { recursive: true });
+    writeFileSync(join(root, "apps/site/posts/2026-01-02-first-post.md"), "# A first post\n\nRead [the contract](../../../docs/contract.md).\n");
+    writeFileSync(join(root, "apps/site/posts/2026-03-04-second-post.md"), "# A second post\n\nSee [code](../../../crates/a/src/lib.rs).\n");
+    const pages = buildPages(root);
+    const paths = pages.map((page) => page.path);
+    assert.ok(paths.includes("posts/first-post.md"));
+    assert.ok(paths.includes("posts/second-post.md"));
+    const first = pages.find((entry) => entry.path === "posts/first-post.md")!.text;
+    assert.match(first, /^title: "A first post"$/m);
+    assert.doesNotMatch(first, /^# A first post/m);
+    assert.match(first, /Posted on 2 January 2026\./);
+    assert.match(first, /\]\(\/contract\/\)/);
+    assert.match(first, /edit\/main\/apps\/site\/posts\/2026-01-02-first-post\.md/);
+    const second = pages.find((entry) => entry.path === "posts/second-post.md")!.text;
+    assert.match(second, /\]\(https:\/\/github\.com\/mentimeter\/adlc-next\/blob\/main\/crates\/a\/src\/lib\.rs\)/);
+    // The newest post comes first, in the index and in the sidebar.
+    const index = pages.find((entry) => entry.path === "posts/index.md")!.text;
+    assert.ok(index.indexOf("(/posts/second-post/)") < index.indexOf("(/posts/first-post/)"));
+    assert.match(second, /^sidebar: \{"order":1\}$/m);
+    assert.match(first, /^sidebar: \{"order":2\}$/m);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a post with a bad name, front matter, no title or a repeated name fails with the next action", () => {
+  assert.throws(() => readPost("apps/site/posts/first-post.md", "# T\n"), /Name it apps\/site\/posts\/YYYY-MM-DD-name\.md/);
+  assert.throws(() => readPost("apps/site/posts/2026-02-30-x.md", "# T\n"), /with a real date/);
+  assert.throws(() => readPost("apps/site/posts/2026-01-02-Big.md", "# T\n"), /a lowercase name/);
+  assert.throws(() => readPost("apps/site/posts/2026-01-02-x.md", "---\ntitle: T\n---\n# T\n"), /has front matter\. Remove it/);
+  assert.throws(() => readPost("apps/site/posts/2026-01-02-x.md", "No heading.\n"), /has no title\./);
+  const root = mkdtempSync(join(tmpdir(), "site-posts-"));
+  try {
+    mkdirSync(join(root, "apps/site/posts"), { recursive: true });
+    writeFileSync(join(root, "apps/site/posts/2026-01-02-same.md"), "# One\n");
+    writeFileSync(join(root, "apps/site/posts/2026-05-06-same.md"), "# Two\n");
+    assert.throws(() => readPosts(root), /Two posts have the name same\. Rename one/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  assert.equal(dateInWords("2026-12-06"), "6 December 2026");
 });
 
 test("a rule page shows the message, the fix and the matcher", () => {
@@ -133,6 +185,8 @@ test("site paths", () => {
   assert.equal(sitePath("crates/adlc-packs/schema/adlc.pack-1.schema.json"), "/schemas/adlc-pack-1/");
   assert.equal(sitePath("packs/rust/lint.json"), "/rules/");
   assert.equal(sitePath("packs/rust/pack.json"), undefined);
+  assert.equal(sitePath("apps/site/posts/2026-12-06-the-website.md"), "/posts/the-website/");
+  assert.equal(sitePath("apps/site/posts/README.md"), undefined);
 });
 
 test("fences and inline code hold any backticks", () => {
@@ -158,4 +212,65 @@ test("the link check never reads outside the build output", () => {
   assert.equal(inside("/site/dist", "/a/index.html"), "/site/dist/a/index.html");
   assert.equal(inside("/site/dist", "/../../etc/passwd"), undefined);
   assert.equal(inside("/site/dist", "a/../../dist2/x"), undefined);
+});
+
+// The repository that this test file lives in.
+const REPO = join(import.meta.dirname, "..", "..", "..");
+
+test("each example change on the home page takes the steps that the core's rules give it", () => {
+  const rules = readStepRules(readFileSync(join(REPO, STEPS_FILE), "utf8"));
+  const steps = Object.fromEntries(factoryData(rules).examples.map((example) => [example.id, example.steps]));
+  const cases: Array<[string, string[], string[]]> = [
+    // [example, steps it takes, steps it skips]
+    ["typo", ["minimal", "pull-request"], ["plan", "test-first", "plan-approval", "review"]],
+    ["feature", ["plan", "test-first", "build", "mutation", "review", "pull-request"], ["plan-approval", "second-opinion"]],
+    ["payments", ["plan", "plan-approval", "test-first", "review", "second-opinion"], ["minimal"]],
+    ["ci", ["plan", "plan-approval", "build", "second-opinion"], ["test-first", "mutation"]],
+  ];
+  for (const [example, takes, skips] of cases) {
+    for (const step of takes) assert.ok(steps[example].includes(step), `${example} takes ${step}`);
+    for (const step of skips) assert.ok(!steps[example].includes(step), `${example} skips ${step}`);
+  }
+  assert.ok(steps.feature.indexOf("test-first") < steps.feature.indexOf("build"), "tests come before the build");
+});
+
+test("the step rules fail with the next action when the core's source changes shape", () => {
+  assert.throws(() => readStepRules("pub const ORDER: &[&str] = &[\"plan\"];"), /has no added_by match\. Update readStepRules/);
+  const rules = { order: ["plan", "build"], built: ["plan", "build"], tail: ["pull-request"], addedBy: {} };
+  assert.throws(() => stepsFor(rules, ["no-such-signal"]), /is not a signal in .*Fix the example/);
+  // A step that this version does not build stays off the diagram, as the core leaves it out of a run.
+  const partial = { order: ["plan", "mutation", "build"], built: ["plan", "build"], tail: ["pull-request"], addedBy: { change: ["mutation"] } };
+  assert.deepEqual(stepsFor(partial, ["change"]), ["plan", "build", "pull-request"]);
+});
+
+test("a Mermaid block becomes an inline diagram, and other code stays code", () => {
+  const markdown = "Text\n\n```mermaid\nflowchart LR\n  a --> b\n```\n\n```sh\necho mermaid\n```\n";
+  const out = renderDiagrams(markdown, (source) => `<svg data-source="${source.split("\n")[0]}"><style>@import url('https://x');</style></svg>`);
+  assert.match(out, /<figure class="adlc-diagram"><svg data-source="flowchart LR">/);
+  assert.doesNotMatch(out, /@import/);
+  assert.match(out, /```sh\necho mermaid\n```/);
+});
+
+test("llms.txt links every guide, in the sidebar order, and the contract", () => {
+  const pages = [
+    { path: "guides/glossary.md", text: '---\ntitle: "Glossary"\n---\n' },
+    { path: "guides/getting-started.md", text: '---\ntitle: "Try a first change"\n---\n' },
+    { path: "contract.md", text: '---\ntitle: "The contract"\n---\n' },
+    { path: "rules/index.md", text: '---\ntitle: "Lint rules"\n---\n' },
+  ];
+  const text = llmsText(pages, "https://example.test");
+  assert.ok(text.indexOf("[Try a first change](https://example.test/guides/getting-started/)") < text.indexOf("[Glossary]"));
+  assert.match(text, /\[The contract\]\(https:\/\/example\.test\/contract\/\)/);
+  assert.match(text, /\[Lint rules\]\(https:\/\/example\.test\/rules\/\)/);
+});
+
+test("a page's first paragraph becomes its search description, as plain text that fits a result", () => {
+  const cases: Array<[string, string | undefined]> = [
+    // [Markdown body, description]
+    ["## Heading\n\nThe [core](x.md) runs `every` check.\n\nMore.", "The core runs every check."],
+    ["```sh\nls\n```\n\n| a | b |\n\nFirst prose.", "First prose."],
+    ["- a list only\n", undefined],
+    [`${"word ".repeat(60)}end.`, `${"word ".repeat(31).trim()}…`],
+  ];
+  for (const [body, want] of cases) assert.equal(summary(body), want, body.slice(0, 30));
 });

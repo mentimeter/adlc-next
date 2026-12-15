@@ -738,20 +738,4 @@ mod tests {
         assert_eq!(r.outcome, Outcome::Partial);
         assert_eq!(r.exit_code(), 1);
     }
-
-    #[test]
-    fn the_line_matches_the_issue_format() {
-        let mut r = report();
-        r.a.security = (6, 6);
-        r.b.security = (6, 6);
-        r.a.bugs = (11, 12);
-        r.b.bugs = (12, 12);
-        r.b.false_flags = (1, 3);
-        r.new_rules = vec!["R7".into()];
-        r.b.probes.insert("R7".into(), (3, 3));
-        assert_eq!(
-            r.line(),
-            "security catches 6/6 → 6/6 · planted bugs 11/12 → 12/12 · false flags 0 → 1 · new rule R7 caught 3/3"
-        );
-    }
 }

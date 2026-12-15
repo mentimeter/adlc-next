@@ -57,7 +57,7 @@ fn probe() -> Result<Probe, Failure> {
                 path.display(),
                 failure.message
             ),
-            "Run adlc-next doctor in a terminal, then ask again.",
+            "Run adlc-next doctor, then ask again.",
         )
     })?;
     let version = line
@@ -122,7 +122,7 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
         return Err(Refusal::new(
             "update-npm",
             format!("This adlc-next came from npm: {}.", probe.path.display()),
-            format!("{next} Ask the owner to run it in their terminal."),
+            format!("{next} Run it in the shell."),
         ));
     }
     let mut tools = vec![Tool::resolve("gh").map_err(refusal)?];
@@ -148,24 +148,13 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
                     "Nothing changed. Pick another release, or target main.",
                 ));
             }
-            if update::compare_versions(&release.version, &probe.version) == Some(Ordering::Less) {
-                return Err(Refusal::new(
-                    "update-older",
-                    format!(
-                        "{} is older than the installed adlc-next {}.",
-                        release.tag, probe.version
-                    ),
-                    format!(
-                        "Ask the owner to run adlc-next update {} in their terminal to go back to an older release.",
-                        release.tag
-                    ),
-                ));
-            }
+            let older =
+                update::compare_versions(&release.version, &probe.version) == Some(Ordering::Less);
             let (asset, sha256) = update::release_checksum(&release).map_err(refusal)?;
             if asset.ends_with(".tar.gz") {
                 tools.push(Tool::resolve("tar").map_err(refusal)?);
             }
-            json!({"target":"release","tag":release.tag,"version":release.version,"prerelease":release.prerelease,"asset":asset,"sha256":sha256})
+            json!({"target":"release","tag":release.tag,"version":release.version,"prerelease":release.prerelease,"older":older,"asset":asset,"sha256":sha256})
         }
         "main" => {
             tools.push(Tool::resolve("cargo").map_err(refusal)?);
@@ -269,6 +258,12 @@ fn describe(plan: &Value) -> Option<String> {
                 text("tag")?,
                 text("version")?
             ));
+            if plan["older"].as_bool() == Some(true) {
+                lines.push(format!(
+                    "Warning: this release is older than the installed core ({}). It goes back to an older release.",
+                    text("installedLine")?
+                ));
+            }
             lines.push(format!("Download: {}", text("asset")?));
             lines.push(format!("SHA-256 of the download: {}", text("sha256")?));
             lines.push("The install refuses a download with any other checksum.".into());
@@ -414,7 +409,7 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             let time = plan["time"]
                 .as_i64()
                 .ok_or_else(|| stale("The page has no commit time."))?;
-            if sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            if sha.len() != 40 || !adlc_evidence::object_id(&sha) {
                 return Err(stale("The page has no full commit."));
             }
             let commit = Commit { sha, time };
@@ -578,7 +573,7 @@ fn installed(
                 executable.display()
             ),
             format!(
-                "Ask the owner to run adlc-next doctor in a terminal and fix what it reports. {}",
+                "Run adlc-next doctor and fix what it reports. {}",
                 update::RESTART_NOTICE
             ),
         ));
@@ -596,208 +591,6 @@ fn installed(
             update::RESTART_NOTICE
         ),
     }))
-}
-
-/// Only the owner updates the installed core: on the core's confirmation page or in a terminal. This holds
-/// with or without an open run, for shell calls and for command-like arguments of unmapped tools. A named
-/// write to the running executable, or to a link on PATH that leads to it, counts as an update. So does a
-/// named write to the executable's folder when that folder is inside the working tree.
-pub(crate) fn tool_denial(
-    tool: &str,
-    args: &Value,
-    roots: &[&std::path::Path],
-    harness: &str,
-) -> Option<adlc_paths::decide::Decision> {
-    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        || !adlc_paths::tools::known_tool(tool)
-    {
-        let denial = adlc_paths::tools::command_texts(args)
-            .unwrap_or_default()
-            .iter()
-            .find_map(|command| adlc_paths::shell::core_update_denial(command));
-        if let Some(denial) = denial {
-            return Some(adlc_paths::decide::core_update_denial(denial, harness));
-        }
-    }
-    let executable = crate::update::running_exe().ok()?;
-    let named = |protected: &Path| {
-        matches!(
-            adlc_paths::decide::protected_file_write(roots[0], protected, tool, args),
-            Some(adlc_paths::decide::ProtectedWrite::Named)
-        )
-    };
-    let in_tree = roots.iter().any(|root| {
-        root.canonicalize()
-            .is_ok_and(|root| executable.starts_with(root))
-    });
-    let folder = executable.parent().filter(|_| in_tree);
-    let started = if cfg!(test) {
-        None
-    } else {
-        std::env::current_exe().ok()
-    };
-    let paths = protected_paths(&executable, started, std::env::var_os("PATH"));
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if matches!(tool.to_ascii_lowercase().as_str(), "bash" | "shell")
-        && let Some(command) = args["command"].as_str()
-        && writes_core(command, &paths, home.as_deref())
-    {
-        return Some(adlc_paths::decide::core_update_denial(
-            adlc_paths::shell::CoreUpdateDenial::Update,
-            harness,
-        ));
-    }
-    (paths.iter().any(|path| named(path)) || folder.is_some_and(named)).then(|| {
-        adlc_paths::decide::core_update_denial(adlc_paths::shell::CoreUpdateDenial::Update, harness)
-    })
-}
-
-/// Whether a shell command may write the core: a writing program, or a redirect, that names the executable, a
-/// link to it, or their folder. `~` and `$HOME` count as the home folder. The guard's write scan reads only
-/// the forms it knows, so this text check covers downloads, archives, copies and redirects as well.
-fn writes_core(command: &str, paths: &[PathBuf], home: Option<&Path>) -> bool {
-    let mut text = command.to_owned();
-    if let Some(home) = home.and_then(Path::to_str) {
-        for form in [
-            "\"${HOME}\"/",
-            "\"$HOME\"/",
-            "'~'/",
-            "\"${HOME}/",
-            "\"$HOME/",
-            "${HOME}/",
-            "$HOME/",
-            "~/",
-        ] {
-            text = text.replace(form, &format!("{home}/"));
-        }
-    }
-    let mut targets: Vec<String> = Vec::new();
-    for path in paths {
-        targets.push(path.to_string_lossy().into_owned());
-        if let Some(folder) = path.parent() {
-            targets.push(folder.to_string_lossy().into_owned());
-        }
-    }
-    let names = |rest: &str| {
-        let rest = rest.trim_start_matches(['\'', '"']);
-        targets.iter().any(|target| {
-            rest.strip_prefix(target.as_str()).is_some_and(|after| {
-                after.is_empty()
-                    || after.starts_with(|c: char| {
-                        c == '/' || c == '\'' || c == '"' || c.is_whitespace() || c == ';'
-                    })
-            })
-        })
-    };
-    // A redirect into a protected path.
-    let redirect = text.match_indices('>').any(|(at, _)| {
-        names(
-            text[at + 1..]
-                .trim_start_matches(['>', '|', '&'])
-                .trim_start(),
-        )
-    });
-    if redirect {
-        return true;
-    }
-    let words: Vec<&str> = text
-        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '`'))
-        .filter(|word| !word.is_empty())
-        .collect();
-    let mentioned = words
-        .iter()
-        .any(|word| names(word) || word.split_once('=').is_some_and(|(_, value)| names(value)));
-    let writer = words.iter().any(|word| {
-        let program = word
-            .trim_matches(|c| c == '\'' || c == '"')
-            .rsplit('/')
-            .next()
-            .unwrap_or(word);
-        matches!(
-            program,
-            "cp" | "mv"
-                | "install"
-                | "ln"
-                | "tee"
-                | "dd"
-                | "curl"
-                | "wget"
-                | "tar"
-                | "bsdtar"
-                | "unzip"
-                | "rsync"
-                | "scp"
-                | "gh"
-                | "ditto"
-                | "rename"
-                | "truncate"
-                | "sponge"
-                | "sed"
-                | "perl"
-                | "patch"
-                | "rm"
-                | "unlink"
-                | "chmod"
-                | "cargo"
-        )
-    });
-    // After a `cd`, a relative path can name the core: compare the parts below the home folder, and the file
-    // name as the last part of a word. The folder a `cd` names is not a write target, so a repository folder
-    // called adlc-next, or a run folder under it, does not count.
-    let moved = words.iter().any(|word| *word == "cd" || *word == "pushd");
-    let names_core_file = |word: &str| {
-        let word = word
-            .trim_matches(|c| c == '\'' || c == '"')
-            .trim_end_matches('/');
-        let last = word.rsplit(['/', '\\']).next().unwrap_or(word);
-        last == "adlc-next"
-            || paths
-                .iter()
-                .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
-                .any(|name| name == last)
-    };
-    let file_named = words.iter().enumerate().any(|(at, word)| {
-        let cd_folder = at > 0 && matches!(words[at - 1], "cd" | "pushd");
-        !cd_folder && names_core_file(word)
-    });
-    let relative = moved
-        && paths.iter().any(|path| {
-            let below = home.and_then(|home| path.strip_prefix(home).ok());
-            file_named
-                || below.is_some_and(|below| {
-                    below
-                        .parent()
-                        .and_then(Path::to_str)
-                        .is_some_and(|folder| !folder.is_empty() && text.contains(folder))
-                })
-        });
-    (mentioned || relative) && writer
-}
-
-/// The executable, and every path that leads to it: the path it was started by, and an `adlc-next` on PATH
-/// that is a link to it. A write through such a link replaces the executable.
-fn protected_paths(
-    executable: &Path,
-    started: Option<PathBuf>,
-    search: Option<std::ffi::OsString>,
-) -> Vec<PathBuf> {
-    let mut paths = vec![executable.to_path_buf()];
-    let on_path = search
-        .map(|value| {
-            std::env::split_paths(&value)
-                .map(|folder| folder.join("adlc-next"))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    for path in started.into_iter().chain(on_path) {
-        if path.is_absolute()
-            && !paths.contains(&path)
-            && path.canonicalize().is_ok_and(|real| real == executable)
-        {
-            paths.push(path);
-        }
-    }
-    paths
 }
 
 #[cfg(test)]

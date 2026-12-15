@@ -1,0 +1,1214 @@
+use crate::support;
+use adlc_packs::{
+    base_proof::{self, RunResult},
+    changes,
+    steps::{self, Ctx},
+    test_record,
+};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+const RUN: &str = "T-00000000000000000000000000";
+const CARGO: &str = "cargo test --offline --quiet";
+struct Scenario {
+    top: adlc_conformance::fixture::Scratch,
+    state: PathBuf,
+    base: String,
+}
+fn write(top: &Path, path: &str, text: &str) {
+    let path = top.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+impl Scenario {
+    fn new(command: &str, required: bool) -> Self {
+        let top = support::scratch("base-proof");
+        for (path, text) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"synthetic-proof\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            ("src/lib.rs", "pub fn answer() -> u32 { 1 }\n"),
+            (
+                "tests/old.rs",
+                "#[test]\nfn old() { assert_eq!(synthetic_proof::answer(), 1); }\n",
+            ),
+            (".gitignore", "/target\n"),
+        ] {
+            write(&top, path, text);
+        }
+        write(
+            &top,
+            ".adlc/config.json",
+            &json!({"test":{"command":command}}).to_string(),
+        );
+        support::commit(&top);
+        let base = support::git(&top, &["rev-parse", "HEAD"]);
+        let state = top.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        changes::record_base_at(&top, &state, &base).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(RUN);
+        ticket["steps"] = json!(["plan", "base-proof", "build", "static-checks"]);
+        ticket["tests"] = json!({"required":required,"skipReason":"Synthetic metadata change"});
+        write(
+            &top,
+            &format!(".adlc/changes/{RUN}/ticket.json"),
+            &ticket.to_string(),
+        );
+        test_record::accept_planner_ticket(&top, RUN, &state).unwrap();
+        Self { top, state, base }
+    }
+    fn ctx(&self) -> Ctx<'_> {
+        Ctx {
+            top: &self.top,
+            run: RUN,
+            run_dir: &self.state,
+            deadline: Instant::now() + steps::STEP_BUDGET,
+            tests_required: false,
+            config_only_no_test: false,
+            frozen_at: None,
+            frozen_base: Some(self.base.clone()),
+            built_tree: None,
+            existing_work: None,
+        }
+    }
+    fn change(&self) {
+        write(
+            &self.top,
+            "tests/new.rs",
+            "#[test]\nfn added() { assert_eq!(synthetic_proof::answer(), 2); }\n",
+        );
+        write(&self.top, "src/lib.rs", "pub fn answer() -> u32 { 2 }\n");
+        support::commit(&self.top);
+    }
+    fn proof(&self) -> base_proof::Proof {
+        base_proof::check(&self.ctx(), &self.base).unwrap()
+    }
+    fn refused(&self, text: &str) -> String {
+        let error = base_proof::check(&self.ctx(), &self.base).unwrap_err();
+        assert!(error.message.contains(text), "{error}");
+        assert!(!error.next.is_empty());
+        error.next
+    }
+}
+#[test]
+fn tests_that_fail_on_base_prove_the_change() {
+    let s = Scenario::new(CARGO, true);
+    s.change();
+    let before = support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]);
+    let e = s.proof().evidence();
+    assert_eq!(e["kind"], "test-report");
+    assert_eq!(e["runA"], 0);
+    assert_ne!(e["runB"], 0);
+    assert_eq!(e["base"], s.base);
+    assert_eq!(e["schema"], "adlc.base-proof/1");
+    assert!(!e.to_string().contains("test result:"));
+    assert!(e.get("output").is_none() && e.get("tail").is_none());
+    assert_eq!(e["testPathCount"], 1);
+    // The checkout is untouched and the temporary tree is gone.
+    assert_eq!(
+        support::git(&s.top, &["status", "--porcelain", "--untracked-files=all"]),
+        before
+    );
+    assert!(!s.top.join("target").exists());
+}
+
+#[test]
+fn test_files_come_from_pack_globs_not_names() {
+    let s = Scenario::new(CARGO, true);
+    write(&s.top, "src/test_named.rs", "// Not a pack test.\n");
+    support::commit(&s.top);
+    assert_eq!(
+        s.refused("No test file"),
+        "Add a test that fails without the change, commit it, then call done."
+    );
+}
+#[test]
+fn tests_that_pass_on_base_are_refused_with_next_action() {
+    let s = Scenario::new(CARGO, true);
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    assert_eq!(
+        s.refused("The tests pass on the base, so they prove nothing."),
+        "Add or strengthen a test that fails without the change, commit it, then call done."
+    );
+}
+#[test]
+fn red_base_is_refused_not_counted_as_proof() {
+    let mut s = Scenario::new(CARGO, true);
+    write(
+        &s.top,
+        "tests/old.rs",
+        "#[test] fn old() { assert_eq!(1, 2); }\n",
+    );
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    s.refused("The base commit's own tests fail, so failures cannot be told from the change's.");
+    assert!(!s.state.join("output/base-proof/run-b.log").exists());
+}
+#[test]
+fn load_failure_is_recorded_as_no_test_report() {
+    let s = Scenario::new(CARGO, true);
+    write(&s.top, "tests/new.rs", "not valid rust\n");
+    support::commit(&s.top);
+    assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+}
+#[cfg(unix)]
+#[test]
+fn overlay_refuses_symlink_test_files_and_symlinked_parents() {
+    let s = Scenario::new(CARGO, true);
+    std::os::unix::fs::symlink("../src/lib.rs", s.top.join("tests/link.rs")).unwrap();
+    support::commit(&s.top);
+    s.refused("symlink");
+    let s = Scenario::new(CARGO, true);
+    std::os::unix::fs::symlink("src", s.top.join("nested")).unwrap();
+    support::commit(&s.top);
+    let base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    std::fs::remove_file(s.top.join("nested")).unwrap();
+    write(&s.top, "nested/tests/new.rs", "#[test] fn new() {}\n");
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &base).unwrap_err();
+    assert!(error.message.contains("symlink"), "{error}");
+}
+#[cfg(unix)]
+#[test]
+fn base_tree_runs_no_hooks_or_filters() {
+    let s = Scenario::new(CARGO, true);
+    write(&s.top, ".gitattributes", "*.rs filter=sentinel\n");
+    support::commit(&s.top);
+    let base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    s.change();
+    let marker = s.state.join("executed");
+    let command = format!("touch {}", marker.display());
+    for key in [
+        "filter.sentinel.clean",
+        "filter.sentinel.smudge",
+        "filter.sentinel.process",
+    ] {
+        support::git(&s.top, &["config", key, &command]);
+    }
+    write(
+        &s.top,
+        ".git/hooks/post-checkout",
+        &format!("#!/bin/sh\n{command}\n"),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(
+        s.top.join(".git/hooks/post-checkout"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    base_proof::check(&s.ctx(), &base).unwrap();
+    assert!(!marker.exists());
+}
+#[test]
+fn metadata_only_proof_freezes_without_tests_or_command() {
+    let s = Scenario::new("unavailable-synthetic-command", false);
+    support::commit(&s.top);
+    assert_eq!(s.proof().evidence()["kind"], "no-tests-required");
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    support::refusal(steps::build(&ctx), "spec.md");
+    assert!(!s.state.join("output/base-proof").exists());
+}
+#[test]
+fn verified_config_only_proof_passes_without_claiming_a_test() {
+    let s = Scenario::new("git --version", true);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head: head.clone(),
+        intent_source: "commits".into(),
+    });
+    assert!(
+        base_proof::check(&ctx, &s.base)
+            .unwrap_err()
+            .message
+            .contains("No test file")
+    );
+    ctx.config_only_no_test = true;
+    let proof = base_proof::check(&ctx, &s.base).unwrap().evidence();
+    assert_eq!(proof["kind"], "config-only-no-test");
+    assert!(proof["runA"].is_null() && proof["runB"].is_null() && proof["runC"].is_null());
+    assert_eq!(proof["testPathCount"], 0);
+    assert!(!s.state.join("output/base-proof").exists());
+    ctx.frozen_at = Some(head);
+    support::refusal(steps::build(&ctx), "spec.md");
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 3 }\n");
+    support::commit(&s.top);
+    support::refusal(steps::build(&ctx), "config-only base proof");
+}
+
+#[test]
+fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
+    for path in [".gitignore", "src/lib.rs"] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, path, "changed after the recorded head\n");
+        support::commit(&s.top);
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "request".into(),
+        });
+        assert!(
+            base_proof::check(&ctx, &s.base)
+                .unwrap_err()
+                .message
+                .contains("No test file")
+        );
+    }
+}
+
+#[test]
+fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
+    for (path, original) in [
+        (".gitignore", "/target\n"),
+        ("src/lib.rs", "pub fn answer() -> u32 { 1 }\n"),
+    ] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, path, "temporary change\n");
+        support::commit(&s.top);
+        write(&s.top, path, original);
+        support::commit(&s.top);
+        assert!(!base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap());
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "request".into(),
+        });
+        assert!(
+            base_proof::check(&ctx, &s.base)
+                .unwrap_err()
+                .message
+                .contains("No test file")
+        );
+    }
+}
+
+#[test]
+fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
+    let s = Scenario::new("git --version", true);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let branch = support::git(&s.top, &["branch", "--show-current"]);
+    support::git(&s.top, &["checkout", "-q", "-b", "side"]);
+    write(&s.top, "src/lib.rs", "temporary side work\n");
+    support::commit(&s.top);
+    write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+    support::commit(&s.top);
+    support::git(&s.top, &["checkout", "-q", &branch]);
+    support::git(
+        &s.top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-ff",
+            "--no-edit",
+            "side",
+        ],
+    );
+    assert!(!base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap());
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.config_only_no_test = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head,
+        intent_source: "request".into(),
+    });
+    assert!(
+        base_proof::check(&ctx, &s.base)
+            .unwrap_err()
+            .message
+            .contains("No test file")
+    );
+}
+
+#[test]
+fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
+    // With `side_first`, the side branch is the first parent of the merge, so the core checks
+    // each side commit.
+    for (source_work, side_first) in [(false, false), (true, false), (false, true), (true, true)] {
+        let s = Scenario::new("git --version", true);
+        write(&s.top, ".prettierignore", "dist/\n");
+        support::commit(&s.top);
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        let branch = support::git(&s.top, &["branch", "--show-current"]);
+        support::git(&s.top, &["checkout", "-q", "-b", "side", &s.base]);
+        if source_work {
+            write(&s.top, "src/lib.rs", "temporary side work\n");
+            support::commit(&s.top);
+            write(&s.top, "src/lib.rs", "pub fn answer() -> u32 { 1 }\n");
+            support::commit(&s.top);
+        }
+        write(
+            &s.top,
+            &format!(".adlc/changes/{RUN}/questions.json"),
+            "[]\n",
+        );
+        support::commit(&s.top);
+        let merged = if side_first {
+            branch.clone()
+        } else {
+            support::git(&s.top, &["checkout", "-q", &branch]);
+            "side".to_owned()
+        };
+        support::git(
+            &s.top,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "merge",
+                "--no-ff",
+                "--no-edit",
+                &merged,
+            ],
+        );
+        assert_eq!(
+            base_proof::only_run_metadata_between(&s.top, RUN, &head, "HEAD").unwrap(),
+            !source_work
+        );
+        let mut ctx = s.ctx();
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true;
+        ctx.existing_work = Some(steps::ExistingWork {
+            head,
+            intent_source: "commits".into(),
+        });
+        let proof = base_proof::check(&ctx, &s.base);
+        if source_work {
+            assert!(proof.unwrap_err().message.contains("No test file"));
+        } else {
+            assert_eq!(proof.unwrap().evidence()["kind"], "config-only-no-test");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verified_config_only_proof_refuses_symlinked_metadata() {
+    let s = Scenario::new("git --version", true);
+    write(&s.top, ".prettierignore", "dist/\n");
+    support::commit(&s.top);
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    ctx.config_only_no_test = true;
+    ctx.existing_work = Some(steps::ExistingWork {
+        head,
+        intent_source: "commits".into(),
+    });
+    std::fs::rename(
+        s.top.join(".adlc/config.json"),
+        s.top.join(".adlc/copy.json"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink("copy.json", s.top.join(".adlc/config.json")).unwrap();
+    assert!(
+        base_proof::check(&ctx, &s.base)
+            .unwrap_err()
+            .message
+            .contains("symlink")
+    );
+}
+
+#[test]
+fn base_proof_vectors_run_in_process() {
+    for line in
+        include_str!("../../../../conformance/vectors/existing-work/base-proof.jsonl").lines()
+    {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let run = |v: &Value| RunResult {
+            exit: if v["timeout"] == true {
+                adlc_packs::command::Exit::TimedOut
+            } else {
+                v["exit"]
+                    .as_i64()
+                    .map_or(adlc_packs::command::Exit::Signal, |n| {
+                        adlc_packs::command::Exit::Code(n as i32)
+                    })
+            },
+            reported_test_failure: v["reportedTestFailure"] == true,
+        };
+        assert_eq!(
+            base_proof::decide_with_head(
+                v["testsRequired"].as_bool().unwrap(),
+                v["testFileCount"].as_u64().unwrap() as usize,
+                run(&v["runA"]),
+                run(&v["runB"]),
+                v.get("runC")
+                    .map(|c| (run(&c["base"]), run(&c["withTests"])))
+            )
+            .to_json(),
+            v["expect"],
+            "{}",
+            v["id"]
+        );
+    }
+}
+
+#[cfg(unix)]
+fn scripted(body: &str) -> Scenario {
+    use std::os::unix::fs::PermissionsExt;
+    let mut s = Scenario::new("./check", true);
+    write(&s.top, "check", &format!("#!/bin/sh\n{body}\n"));
+    std::fs::set_permissions(s.top.join("check"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s
+}
+
+#[cfg(unix)]
+#[test]
+fn base_tree_supports_read_only_git_commands() {
+    let s = scripted(
+        "set -e\ngit rev-parse HEAD\ngit ls-files | grep -qx 'tests/old.rs'\ngit diff --quiet -- src/lib.rs\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    s.change();
+    let proof = s.proof();
+    assert_eq!(proof.evidence()["kind"], "no-test-report");
+    for run in ["run-a", "run-b"] {
+        let log =
+            std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
+        assert!(log.lines().any(|line| line == s.base), "{run}: {log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn overlay_updates_index_and_uses_fresh_git_metadata() {
+    let s = scripted(
+        "if test -f tests/new.rs; then\n  git config --get fixture.marker && exit 0\n  git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 || exit 0\n  git ls-files --error-unmatch tests/old.rs >/dev/null 2>&1 && exit 0\n  git diff --cached --name-only | grep -qx tests/new.rs || exit 0\n  exit 1\nfi\ngit config fixture.marker from-run-a",
+    );
+    s.change();
+    support::git(&s.top, &["rm", "tests/old.rs"]);
+    support::commit(&s.top);
+    assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_git_ignores_checkout_and_inherited_configuration() {
+    let mut s = scripted(
+        "test \"$(git rev-parse --git-dir)\" = .git || exit 9\ntest -z \"${GIT_GRAFT_FILE+x}\" || exit 9\nif git config --get fixture.danger >/dev/null; then exit 9; fi\ngit diff HEAD -- src/lib.rs >/dev/null || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    write(&s.top, ".gitattributes", "*.rs filter=sentinel\n");
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let marker = s.state.join("executed");
+    let global = s.state.join("global-config");
+    std::fs::write(
+        &global,
+        format!(
+            "[fixture]\n  danger = global\n[filter \"sentinel\"]\n  clean = touch {}\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{"command":format!("GIT_CONFIG_GLOBAL='{}' GIT_COMMON_DIR='{}' GIT_GRAFT_FILE=synthetic-graft GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=fixture.danger GIT_CONFIG_VALUE_0=injected ./check", global.display(), s.top.join(".git").display())}}).to_string(),
+    );
+    support::commit(&s.top);
+    support::git(&s.top, &["config", "fixture.danger", "checkout"]);
+    support::git(
+        &s.top,
+        &[
+            "config",
+            "filter.sentinel.clean",
+            &format!("touch {}", marker.display()),
+        ],
+    );
+    s.proof();
+    assert!(!marker.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_overlay_is_visible_to_git_test_selection() {
+    let s = scripted(
+        "printf 'head=%s\\n' \"$(git rev-parse HEAD)\"\nif git ls-files --error-unmatch tests/extra.rs >/dev/null 2>&1; then\n  git diff --cached --name-only | grep -qx tests/extra.rs || exit 0\n  exit 1\nfi\nif git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
+    );
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
+    assert_eq!(proof.evidence()["runC"], json!({"base":0,"withTests":1}));
+    for run in ["run-c1", "run-c2"] {
+        let log =
+            std::fs::read_to_string(s.state.join(format!("output/base-proof/{run}.log"))).unwrap();
+        assert!(log.contains(&format!("head={head}")), "{run}: {log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_without_test_report_quotes_first_stderr_line() {
+    let s = scripted(
+        "printf 'starting\\n'\nprintf 'missing synthetic tool\\nmore detail\\n' >&2\nexit 1",
+    );
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"));
+    assert!(error.message.contains("missing synthetic tool"), "{error}");
+    assert!(!error.message.contains("more detail"), "{error}");
+    assert!(
+        !error.message.contains("base commit's own tests fail"),
+        "{error}"
+    );
+    assert!(!s.state.join("output/base-proof/run-b.log").exists());
+}
+
+/// A jest failure of a test is a red base; a suite that fails to load is a failed command.
+#[cfg(unix)]
+#[test]
+fn jest_reported_base_test_failure_is_red() {
+    for (tests, cause) in [
+        (
+            "  ● example\\nTest Suites: 1 failed, 1 total\\nTests: 1 failed, 1 total",
+            "base-proof-base-red",
+        ),
+        (
+            "  Test suite failed to run\\nTest Suites: 1 failed, 1 total\\nTests: 0 total",
+            "base-proof-command-failed",
+        ),
+    ] {
+        let s = scripted(&format!(
+            "printf 'FAIL tests/example.test.js\\n{tests}\\n' >&2\nexit 1"
+        ));
+        s.change();
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert_eq!(error.cause, Some(cause), "{error}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_scrubs_known_environment_values() {
+    let secret = ["synthetic", "unique", "value"].join("-");
+    if std::env::var("ADLC_PROOF_SCRUB_CHILD").as_deref() == Ok("1") {
+        let s = scripted("printf '%s\\n' \"$GITHUB_TOKEN\" >&2\nexit 1");
+        s.change();
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert!(!error.message.contains(&secret), "{error}");
+        assert!(error.message.contains("[redacted]"), "{error}");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "base_proof::base_command_failure_scrubs_known_environment_values",
+            "--nocapture",
+        ])
+        .env("ADLC_PROOF_SCRUB_CHILD", "1")
+        .env("GITHUB_TOKEN", &secret)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+        "the child ran no test"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn base_command_failure_scrubs_the_error_line() {
+    let secret = ["gh", "p_", &"x".repeat(36)].concat();
+    let s = scripted(&format!("printf '%s\\n' '{secret}' >&2\nexit 1"));
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(!error.message.contains(&secret), "{error}");
+    assert!(error.message.contains("[redacted]"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
+    let tool = "node_modules/typescript/bin/tsc";
+    let s = scripted(&format!(
+        "if test ! -f {tool}; then\nprintf \"Cannot find module '%s/{tool}'\\n\" \"$PWD\"\nexit 1\nfi"
+    ));
+    write(&s.top, ".git/info/exclude", "/node_modules/\n");
+    write(&s.top, tool, "installed only in the checkout");
+    s.change();
+    let error = steps::test_first_on_base(&s.ctx(), &s.base, false).unwrap_err();
+    assert_eq!(error.code(), "not-ready", "{error}");
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn temporary_tree_is_removed_after_success_refusal_timeout_and_signal() {
+    for (body, budget) in [
+        (
+            "if test -f tests/new.rs; then exit 1; fi",
+            steps::STEP_BUDGET,
+        ),
+        ("exit 1", steps::STEP_BUDGET),
+        ("sleep 2", Duration::from_secs(1)),
+        ("kill -TERM $$", steps::STEP_BUDGET),
+    ] {
+        let s = scripted(&format!(
+            "printf 'tree=%s\\n' \"$PWD\"\ntest -d .git || exit 9\ntest \"$CARGO_TARGET_DIR\" = \"$PWD/target\" || exit 9\n{body}"
+        ));
+        s.change();
+        let mut ctx = s.ctx();
+        ctx.deadline = Instant::now() + budget;
+        let result = base_proof::check(&ctx, &s.base);
+        let log = std::fs::read_to_string(s.state.join("output/base-proof/run-a.log")).unwrap();
+        let path = log
+            .lines()
+            .find_map(|line| line.strip_prefix("tree="))
+            .unwrap();
+        assert!(!Path::new(path).exists(), "{path}");
+        assert!(!Path::new(path).parent().unwrap().exists());
+        assert_eq!(result.is_ok(), body.starts_with("if test"), "{result:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn scopes_cover_the_merge_base_diff_and_are_recorded() {
+    let mut s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    write(&s.top, ".adlc/config.json", &json!({"test":{
+        "command":"unavailable-synthetic-command", "scopes":[{"paths":["src/**","tests/**"],"command":"./check"}]
+    }}).to_string());
+    // Keep the checked configuration at the base so the scope may be selected.
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let e = s.proof().evidence();
+    assert_eq!(e["command"], "./check");
+    assert_eq!(
+        e["scope"],
+        json!({"command":"./check","paths":["src/**","tests/**"]})
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn several_scopes_run_in_turn_and_are_recorded() {
+    // `./check b` fails once the new test is in the tree; `./check a` always passes.
+    let mut s = scripted("if test \"$1\" = b && test -f tests/new.rs; then exit 1; fi");
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{
+            "command":"unavailable-synthetic-command", "scopes":[
+                {"paths":["src/**"],"command":"./check a"},
+                {"paths":["tests/**"],"command":"./check b"}
+            ]
+        }})
+        .to_string(),
+    );
+    // Keep the checked configuration at the base so the scopes may be selected.
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let e = s.proof().evidence();
+    assert_eq!(e["command"], "./check a && ./check b");
+    assert_eq!(
+        e["scope"],
+        json!({"scopes":[
+            {"command":"./check a","paths":["src/**"]},
+            {"command":"./check b","paths":["tests/**"]}
+        ]})
+    );
+    assert_eq!(e["runA"], 0);
+    assert_eq!(e["runB"], 1);
+    let output = s.state.join("output/base-proof");
+    for log in ["run-a.log", "run-a-2.log", "run-b.log", "run-b-2.log"] {
+        assert!(output.join(log).exists(), "{log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn deleted_and_renamed_tests_are_overlaid() {
+    let s = scripted("if test -f tests/old.rs; then exit 0; fi\nexit 1");
+    support::git(&s.top, &["mv", "tests/old.rs", "tests/moved.rs"]);
+    support::commit(&s.top);
+    let e = s.proof().evidence();
+    assert_eq!(e["testPaths"], json!(["tests/moved.rs", "tests/old.rs"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn uncommitted_test_content_cannot_be_frozen_as_the_proved_commit() {
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    write(&s.top, "tests/new.rs", "// Not the proved test\n");
+    s.refused("committed");
+}
+
+#[cfg(unix)]
+#[test]
+fn command_cannot_change_base_sources_between_runs() {
+    let s = scripted("printf 'changed\\n' > src/lib.rs\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    s.refused("changed");
+}
+
+#[cfg(unix)]
+#[test]
+fn evidence_caps_paths_and_never_includes_raw_output() {
+    let s = scripted("echo synthetic-private-output\nif test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    for index in 0..205 {
+        write(
+            &s.top,
+            &format!("tests/many-{index:03}.rs"),
+            "// Synthetic test\n",
+        );
+    }
+    support::commit(&s.top);
+    let e = s.proof().evidence();
+    assert_eq!(e["testPaths"].as_array().unwrap().len(), 200);
+    assert_eq!(e["testPathCount"], 206);
+    assert!(!e.to_string().contains("synthetic-private-output"));
+    assert!(
+        std::fs::read_to_string(s.state.join("output/base-proof/run-b.log"))
+            .unwrap()
+            .contains("synthetic-private-output")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn lfs_stays_a_pointer_and_submodules_stay_empty() {
+    let mut s = scripted(
+        "test -d modules/child || exit 9\ntest ! -e modules/child/.git || exit 9\ntest -z \"$(ls -A modules/child)\" || exit 9\ngrep -q '^version https://git-lfs.github.com/spec/v1$' asset.bin || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    write(
+        &s.top,
+        ".gitattributes",
+        "asset.bin filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    write(
+        &s.top,
+        "asset.bin",
+        &format!(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:{}\nsize 12\n",
+            "0".repeat(64)
+        ),
+    );
+    support::commit(&s.top);
+    std::fs::create_dir_all(s.top.join("modules/child")).unwrap();
+    support::git(
+        &s.top,
+        &[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{},modules/child", s.base),
+        ],
+    );
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    assert_eq!(s.proof().evidence()["kind"], "no-test-report");
+}
+
+#[cfg(unix)]
+#[test]
+fn proof_command_credentials_are_scrubbed() {
+    let mut s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    let secret = ["gh", "p_", &"x".repeat(36)].concat();
+    // The run reads its config at the run base, so the base holds the command.
+    write(
+        &s.top,
+        ".adlc/config.json",
+        &json!({"test":{"command":format!("PROOF_TOKEN={secret} ./check")}}).to_string(),
+    );
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s.change();
+    let evidence = s.proof().evidence().to_string();
+    assert!(!evidence.contains(&secret));
+    assert!(evidence.contains("[redacted]"));
+}
+
+#[cfg(unix)]
+#[cfg(unix)]
+#[test]
+fn run_b_does_not_see_files_run_a_left_behind() {
+    let s = scripted("test ! -e .state/marker || exit 1\nmkdir -p .state\ntouch .state/marker");
+    write(&s.top, "tests/new.rs", "#[test]\nfn added() {}\n");
+    support::commit(&s.top);
+    s.refused("The tests pass on the base, so they prove nothing.");
+}
+
+#[cfg(unix)]
+#[test]
+fn unremovable_run_a_folder_does_not_refuse_the_proof() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let s = scripted(
+        "printf 'tree=%s\\n' \"$PWD\"\nif test -f tests/new.rs; then exit 1; fi; mkdir -p fixture/inner; touch fixture/inner/f; chmod 555 fixture/inner",
+    );
+    s.change();
+    let result = base_proof::check(&s.ctx(), &s.base);
+    let log = std::fs::read_to_string(s.state.join("output/base-proof/run-a.log")).unwrap();
+    let tree = Path::new(
+        log.lines()
+            .find_map(|line| line.strip_prefix("tree="))
+            .unwrap(),
+    );
+    // Clean up before asserting, including when the regression refuses Run B.
+    let inner = tree.join("fixture/inner");
+    if inner.exists() {
+        std::fs::set_permissions(inner, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let temp = tree.parent().unwrap();
+    if temp.exists() {
+        std::fs::remove_dir_all(temp).unwrap();
+    }
+    let proof = result.expect("Run A cleanup must not refuse a valid proof");
+    assert_eq!(proof.evidence()["runA"], 0);
+    assert_eq!(proof.evidence()["runB"], 1);
+    assert_eq!(proof.evidence()["kind"], "no-test-report");
+    assert!(!temp.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn deleting_the_only_changed_test_is_refused_before_running() {
+    let s = scripted("test -f tests/old.rs");
+    support::git(&s.top, &["rm", "tests/old.rs"]);
+    support::commit(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(
+        error.next,
+        "Add or keep a test that fails without the change, commit it, then call done."
+    );
+    assert!(!s.state.join("output/base-proof").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn base_tree_folder_is_private() {
+    let s = scripted(
+        "mode=$(stat -f %Lp . 2>/dev/null) || mode=$(stat -c %a .)\ntest \"$mode\" = 700 || exit 9\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    s.change();
+    s.proof();
+}
+
+#[cfg(unix)]
+fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
+    let mut ctx = s.ctx();
+    ctx.existing_work = Some(steps::ExistingWork {
+        head: head.into(),
+        intent_source: source.into(),
+    });
+    ctx
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_work_tests_that_pass_at_head_are_refused() {
+    let s = scripted(
+        "if grep -q 'answer(), 2' tests/new.rs 2>/dev/null && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
+    );
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn hollow() {}\n");
+    support::commit(&s.top);
+    let mut ctx = head_context(&s, &head, "request");
+    ctx.tests_required = true;
+    ctx.config_only_no_test = true; // Even a stale flag cannot suppress Run C.
+    let err = base_proof::check(&ctx, &s.base).unwrap_err();
+    assert_eq!(err.code(), "base-proof-passes-at-head");
+    assert!(err.message.contains("These new tests already pass"));
+    assert!(s.state.join("output/base-proof/run-c1.log").exists());
+    assert!(s.state.join("output/base-proof/run-c2.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn extra_work_tests_that_fail_at_head_are_accepted() {
+    let s = scripted(
+        "if test -f tests/extra.rs; then exit 1; fi\nif test -f tests/new.rs && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
+    );
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let proof = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap();
+    assert_eq!(proof.evidence()["runC"], json!({"base":0,"withTests":1}));
+    assert!(!s.top.join("target").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_run_timeout_is_not_proof() {
+    let s = scripted(
+        "if grep -q '{ 2 }' src/lib.rs; then sleep 8; exit 1; fi\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let mut ctx = head_context(&s, &head, "request");
+    ctx.deadline = Instant::now() + Duration::from_secs(5);
+    let err = base_proof::check(&ctx, &s.base).unwrap_err();
+    assert!(err.message.contains("timed out"), "{err}");
+    assert!(s.state.join("output/base-proof/run-c1.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_run_signal_is_not_proof() {
+    let s = scripted(
+        "if grep -q '{ 2 }' src/lib.rs; then kill -TERM $$; fi\nif test -f tests/new.rs; then exit 1; fi",
+    );
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+    support::commit(&s.top);
+    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    assert!(err.message.contains("signal"), "{err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn red_commits_refuse_head_proof_with_next_action() {
+    let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+    s.change();
+    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+    write(
+        &s.top,
+        "tests/extra.rs",
+        "#[test] fn hollow() { assert!(true); }\n",
+    );
+    support::commit(&s.top);
+    let err = base_proof::check(&head_context(&s, &head, "request"), &s.base).unwrap_err();
+    assert_eq!(err.code(), "base-proof-red-at-head");
+    assert_eq!(
+        err.message,
+        "The commits' own tests fail at their head, so a new test's failure cannot be told apart from theirs."
+    );
+    assert_eq!(
+        err.next,
+        "Make the commits' tests pass, commit, then ask the owner to stop this run with the `confirm` action, kind `stop`, and start again, or drop the request's extra work."
+    );
+    assert!(s.state.join("output/base-proof/run-c1.log").exists());
+    assert!(!s.state.join("output/base-proof/run-c2.log").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn head_run_is_not_used_for_other_intent_sources() {
+    for source in ["commits", "pull-request", "answer"] {
+        let s = scripted("if test -f tests/new.rs; then exit 1; fi");
+        s.change();
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, "tests/extra.rs", "#[test] fn extra() {}\n");
+        support::commit(&s.top);
+        base_proof::check(&head_context(&s, &head, source), &s.base).unwrap();
+        assert!(!s.state.join("output/base-proof/run-c1.log").exists());
+        assert!(!s.state.join("output/base-proof/run-c2.log").exists());
+    }
+}
+
+/// A TypeScript package whose dependencies are installed, and ignored, only in the checkout.
+#[cfg(unix)]
+fn typescript(body: &str) -> Scenario {
+    let mut s = scripted(body);
+    write(&s.top, ".gitignore", "/target\nnode_modules/\n");
+    write(&s.top, "package.json", "{\"name\":\"synthetic-proof\"}\n");
+    write(
+        &s.top,
+        "packages/lib/package.json",
+        "{\"name\":\"@synthetic/lib\"}\n",
+    );
+    write(&s.top, "packages/lib/index.ts", "export const lib = 1;\n");
+    support::commit(&s.top);
+    s.base = support::git(&s.top, &["rev-parse", "HEAD"]);
+    changes::record_base_at(&s.top, &s.state, &s.base).unwrap();
+    s
+}
+
+#[cfg(unix)]
+fn install(top: &Path) {
+    write(top, "node_modules/dep/index.js", "module.exports = 1;\n");
+    std::fs::create_dir_all(top.join("node_modules/.bin")).unwrap();
+    std::fs::create_dir_all(top.join("node_modules/@synthetic")).unwrap();
+    std::os::unix::fs::symlink("../dep/index.js", top.join("node_modules/.bin/dep")).unwrap();
+    std::os::unix::fs::symlink(
+        "../../packages/lib",
+        top.join("node_modules/@synthetic/lib"),
+    )
+    .unwrap();
+    write(top, "packages/lib/node_modules/inner/index.js", "inner\n");
+}
+
+#[cfg(unix)]
+fn typescript_change(top: &Path) {
+    write(
+        top,
+        "src/answer.test.ts",
+        "import { expect, test } from 'vitest';\ntest('answer', () => expect(2).toBe(2));\n",
+    );
+    support::commit(top);
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_base_proof_uses_a_copy_of_installed_dependencies() {
+    let s = typescript(
+        "set -e\ntest -f node_modules/dep/index.js\ntest \"$(readlink node_modules/.bin/dep)\" = ../dep/index.js\ntest -f node_modules/.bin/dep\ntest -f node_modules/@synthetic/lib/index.ts\ntest -f packages/lib/node_modules/inner/index.js\nif test -f src/answer.test.ts; then\n  test ! -e node_modules/.cache || exit 0\n  exit 1\nfi\nmkdir node_modules/.cache\necho run-a > node_modules/.cache/results\necho changed > node_modules/dep/index.js",
+    );
+    install(&s.top);
+    typescript_change(&s.top);
+    let proof = s.proof();
+    assert_eq!(proof.evidence()["kind"], "no-test-report");
+    assert_eq!(proof.evidence()["testPaths"], json!(["src/answer.test.ts"]));
+    assert!(!s.top.join("node_modules/.cache").exists());
+    assert_eq!(
+        std::fs::read_to_string(s.top.join("node_modules/dep/index.js")).unwrap(),
+        "module.exports = 1;\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_base_proof_without_installed_dependencies_names_the_install() {
+    let s = typescript(
+        "test -f node_modules/dep/index.js && exit 0\necho \"Cannot find module 'dep'\" >&2\nexit 1",
+    );
+    typescript_change(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-command-failed"), "{error}");
+    assert!(
+        error.message.contains("Cannot find module 'dep'"),
+        "{error}"
+    );
+    assert!(
+        error
+            .message
+            .contains("The checkout has no installed dependencies (`node_modules`) in `.`"),
+        "{error}"
+    );
+    assert!(error.next.contains("run npm ci in its folder"), "{error}");
+    assert!(
+        error
+            .next
+            .ends_with("Do this in `.` in the checkout, then call done."),
+        "{error}"
+    );
+    assert!(!s.top.join("node_modules").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_dependency_links_out_of_the_repository_are_refused() {
+    let outside = support::scratch("base-proof-outside");
+    for (link, target) in [
+        ("node_modules/abs", outside.display().to_string()),
+        ("node_modules/up", "../../escape".to_string()),
+        ("node_modules/.bin/chain", "hop/../../escape".to_string()),
+        ("packages/lib/node_modules/top", "../../../..".to_string()),
+    ] {
+        let s = typescript("echo ran > ran.txt\nexit 0");
+        install(&s.top);
+        std::fs::create_dir_all(s.top.join(link).parent().unwrap()).unwrap();
+        if link.ends_with("chain") {
+            // Each link stays inside on its own, but `hop` is the export root, so
+            // `hop/../../escape` leaves it.
+            std::os::unix::fs::symlink("../..", s.top.join("node_modules/.bin/hop")).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, s.top.join(link)).unwrap();
+        typescript_change(&s.top);
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert!(
+            error.message.contains("points outside the repository"),
+            "{link}: {error}"
+        );
+        assert!(error.next.contains("npm ci"), "{link}: {error}");
+        assert!(!s.state.join("output/base-proof/run-a.log").exists());
+        assert!(!s.top.join("ran.txt").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn typescript_symlinked_dependency_folder_is_refused() {
+    let s = typescript("exit 0");
+    let elsewhere = support::scratch("base-proof-modules");
+    write(&elsewhere, "dep/index.js", "module.exports = 1;\n");
+    std::os::unix::fs::symlink(&*elsewhere, s.top.join("node_modules")).unwrap();
+    typescript_change(&s.top);
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("`node_modules` in the checkout is a symlink"),
+        "{error}"
+    );
+    assert!(error.next.contains("npm ci"), "{error}");
+    assert!(
+        error.next.contains("Do this in `.` in the checkout"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_that_timed_out_in_run_b_is_not_proof() {
+    let s = scripted(
+        "if test -f tests/new.rs; then\n  echo 'test added has been running for over 60 seconds'\n  echo 'test added ... FAILED'\n  echo 'test result: FAILED. 0 passed; 1 failed'\n  exit 101\nfi",
+    );
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("test-timed-out"), "{error}");
+    assert!(
+        error.message.contains("(run-b)") && error.message.contains("likely timed out: `added`"),
+        "{error}"
+    );
+    assert!(error.next.contains("fail fast"), "{error}");
+}

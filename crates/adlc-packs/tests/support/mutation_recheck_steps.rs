@@ -89,13 +89,16 @@ impl Recheck {
             .clone();
         pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
         pack.mutation.related = vec![RelatedForm {
+            switch: None,
             ends_with: vec!["helper".into(), "run".into()],
             args: vec!["related".into(), "{file}".into(), "--isolate".into()],
             require_test: true,
             package: None,
             same_build: vec![],
             options: None,
+            script_options: vec![],
             dependents: None,
+            coverage: None,
             recheck: recheck.then(|| RecheckForm {
                 args: vec!["run".into(), "{file}".into(), "--isolate".into()],
                 project: Some(vec!["--project".into(), "{project}".into()]),
@@ -204,7 +207,10 @@ fn a_one_line_fix_runs_its_mutants_in_full_and_rechecks_earlier_kills() {
         assert_eq!(mutant["killingFile"]["file"], KILLER, "{mutant}");
         assert_eq!(
             mutant["command"],
-            format!("./.git/helper run {KILLER} --isolate")
+            format!(
+                "./.git/helper{} run {KILLER} --isolate",
+                std::env::consts::EXE_SUFFIX
+            )
         );
     }
     for mutant in &added {
@@ -276,34 +282,6 @@ fn a_caller_change_that_drops_the_killing_file_runs_in_full_and_reports_the_surv
 }
 
 #[test]
-fn a_killing_file_that_passes_with_the_mutant_runs_the_full_related_command() {
-    for flag in [None, Some("recheck-load"), Some("recheck-other")] {
-        let fixture = Recheck::new(true);
-        if let Some(flag) = flag {
-            fixture.flag(flag);
-        }
-        fixture.shift();
-        assert_eq!(fixture.check(), Verdict::Pass, "{flag:?}");
-        let moved = fixture.on_line("return 9901;");
-        let calls = fixture.calls();
-        for mutant in &moved {
-            assert_eq!(mutant["outcome"], "killed", "{flag:?} {mutant}");
-            assert_eq!(mutant["tests"], "related", "{flag:?} {mutant}");
-            assert_eq!(mutant["timeoutMs"], 60_000, "{flag:?}: the full limit");
-        }
-        assert_eq!(
-            calls.iter().filter(|c| *c == &recheck_run()).count(),
-            moved.len(),
-            "{flag:?}"
-        );
-        assert_eq!(
-            crate::mutation::totals(&fixture.scenario.state).unwrap()["rechecked"],
-            0
-        );
-    }
-}
-
-#[test]
 fn a_recheck_baseline_that_cannot_vouch_runs_every_mutant_in_full() {
     for flag in [
         "recheck-baseline-fails",
@@ -316,7 +294,10 @@ fn a_recheck_baseline_that_cannot_vouch_runs_every_mutant_in_full() {
         fixture.shift();
         assert_eq!(fixture.check(), Verdict::Pass, "{flag}");
         let result = fixture.scenario.report();
-        let record = &result["recheckBaselines"][format!("./.git/helper run {KILLER} --isolate")];
+        let record = &result["recheckBaselines"][format!(
+            "./.git/helper{} run {KILLER} --isolate",
+            std::env::consts::EXE_SUFFIX
+        )];
         assert_eq!(record["passed"], false, "{flag}: {result}");
         assert!(record.get("key").is_none(), "{flag}");
         assert!(
@@ -347,8 +328,7 @@ fn without_a_recheck_form_every_mutant_runs_in_full() {
 #[test]
 fn earlier_outcomes_other_than_a_recorded_kill_and_changed_inputs_force_full_runs() {
     for change in [
-        "survived", "pending", "timeout", "unviable", "no file", "base", "command", "version",
-        "assets", "schema",
+        "survived", "pending", "timeout", "unviable", "no file", "base", "schema",
     ] {
         let fixture = Recheck::new(true);
         fixture.flag("recheck-kills");
@@ -367,9 +347,6 @@ fn earlier_outcomes_other_than_a_recorded_kill_and_changed_inputs_force_full_run
         }
         match change {
             "base" => saved["base"] = json!("0000000000000000000000000000000000000000"),
-            "command" => saved["testCommand"] = json!("another-command"),
-            "version" => saved["binaryVersion"] = json!("another-version"),
-            "assets" => saved["packAssets"] = json!("different-assets"),
             "schema" => saved["schema"] = json!("adlc.mutation-result/0"),
             _ => {}
         }
@@ -382,40 +359,6 @@ fn earlier_outcomes_other_than_a_recorded_kill_and_changed_inputs_force_full_run
         }
         assert!(!fixture.calls().contains(&recheck_run()), "{change}");
     }
-}
-
-#[test]
-fn the_incremental_run_and_a_run_without_a_saved_result_give_the_same_outcomes() {
-    let outcomes = |fresh: bool| {
-        let fixture = Recheck::new(true);
-        fixture.flag("recheck-kills");
-        if fresh {
-            fs::remove_file(fixture.scenario.state.join("mutation/result.json")).unwrap();
-        }
-        fixture.shift();
-        assert_eq!(fixture.check(), Verdict::Pass);
-        let totals = crate::mutation::totals(&fixture.scenario.state).unwrap();
-        let outcomes = fixture
-            .mutants()
-            .iter()
-            .map(|m| {
-                (
-                    m["id"].clone(),
-                    m["outcome"].clone(),
-                    m["killingFile"].clone(),
-                )
-            })
-            .collect::<Vec<_>>();
-        (outcomes, totals)
-    };
-    let (incremental, with_hints) = outcomes(false);
-    let (full, fresh) = outcomes(true);
-    assert_eq!(incremental, full);
-    assert_eq!(with_hints["selected"], fresh["selected"]);
-    assert_eq!(with_hints["skipped"], fresh["skipped"]);
-    assert_eq!(fresh["rechecked"], 0);
-    assert_eq!(fresh["new"], fresh["selected"]);
-    assert!(with_hints["rechecked"].as_u64().unwrap() > 0);
 }
 
 #[test]

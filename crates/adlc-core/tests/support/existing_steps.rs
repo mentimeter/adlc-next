@@ -9,8 +9,7 @@ use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-#[path = "pull_server.rs"]
-pub mod pull_server;
+pub(crate) use crate::pull_server;
 
 pub const TEST: &str = "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n";
 pub struct Run {
@@ -367,7 +366,7 @@ impl Run {
                 "https://github.com/example/project.git",
             ],
         );
-        self.host.open(&head);
+        self.host.open(&head, &self.id);
         // The closing certificate has already pinned the head checked here.
         let reply = self.call(&["next"]);
         assert_eq!(reply["step"], "pull-request", "{reply}");

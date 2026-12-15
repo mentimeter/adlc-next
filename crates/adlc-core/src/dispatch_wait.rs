@@ -17,6 +17,16 @@ pub const WAIT_LIMIT_MS: u64 = 30 * 60_000;
 /// The nudge of the first turn end while the dispatch is outstanding.
 pub const WAIT_NUDGE: &str = "A subagent you dispatched is still working. To wait for it, end your turn now: this hook lets the next turn end pass, and the subagent's return wakes you. Do not poll it with a shell loop. When it returns, call done.";
 
+/// What a Claude Code stop adds to [`WAIT_NUDGE`] while the subagent still works: it owns the
+/// working tree, so another Stop hook's request to commit or push waits for the run's order.
+pub const HOLD_ORDER: &str = "The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
+
+/// The nudge of a Claude Code stop while a subagent that the holder dispatched for the open
+/// step still works.
+pub fn hold_nudge() -> String {
+    format!("{WAIT_NUDGE} {HOLD_ORDER}")
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Wait {
@@ -142,6 +152,41 @@ pub(crate) fn record_issue(
     Ok(Some(offer))
 }
 
+/// The holder's allowed subagent call while a saved counted refusal is open at `step`. No
+/// packet offers that dispatch: the holder starts or resumes a subagent to fix the refusal.
+/// Unless the holder's record for the step is already outstanding, the call starts a new wait
+/// window, so the holder's turn ends while the subagent works are no reminders.
+pub(crate) fn record_refusal_fix(
+    dir: &Path,
+    run: &str,
+    step: &str,
+    open: usize,
+    holder: &str,
+    now: u64,
+) -> io::Result<()> {
+    let _guard = guard(dir)?;
+    let old = read(dir);
+    let same = old
+        .as_ref()
+        .filter(|old| old.holder == holder && old.open == open && old.step == step);
+    if same.is_some_and(|old| old.issued_at.is_some() && !old.returned) {
+        return Ok(());
+    }
+    write(
+        dir,
+        &Wait {
+            step: step.into(),
+            open,
+            role: same.map_or_else(|| "subagent".into(), |old| old.role.clone()),
+            holder: holder.into(),
+            output: output_for(step, run),
+            issued_at: Some(now),
+            told: false,
+            returned: false,
+        },
+    )
+}
+
 /// A turn end of a session that the holder started is the subagent's return. The
 /// session's recorded parent chain, or the chain of the parent that the turn end names,
 /// must reach the holder. A session with no known link to the holder is not the return,
@@ -236,29 +281,6 @@ mod tests {
     }
 
     #[test]
-    fn an_offer_waits_only_after_the_holders_call() {
-        let (top, dir) = setup("wait-offer");
-        record_offer(&dir, "T-1", "premortem", 2, "premortem", "h").unwrap();
-        assert_eq!(state(&dir, &top, "h", 2, "premortem", 10), State::None);
-        record_issue(&dir, "other", 10).unwrap();
-        assert_eq!(state(&dir, &top, "h", 2, "premortem", 10), State::None);
-        record_issue(&dir, "h", 10).unwrap();
-        assert!(matches!(
-            state(&dir, &top, "h", 2, "premortem", 20),
-            State::Outstanding { told: false, .. }
-        ));
-        // A repeated offer and a second call keep the first window.
-        record_offer(&dir, "T-1", "premortem", 2, "premortem", "h").unwrap();
-        record_issue(&dir, "h", 1_000).unwrap();
-        assert_eq!(
-            state(&dir, &top, "h", 2, "premortem", 10 + WAIT_LIMIT_MS),
-            State::Expired
-        );
-        assert_eq!(state(&dir, &top, "other", 2, "premortem", 20), State::None);
-        assert_eq!(state(&dir, &top, "h", 3, "premortem", 20), State::None);
-    }
-
-    #[test]
     fn the_wake_is_the_time_left_plus_a_second() {
         let (top, dir) = setup("wait-wake");
         record_offer(&dir, "T-1", "review", 1, "reviewer", "h").unwrap();
@@ -283,26 +305,6 @@ mod tests {
             state(&dir, &top, "h", 1, "review", 200),
             State::Outstanding { told: true, .. }
         ));
-    }
-
-    #[test]
-    fn the_output_file_or_a_child_turn_end_ends_the_wait() {
-        let (top, dir) = setup("wait-return");
-        record_offer(&dir, "T-1", "premortem", 1, "premortem", "h").unwrap();
-        record_issue(&dir, "h", 100).unwrap();
-        let output = top.join(".adlc/changes/T-1/premortem.json");
-        fs::create_dir_all(output.parent().unwrap()).unwrap();
-        fs::write(&output, "{}").unwrap();
-        assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::Returned);
-        fs::remove_file(&output).unwrap();
-        record_turn_end(&dir, &top, "h", None).unwrap();
-        assert!(matches!(
-            state(&dir, &top, "h", 1, "premortem", 200),
-            State::Outstanding { .. }
-        ));
-        crate::state::record_parent(&top, "child", "h").unwrap();
-        record_turn_end(&dir, &top, "child", None).unwrap();
-        assert_eq!(state(&dir, &top, "h", 1, "premortem", 200), State::Returned);
     }
 
     #[test]

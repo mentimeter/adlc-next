@@ -45,6 +45,26 @@ pub fn child_skipped(output: &Output) -> bool {
         && String::from_utf8_lossy(&output.stderr).contains("Skipping ")
 }
 
+/// Whether a child test process ran exactly one test and that test passed.
+///
+/// A child started with `--exact <name>` runs no test when no full test name matches, and still
+/// exits with success. In a test binary with modules, the full name is `<module>::<test>`.
+pub fn ran_one_test(output: &Output) -> bool {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    output.status.success() && stdout.contains("running 1 test") && stdout.contains(" 1 passed;")
+}
+
+/// Fails unless a child test process ran exactly one test and that test passed. See [`ran_one_test`].
+pub fn assert_ran_one_test(output: &Output) {
+    assert!(
+        ran_one_test(output),
+        "the child test process failed or ran no test. Check that its `--exact` name is the full \
+         `<module>::<test>` name.\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Set to `1` on a child test process, together with its `GIT_CONFIG_GLOBAL`, by a parent test that
 /// hands the child a chosen git config. The child then keeps the `GIT_CONFIG_GLOBAL`,
 /// `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` it was started with. Without it,
@@ -78,7 +98,12 @@ fn config_from_parent() -> bool {
 ///   tests, or a `GIT_CONFIG_COUNT` that adds config. A `GIT_TRACE*` variable stays: it only records
 ///   what git does, and a parent test sets it to count the git commands of its child.
 /// - `GIT_CONFIG_GLOBAL` names a file in a folder that does not exist, and `GIT_CONFIG_NOSYSTEM` is `1`.
-/// - A parent test that sets [`GIT_CONFIG_FROM_PARENT`] keeps its chosen config locations.
+/// - `XDG_CONFIG_HOME` names that same folder. Git reads its default global ignore and attributes files,
+///   `git/ignore` and `git/attributes`, from there (or from `~/.config` without it), also when it reads
+///   no global config. So a global ignore of the computer cannot hide a fixture file, and a global `eol`
+///   attribute cannot change its line endings.
+/// - A parent test that sets [`GIT_CONFIG_FROM_PARENT`] keeps its chosen config locations, and its
+///   `XDG_CONFIG_HOME` when it sets one.
 ///
 /// A test that needs another config or another `GIT_*` variable sets it on `command` after this call.
 pub fn isolate_git_config(command: &mut Command) -> &mut Command {
@@ -91,13 +116,16 @@ pub fn isolate_git_config(command: &mut Command) -> &mut Command {
             command.env_remove(&key);
         }
     }
+    let folder = format!("adlc-absent-git-config-{}", std::process::id());
+    // A folder that is never created: git reads no global config, ignore or attributes file from it,
+    // and a `git config --global` write fails instead of leaving a file for a later process.
+    // scratch: allow: this folder is never created.
+    let absent = std::env::temp_dir().join(folder);
     if !from_parent || std::env::var_os("GIT_CONFIG_GLOBAL").is_none() {
-        let folder = format!("adlc-absent-git-config-{}", std::process::id());
-        // A file in a folder that is never created: git reads no global config, and a
-        // `git config --global` write fails instead of leaving a file for a later process.
-        // scratch: allow: this folder is never created.
-        let absent = std::env::temp_dir().join(folder).join("gitconfig");
-        command.env("GIT_CONFIG_GLOBAL", absent);
+        command.env("GIT_CONFIG_GLOBAL", absent.join("gitconfig"));
+    }
+    if !from_parent || std::env::var_os("XDG_CONFIG_HOME").is_none() {
+        command.env("XDG_CONFIG_HOME", &absent);
     }
     if !from_parent
         || (std::env::var_os("GIT_CONFIG_SYSTEM").is_none()
@@ -126,25 +154,119 @@ pub fn git() -> Command {
     command
 }
 
+/// Runs a fixture git command in `dir` through [`git`] and returns its standard output.
+///
+/// A test builds its fixture repository with this function, or with [`git_in_with_input`] when git
+/// reads standard input. The error names the command, the folder and the error output of git.
+pub fn git_in(dir: &std::path::Path, args: &[&str]) -> Result<String, String> {
+    run_git(dir, args, None)
+}
+
+/// Runs a fixture git command in `dir` through [`git`] with `input` on its standard input, and
+/// returns its standard output. Use it for a command such as `hash-object --stdin` or `mktree`.
+pub fn git_in_with_input(
+    dir: &std::path::Path,
+    args: &[&str],
+    input: &str,
+) -> Result<String, String> {
+    run_git(dir, args, Some(input))
+}
+
+fn run_git(dir: &std::path::Path, args: &[&str], input: Option<&str>) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let cannot_run = |error: std::io::Error| {
+        format!("cannot run git {args:?}: {error}. Install git and put it on PATH.")
+    };
+    let mut child = git()
+        .args(args)
+        .current_dir(dir)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(cannot_run)?;
+    // Write the input on another thread, so a large input cannot fill both pipes and stall git.
+    let writer = input.map(|input| {
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let input = input.to_owned();
+        std::thread::spawn(move || stdin.write_all(input.as_bytes()))
+    });
+    let output = child.wait_with_output().map_err(cannot_run)?;
+    if let Some(writer) = writer {
+        writer
+            .join()
+            .expect("the stdin writer does not panic")
+            .map_err(cannot_run)?;
+    }
+    if !output.status.success() {
+        return Err(format!(
+            "git {args:?} failed in {}: {}",
+            dir.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The settings that [`init_repo`] writes into the repository config, as `(section, key, value)`.
+const REPO_SETTINGS: [(&str, &str, &str); 4] = [
+    ("user", "name", "Fixture"),
+    ("user", "email", "fixture@example.test"),
+    ("commit", "gpgsign", "false"),
+    ("core", "autocrlf", "false"),
+];
+
 /// Makes `dir`, an existing folder, a git repository with no commit in it.
 ///
 /// The branch is `master`. The repository config holds a fixture identity, and turns commit signing
 /// and line-ending conversion off, so a commit in it does not depend on the computer.
+///
+/// For a folder with no `.git` entry, it starts one git process. For a folder that already holds a
+/// repository, such as a clone, it also runs one `git config` for each setting, which replaces a
+/// value that is already there.
 pub fn init_repo(dir: &std::path::Path) {
+    let git_dir = dir.join(".git");
+    let new = git_dir
+        .symlink_metadata()
+        .is_err_and(|error| error.kind() == ErrorKind::NotFound);
     let status = git()
         .args(["init", "--quiet", "--initial-branch=master"])
         .current_dir(dir)
         .status()
         .expect("git is needed for these tests");
     assert!(status.success(), "git init failed in {}", dir.display());
-    for (key, value) in [
-        ("user.name", "Fixture"),
-        ("user.email", "fixture@example.test"),
-        ("commit.gpgsign", "false"),
-        ("core.autocrlf", "false"),
-    ] {
+    if new {
+        // Git wrote this config just now and it holds none of the settings, so adding them gives
+        // the same file as one `git config` for each. Each process start is slow on Windows and
+        // on a computer whose security agent inspects every new process.
+        let config = git_dir.join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap_or_else(|error| {
+            panic!(
+                "Cannot read {} after git init: {error}. Check that the folder is readable.",
+                config.display()
+            )
+        });
+        for (section, key, value) in REPO_SETTINGS {
+            text.push_str(&format!("[{section}]\n\t{key} = {value}\n"));
+        }
+        std::fs::write(&config, text).unwrap_or_else(|error| {
+            panic!(
+                "Cannot write {}: {error}. Check that the folder is writable.",
+                config.display()
+            )
+        });
+        return;
+    }
+    for (section, key, value) in REPO_SETTINGS {
+        let key = format!("{section}.{key}");
         let status = git()
-            .args(["config", "--local", key, value])
+            .args(["config", "--local", &key, value])
             .current_dir(dir)
             .status()
             .unwrap();
@@ -222,6 +344,78 @@ pub fn in_git_isolated_child() -> bool {
     true
 }
 
+/// Global attributes files that a person can have, by name. Each one changes how git writes and reads
+/// working files. `none` names no attributes file.
+pub const GLOBAL_ATTRIBUTES: [(&str, &str); 3] = [
+    ("none", ""),
+    ("crlf", "* text eol=crlf\n"),
+    ("binary", "* binary\n"),
+];
+
+/// Set in a child test process that [`in_global_attributes_children`] started, to `<test>=<name>`.
+const GLOBAL_ATTRIBUTES_CHILD: &str = "ADLC_TEST_GLOBAL_ATTRIBUTES_CHILD";
+
+/// Runs the calling test again in one child test process for each of [`GLOBAL_ATTRIBUTES`], and
+/// returns `true` in the parent once every child passed. Returns `false` in a child, which runs the
+/// test body. Start the test with `if in_global_attributes_children(&folder) { return; }`.
+///
+/// Each child gets a global git config in `folder` that names its attributes file in
+/// `core.attributesFile`, with the fixture identity. [`git`] in the child keeps that config, so the
+/// fixture and the code under test both read the attributes, as on the computer of such a person.
+/// The test body asserts one result, so every attributes file must give the same result.
+pub fn in_global_attributes_children(folder: &std::path::Path) -> bool {
+    let thread = std::thread::current();
+    let name = thread
+        .name()
+        .filter(|name| *name != "main")
+        .expect("in_global_attributes_children reads the test name from the test thread. Call it from the test function itself.");
+    if std::env::var(GLOBAL_ATTRIBUTES_CHILD)
+        .is_ok_and(|value| value.split_once('=').is_some_and(|(test, _)| test == name))
+    {
+        return false;
+    }
+    let exe = std::env::current_exe()
+        .unwrap_or_else(|error| panic!("Cannot find the test binary to rerun {name}: {error}."));
+    for (label, attributes) in GLOBAL_ATTRIBUTES {
+        let home = folder.join(format!("global-attributes-{label}"));
+        std::fs::create_dir_all(home.join("xdg")).unwrap();
+        let mut config = format!(
+            "[user]\n\tname = {FIXTURE_GIT_NAME}\n\temail = {FIXTURE_GIT_EMAIL}\n[commit]\n\tgpgSign = false\n"
+        );
+        if !attributes.is_empty() {
+            let file = home.join("attributes");
+            std::fs::write(&file, attributes).unwrap();
+            let file = file.to_string_lossy().replace('\\', "/");
+            config.push_str(&format!("[core]\n\tattributesFile = {file}\n"));
+        }
+        let global = home.join("gitconfig");
+        std::fs::write(&global, config).unwrap();
+        let mut command = Command::new(&exe);
+        command.args(["--exact", name, "--nocapture", "--include-ignored"]);
+        isolate_git_config(&mut command);
+        command
+            .env(GLOBAL_ATTRIBUTES_CHILD, format!("{name}={label}"))
+            .env(GIT_CONFIG_FROM_PARENT, "1")
+            .env("GIT_CONFIG_GLOBAL", &global)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("XDG_CONFIG_HOME", home.join("xdg"));
+        let output = command.output().unwrap_or_else(|error| {
+            panic!("Cannot rerun {name} in a child test process: {error}.")
+        });
+        relay_skips(&output.stderr);
+        if child_skipped(&output) {
+            continue;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{name} failed with the global attributes file `{label}` ({attributes:?}).\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    true
+}
+
 /// Whether `variable` is `1`, or the `CI` variable is set.
 fn required(variable: &str) -> bool {
     std::env::var_os(variable).is_some_and(|value| value == "1") || std::env::var_os("CI").is_some()
@@ -253,6 +447,33 @@ pub fn has_program(program: impl AsRef<std::ffi::OsStr>, probe: &[&str]) -> bool
     }
 }
 
+/// The words that a skip prints on Windows, where the program `script` does not exist.
+pub const NO_SCRIPT_ON_WINDOWS: &str = "Windows has no `script` program";
+
+/// Whether `test`, which types into a pseudo-terminal from the program `script` (util-linux), must
+/// skip. Returns `true` after it printed why.
+///
+/// - On Windows, `script` does not exist, so the test always skips, also in CI. It runs on Linux and
+///   macOS.
+/// - Elsewhere, a `script` that cannot run `script --version` is a [`skip`], which fails in CI.
+pub fn skip_without_script(test: &str) -> bool {
+    if cfg!(windows) {
+        eprintln!(
+            "Skipping {test}: {NO_SCRIPT_ON_WINDOWS}, so this test runs only on Linux and macOS."
+        );
+        return true;
+    }
+    let runs = Command::new("script")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success());
+    if runs {
+        return false;
+    }
+    skip(test, "the program `script`", "Install script (util-linux).");
+    true
+}
+
 /// Whether a test that needs `program` must skip. Returns `true` after [`skip`] printed why.
 pub fn skip_without_program(test: &str, program: &str, probe: &[&str], fix: &str) -> bool {
     if has_program(program, probe) {
@@ -260,6 +481,60 @@ pub fn skip_without_program(test: &str, program: &str, probe: &[&str], fix: &str
     }
     skip(test, &format!("the program `{program}`"), fix);
     true
+}
+
+/// The oldest Node major version that the tests which run `node` accept, as `engines` in
+/// `package.json` sets it.
+pub const NODE_MINIMUM_MAJOR: u64 = 24;
+
+/// Why the Node that printed `version` (the output of `node --version`) is too old for `test`, or
+/// `None` when it is new enough. A version that the check cannot read is too old, so the reason
+/// names it.
+pub fn node_version_problem(test: &str, version: &str) -> Option<String> {
+    let version = version.trim();
+    let major = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u64>().ok());
+    match major {
+        Some(major) if major >= NODE_MINIMUM_MAJOR => None,
+        Some(_) => Some(format!(
+            "{test} needs Node {NODE_MINIMUM_MAJOR} or newer, and `node` on PATH is {version}. Install Node {NODE_MINIMUM_MAJOR} or newer and put it first on PATH, then run the test again."
+        )),
+        None => Some(format!(
+            "{test} needs Node {NODE_MINIMUM_MAJOR} or newer, and `node --version` printed {version:?}, which is not a Node version. Install Node {NODE_MINIMUM_MAJOR} or newer and put it first on PATH, then run the test again."
+        )),
+    }
+}
+
+/// Whether `test`, which runs `node`, must skip. Returns `true` after [`skip`] printed why when
+/// `node` is not on PATH.
+///
+/// Panics when `node` is older than [`NODE_MINIMUM_MAJOR`], with a message that names the version
+/// it needs and the version it found. An older Node fails such a test in ways that do not name the
+/// version, such as a reply that is not JSON.
+pub fn skip_without_node(test: &str) -> bool {
+    let output = match Command::new("node").arg("--version").output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            skip(
+                test,
+                "the program `node`",
+                &format!("Install Node {NODE_MINIMUM_MAJOR} or newer."),
+            );
+            return true;
+        }
+        Err(error) => panic!(
+            "{test} cannot run `node --version`: {error}. Install Node {NODE_MINIMUM_MAJOR} or newer and put it first on PATH."
+        ),
+    };
+    let version = String::from_utf8_lossy(&output.stdout);
+    if let Some(problem) = node_version_problem(test, &version) {
+        panic!("{problem}");
+    }
+    false
 }
 
 /// Whether `ssh-keygen` can run on this computer.

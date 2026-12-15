@@ -1,1 +1,4 @@
+# Check out every text file with LF line ends on every system. The tests and the
+# embedded prompts compare text byte for byte, and the repository holds LF only.
+* text=auto eol=lf
 *.wasm binary

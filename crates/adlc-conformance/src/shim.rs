@@ -6,11 +6,12 @@ use std::process::Command;
 use std::time::Duration;
 
 pub fn run(test: &str, bin: &Path, cwd: &Path, actions: &[Value]) -> Option<Vec<Value>> {
-    if crate::test_env::skip_without_program(test, "node", &["--version"], "Install Node 24.") {
+    if crate::test_env::skip_without_node(test) {
         return None;
     }
     let driver = crate::vectors::repo_root().join("adapters/opencode/test/drive.mjs");
-    let replies = core::run_jsonl_env(
+    // The driver gives the core it starts its whole environment, so it starts with an empty one.
+    let replies = core::run_jsonl_clean_env(
         Path::new("node"),
         &[driver.to_str().unwrap()],
         Some(cwd),

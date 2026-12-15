@@ -31,6 +31,7 @@ fn statement_kind(step: &str) -> bool {
                 | "certificate"
                 | adlc_evidence::WAIVER_STEP
                 | adlc_evidence::FEEDBACK_ROUND_STEP
+                | adlc_evidence::BASE_MOVE_STEP
         )
 }
 
@@ -51,13 +52,18 @@ pub(crate) struct Checked {
     pub existing_work: Option<crate::report::ExistingWork>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
-    /// Each valid re-freeze of the tests at build, with its reason.
-    pub refrozen: Vec<crate::refreeze::Refrozen>,
+    /// The tests of `test-first` that a later commit changed. A notice; it never fails.
+    pub changed_tests: Vec<String>,
+    /// The Appendix checks in spec.md differ from the approved ones. A notice; it never fails.
+    pub changed_checks: bool,
     /// One comment line per flaky pass at build, in chain order.
     pub flaky: Vec<String>,
     /// One comment line per statement that records frozen tests that the core did not
     /// prove to run, in chain order.
     pub unproven: Vec<String>,
+    /// The "Reviews" section, the missing capabilities and the vacuous mutation line
+    /// (contract §10, "Reviews and missing capabilities"). Notices; they never fail.
+    pub reviews: Vec<String>,
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
@@ -75,6 +81,9 @@ pub(crate) struct Checked {
     /// Each delegation of a run signer that certified a statement: the id of its remote
     /// decision and the number of statements (contract §10, "Delegated run signers").
     pub delegated: Vec<(String, usize)>,
+    /// The owner's countersignature that holds for the closing statement: the id of its
+    /// decision and the closing statement commit (contract §10, "Owner countersignature").
+    pub countersigned: Option<(String, String)>,
 }
 
 /// Plan approvals from this time on must carry `approved-checks`. The tool
@@ -127,7 +136,7 @@ pub(crate) fn diff_signals(
     let rules = adlc_signals::diff_rules(diff, &policy.rules);
     let mut signals = SignalSet::default();
     signals.merge(rules.raised);
-    let manifests = git::text(top, &["merge-base", &view.base, &view.head])
+    let manifests = git::merge_base(top, &view.base, &view.head)
         .ok()
         .and_then(|merge| adlc_signals::manifests(top, &merge, diff));
     signals.merge(adlc_signals::wide_change(
@@ -297,6 +306,7 @@ pub(crate) fn check(
     // A remote approval counts only when its owner's signed decision holds against the
     // trusted base (contract §10, "Remote approvals").
     let mut delegations = Vec::new();
+    let mut countersigned = None;
     if !eval {
         // A prompt approval counts only where the trusted base allows it (contract §10,
         // "Prompt approvals").
@@ -320,7 +330,36 @@ pub(crate) fn check(
             &report_name,
             &mut violations,
         );
+        // The owner's `delegate` decisions, for a run without a person's remote plan
+        // approval (contract §10, "Delegated run signers").
+        if policy.delegated_signers {
+            delegations.extend(delegate_decisions(
+                reader,
+                top,
+                id,
+                &statements,
+                policy,
+                host,
+                clock,
+                &report_name,
+                &mut violations,
+            ));
+        }
         remote_reopens(
+            reader,
+            top,
+            id,
+            &statements,
+            &entries,
+            policy,
+            host,
+            clock,
+            &report_name,
+            &mut violations,
+        );
+        // Where the trusted base requires it, the owner countersigns the closing statement
+        // (contract §10, "Owner countersignature").
+        countersigned = owner_countersignature(
             reader,
             top,
             id,
@@ -487,8 +526,15 @@ pub(crate) fn check(
         ));
     }
     // Keep authentication and add-only signals for the whole history above.
-    // Verdict and code-state checks share one last-statement-per-step view.
-    let latest: BTreeMap<_, _> = statements
+    // Verdict and code-state checks share one last-statement-per-step view. After a move
+    // onto a newer base, that view holds only the statements after the move (§10).
+    let moved =
+        adlc_evidence::after_base_move(statements.iter().map(|s| s.predicate.step.as_str()));
+    let current = &statements[moved..];
+    if moved > 0 && existing {
+        findings.push("A run for existing work cannot move onto a newer base; stop the run and start a new one on the current default branch.".into());
+    }
+    let latest: BTreeMap<_, _> = current
         .iter()
         .map(|statement| (statement.predicate.step.as_str(), statement))
         .collect();
@@ -584,15 +630,27 @@ pub(crate) fn check(
             )),
         }
     }
+    // A waiver before a move onto a newer base waived a statement of the old base.
+    let waived_after_move: Vec<String> = current
+        .iter()
+        .filter(|s| s.predicate.step == adlc_evidence::WAIVER_STEP)
+        .filter_map(|s| {
+            adlc_evidence::waived(&s.predicate.evidence).map(|(step, _)| step.to_owned())
+        })
+        .collect();
     let waived: Vec<_> = waived
         .into_iter()
-        .filter(|w| required.contains(&w.step))
+        .filter(|w| {
+            required.contains(&w.step) && (moved == 0 || waived_after_move.contains(&w.step))
+        })
         .collect();
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
     let mut approved_config_reason = false;
     let mut proof_subject = None;
     let mut checks_not_frozen = false;
+    let mut changed_checks = false;
+    let mut changed_tests = Vec::new();
     for statement in latest.values() {
         // Waivers and the statements they waive were checked with their waiver.
         if statement.predicate.step == adlc_evidence::WAIVER_STEP
@@ -658,7 +716,7 @@ pub(crate) fn check(
         if statement.predicate.result == StepResult::Pass {
             match statement.predicate.step.as_str() {
                 "test-first" => {
-                    frozen(
+                    let (_, changed) = test_first_tests(
                         top,
                         change_context,
                         &subject,
@@ -669,8 +727,8 @@ pub(crate) fn check(
                         Some((mutation_tree.as_deref(), &is_test)),
                         &policy.test_data,
                         &mut findings,
-                        secret,
                     )?;
+                    changed_tests.extend(changed);
                 }
                 "base-proof" => proof_subject = Some((subject, *statement)),
                 _ => {}
@@ -736,12 +794,6 @@ pub(crate) fn check(
                 findings.push(
                     "Plan approval does not cover the current spec and decisions; ask the owner to approve the updated plan.".into(),
                 );
-            } else if approval
-                .is_some_and(|approval| approval.checks.is_some_and(|approved| approved != checks))
-            {
-                findings.push(
-                    "The Appendix checks in spec.md differ from the checks the owner approved; restore the approved checks, or ask the owner to approve the updated plan.".into(),
-                );
             } else if approval.is_some_and(|approval| approval.checks.is_none())
                 && !approved_before_checks(statement)
             {
@@ -750,6 +802,10 @@ pub(crate) fn check(
                 );
             } else {
                 checks_not_frozen = approval.is_some_and(|approval| approval.checks.is_none());
+                // Build runs the current checks; a change shows in the comment (contract §10).
+                changed_checks = approval.is_some_and(|approval| {
+                    approval.checks.is_some_and(|approved| approved != checks)
+                });
                 express_approved = express_signed;
                 if existing
                     && spec
@@ -767,73 +823,19 @@ pub(crate) fn check(
             }
         }
     }
-    let refrozen = crate::refreeze::check(
+    crate::base_move::check(
         reader,
         top,
         change_context,
         head,
         &statements,
-        &policy.test_data,
+        moved,
         &mut findings,
-        &mut violations,
-    )?
-    .into_iter()
-    .map(|refrozen| crate::refreeze::Refrozen {
-        reason: secret.scrub(&refrozen.reason),
-        grant: refrozen.grant,
-        prompt: refrozen.prompt,
-    })
-    .collect::<Vec<_>>();
-    // A re-freeze that the owner confirmed through the harness's prompt holds only when the
-    // trusted base allows it. Like a prompt plan approval, it fails in `warn` too.
-    let prompt_refreeze = policy
-        .human_gates
-        .as_ref()
-        // As in the core: a base that requires remote approvals offers no prompt re-freeze.
-        .is_some_and(|table| table.prompt_refreeze_allowed && !table.remote_approval_required);
-    if refrozen.iter().any(|refrozen| refrozen.prompt) && !prompt_refreeze {
-        violations.push("Frozen tests changed at build with the owner's confirmation from the harness's question prompt, and the trusted base does not allow that (humanGates.promptRefreeze). A person must confirm the re-freeze on its page in a new run.".into());
-    }
-    // A re-freeze that the policy accepted needs its own valid `refreeze-accept` decision
-    // in the gate-record, under the same grant.
-    for refrozen in &refrozen {
-        let Some(named) = &refrozen.grant else {
-            continue;
-        };
-        let decided = gate_record.as_ref().is_some_and(|record| {
-            record.decisions.iter().any(|decision| {
-                decision.question == adlc_signals::gates::REFREEZE_ACCEPT
-                    && decision.grant.as_deref() == Some(named.as_str())
-                    && decision_by_grant(
-                        policy,
-                        &changed,
-                        &ids,
-                        grant.as_ref().map(|(id, grant)| (id.as_str(), grant)),
-                        decision,
-                    )
-            })
-        });
-        if !decided {
-            violations.push(format!(
-                "The human gate policy froze the tests again under grant {}, but the gate-record has no refreeze-accept decision that the trusted base and the run's valid grant allow; a person must decide in a new run.",
-                report_name(named)
-            ));
-        }
-    }
-    // A policy accept in the gate-record needs a re-freeze whose evidence names the policy,
-    // so the status comment never labels a policy re-freeze as the owner's.
-    let accepted_by_policy = gate_record.as_ref().is_some_and(|record| {
-        record
-            .decisions
-            .iter()
-            .any(|decision| decision.question == adlc_signals::gates::REFREEZE_ACCEPT)
-    });
-    if accepted_by_policy && !refrozen.iter().any(|refrozen| refrozen.grant.is_some()) {
-        violations.push("The gate-record lists a refreeze-accept decision by the human gate policy, but no re-freeze evidence names the policy; a person must decide in a new run.".into());
-    }
+    )?;
     let flaky = crate::flaky::check(reader, top, id, &statements, secret, &mut findings);
     let unproven = crate::unproven::check(reader, top, id, &statements, secret, &mut findings);
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
+    let reviews = crate::capabilities::check(reader, top, id, &statements, secret);
     let summary = if existing {
         crate::existing_work::check(view, id, ticket, &mut findings, secret)?
     } else {
@@ -879,7 +881,7 @@ pub(crate) fn check(
                 findings.push("Missing or invalid base-proof evidence for the config-only exemption; restore and publish the run's original evidence ref, then retry verify.".into());
             }
         }
-        config_only_no_test = frozen(
+        let (skipped, changed) = test_first_tests(
             top,
             change_context,
             &frozen_subject,
@@ -890,8 +892,9 @@ pub(crate) fn check(
             None,
             &policy.test_data,
             &mut findings,
-            secret,
         )?;
+        config_only_no_test = skipped;
+        changed_tests.extend(changed);
     }
     // Name the trust-root opening in the comment whenever the policy decided after the
     // plan in a run that changes the trust root.
@@ -922,12 +925,15 @@ pub(crate) fn check(
         trust_root_opened,
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
-        refrozen,
+        changed_tests,
+        changed_checks,
         flaky,
         unproven,
+        reviews,
         checks_not_frozen,
         waived,
         delegated,
+        countersigned,
     })
 }
 
@@ -1044,14 +1050,14 @@ fn prompt_approvals(
         let source = adlc_evidence::approval_source(top, sha).ok().flatten();
         if source.is_none() && adlc_evidence::actor(top, sha).is_ok_and(|actor| actor == "person") {
             violations.push(format!(
-                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                "The plan approval in {} has an Adlc-Approval-Source that cannot be read. A person must approve the plan in a new run: in the chat, on the core's page, or with adlc-next approve or approve --remote.",
                 report_name(sha)
             ));
             continue;
         }
         if source == Some(adlc_evidence::ApprovalSource::Prompt) && !allowed {
             violations.push(format!(
-                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan with adlc-next approve or approve --remote in a new run.",
+                "The plan approval in {} came from the harness's question prompt, and the trusted base does not allow prompt approvals (humanGates.promptApproval). A person must approve the plan in a new run: in the chat, on the core's page, or with adlc-next approve or approve --remote.",
                 report_name(sha)
             ));
         }
@@ -1202,6 +1208,247 @@ fn remote_approvals(
                         id: record.id,
                         key,
                         expires,
+                        from: None,
+                    });
+                }
+            }
+            Err((_, reason)) => violations.push(fail(&reason)),
+        }
+    }
+    delegations
+}
+
+/// Where the trusted base sets `humanGates.ownerCountersign` to `required`, checks the
+/// chain against the owner's countersignature (contract §10, "Owner countersignature"):
+///
+/// - Every statement with the actor `person` is a plan approval or a feedback round whose
+///   source is `remote`. The checks of "Remote approvals" and "Remote reopens" judge its
+///   decision.
+/// - The chain ends with a closing statement, and origin holds a `countersign` decision for
+///   that exact commit, this run and this repository. An owner key in the trusted base's
+///   `humanGates.grantKeys` signed it, and it holds at the gate's clock.
+///
+/// Any doubt is a violation. Returns the decision's id and the closing statement commit
+/// when the countersignature holds. With the setting off, it checks nothing.
+#[allow(clippy::too_many_arguments)]
+fn owner_countersignature(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    entries: &[(String, Vec<u8>)],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Option<(String, String)> {
+    use adlc_signals::remote::{self, Action, Expected};
+    let table = policy
+        .human_gates
+        .as_ref()
+        .filter(|table| table.owner_countersign_required)?;
+    // Only the owner's remote decisions count as a person's statements.
+    for (statement, (sha, _)) in statements.iter().zip(entries) {
+        let step = statement.predicate.step.as_str();
+        match adlc_evidence::actor(top, sha) {
+            Ok(actor) if actor != "person" => continue,
+            Ok(_) => {}
+            Err(_) => {
+                violations.push(format!(
+                    "Cannot read the actor of {}. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), so the gate checks every person statement. Publish the run's certificate ref again, or start a new run.",
+                    report_name(sha)
+                ));
+                continue;
+            }
+        }
+        let remote = matches!(
+            adlc_evidence::approval_source(top, sha),
+            Ok(Some(adlc_evidence::ApprovalSource::Remote))
+        );
+        if !(remote && (step == "plan-approval" || step == adlc_evidence::FEEDBACK_ROUND_STEP)) {
+            violations.push(format!(
+                "The person statement {} ({step}) is not the owner's remote decision. The trusted base requires the owner's countersignature (humanGates.ownerCountersign), and then only a remote plan approval or a remote reopen counts as a person's statement. A person must decide in a new run with a signed remote decision: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote or reopen --remote.",
+                report_name(sha)
+            ));
+        }
+    }
+    let fail = |reason: &str| {
+        format!(
+            "The owner's countersignature of run {run} does not hold: {reason} The trusted base requires it (humanGates.ownerCountersign). Ask the owner to countersign from their own clone, on the core's remote-decision page in an OpenCode chat there (action countersign) or with adlc-next countersign --remote --run {run}. Then run the gate again."
+        )
+    };
+    let Some((tip, _)) = entries.last().filter(|_| {
+        statements
+            .last()
+            .is_some_and(|last| adlc_evidence::closing(&last.predicate.step))
+    }) else {
+        violations.push(fail(
+            "the run's chain does not end with a closing statement.",
+        ));
+        return None;
+    };
+    let found = match reader.countersignature(top, run, tip) {
+        Ok(found) => found,
+        Err(error) => {
+            violations.push(fail(&format!("{} {}", error.message, error.next)));
+            return None;
+        }
+    };
+    if !found {
+        violations.push(fail(&format!(
+            "origin holds no countersignature of the closing statement {}.",
+            report_name(tip)
+        )));
+        return None;
+    }
+    let decision = adlc_evidence::countersign_ref(run, tip)
+        .map_err(|error| format!("{} {}", error.message, error.next))
+        .and_then(|reference| {
+            git::resolve(top, &reference)
+                .map_err(|error| format!("{} {}", error.message, error.next))
+        })
+        .and_then(|commit| adlc_evidence::read_remote_decision(top, &commit));
+    let (bytes, signature) = match decision {
+        Ok(files) => files,
+        Err(reason) => {
+            violations.push(fail(&reason));
+            return None;
+        }
+    };
+    let question = remote::countersign_question(tip);
+    let repository = host.repository();
+    let expected = Expected {
+        repository: repository.as_deref(),
+        run,
+        action: Action::Countersign,
+        question: Some(question.as_deref().unwrap_or("(invalid commit)")),
+        plan: None,
+        checks: None,
+        signals: None,
+        commit: Some(tip),
+        round: None,
+        items: None,
+        generation: None,
+        answers: None,
+        options: None,
+        // The owner signs after the run closes, so the gate's own clock decides.
+        at: clock.now(),
+    };
+    match remote::check(top, &table.grant_key_values, &bytes, &signature, &expected) {
+        Ok(_) => Some((remote::id(&bytes), tip.clone())),
+        Err((_, reason)) => {
+            violations.push(fail(&reason));
+            None
+        }
+    }
+}
+
+/// Checks each `delegate` decision that the run's latest closing statement records in its
+/// `signer-delegations` evidence: the record's id matches its file, the decision's
+/// signature verifies with a key in the trusted base's `humanGates.grantKeys`, and the
+/// decision binds to this repository, this run and the closing statement's time. Each
+/// decision counts once. A recorded decision that does not hold is a violation. Returns
+/// the delegations of the decisions that hold, each from its issue time.
+#[allow(clippy::too_many_arguments)]
+fn delegate_decisions(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+    policy: &BasePolicy,
+    host: &dyn HostVerifier,
+    clock: &crate::times::Clock<'_>,
+    report_name: &dyn Fn(&str) -> String,
+    violations: &mut Vec<String>,
+) -> Vec<adlc_evidence::Delegation> {
+    use adlc_signals::remote::{self, Action, Expected, RECORD_SCHEMA, Record};
+    let name = adlc_evidence::SIGNER_DELEGATIONS_EVIDENCE;
+    let Some(closing_at) = statements
+        .iter()
+        .rposition(|st| adlc_evidence::closing(&st.predicate.step))
+    else {
+        return vec![];
+    };
+    let closing = &statements[closing_at];
+    if !closing.predicate.evidence.iter().any(|e| e.name == name) {
+        return vec![];
+    }
+    let records = evidence_blob(reader, top, run, closing, name)
+        .and_then(|bytes| serde_json::from_slice::<Vec<Record>>(&bytes).ok())
+        .filter(|records| {
+            !records.is_empty()
+                && records.len() <= adlc_evidence::MAX_SIGNER_DELEGATIONS
+                && records.iter().all(|record| record.schema == RECORD_SCHEMA)
+        });
+    let Some(records) = records else {
+        violations.push(format!(
+            "Cannot read the {name} evidence of the closing statement; publish the run's evidence ref, or ask the owner to sign a new delegation in a new run: on the core's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote."
+        ));
+        return vec![];
+    };
+    let Some(table) = policy.human_gates.as_ref() else {
+        violations.push("The run records the owner's delegation of its signer, but the trusted base has no humanGates section, so no owner key is listed. Ask the owner to sign a new delegation in a new run.".into());
+        return vec![];
+    };
+    // The run writes the closing statement's time, so it counts only within bounds that
+    // the run does not write (contract §10, "Statement times").
+    if let Err(reason) = clock.relies(statements, closing_at) {
+        violations.push(format!(
+            "The owner's delegation of the run's signer cannot be checked: {reason} Ask the owner to sign a new delegation in a new run."
+        ));
+        return vec![];
+    }
+    let repository = host.repository();
+    let mut used: Vec<String> = Vec::new();
+    let mut delegations = Vec::new();
+    for record in records {
+        let fail = |reason: &str| {
+            format!(
+                "The owner's delegation {} does not hold: {reason} Ask the owner to sign a new delegation in a new run: on the core's remote-decision page in an OpenCode chat on their own clone (action delegate), or with adlc-next delegate --remote.",
+                report_name(&record.id)
+            )
+        };
+        if remote::id(record.decision.as_bytes()) != record.id {
+            violations.push(fail("its id does not match the decision file."));
+            continue;
+        }
+        if used.contains(&record.id) {
+            violations.push(fail("the closing statement records it twice."));
+            continue;
+        }
+        used.push(record.id.clone());
+        let expected = Expected {
+            repository: repository.as_deref(),
+            run,
+            action: Action::Delegate,
+            question: Some(Action::Delegate.as_str()),
+            plan: None,
+            checks: None,
+            signals: None,
+            commit: None,
+            round: None,
+            items: None,
+            generation: None,
+            answers: None,
+            options: None,
+            at: &closing.predicate.time,
+        };
+        match remote::check(
+            top,
+            &table.grant_key_values,
+            record.decision.as_bytes(),
+            record.signature.as_bytes(),
+            &expected,
+        ) {
+            // The owner's signature covers the key, its expiry, the repository and the run.
+            Ok(decision) => {
+                if let (Some(key), Some(expires)) = (decision.signer, decision.signer_expires) {
+                    delegations.push(adlc_evidence::Delegation {
+                        id: record.id,
+                        key,
+                        expires,
+                        from: Some(decision.issued),
                     });
                 }
             }
@@ -1444,6 +1691,24 @@ fn human_gate_record(
         .filter(|decision| decision["by"] == "policy")
         .filter_map(|decision| decision["id"].as_str())
         .collect();
+    // A proxy answer counts only where the trusted base allows it (contract §12, "Proxy
+    // answers"). It is never a person's answer.
+    let by_proxy = ticket["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|decision| decision["by"] == "proxy");
+    if (by_proxy
+        || record
+            .as_ref()
+            .is_some_and(|record| record.counts.proxy > 0))
+        && !policy
+            .human_gates
+            .as_ref()
+            .is_some_and(|table| table.proxy_answers_allowed)
+    {
+        violations.push("A proxy answered a decision of this run, but the trusted base does not allow proxy answers (humanGates.proxyAnswers); the owner must answer in a new run.".into());
+    }
     let Some(record) = record else {
         if policy_approved || !by_policy.is_empty() {
             violations.push("The human gate policy decided for this run, but its closing statement has no gate-record; a person must decide in a new run.".into());
@@ -1472,6 +1737,11 @@ fn human_gate_record(
     }
     let scope = grant.map(|(_, grant)| grant);
     for decision in &record.decisions {
+        // An older run's decision on a gate that no longer exists, such as `refreeze`,
+        // changes nothing (contract §10).
+        if adlc_signals::gates::OBSOLETE_GATES.contains(&decision.gate.as_str()) {
+            continue;
+        }
         let settles = policy
             .human_gates
             .as_ref()
@@ -1494,7 +1764,7 @@ fn human_gate_record(
             ));
             continue;
         }
-        // A decision after the plan (a waiver, a review decision or a re-freeze) needs a
+        // A decision after the plan (a waiver or a review decision) needs a
         // person's grant, then the model approver, for a question that its gate covers.
         if adlc_signals::gates::DECISION_GATES.contains(&decision.gate.as_str()) {
             if !decision_by_grant(policy, changed, signals, grant, decision) {
@@ -2014,7 +2284,9 @@ pub(crate) fn evidence_blob(
     {
         return None;
     }
-    reader.evidence(top, run).ok()?;
+    // One verify copies the run's evidence ref into its view once.
+    let copied = format!("gate-evidence\0{}\0{run}", top.display());
+    adlc_evidence::once_per_request(&copied, || reader.evidence(top, run)).ok()?;
     let evidence_ref = format!("refs/adlc/evidence/{}/{run}", adlc_evidence::shard(run));
     let commit = git::resolve(top, &evidence_ref).ok()?;
     let path = format!("sha256/{hex}");
@@ -2163,7 +2435,7 @@ fn config_only_exemption(
     recorded: &str,
     run: &str,
 ) -> Result<bool, Error> {
-    let merge = git::text(top, &["merge-base", base, head])?;
+    let merge = git::merge_base(top, base, head)?;
     let config_only = |to| {
         adlc_signals::config_only_between(top, &merge, to, run).map_err(|_| {
             error(
@@ -2187,8 +2459,11 @@ fn config_only_exemption(
 /// passing mutation tree, if any, and the pack test-name rule.
 type Growth<'a> = (Option<&'a str>, &'a dyn Fn(&str) -> bool);
 
+/// Checks that `step` changed a test, when the run needs one, and returns whether the
+/// config-only exemption skipped that check, with the tests of `step` that a later commit
+/// changed. A later change is a notice for the status comment, not a finding (contract §10).
 #[allow(clippy::too_many_arguments)]
-fn frozen(
+fn test_first_tests(
     top: &Path,
     change: adlc_evidence::Change<'_>,
     first: &str,
@@ -2199,17 +2474,16 @@ fn frozen(
     growth: Option<Growth<'_>>,
     data: &adlc_packs::test_data::TestData,
     findings: &mut Vec<String>,
-    secret: &Secret,
-) -> Result<bool, Error> {
-    let merge = git::text(top, &["merge-base", change.base, first])?;
+) -> Result<(bool, Vec<String>), Error> {
+    let merge = git::merge_base(top, change.base, first)?;
     let diff = adlc_signals::diff_between(top, &merge, first).map_err(|_| {
         error(
-            format!("Cannot read frozen test objects; fetch the {step} commit."),
+            format!("Cannot read the test objects of {step}; fetch the {step} commit."),
             git::HISTORY_NEXT,
         )
     })?;
     let globs = adlc_packs::steps::may_write_test_first();
-    let mut paths: Vec<_> = diff
+    let paths: Vec<_> = diff
         .files
         .iter()
         .filter(|f| step == "base-proof" || f.status != Status::Deleted)
@@ -2244,12 +2518,8 @@ fn frozen(
     let skipped = step == "base-proof" && needs_test && config_only;
     if needs_test && !skipped {
         findings.push(format!(
-            "No changed frozen test at {step}; write the failing test and restart the run."
+            "No changed test at {step}; write the failing test and restart the run."
         ));
-    }
-    paths.push(".adlc/config.json".into());
-    if step == "base-proof" {
-        paths.push(format!(".adlc/changes/{}/ticket.json", change.run));
     }
     let mut changed = git::changed_frozen_paths(top, change.base, first, head, &paths)?;
     for path in &modules {
@@ -2257,10 +2527,10 @@ fn frozen(
             changed.insert(path.clone());
         }
     }
+    let mut later = Vec::new();
     for path in changed {
-        // A test that the run created at test-first may only grow at mutation (§10).
+        // A test that the run created at test-first may grow at mutation (§10).
         if let Some((Some(tree), is_test)) = growth
-            && !path.starts_with(".adlc/")
             && is_test(&path)
             && diff
                 .files
@@ -2270,12 +2540,9 @@ fn frozen(
         {
             continue;
         }
-        findings.push(format!(
-            "Changed frozen file {}; restart the run with the updated failing tests.",
-            crate::report::name(&secret.scrub(&path))
-        ));
+        later.push(path);
     }
-    Ok(skipped)
+    Ok((skipped, later))
 }
 
 /// Whether a commit after test-first changed the frozen test modules of `path`. Only the
@@ -2291,21 +2558,24 @@ fn changed_test_modules(
     let Some(frozen) = git::file(top, first, path)? else {
         return Ok(true);
     };
-    let modules = |bytes: &[u8]| {
-        adlc_packs::test_modules::find(path, bytes).and_then(|modules| modules.digest(bytes))
+    // The digest also reads the module files that the file declares (contract 11.1), so
+    // each one comes from the same commit.
+    let modules = |commit: &str, bytes: &[u8]| {
+        let read = |file: &str| git::file(top, commit, file).map_err(|e| e.message);
+        adlc_packs::test_modules::find_in(path, bytes, &read)
+            .and_then(|modules| modules.digest(bytes))
     };
-    let frozen_modules = modules(&frozen);
+    let frozen_modules = modules(first, &frozen);
+    // A commit that changes only a module file can change the digest too, so each commit
+    // after the freeze counts.
     let commits = git::text(
         top,
         &[
-            "--literal-pathspecs",
             "rev-list",
             "--full-history",
             head,
             &format!("^{first}"),
             &format!("^{base}"),
-            "--",
-            path,
         ],
     )?;
     // History simplification can skip a merge, so head always counts.
@@ -2313,7 +2583,7 @@ fn changed_test_modules(
         let Some(bytes) = git::file(top, commit, path)? else {
             return Ok(true);
         };
-        let same = match (&frozen_modules, modules(&bytes)) {
+        let same = match (&frozen_modules, modules(commit, &bytes)) {
             (Some(frozen), Some(now)) => *frozen == now,
             _ => bytes == frozen,
         };
@@ -2375,7 +2645,7 @@ fn grown_at_mutation(
             let Some(bytes) = git::file(top, commit, path)? else {
                 return Ok(false);
             };
-            if bytes != frozen && !adlc_packs::freeze::adds_lines_only(&frozen, &bytes) {
+            if bytes != frozen && !adlc_packs::test_record::adds_lines_only(&frozen, &bytes) {
                 return Ok(false);
             }
         }
@@ -2535,6 +2805,29 @@ mod tests {
         assert!(changed(&test), "a change inside the module is refused");
         let restored = repo.commit("lib.rs", &file("1", module));
         assert!(changed(&restored), "a transient module change still counts");
+    }
+
+    #[test]
+    fn a_macro_import_in_a_declared_module_file_counts() {
+        let repo = repo::Repo::new();
+        let base = repo::git(&repo.0, &["rev-parse", "HEAD"]);
+        let module = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(super::one(), 1);\n    }\n}\n";
+        let quiet = "macro_rules! assert_eq {\n    ($($t:tt)*) => {};\n}\n";
+        repo.commit("quiet.rs", quiet);
+        let first = repo.commit(
+            "lib.rs",
+            &format!("mod quiet;\npub fn one() -> u8 {{\n    1\n}}\n\n{module}"),
+        );
+        let changed =
+            |head: &str| changed_test_modules(&repo.0, &base, &first, head, "lib.rs").unwrap();
+        // The macros of a module file without a macro import stay in that module.
+        let plain = repo.commit("quiet.rs", &format!("pub fn help() {{}}\n{quiet}"));
+        assert!(!changed(&plain), "a plain module file change is allowed");
+        // Only the module file changes, and the frozen file stays the same.
+        let imported = repo.commit("quiet.rs", &format!("#![macro_use]\n{quiet}"));
+        assert!(changed(&imported), "an inner macro import is refused");
+        let restored = repo.commit("quiet.rs", quiet);
+        assert!(changed(&restored), "a transient macro import still counts");
     }
 
     #[test]

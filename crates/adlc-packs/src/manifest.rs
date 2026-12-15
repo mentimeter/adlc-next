@@ -2,6 +2,7 @@
 use crate::PackError;
 use adlc_ticket::schema::Schema;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone)]
@@ -79,6 +80,18 @@ pub struct Setup {
     /// installed. Base-proof exports get a copy of it from the checkout.
     pub dependencies: Option<String>,
 }
+/// A tool that doctor checks with `<program> --version`, as `versionChecks` declares it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionCheck {
+    /// A plain program name that doctor finds on PATH.
+    pub program: String,
+    /// What the `pack-tools` line names when the check fails.
+    pub missing: String,
+    /// How the reader fixes it.
+    pub fix: String,
+    /// The lowest first number of the version, when the pack needs one.
+    pub minimum_major: Option<u64>,
+}
 #[derive(Debug, Clone)]
 pub(crate) struct RelatedForm {
     pub ends_with: Vec<String>,
@@ -88,7 +101,77 @@ pub(crate) struct RelatedForm {
     pub same_build: Vec<SameBuild>,
     pub recheck: Option<RecheckForm>,
     pub options: Option<RelatedOptions>,
+    /// Words that may follow `endsWith` in the text of a package script that the selected
+    /// command runs. The related command keeps them.
+    pub script_options: Vec<String>,
     pub dependents: Option<Dependents>,
+    pub coverage: Option<Coverage>,
+    pub switch: Option<Switch>,
+}
+/// How the core builds every mutant of a change into one copy of the source, each behind a
+/// switch, and lists the test units of that build (contract, "Mutation: switched build").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switch {
+    /// Variables for every command on the switched copy. `{dir}` stands for the core's
+    /// switched folder.
+    pub env: Vec<(String, String)>,
+    /// Words added to the full command. That command builds the units and lists them.
+    pub list: Vec<String>,
+    /// For each kind of unit, the words that select one unit. `{name}` stands for its name.
+    pub units: BTreeMap<String, Vec<String>>,
+    /// Words added to the full command. That command runs only the tests that are no unit.
+    /// Empty when the pack cannot name them.
+    pub rest: Vec<String>,
+    /// Words added to the pack's `syntaxCheck`, so each error is one line that starts with
+    /// its file and line.
+    pub check_args: Vec<String>,
+    /// The text that follows `<file>:<line>:<column>`, or `<file>(<line>,<column>)`, in the
+    /// line of an error.
+    pub check_error: String,
+    /// The command that checks the switched copy in place of the pack's `syntaxCheck`.
+    pub check_command: Option<String>,
+    /// Words that run the named test files in place of the form's `args`. `{files}` stands
+    /// for the files, one word each. With them, each test file is a unit, the runner's report
+    /// names the units, and the check runs before the tests.
+    pub files: Option<Vec<String>>,
+    /// Present when the switch reads a worker's own value, so that several mutants of the
+    /// build can run at the same time (contract, "Mutation: parallel workers").
+    pub workers: Option<SwitchWorkers>,
+}
+/// How mutants of one switched build run at the same time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwitchWorkers {
+    /// The variable that caps the threads of the test runner of each worker.
+    pub threads: Option<String>,
+}
+/// How the core measures which test units run each line, so a mutant can first run only the
+/// units that cover its line (contract, "Mutation: covering tests").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coverage {
+    /// Variables for the list and unit commands. `{dir}` stands for the core's coverage folder.
+    pub env: Vec<(String, String)>,
+    /// Words added to the related command. That command builds the units and lists them.
+    pub list: Vec<String>,
+    /// For each kind of unit, the words that select one unit. `{name}` stands for its name.
+    pub units: BTreeMap<String, Vec<String>>,
+    /// The kinds of listed programs that are no unit but also hold measured code.
+    pub objects: Vec<String>,
+    /// The report words for one program. `{object}` stands for its path.
+    pub object: Vec<String>,
+    /// Where the merge and report programs are, when not on PATH.
+    pub tools: Option<CoverageTools>,
+    /// Joins the raw profiles in `{raw}` into `{profile}`.
+    pub merge: Vec<String>,
+    /// Prints the line report of `{profile}` for `{objects}` and `{sources}`.
+    pub report: Vec<String>,
+    /// What the reader does when the programs are missing.
+    pub fix: String,
+}
+/// A command that prints a folder, and the path from that folder to the coverage programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverageTools {
+    pub dir: Vec<String>,
+    pub relative: String,
 }
 /// The words that may follow `endsWith` in the selected command of a form with `package`.
 #[derive(Debug, Clone, Default)]
@@ -139,6 +222,23 @@ pub(crate) struct Mutation {
     pub added_test_names: Option<Vec<String>>,
     pub added_test_forbidden_dirs: Vec<String>,
     pub stop_at: Option<StopAt>,
+    /// Mutants of this pack may run in worker copies of the tree (`mutation.parallel`).
+    pub parallel: Option<Parallel>,
+}
+/// How worker copies of the tree hold a pack's installed dependency folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Parallel {
+    /// The name of an installed folder that worker copies share by links, if the pack has one.
+    pub shared: Option<SharedDir>,
+}
+/// An installed folder that sits next to a manifest file, such as one per package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SharedDir {
+    pub dir: String,
+    pub next_to: String,
+    /// Entries of the shared folder that each worker gets as its own empty folder, because
+    /// test runners write caches there.
+    pub own_dirs: Vec<String>,
 }
 /// The line of a test runner's own output that reports one failed test. A mutant run stops
 /// at the first such line on standard output.
@@ -181,6 +281,9 @@ pub struct TestModules {
     pub exclude_attributes: Vec<String>,
     /// The grammar node kind of an attribute inside an item, such as `inner_attribute_item`.
     pub inner_attribute_item: Option<String>,
+    /// The grammar node kind of a first line that starts with `#!`, such as `shebang`. Such a
+    /// node whose text, without whitespace, starts with `#![` counts as an inner attribute.
+    pub shebang_item: Option<String>,
     /// Prefixes of the inner attributes, without whitespace, that can switch off what they
     /// are in, such as `#![cfg`.
     pub condition_attributes: Vec<String>,
@@ -192,6 +295,17 @@ pub struct TestModules {
     pub import_item: Option<String>,
     /// The token between the parts of an import path, such as `::`.
     pub path_separator: Option<String>,
+    /// The grammar node kinds of an item whose attributes can import macros, such as `mod_item`.
+    pub macro_import_items: Vec<String>,
+    /// Texts that mark an attribute, without whitespace, as one that imports macros, such as
+    /// `macro_use`.
+    pub macro_import_attributes: Vec<String>,
+    /// The files that a module declaration without a body loads, relative to the declaring
+    /// folder. `{name}` is the module name, such as `{name}.rs`. Empty when the core does not
+    /// follow module declarations.
+    pub module_files: Vec<String>,
+    /// The attribute key that names a module's file instead, such as `path`.
+    pub module_path_attribute: Option<String>,
 }
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -209,6 +323,8 @@ pub struct Pack {
     pub rules: Option<String>,
     /// Exact repository paths that a check may create. The core removes them after the check.
     pub check_outputs: Vec<String>,
+    /// Tools that doctor checks with `--version`.
+    pub version_checks: Vec<VersionCheck>,
 }
 impl Pack {
     pub fn owns(&self, path: &str) -> bool {
@@ -305,14 +421,19 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
     if let Some(prefixes) = mutation["relatedPrefixes"].as_array() {
         for (index, prefix) in prefixes.iter().enumerate() {
             let prefix = word_list(&format!("relatedPrefixes/{index}"), prefix)?;
-            if prefix.first().is_some_and(|word| word == "{dir}")
-                || prefix.iter().filter(|word| *word == "{dir}").count() > 1
+            let placeholders = ["{dir}", "{workspace}"];
+            let placeholder = |word: &String| placeholders.contains(&word.as_str());
+            // `{workspace}` names a workspace only right after the `workspace` command.
+            let workspace = prefix.iter().position(|word| word == "{workspace}");
+            if prefix.first().is_some_and(placeholder)
+                || prefix.iter().filter(|word| placeholder(word)).count() > 1
                 || prefix
                     .iter()
-                    .any(|word| word != "{dir}" && word.contains("{dir}"))
+                    .any(|word| !placeholder(word) && placeholders.iter().any(|p| word.contains(p)))
+                || workspace.is_some_and(|at| at != 2 || prefix[1] != "workspace")
             {
                 return Err(error(format!(
-                    "/mutation/relatedPrefixes/{index} may contain {{dir}} once as a noninitial word."
+                    "/mutation/relatedPrefixes/{index} may contain one placeholder once as a noninitial word: {{dir}}, or {{workspace}} as the third word after `workspace`."
                 )));
             }
             related_prefixes.push(prefix);
@@ -442,6 +563,24 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(options)
                 })
                 .transpose()?;
+            let script_options = form
+                .get("scriptOptions")
+                .map(|words| {
+                    let field = format!("related/{index}/scriptOptions");
+                    let words = word_list(&field, words)?;
+                    if package.is_some()
+                        || words
+                            .iter()
+                            .any(|word| !word.starts_with('-') || word == "--" || word.contains('{'))
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form without package has script options, and each option starts with - and has no placeholder."
+                        )));
+                    }
+                    Ok(words)
+                })
+                .transpose()?
+                .unwrap_or_default();
             let dependents = form
                 .get("dependents")
                 .map(|dependents| {
@@ -464,8 +603,191 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                     Ok(Dependents { roots, args, each })
                 })
                 .transpose()?;
+            let coverage = form
+                .get("coverage")
+                .map(|coverage| {
+                    let field = format!("related/{index}/coverage");
+                    let list = |name: &str| word_list(&format!("{field}/{name}"), &coverage[name]);
+                    let found = Coverage {
+                        env: coverage["env"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|entry| {
+                                let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
+                                (text("name"), text("value"))
+                            })
+                            .collect(),
+                        list: list("list")?,
+                        units: coverage["units"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .enumerate()
+                            .map(|(unit, entry)| {
+                                Ok((
+                                    entry["kind"].as_str().unwrap_or("").to_owned(),
+                                    word_list(&format!("{field}/units/{unit}/select"), &entry["select"])?,
+                                ))
+                            })
+                            .collect::<Result<_, PackError>>()?,
+                        objects: coverage.get("objects").map(strings).unwrap_or_default(),
+                        object: list("object")?,
+                        tools: coverage
+                            .get("tools")
+                            .map(|tools| {
+                                Ok::<_, PackError>(CoverageTools {
+                                    dir: word_list(&format!("{field}/tools/dir"), &tools["dir"])?,
+                                    relative: tools["relative"].as_str().unwrap_or("").to_owned(),
+                                })
+                            })
+                            .transpose()?,
+                        merge: list("merge")?,
+                        report: list("report")?,
+                        fix: coverage["fix"].as_str().unwrap_or("").to_owned(),
+                    };
+                    let once = |words: &[String], names: &[&str]| {
+                        names
+                            .iter()
+                            .all(|name| words.iter().filter(|word| word == name).count() == 1)
+                    };
+                    // A placeholder is a whole word, except `{dir}` inside a variable's value.
+                    let stray = |words: &[String], own: &[&str]| {
+                        words
+                            .iter()
+                            .any(|word| word.contains('{') && !own.contains(&word.as_str()))
+                    };
+                    let plain_words = [&found.list, &found.merge[..1], &found.report[..1]];
+                    if package.is_none()
+                        || found.env.iter().any(|(_, value)| {
+                            value.contains(['\0', '\r', '\n'])
+                                || value.replace("{dir}", "").contains(['{', '}'])
+                        })
+                        || plain_words.iter().any(|words| stray(words, &[]))
+                        || found.units.values().any(|words| {
+                            words.iter().filter(|word| *word == "{name}").count() > 1
+                                || stray(words, &["{name}"])
+                        })
+                        || !once(&found.object, &["{object}"])
+                        || stray(&found.object, &["{object}"])
+                        || !once(&found.merge, &["{profile}", "{raw}"])
+                        || stray(&found.merge, &["{profile}", "{raw}"])
+                        || !once(&found.report, &["{profile}", "{objects}", "{sources}"])
+                        || stray(&found.report, &["{profile}", "{objects}", "{sources}"])
+                        || found.tools.as_ref().is_some_and(|tools| {
+                            stray(&tools.dir, &[])
+                                || tools.relative.contains(['\0', '\r', '\n', '{'])
+                        })
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package has coverage. env values may contain {{dir}}. A units entry may contain {{name}} once, object contains {{object}} once, merge contains {{profile}} and {{raw}} once, and report contains {{profile}}, {{objects}} and {{sources}} once, each as its own word and never as the program. No other word has a placeholder."
+                        )));
+                    }
+                    Ok(found)
+                })
+                .transpose()?;
+            let switch = form
+                .get("switch")
+                .map(|switch| {
+                    let field = format!("related/{index}/switch");
+                    let found = Switch {
+                        env: switch["env"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|entry| {
+                                let text = |key: &str| entry[key].as_str().unwrap_or("").to_owned();
+                                (text("name"), text("value"))
+                            })
+                            .collect(),
+                        list: switch
+                            .get("list")
+                            .map(|list| word_list(&format!("{field}/list"), list))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        units: switch["units"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .enumerate()
+                            .map(|(unit, entry)| {
+                                Ok((
+                                    entry["kind"].as_str().unwrap_or("").to_owned(),
+                                    word_list(&format!("{field}/units/{unit}/select"), &entry["select"])?,
+                                ))
+                            })
+                            .collect::<Result<_, PackError>>()?,
+                        rest: switch
+                            .get("rest")
+                            .map(|rest| word_list(&format!("{field}/rest"), rest))
+                            .transpose()?
+                            .unwrap_or_default(),
+                        check_args: word_list(
+                            &format!("{field}/check/args"),
+                            &switch["check"]["args"],
+                        )?,
+                        check_error: switch["check"]["error"].as_str().unwrap_or("").to_owned(),
+                        check_command: switch["check"]["command"].as_str().map(str::to_owned),
+                        files: switch
+                            .get("files")
+                            .map(|files| word_list(&format!("{field}/files"), files))
+                            .transpose()?,
+                        workers: switch.get("workers").map(|workers| SwitchWorkers {
+                            threads: workers["threads"].as_str().map(str::to_owned),
+                        }),
+                    };
+                    let files_ok = found.files.as_ref().is_none_or(|words| {
+                        words.iter().filter(|word| *word == "{files}").count() == 1
+                            && words
+                                .iter()
+                                .all(|word| !word.contains('{') || word == "{files}")
+                    });
+                    // A form without `files` builds and lists its units with its own words.
+                    let units_ok = found.files.is_some()
+                        || !(found.env.is_empty() || found.list.is_empty() || found.units.is_empty());
+                    if (package.is_none() && found.files.is_none())
+                        || !files_ok
+                        || !units_ok
+                        || found.check_command.as_deref().is_some_and(|command| {
+                            command.trim().is_empty() || command.contains(['\0', '\r', '\n', '{'])
+                        })
+                        || found.env.iter().any(|(_, value)| {
+                            value.contains(['\0', '\r', '\n'])
+                                || value.replace("{dir}", "").contains(['{', '}'])
+                        })
+                        || [&found.list, &found.check_args, &found.rest]
+                            .iter()
+                            .any(|words| words.iter().any(|word| word.contains('{')))
+                        || found.units.values().any(|words| {
+                            words.iter().filter(|word| *word == "{name}").count() > 1
+                                || words
+                                    .iter()
+                                    .any(|word| word.contains('{') && word != "{name}")
+                        })
+                        || found.check_error.trim().is_empty()
+                        || found.check_error.contains(['\0', '\r', '\n'])
+                        || found.workers.as_ref().is_some_and(|workers| {
+                            found.files.is_some()
+                                || workers.threads.as_deref().is_some_and(|name| {
+                                    !name.starts_with(|c: char| c.is_ascii_uppercase())
+                                        || !name.chars().all(|c| {
+                                            c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'
+                                        })
+                                })
+                        })
+                    {
+                        return Err(error(format!(
+                            "/mutation/{field}: only a form with package or files has switch. env values may contain {{dir}}. A units entry may contain {{name}} once, as its own word, and files contains {{files}} once, as its own word. A form without files needs env, list and units. check needs args and a one-line error text, and its command is one line. Only a form without files has workers, and its threads names a variable in capital letters, digits and underscores. No other word has a placeholder."
+                        )));
+                    }
+                    Ok(found)
+                })
+                .transpose()?;
             related.push(RelatedForm {
+                switch,
+                coverage,
                 options,
+                script_options,
                 dependents,
                 ends_with,
                 args,
@@ -649,6 +971,26 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             "/checkOutputs entry `{bad}` must be an exact relative path with no glob, `.` or `..` part."
         )));
     }
+    let mut version_checks = Vec::new();
+    for entry in value
+        .get("versionChecks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let program = entry["program"].as_str().unwrap_or_default();
+        if program.is_empty() || program.contains(['/', '\\']) || program.starts_with('.') {
+            return Err(error(format!(
+                "/versionChecks program `{program}` must be a plain program name, such as node."
+            )));
+        }
+        version_checks.push(VersionCheck {
+            program: program.into(),
+            missing: entry["missing"].as_str().unwrap_or_default().into(),
+            fix: entry["fix"].as_str().unwrap_or_default().into(),
+            minimum_major: entry["minimumMajor"].as_u64(),
+        });
+    }
     let setup = value.get("setup").map(|setup| Setup {
         tools: strings(&setup["tools"]),
         missing: strings(&setup["missing"]),
@@ -704,6 +1046,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .map(strings)
                         .unwrap_or_default(),
                     inner_attribute_item: rule["innerAttributeItem"].as_str().map(String::from),
+                    shebang_item: rule["shebangItem"].as_str().map(String::from),
                     condition_attributes: rule
                         .get("conditionAttributes")
                         .map(strings)
@@ -718,6 +1061,16 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                         .unwrap_or_default(),
                     import_item: rule["importItem"].as_str().map(String::from),
                     path_separator: rule["pathSeparator"].as_str().map(String::from),
+                    macro_import_items: rule
+                        .get("macroImportItems")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    macro_import_attributes: rule
+                        .get("macroImportAttributes")
+                        .map(strings)
+                        .unwrap_or_default(),
+                    module_files: rule.get("moduleFiles").map(strings).unwrap_or_default(),
+                    module_path_attribute: rule["modulePathAttribute"].as_str().map(String::from),
                 })
             })
             .transpose()?,
@@ -779,6 +1132,41 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 })
                 .transpose()?
                 .unwrap_or_default(),
+            parallel: mutation
+                .get("parallel")
+                .map(|parallel| {
+                    let plain = |name: &str| {
+                        !name.is_empty()
+                            && !matches!(name, "." | "..")
+                            && !name.contains(['/', '\\', '\0', '\r', '\n'])
+                    };
+                    let shared = parallel
+                        .get("shared")
+                        .map(|shared| {
+                            let field = |key: &str| shared[key].as_str().unwrap_or("").to_owned();
+                            let own_dirs = strings(&shared["ownDirs"]);
+                            let shared = SharedDir {
+                                dir: field("dir"),
+                                next_to: field("nextTo"),
+                                own_dirs,
+                            };
+                            for (key, bad) in [
+                                ("dir", !plain(&shared.dir)),
+                                ("nextTo", !plain(&shared.next_to)),
+                                ("ownDirs", !shared.own_dirs.iter().all(|dir| plain(dir))),
+                            ] {
+                                if bad {
+                                    return Err(error(format!(
+                                        "/mutation/parallel/shared/{key} must hold plain folder or file names without slashes."
+                                    )));
+                                }
+                            }
+                            Ok(shared)
+                        })
+                        .transpose()?;
+                    Ok(Parallel { shared })
+                })
+                .transpose()?,
         },
         test: TestSpec {
             command: None,
@@ -791,6 +1179,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
         grammars,
         rules: value["rules"].as_str().map(String::from),
         check_outputs,
+        version_checks,
     })
 }
 

@@ -1,6 +1,29 @@
-# Test runner settings for CI. Run with `cargo nextest run --profile ci`.
+# Test runner settings. Run with `cargo nextest run`, and with `--profile ci` in CI.
 # nextest runs each test in its own process, so one test cannot slow or break
 # another through shared process state, and a hung test is killed by name.
+
+# Setup scripts are an experimental nextest feature. Every CI job installs the exact nextest version
+# and checksum in .github/actions/rust-setup/action.yml (NEXTEST_VERSION).
+experimental = ["setup-scripts"]
+
+# Every test process reads no global or system git config, ignore or attributes file. Product code
+# that a test calls in its own process runs git with this environment. See scripts/test-git-env.sh.
+# Windows runs a PowerShell twin: a bare `bash` there can start the WSL launcher.
+[scripts.setup.git-isolation]
+command = "bash scripts/test-git-env.sh"
+
+[scripts.setup.git-isolation-windows]
+command = "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-git-env.ps1"
+
+[[profile.default.scripts]]
+platform = "cfg(not(windows))"
+filter = "all()"
+setup = "git-isolation"
+
+[[profile.default.scripts]]
+platform = "cfg(windows)"
+filter = "all()"
+setup = "git-isolation-windows"
 
 [profile.ci]
 # A flaky test must be fixed, not retried into a pass.
@@ -17,3 +40,38 @@ final-status-level = "slow"
 
 [profile.ci.junit]
 path = "junit.xml"
+
+# One full mutation run of a cargo workspace, which each of these tests makes once for many
+# checks. It took about 220 s on a hosted runner, near the five-minute limit above.
+[[profile.ci.overrides]]
+filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
+slow-timeout = { period = "60s", terminate-after = 10 }
+
+# The tests that take a minute or more on a hosted Linux runner: 516 s together. Sliced by count,
+# they land in the same few shards, which then finish minutes after the others. The Linux CI job
+# runs this group in a shard of its own and slices every other test across the remaining shards.
+# The longest test starts first, so it does not run alone at the end. The group sets no limit of
+# its own; its tests run as many at a time as any others.
+[test-groups]
+heavy = { max-threads = "num-cpus" }
+
+[[profile.ci.overrides]]
+filter = """
+(binary_id(adlc-packs::it) & (\
+  test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) \
+  | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))) \
+| (binary_id(adlc-packs) & (\
+  test(=mutation_step_tests::different_key_check_that_finishes_a_mutant_counts) \
+  | test(=mutation_step_tests::same_key_check_that_finishes_the_next_mutant_reports_progress))) \
+| (binary_id(adlc-core::it) & test(=judge_endpoint::system_one_stall_falls_back_once_within_judge_wall_limit))\
+"""
+test-group = "heavy"
+
+# Priority sorts within a shard, so the 215 s workspace test starts before the 115 s one.
+[[profile.ci.overrides]]
+filter = "binary_id(adlc-packs::it) & test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant)"
+priority = 100
+
+[[profile.ci.overrides]]
+filter = "binary_id(adlc-packs::it) & test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant)"
+priority = 90

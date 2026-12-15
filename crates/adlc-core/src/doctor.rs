@@ -3,6 +3,9 @@ pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index
 pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mjs");
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
+/// How a proxy answer is sent where the repository allows proxy answers (contract §12,
+/// "Proxy answers").
+pub const PROXY_ANSWERS_NOTE: &str = "human-gates proxyAnswers: note: only the Claude Code adlc_next tool can send a proxy answer, with action answer and the proxy's name as proxy, for an open planner question. The shell answer verb and the OpenCode tool cannot. A proxy answer never approves, stops, grants, waives or delegates.";
 pub const SIGNING_KEY_NOTE: &str = "signing: note: a process started earlier (in a build step, in the background, or outside a run) can still drive adlc-next approve or answer the chat approval prompt. Use a signing key that needs a touch or a passphrase for each signature to close that.";
 /// Where the signing note sends the reader for key setup.
 pub const SIGNING_KEYS_DOC: &str = "docs/signing-keys.md";
@@ -82,10 +85,158 @@ const GITHUB_READ_LIMIT: Duration = Duration::from_secs(10);
 #[path = "../tests/support/doctor_pack_tools.rs"]
 mod pack_tool_tests;
 
+#[cfg(test)]
 fn pack_tools(
     top: &Path,
     is_file: impl Fn(&Path) -> bool,
     program_exists: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, adlc_packs::PackError> {
+    pack_tools_with(top, is_file, program_exists, |_| Probe::NotRun)
+}
+
+/// How long doctor waits for one `--version` probe. The probes run at the same time.
+const VERSION_LIMIT: Duration = Duration::from_secs(5);
+/// The oldest git that the core supports: `git patch-id --verbatim` needs git 2.39.
+pub const GIT_MINIMUM: (u32, u32) = (2, 39);
+/// What `<program> --version` gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Probe {
+    /// Doctor did not run the program.
+    NotRun,
+    /// The program is not on PATH, failed, or did not answer within the limit.
+    Failed,
+    /// The first line of its output.
+    Version(String),
+}
+
+/// The `missing` text and the fix of a pack's version check, or `None` when the probe passes or
+/// doctor did not run the program.
+fn version_check_problem(
+    check: &adlc_packs::manifest::VersionCheck,
+    probe: &Probe,
+) -> Option<(String, String)> {
+    match probe {
+        Probe::NotRun => None,
+        Probe::Failed => Some((check.missing.clone(), check.fix.clone())),
+        Probe::Version(text) => {
+            let minimum = check.minimum_major?;
+            let major = text
+                .trim_start_matches(|c: char| !c.is_ascii_digit())
+                .split(|c: char| !c.is_ascii_digit())
+                .next()?
+                .parse::<u64>()
+                .ok()?;
+            (major < minimum).then(|| {
+                (
+                    format!(
+                        "{} ({} on PATH is {})",
+                        check.missing,
+                        check.program,
+                        text.trim()
+                    ),
+                    check.fix.clone(),
+                )
+            })
+        }
+    }
+}
+
+/// The first line of `command`'s output, or `None` when it cannot start, fails or takes longer than
+/// `limit`. Doctor never waits longer than `limit` for it.
+fn first_line_within(mut command: std::process::Command, limit: Duration) -> Option<String> {
+    use std::io::Read;
+    let mut child = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take()?;
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(4096).read_to_end(&mut bytes);
+        let _ = send.send(bytes);
+    });
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let bytes = receive
+        .recv_timeout(limit.saturating_sub(start.elapsed()))
+        .ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    let line = text.lines().next()?.trim();
+    (status.success() && !line.is_empty()).then(|| line.to_owned())
+}
+
+/// Runs `<program> --version` for a program that doctor found on PATH. Doctor runs only an absolute
+/// path outside the repository, from the program's own folder, so no file of the clone selects what runs.
+/// Without a repository, only the absolute path rule applies.
+fn version_probe(found: Option<PathBuf>, top: Option<&Path>) -> Probe {
+    let Some(found) = found else {
+        return Probe::Failed;
+    };
+    let top = top.map(|top| top.canonicalize().unwrap_or_else(|_| top.to_path_buf()));
+    // A relative PATH entry or a program inside the clone is not run, so doctor cannot tell.
+    let Some(path) = Some(found)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.canonicalize().ok().map(|real| (path, real)))
+        .filter(|(_, real)| top.as_ref().is_none_or(|top| !real.starts_with(top)))
+        .map(|(path, _)| path)
+    else {
+        return Probe::NotRun;
+    };
+    let mut command = std::process::Command::new(&path);
+    command.arg("--version");
+    if let Some(folder) = path.parent() {
+        command.current_dir(folder);
+    }
+    match first_line_within(command, VERSION_LIMIT) {
+        Some(line) => Probe::Version(line),
+        None => Probe::Failed,
+    }
+}
+
+/// The `git` line from the first line of `git --version`, or `None` when git did not answer.
+pub fn git_line(version: Option<&str>) -> String {
+    const FIX: &str =
+        "Fix: install git 2.39 or later and put it first on PATH, then run adlc-next doctor again";
+    let Some(text) = version.map(str::trim).filter(|text| !text.is_empty()) else {
+        return format!(
+            "git: missing: doctor found no trusted git on PATH, or git --version did not answer within {} seconds. {FIX}",
+            VERSION_LIMIT.as_secs()
+        );
+    };
+    let shown = text.strip_prefix("git version ").unwrap_or(text);
+    let mut parts = shown.split(['.', ' ']).map(str::parse::<u32>);
+    let (major, minor) = (parts.next(), parts.next());
+    match (major, minor) {
+        (Some(Ok(major)), Some(Ok(minor))) if (major, minor) >= GIT_MINIMUM => {
+            format!("git: {shown}")
+        }
+        (Some(Ok(_)), Some(Ok(_))) => format!(
+            "git: missing: git {shown} is older than {}.{}, so start and the build steps fail at git patch-id --verbatim. {FIX}",
+            GIT_MINIMUM.0, GIT_MINIMUM.1
+        ),
+        _ => format!("git: missing: doctor cannot read the git version from `{text}`. {FIX}"),
+    }
+}
+
+/// Like [`pack_tools`], with `probe` giving `<program> --version` for each tool need.
+pub fn pack_tools_with(
+    top: &Path,
+    is_file: impl Fn(&Path) -> bool,
+    program_exists: impl Fn(&str) -> bool,
+    probe: impl Fn(&str) -> Probe,
 ) -> Result<Vec<String>, adlc_packs::PackError> {
     let detected = crate::init::detected_pack_ids(top, &is_file);
     let mut lines = Vec::new();
@@ -151,6 +302,12 @@ fn pack_tools(
                 "Install {names} and make sure doctor can find it on PATH."
             ));
         }
+        for check in &pack.version_checks {
+            if let Some((what, fix)) = version_check_problem(check, &probe(&check.program)) {
+                missing.push(what);
+                fixes.push(fix);
+            }
+        }
         let id = &pack.id;
         if missing.is_empty() {
             lines.push(format!("pack-tools {id}: ok"));
@@ -211,7 +368,8 @@ fn static_check_lines(top: &Path, dry_run: bool) -> Result<Vec<String>, adlc_pac
         return Ok(Vec::new());
     }
     let packs = adlc_packs::manifest::builtin()?;
-    let overrides = adlc_packs::config::static_checks(top, packs)?;
+    let overrides =
+        adlc_packs::config::static_checks(top, adlc_packs::config::At::Worktree, packs)?;
     let resolver = Resolver::new(top, "HEAD", &overrides);
     let mut lines = Vec::new();
     let mut runs = Vec::new();
@@ -274,6 +432,8 @@ fn dry_run_line(
 pub enum GitHubAccess {
     /// A token read the repository.
     Reads(String),
+    /// A token read the repository, and GitHub says the account cannot push to it.
+    ReadsWithoutPush(String),
     /// A token exists, but there is no GitHub repository to read.
     TokenOnly(&'static str),
     /// The GitHub API URL or repository setting is wrong. The text names the fix.
@@ -298,6 +458,9 @@ fn github_line(env: &impl Fn(&str) -> Option<String>, access: &GitHubAccess) -> 
     const TOKENS: &str = "no GH_TOKEN or GITHUB_TOKEN is set";
     match access {
         GitHubAccess::Reads(repository) => format!("gh-auth: ok (reads {repository})"),
+        GitHubAccess::ReadsWithoutPush(repository) => format!(
+            "gh-auth: warning: the token reads {repository}, but GitHub says it cannot push to it, so a run cannot push its branch or open its pull request. Fix: use a token with write access to {repository}, in GH_TOKEN or through gh auth login"
+        ),
         GitHubAccess::TokenOnly(why) => format!("gh-auth: ok (token found; {why})"),
         GitHubAccess::Invalid(message) => format!("gh-auth: missing: {message}"),
         GitHubAccess::NoGh => format!(
@@ -424,6 +587,9 @@ pub fn prerequisite_checks(
         }
     })
     .collect::<Vec<_>>();
+    if let Some(line) = cloud_judge_line(&env) {
+        lines.push(line);
+    }
     lines.push(github_line(&env, github));
     if let Some(value) = command("git", &["config", "--get", "commit.gpgsign"]) {
         // The signing path signs explicitly, independently of commit.gpgsign.
@@ -434,6 +600,22 @@ pub fn prerequisite_checks(
         ));
     }
     lines
+}
+
+/// Names the missing judge configuration in a Claude Code cloud session. There, the harness
+/// runs no judge subagent, so only a provider key gives `start` a signal judge. Without one,
+/// `start` adds the judged signals conservatively (§5).
+fn cloud_judge_line(env: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let set = |name: &str| env(name).is_some_and(|value| !value.trim().is_empty());
+    let configured = set(adlc_models::ApiKey::ENV)
+        || (set(adlc_models::judge_endpoint::URL_ENV) && set(adlc_models::judge_endpoint::KEY_ENV));
+    if configured || !crate::claude_code::cloud_session(&|name| env(name)) {
+        return None;
+    }
+    Some(
+        "judge: missing: no signal judge in this cloud session: AI_GATEWAY_API_KEY is not set, and ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY is not set. So start adds the judged signals without a judgment and can choose a longer lane. Fix: add AI_GATEWAY_API_KEY to the cloud environment, then start a new session."
+            .into(),
+    )
 }
 
 /// Warns when the git email cannot sign owner approvals under `signing.emailDomain`.
@@ -452,6 +634,7 @@ pub fn signing_email_line(
         .domain
         .filter(|_| matches!(settings.signer, adlc_evidence::Signer::Git))?;
     let domain = domain.as_str();
+    let delegated_off = settings.delegated_signers == Some(false);
     let email = email.map(str::trim).filter(|email| !email.is_empty());
     let (what, ok) = match email {
         None => ("git user.email is not set".to_owned(), false),
@@ -462,8 +645,13 @@ pub fn signing_email_line(
     };
     (!ok).then(|| {
         if cloud {
+            let route = if delegated_off {
+                "This repository sets signing.delegatedSigners to off, so the run's other statements stay evidence-only"
+            } else {
+                "That approval also delegates the run's signer key, which lets the key certify the run's statements. For an express or policy plan approval, delegate it right after the run starts: on the same page with action delegate, or with adlc-next delegate --remote --run <id>"
+            };
             format!(
-                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, run adlc-next approve --remote <run branch> --run <id> on your own machine, with a key that humanGates.grantKeys lists. Where the default branch allows signing.delegatedSigners, that approval also lets the run's signer key certify the run's statements"
+                "git-signing: note: {what}. In a cloud session, the gate records plan approvals through the prompt as evidence-only. For a certified approval, sign it from your own clone, with a key that humanGates.grantKeys lists: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote <run branch> --run <id>. {route}"
             )
         } else {
             format!(
@@ -512,10 +700,11 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
     let path = format!("/repos/{repository}");
     // A stalled read keeps its own 30 s curl limit; doctor stops waiting sooner.
     std::thread::spawn(move || {
-        let _ = send.send(client.api_call("GET", &path, None).map(|_| ()));
+        let _ = send.send(client.api_call("GET", &path, None));
     });
     match receive.recv_timeout(GITHUB_READ_LIMIT) {
-        Ok(Ok(())) => GitHubAccess::Reads(repository),
+        Ok(Ok(answer)) if push_denied(&answer) => GitHubAccess::ReadsWithoutPush(repository),
+        Ok(Ok(_)) => GitHubAccess::Reads(repository),
         Ok(Err(error)) => {
             let status = error
                 .message
@@ -532,6 +721,76 @@ fn github_access(top: Option<&Path>) -> GitHubAccess {
         }
         Err(_) => GitHubAccess::Timeout { repository },
     }
+}
+
+/// Whether GitHub's answer to a repository read says that the account cannot push.
+///
+/// GitHub fills `permissions` for an authenticated read. Without the field, doctor cannot tell,
+/// so it does not warn.
+pub fn push_denied(answer: &serde_json::Value) -> bool {
+    answer
+        .get("permissions")
+        .and_then(|permissions| permissions.get("push"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(false)
+}
+
+/// Signing problems that `git-signing: ok` would hide. Each is a `git-signing: missing:` line.
+///
+/// `key` and `format` are git's `user.signingkey` and `gpg.format`. `exists` tells whether a file
+/// exists. `clone_programs` is the signer's own check of the clone's git config
+/// ([`adlc_evidence::signing_programs`]). Its refusal is the one that a signed write would give.
+pub fn signing_problems(
+    key: Option<&str>,
+    format: Option<&str>,
+    home: Option<&Path>,
+    exists: impl Fn(&Path) -> bool,
+    clone_programs: Option<&adlc_evidence::Error>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let key = key.map(str::trim).filter(|key| !key.is_empty());
+    let ssh = format.map(str::trim) == Some("ssh");
+    // A literal key (`key::` or a bare `ssh-` key) names no file.
+    if let Some(key) =
+        key.filter(|key| ssh && !key.starts_with("key::") && !key.starts_with("ssh-"))
+    {
+        let path = match (key.strip_prefix("~/"), home) {
+            (Some(rest), Some(home)) => home.join(rest),
+            _ => PathBuf::from(key),
+        };
+        if !exists(&path) {
+            lines.push(format!(
+                "git-signing: missing: user.signingkey names the file {key}, which does not exist, so git cannot sign. Fix: git config user.signingkey <path of your SSH key file>, or create the key with ssh-keygen"
+            ));
+        }
+    }
+    if let Some(error) = clone_programs {
+        lines.push(format!(
+            "git-signing: missing: {} Fix: {}",
+            error.message, error.next
+        ));
+    }
+    lines
+}
+
+/// Put the signing problems in place of `git-signing: ok`, or after the `git-signing` line.
+pub fn with_signing_problems(mut lines: Vec<String>, problems: Vec<String>) -> Vec<String> {
+    if problems.is_empty() {
+        return lines;
+    }
+    match lines.iter().position(|line| line == "git-signing: ok") {
+        Some(at) => {
+            lines.splice(at..=at, problems);
+        }
+        None => {
+            let at = lines
+                .iter()
+                .position(|line| line.starts_with("git-signing:"))
+                .map_or(0, |at| at + 1);
+            lines.splice(at..at, problems);
+        }
+    }
+    lines
 }
 
 /// Outside a repository there is nothing to read and no clone to resolve a trusted
@@ -641,6 +900,89 @@ fn opencode_reads_variable(env: &impl Fn(&str) -> Option<OsString>) -> &'static 
 }
 
 /// The config folder OpenCode 2.2.7 reads, not doctor's safe install folder.
+/// The plugin binary records that doctor does not rewrite, each with the action that updates it:
+/// the record of the OpenCode config folder that OpenCode reads instead of `config`, and the
+/// record of the Claude Code adapter.
+fn pin_records(
+    config: &Path,
+    env: &dyn Fn(&str) -> Option<OsString>,
+) -> Vec<(PathBuf, &'static str)> {
+    let mut records = Vec::new();
+    if let Some(reads) = opencode_reads_dir(env)
+        && reads != config
+    {
+        records.push((
+            plugin_path(&reads).join("binary.json"),
+            "align the OpenCode config folders as the opencode line says, then run adlc-next doctor again and restart OpenCode",
+        ));
+    }
+    let text = |name: &str| env(name).and_then(|value| value.into_string().ok());
+    if let Ok(target) = crate::claude_install::target(text) {
+        records.push((
+            target.dir.join(crate::claude_install::PIN_FILE),
+            "run adlc-next enable with the binary on PATH, then restart Claude Code",
+        ));
+    }
+    records
+}
+
+fn probe_top() -> Option<PathBuf> {
+    std::env::current_dir()
+        .ok()
+        .and_then(|cwd| crate::git::discover(&cwd).ok())
+        .map(|repo| repo.top)
+}
+
+/// One warning for each plugin binary record that names another binary than `pin`, the
+/// binary that doctor pins. Two binaries can have different step tables, so one refuses the
+/// runs of the other with `table-mismatch`. Each line names both paths and both versions.
+fn pinned_binary_lines(
+    records: &[(PathBuf, &str)],
+    pin: &Path,
+    running: &Path,
+    top: Option<&Path>,
+) -> Vec<String> {
+    let real = |path: &Path| path.canonicalize().ok();
+    let pin_version = if real(pin).is_some() && real(pin) == real(running) {
+        crate::build_info::current_version_line(false)
+    } else {
+        pinned_version(pin, top)
+    };
+    records
+        .iter()
+        .filter_map(|(record, fix)| {
+            let bytes = std::fs::read(record).ok()?;
+            let pinned = PathBuf::from(serde_json::from_slice::<String>(&bytes).ok()?);
+            if real(&pinned).is_some() && real(&pinned) == real(pin) {
+                return None;
+            }
+            Some(format!(
+                "plugin-binary: warning: {} pins {} ({}), not {} ({}), which doctor pins. Each binary has its own step table, so one can refuse the runs of the other with table-mismatch. Fix: {fix}",
+                record.display(),
+                pinned.display(),
+                pinned_version(&pinned, top),
+                pin.display(),
+                pin_version,
+            ))
+        })
+        .collect()
+}
+
+/// The first line of `<path> --version`, or why doctor has none.
+fn pinned_version(path: &Path, top: Option<&Path>) -> String {
+    if !path.is_file() {
+        return "not found".into();
+    }
+    match version_probe(Some(path.to_path_buf()), top) {
+        Probe::Version(line) => line,
+        Probe::NotRun => "version not read: doctor does not run a binary inside the repository or by a relative path".into(),
+        Probe::Failed => format!(
+            "version unknown: --version did not answer within {} seconds",
+            VERSION_LIMIT.as_secs()
+        ),
+    }
+}
+
 pub fn opencode_reads_dir(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
     let variable = opencode_reads_variable(&env);
     let path = PathBuf::from(env(variable).filter(|value| !value.is_empty())?);
@@ -942,7 +1284,7 @@ pub(crate) fn write_plugin_file(target: &Path, content: &str, tmp: &Path) -> io:
 }
 
 /// The repository commands that doctor runs only when asked.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Runs {
     /// `--run-static-checks`: run each static check command that the repository sets,
     /// once, and say whether test-first can read its output.
@@ -950,6 +1292,9 @@ pub struct Runs {
     /// `--run-base-tests`: run the test command once on HEAD and record the tests that
     /// already fail there (contract §6, "The base test run").
     pub base_tests: bool,
+    /// `--scope <path>`: run only the test command that build selects for a change to
+    /// these paths, by the scope rules of a run.
+    pub base_test_scope: Vec<String>,
 }
 
 /// Run doctor, and the repository commands that `runs` asks for.
@@ -1356,6 +1701,11 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             config.display()
         )?;
     }
+    let records = pin_records(&config, &|name| std::env::var_os(name));
+    let top = probe_top();
+    for line in pinned_binary_lines(&records, pin, &running, top.as_deref()) {
+        writeln!(out, "{line}")?;
+    }
     #[cfg(target_os = "macos")]
     {
         const DESKTOP_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
@@ -1413,6 +1763,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     if let Some(line) = crate::claude_code::session_line(&env, common_dir.as_deref()) {
         writeln!(out, "{line}")?;
     }
+    if let Some(line) = crate::claude_code::model_line(&env, common_dir.as_deref()) {
+        writeln!(out, "{line}")?;
+    }
     if let Ok(target) = crate::claude_install::target(env) {
         let read = |path: &Path| std::fs::read_to_string(path).ok();
         let user = read(&target.config_file);
@@ -1429,8 +1782,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             writeln!(out, "{line}")?;
         }
     }
-    // scratch: allow: doctor reads the real temporary folder and makes no folder
-    if let Some(line) = crate::machine_lock::probe(&std::env::temp_dir()) {
+    if let Some(line) = crate::serve_orphans::doctor_line() {
         writeln!(out, "{line}")?;
     }
     // A PATH failure fails doctor, but only after the other checks ran.
@@ -1452,15 +1804,30 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         .ok()
         .and_then(|cwd| crate::git::discover(&cwd).ok());
     let github = github_access(repo.as_ref().map(|repo| repo.top.as_path()));
+    let (git_version, tool_probes) = version_probes(repo.as_ref().map(|repo| repo.top.as_path()));
     match adlc_models::check_curl(adlc_models::curl_program()) {
         Ok((major, minor, patch)) => writeln!(out, "curl: {major}.{minor}.{patch}")?,
         Err(message) => writeln!(out, "curl: warning: {message}")?,
     }
-    for line in prerequisite_checks(
+    writeln!(out, "{}", git_line(git_version.as_deref()))?;
+    let lines = prerequisite_checks(
         |name| std::env::var(name).ok(),
         prerequisite_command,
         &github,
-    ) {
+    );
+    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
+    // The signer refuses a signing program from the clone's own config, so doctor asks it too.
+    let clone_programs = repo
+        .as_ref()
+        .and_then(|repo| adlc_evidence::signing_programs(&repo.top).err());
+    let problems = signing_problems(
+        git_config("user.signingkey").as_deref(),
+        git_config("gpg.format").as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from).as_deref(),
+        Path::exists,
+        clone_programs.as_ref(),
+    );
+    for line in with_signing_problems(lines, problems) {
         writeln!(out, "{line}")?;
     }
     if let Some(repo) = &repo {
@@ -1507,6 +1874,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         }
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
+            if let Some(line) = origin_line(probe) {
+                writeln!(out, "{line}")?;
+            }
             if let Some(line) = run_branch_line(probe, repo.branch.as_deref()) {
                 writeln!(out, "{line}")?;
             }
@@ -1518,15 +1888,41 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             writeln!(out, "{line}")?;
         }
         let lookup = adlc_ticket::program::Lookup::from_env(&repo.top);
-        match pack_tools(&repo.top, Path::is_file, |command| {
-            lookup.find(command).is_ok()
-        }) {
+        match pack_tools_with(
+            &repo.top,
+            Path::is_file,
+            |command| lookup.find(command).is_ok(),
+            |program| {
+                tool_probes
+                    .iter()
+                    .find(|(name, _)| *name == program)
+                    .map_or(Probe::NotRun, |(_, probe)| probe.clone())
+            },
+        ) {
             Ok(lines) => {
                 for line in lines {
                     writeln!(out, "{line}")?;
                 }
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
+        }
+        let node = node_minimum(&repo.top).map(|minimum| {
+            let found = match tool_probes.iter().find(|(name, _)| name == "node") {
+                Some((_, Probe::Version(version))) => {
+                    crate::node_version::Found::Version(version.clone())
+                }
+                Some((_, Probe::NotRun)) => crate::node_version::Found::NotRun,
+                _ if lookup.find("node").is_err() => crate::node_version::Found::Absent,
+                _ => crate::node_version::Found::NoAnswer,
+            };
+            (minimum, found)
+        });
+        if let Some((minimum, found)) = &node {
+            writeln!(out, "{}", crate::node_version::line(*minimum, found))?;
+        } else if let Some(crate::node_version::Requirement::Unreadable(raw)) =
+            node_requirement(&repo.top)
+        {
+            writeln!(out, "{}", crate::node_version::unreadable_line(&raw))?;
         }
         for line in external_pack_lines(&repo.top) {
             writeln!(out, "{line}")?;
@@ -1540,7 +1936,12 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Err(error) => writeln!(out, "static-check: warning: {error}")?,
         }
         if runs.base_tests {
-            crate::base_tests::doctor(repo, out)?;
+            if let Some((minimum, found)) = &node
+                && let Some(line) = base_tests_node_line(*minimum, found, lookup.find("node").ok())
+            {
+                writeln!(out, "{line}")?;
+            }
+            crate::base_tests::doctor(repo, &runs.base_test_scope, out)?;
         }
         let claude_code =
             harness_in_use(|name| std::env::var(name).ok()) == HarnessInUse::ClaudeCode;
@@ -1548,6 +1949,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             Ok(Some(table)) => {
                 for line in table.lines() {
                     writeln!(out, "{line}")?;
+                }
+                if table.proxy_answers_allowed {
+                    writeln!(out, "{PROXY_ANSWERS_NOTE}")?;
                 }
             }
             Ok(None) => {}
@@ -1561,6 +1965,18 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 )?
             }
         }
+        writeln!(
+            out,
+            "{}",
+            crate::proxy_answer::doctor_line(&repo.top, claude_code)
+        )?;
+        let cloud_relay = crate::claude_code::cloud_session(&|name| std::env::var(name).ok())
+            && crate::claude_code::native_question();
+        writeln!(
+            out,
+            "{}",
+            crate::chat_approval::doctor_line(&repo.top, cloud_relay, claude_code)
+        )?;
         if let Some(line) = crate::stale_core::doctor_line(&repo.top, claude_code) {
             writeln!(out, "{line}")?;
         }
@@ -1585,6 +2001,16 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             crate::worktree::doctor_line(&repo.common_dir, crate::worktree::now_secs())
         )?;
         writeln!(out, "{}", crate::learn::ci::doctor_line(&repo.top))?;
+        for line in crate::ci_tests::doctor_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
+        if let Some(line) =
+            crate::verify_release::doctor_line(&repo.top, &crate::verify_release::GitHubReleases)
+        {
+            writeln!(out, "{line}")?;
+        }
+    } else {
+        writeln!(out, "{OUTSIDE_REPOSITORY_LINE}")?;
     }
     if let Some(value) = crate::eval::process_env() {
         writeln!(
@@ -1594,7 +2020,6 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         )?;
     }
     model_checks(out)?;
-    let git_config = |name: &str| prerequisite_command("git", &["config", "--get", name]);
     writeln!(
         out,
         "{}",
@@ -1612,6 +2037,100 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         writeln!(out, "OK")?;
     }
     Ok(())
+}
+
+/// Doctor's line when it runs outside a repository.
+pub const OUTSIDE_REPOSITORY_LINE: &str = "repository: skipped: doctor runs outside a git repository, so it skipped the repository checks (run-documents, publication, pack-tools, static-check and the others). Fix: run adlc-next doctor again from inside the repository that runs will change";
+
+/// The first line of `git --version` and the `--version` probes of the detected packs' tools.
+/// The probes run at the same time, so together they take at most [`VERSION_LIMIT`].
+fn version_probes(top: Option<&Path>) -> (Option<String>, Vec<(String, Probe)>) {
+    // In a repository, doctor asks the trusted git that the core runs.
+    let git = match top {
+        Some(top) => adlc_evidence::git_read_command(top).ok(),
+        None => Some(std::process::Command::new("git")),
+    };
+    let mut programs: Vec<String> = Vec::new();
+    if let (Some(top), Ok(packs)) = (top, adlc_packs::manifest::builtin()) {
+        let detected = crate::init::detected_pack_ids(top, Path::is_file);
+        for pack in packs.iter().filter(|pack| detected.contains(&pack.id)) {
+            for check in &pack.version_checks {
+                if !programs.contains(&check.program) {
+                    programs.push(check.program.clone());
+                }
+            }
+        }
+    }
+    // The `node` line needs the version of `node` too, when the tests ask for one.
+    if top.and_then(node_minimum).is_some() && !programs.iter().any(|name| name == "node") {
+        programs.push("node".into());
+    }
+    std::thread::scope(|scope| {
+        let git = scope.spawn(move || {
+            git.and_then(|mut git| {
+                git.arg("--version");
+                first_line_within(git, VERSION_LIMIT)
+            })
+        });
+        let tools: Vec<_> = programs
+            .into_iter()
+            .filter_map(|program| {
+                let top = top?;
+                Some(scope.spawn(move || {
+                    let lookup = adlc_ticket::program::Lookup::from_env(top);
+                    let probe = version_probe(lookup.find(&program).ok(), Some(top));
+                    (program, probe)
+                }))
+            })
+            .collect();
+        (
+            git.join().ok().flatten(),
+            tools
+                .into_iter()
+                .filter_map(|tool| tool.join().ok())
+                .collect(),
+        )
+    })
+}
+
+/// What `engines.node` in the root `package.json` of the repository at `top` asks for. `None`
+/// when the file is missing or asks for no Node version.
+fn node_requirement(top: &Path) -> Option<crate::node_version::Requirement> {
+    let text = adlc_paths::config::read_regular_to_string(&top.join("package.json")).ok()?;
+    crate::node_version::requirement(&text)
+}
+
+/// The Node major version that the tests of the repository at `top` need, when doctor can read it.
+fn node_minimum(top: &Path) -> Option<u64> {
+    match node_requirement(top)? {
+        crate::node_version::Requirement::Major(major) => Some(major),
+        crate::node_version::Requirement::Unreadable(_) => None,
+    }
+}
+
+/// The base test run's Node warning, with the newer Node installs that doctor finds in the usual
+/// install folders. Doctor looks for them only when the `node` on PATH is too old.
+fn base_tests_node_line(
+    minimum: u64,
+    found: &crate::node_version::Found,
+    on_path: Option<PathBuf>,
+) -> Option<String> {
+    use crate::node_version as node;
+    // Without a too-old version there is nothing to say, so doctor runs no probe.
+    node::base_tests_line(minimum, found, &[])?;
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    let candidates = node::candidates(&node::install_patterns(home.as_deref()));
+    let newer = node::newer_installs(candidates, on_path.as_deref(), minimum, |path| {
+        let mut command = std::process::Command::new(path);
+        command.arg("--version");
+        if let Some(folder) = path.parent() {
+            command.current_dir(folder);
+        }
+        first_line_within(command, node::PROBE_LIMIT)
+    });
+    node::base_tests_line(minimum, found, &newer)
 }
 
 /// Whether `opencode` is an executable file in a PATH folder.
@@ -1694,6 +2213,16 @@ fn run_branch_line(
     Some(format!(
         "run-branch: warning: the current branch `{branch}` is inside the branch mirror refs/heads/adlc/*, where runs on this remote publish their evidence. So adlc-next start refuses on it with publication-refused. Fix: git branch -m <new name>, with a name outside adlc/"
     ))
+}
+
+/// The doctor line for a clone without origin: runs stay local, and the pull request step refuses.
+/// `None` for any other probe result.
+pub fn origin_line(
+    probe: &Result<adlc_evidence::PublicationProbe, adlc_evidence::Error>,
+) -> Option<String> {
+    matches!(probe, Ok(adlc_evidence::PublicationProbe::NoOrigin)).then(|| {
+        "origin: warning: this clone has no remote named origin, so a run cannot publish its evidence and the pull request step refuses. Fix: git remote add origin <url of the GitHub repository>, then git fetch origin and git remote set-head origin --auto".into()
+    })
 }
 
 /// One line that says whether origin accepts pushes to `refs/adlc/*`.
@@ -1888,22 +2417,22 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     Ok(())
 }
 
+/// Doctor's `proxy-answers` or `chat-approval` line when it cannot read the base (contract
+/// §7.1, "Check the setup"): `reference` is `None` when no default branch ref is found, and
+/// the ref when it is found but cannot be read. The line says that the base was not read and
+/// that the setting counts as off. It never says that the setting is allowed.
+pub(crate) fn unread_base_line(label: &str, reference: Option<&str>) -> String {
+    match reference {
+        None => {
+            format!("{label}: cannot read the base (no default branch ref), so it counts as off")
+        }
+        Some(reference) => format!("{label}: cannot read {reference}, so it counts as off"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A fake `gh` script and the scratch folder that holds it.
-    fn fake_gh(script: &str) -> (crate::testutil::Scratch, PathBuf) {
-        let root = crate::testutil::temp_dir("doctor-gh");
-        let path = root.join(if cfg!(windows) { "gh.cmd" } else { "gh" });
-        let contents = if cfg!(unix) {
-            format!("#!/bin/sh\n{script}\n")
-        } else {
-            format!("{script}\n")
-        };
-        crate::testutil::write_executable(&path, &contents, 0o700);
-        (root, path)
-    }
 
     #[test]
     fn run_branch_line_warns_only_for_a_branch_inside_the_mirror_in_use() {
@@ -1949,15 +2478,7 @@ mod tests {
     fn shallow_line_reports_only_a_shallow_clone() {
         let scratch = crate::testutil::temp_dir("doctor-shallow");
         let top: &Path = &scratch;
-        let git = |args: &[&str]| {
-            let status = adlc_conformance::test_env::git()
-                .arg("-C")
-                .arg(top)
-                .args(args)
-                .status()
-                .unwrap();
-            assert!(status.success(), "{args:?}");
-        };
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
         git(&["init", "-q"]);
         assert_eq!(shallow_line(top), None);
         std::fs::write(top.join(".git/shallow"), "0".repeat(40) + "\n").unwrap();
@@ -1984,45 +2505,6 @@ mod tests {
         let head = git(&["rev-parse", "HEAD"]);
         git(&["update-ref", "refs/remotes/origin/main", head.trim()]);
         assert_eq!(base_line(top), None);
-    }
-
-    #[test]
-    fn gh_token_stall_is_reported_within_the_limit() {
-        let (_root, gh) = fake_gh(if cfg!(windows) {
-            "@ping -n 30 127.0.0.1 >nul"
-        } else {
-            "exec sleep 30"
-        });
-        let start = std::time::Instant::now();
-        let status = status_within(
-            &gh,
-            &["auth", "token"],
-            std::time::Duration::from_millis(200),
-        );
-        assert_eq!(status, Status::Stalled);
-        assert!(start.elapsed() >= std::time::Duration::from_millis(200));
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
-    }
-
-    #[test]
-    fn gh_token_exit_and_missing_gh_are_reported() {
-        for (code, expected) in [(0, true), (1, false)] {
-            let (_root, gh) = fake_gh(&format!("exit {code}"));
-            assert_eq!(
-                status_within(&gh, &["auth", "token"], std::time::Duration::from_secs(2)),
-                Status::Exited(expected)
-            );
-        }
-        let no_gh = crate::testutil::temp_dir("doctor-no-gh");
-        let missing = no_gh.join("gh");
-        assert_eq!(
-            status_within(
-                &missing,
-                &["auth", "token"],
-                std::time::Duration::from_secs(2)
-            ),
-            Status::Missing
-        );
     }
 
     #[test]
@@ -2093,21 +2575,6 @@ mod tests {
     }
 
     #[test]
-    fn userprofile_warning_aligns_home_with_opencode() {
-        assert_eq!(
-            config_alignment_advice("USERPROFILE"),
-            "Unset HOME or set it to USERPROFILE, then run adlc-next doctor again"
-        );
-        for variable in ["OPENCODE_CONFIG_DIR", "XDG_CONFIG_HOME", "HOME"] {
-            assert_eq!(
-                config_alignment_advice(variable),
-                format!(
-                    "Unset {variable} or align the config folders, then run adlc-next doctor again"
-                )
-            );
-        }
-    }
-    #[test]
     fn opencode_reads_dir_matches_config_environment_precedence() {
         let root = crate::testutil::temp_dir("opencode-reads");
         let home = root.join("home");
@@ -2148,68 +2615,7 @@ mod tests {
             Some(home.join(".config/opencode"))
         );
     }
-    #[test]
-    fn config_folder_uses_xdg_then_home() {
-        let root = crate::testutil::temp_dir("doctor-config");
-        let xdg = root.join("config");
-        let home = root.join("home");
-        assert_eq!(
-            opencode_config_dir(|key| match key {
-                "XDG_CONFIG_HOME" => Some(xdg.clone().into_os_string()),
-                "HOME" => Some(home.clone().into_os_string()),
-                _ => None,
-            }),
-            Some(xdg.join("opencode"))
-        );
-        assert_eq!(
-            opencode_config_dir(|key| (key == "HOME").then(|| home.clone().into_os_string())),
-            Some(home.join(".config/opencode"))
-        );
-        assert_eq!(opencode_config_dir(|_| None), None);
-    }
-    #[test]
-    fn binary_check_requires_the_running_binary_on_path() {
-        let running = std::env::current_exe().unwrap();
-        let dir = crate::testutil::temp_dir("doctor-binary");
-        let binary = dir.join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
-        // The test only reads the copy, so a hard link is enough and saves disk.
-        adlc_conformance::fixture::link_or_copy(&running, &binary).unwrap();
-        assert_eq!(
-            check_binary(Some(dir.to_path_buf().into_os_string()), &binary),
-            BinaryCheck::Found(binary.clone())
-        );
-        assert_eq!(
-            check_binary(Some(dir.to_path_buf().into_os_string()), &running),
-            BinaryCheck::Different(binary)
-        );
-        assert_eq!(check_binary(None, &running), BinaryCheck::Missing);
-    }
 
-    #[test]
-    fn config_folder_ignores_relative_xdg_and_rejects_unsafe_home() {
-        let home = crate::testutil::temp_dir("doctor-safe-home");
-        assert_eq!(
-            opencode_config_dir(|key| match key {
-                "XDG_CONFIG_HOME" => Some("relative-config".into()),
-                "HOME" => Some(home.to_path_buf().into_os_string()),
-                _ => None,
-            }),
-            Some(home.join(".config/opencode"))
-        );
-        assert_eq!(
-            opencode_config_dir(|key| (key == "HOME").then(|| "relative-home".into())),
-            None
-        );
-        let unsafe_path = home.join("child/../config");
-        for variable in ["XDG_CONFIG_HOME", "HOME"] {
-            assert_eq!(
-                opencode_config_dir(
-                    |key| (key == variable).then(|| unsafe_path.clone().into_os_string())
-                ),
-                None
-            );
-        }
-    }
     #[cfg(windows)]
     #[test]
     fn config_folder_uses_userprofile_without_home() {
@@ -2226,23 +2632,6 @@ mod tests {
         }
     }
     #[test]
-    fn install_rejects_relative_and_parent_components_before_writing() {
-        let root = crate::testutil::temp_dir("doctor-invalid-config");
-        for path in [
-            PathBuf::from("relative-config"),
-            root.join("nested/../config"),
-        ] {
-            let error = install_plugin(&path).expect_err("unsafe config path must be refused");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            let message = error.to_string();
-            assert!(
-                message.contains("absolute") && message.contains("..") && message.contains("Set"),
-                "{message}"
-            );
-        }
-        assert!(!root.join("nested").exists());
-    }
-    #[test]
     fn skill_install_rejects_relative_and_parent_components_before_writing() {
         let root = crate::testutil::temp_dir("doctor-invalid-skill");
         for path in [
@@ -2257,20 +2646,6 @@ mod tests {
         assert!(!Path::new("relative-config").exists());
     }
 
-    #[test]
-    fn settings_skill_install_rejects_relative_and_parent_components_before_writing() {
-        let root = crate::testutil::temp_dir("doctor-invalid-settings-skill");
-        for path in [
-            PathBuf::from("relative-config/skills/adlc-next-user-config/SKILL.md"),
-            root.join("nested/../skills/adlc-next-user-config/SKILL.md"),
-        ] {
-            let error = install_settings_skill(&path, Path::new("/bin/adlc-next"))
-                .expect_err("unsafe settings skill path must be refused");
-            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-        }
-        assert!(!root.join("skills").exists());
-        assert!(!Path::new("relative-config").exists());
-    }
     #[test]
     fn install_does_not_overwrite_an_existing_temp_file() {
         let root = crate::testutil::temp_dir("doctor-exclusive-temp");

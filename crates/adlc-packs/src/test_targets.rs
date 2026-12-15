@@ -10,7 +10,8 @@ use std::path::Path;
 
 /// `selected` with each Cargo test command limited to the test targets of the
 /// changed test files it covers. A command it cannot limit stays as it is.
-pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
+/// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
+pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
     let runs = selected.runs();
     let narrowed = |command: &str| -> String {
         let paths = runs
@@ -40,6 +41,7 @@ pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> 
                 paths: scope.paths.clone(),
             })
             .collect(),
+        uncovered: selected.uncovered.clone(),
     }
 }
 
@@ -48,9 +50,17 @@ pub fn for_test_first(top: &Path, selected: &SelectedTest, tests: &[String]) -> 
 /// Every condition must hold:
 /// - the command is `cargo test` with only package, feature, profile and network
 ///   options, and no target, filter or `--` arguments;
-/// - each file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`;
+/// - each file is `<crate>/tests/<name>.rs` or `<crate>/tests/<name>/main.rs`, or a test
+///   module `<crate>/tests/<name>/<module>.rs` (see [`module_of`]);
 /// - that crate's `Cargo.toml` is a plain package without `[[test]]` or `autotests`;
 /// - the command selects that package.
+///
+/// When the command also selects a package that owns no file, its package selection
+/// becomes one `-p <package>` per owner (see [`with_packages`]).
+///
+/// When every file is a test module, the command ends with `--` and one `<module>::`
+/// filter per module. libtest runs a test that matches any filter. When one file is a
+/// whole target, the command has no filter, so that target runs all its tests.
 pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
     if files.is_empty() {
         return None;
@@ -68,9 +78,25 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
         _ => return None,
     };
     let selection = packages(args)?;
+    let mut owners: Vec<String> = Vec::new();
     let mut targets: Vec<String> = Vec::new();
+    let mut filters: Vec<String> = Vec::new();
+    let mut whole = false;
     for file in files {
-        let (dir, target) = target_of(file)?;
+        let (dir, target) = match target_of(file) {
+            Some(found) => {
+                whole = true;
+                found
+            }
+            None => {
+                let (dir, target, module) = module_of(top, file)?;
+                let filter = format!("{module}::");
+                if !filters.contains(&filter) {
+                    filters.push(filter);
+                }
+                (dir, target)
+            }
+        };
         let package = package_name(&top.join(dir).join("Cargo.toml"))?;
         let selected = match &selection {
             Selection::Packages(names) => names.contains(&package.as_str()),
@@ -80,16 +106,194 @@ pub fn cargo_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<S
         if !selected {
             return None;
         }
+        if !owners.contains(&package) {
+            owners.push(package);
+        }
         if !targets.contains(&target) {
             targets.push(target);
         }
     }
-    let mut narrowed = command.trim_end().to_string();
+    let only_owners = match &selection {
+        Selection::Packages(names) => names.iter().all(|name| owners.iter().any(|o| o == name)),
+        Selection::Workspace => false,
+        Selection::Current => true,
+    };
+    let mut narrowed = if only_owners {
+        command.trim_end().to_string()
+    } else {
+        with_packages(command, &owners)?
+    };
     for target in targets {
         narrowed.push_str(" --test ");
         narrowed.push_str(&target);
     }
+    if !whole {
+        narrowed.push_str(" --");
+        for filter in filters {
+            narrowed.push(' ');
+            narrowed.push_str(&filter);
+        }
+    }
     Some(narrowed)
+}
+
+/// `command` with its package selection replaced by one `-p <package>` per owner, at the
+/// place of its first package option, or `None`.
+///
+/// A package that owns no changed test file may lack the target, and Cargo then exits with
+/// an error. It may also have a target of the same name, whose tests the filters would run.
+/// The words of `command` must be plain: no quote, backslash or `$`. The words before the
+/// program, such as `NAME=value`, stay as they are.
+fn with_packages(command: &str, owners: &[String]) -> Option<String> {
+    if command.contains(['\'', '"', '\\', '$']) {
+        return None;
+    }
+    let words = crate::command::words(command);
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let prefix = tokens.len().checked_sub(words.len())?;
+    if tokens[prefix..] != words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        return None;
+    }
+    let start = match words.get(1).map(String::as_str) {
+        Some(toolchain) if toolchain.starts_with('+') => 3,
+        _ => 2,
+    };
+    let mut out: Vec<String> = tokens[..prefix + start]
+        .iter()
+        .map(|t| (*t).to_string())
+        .collect();
+    let mut inserted = false;
+    let mut insert = |out: &mut Vec<String>| {
+        if !inserted {
+            inserted = true;
+            for owner in owners {
+                out.push("-p".into());
+                out.push(owner.clone());
+            }
+        }
+    };
+    let mut args = words[start..].iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-p" | "--package" => {
+                args.next()?;
+                insert(&mut out);
+            }
+            "--workspace" | "--all" => insert(&mut out),
+            "--features" | "-F" | "-j" | "--jobs" | "--profile" | "--target-dir" => {
+                out.push(arg.clone());
+                out.push(args.next()?.clone());
+            }
+            other
+                if other.starts_with("--package=")
+                    || (other.starts_with("-p") && other.len() > 2) =>
+            {
+                insert(&mut out)
+            }
+            _ => out.push(arg.clone()),
+        }
+    }
+    inserted.then(|| out.join(" "))
+}
+
+/// The crate folder, the test target and the module name of a test module file
+/// `<crate>/tests/<name>/<module>.rs`, or `None`.
+///
+/// Every condition must hold, so that the filter `<module>::` selects the tests of that
+/// file and nothing that other tests share:
+/// - `<crate>/tests/<name>/main.rs` exists and declares the module with a plain
+///   `mod <module>;` line at its start, with no attribute such as `#[path]` or `#[cfg]`
+///   on it or on the line above;
+/// - no other file of the target names the module as `<module>::`, `crate::<module>` or
+///   `super::<module>`. Such a module is a shared support module.
+pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
+    let (dir, rest) = match file.split_once("/tests/") {
+        Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
+        _ => ("", file.strip_prefix("tests/")?),
+    };
+    let (target, module_file) = rest.split_once('/')?;
+    let module = module_file.strip_suffix(".rs")?;
+    let identifier = |name: &str, extra: u8| {
+        name.bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == extra)
+    };
+    if !identifier(target, b'-') || !identifier(module, b'_') || matches!(module, "main" | "mod") {
+        return None;
+    }
+    let folder = top.join(dir).join("tests").join(target);
+    let main = std::fs::read_to_string(folder.join("main.rs")).ok()?;
+    let declaration = format!("mod {module};");
+    let mut declared = false;
+    let mut above = "";
+    for line in main.lines() {
+        if line.trim_end() == declaration && !above.trim_start().starts_with("#[") {
+            declared = true;
+        } else if names_module(line, module) {
+            return None;
+        }
+        if !line.trim().is_empty() {
+            above = line;
+        }
+    }
+    if !declared {
+        return None;
+    }
+    // Read every other Rust file of the target, at most `FILES` of them.
+    const FILES: usize = 512;
+    let (own, main_file) = (folder.join(module_file), folder.join("main.rs"));
+    let mut folders = vec![folder];
+    let mut read = 0;
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).ok()? {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            let kind = entry.file_type().ok()?;
+            if kind.is_dir() {
+                folders.push(path);
+            } else if path != own
+                && path != main_file
+                && path.extension().is_some_and(|ext| ext == "rs")
+            {
+                read += 1;
+                let text = std::fs::read_to_string(&path).ok()?;
+                if read > FILES || text.lines().any(|line| names_module(line, module)) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((dir, target.to_string(), module.to_string()))
+}
+
+/// Whether `line` names `module` as a local path: `<module>::` at the start of a path, or
+/// `crate::<module>`, `super::<module>` or `self::<module>`.
+///
+/// A path segment after another crate or module, such as `other_crate::<module>::item`,
+/// names a different module and does not count.
+fn names_module(line: &str, module: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let bytes = line.as_bytes();
+    let local = |path: &str| {
+        ["crate", "super", "self"].iter().any(|keyword| {
+            path.strip_suffix(keyword)
+                .is_some_and(|rest| !rest.bytes().last().is_some_and(word))
+        })
+    };
+    line.match_indices(module).any(|(at, _)| {
+        let end = at + module.len();
+        if bytes.get(end).copied().is_some_and(word) {
+            return false;
+        }
+        let before = &line[..at];
+        match before.strip_suffix("::") {
+            Some(path) => local(path),
+            None => (at == 0 || !word(bytes[at - 1])) && line[end..].starts_with("::"),
+        }
+    })
 }
 
 /// The failed integration test targets of a `cargo test --no-fail-fast` run, or
@@ -534,6 +738,40 @@ fn failed_target(entry: &str) -> Option<String> {
     valid.then(|| name.to_string())
 }
 
+/// The package of each failed integration test target that `output` names with `-p`, as
+/// `(target, package)` pairs in the order the output names them. Cargo names the package in
+/// its `to rerun pass` lines and in its `--no-fail-fast` list when the command runs more than
+/// one package, so a reader can tell two targets of the same name apart. A target that a line
+/// names without `-p` has no pair. Each pair counts once.
+pub fn cargo_target_packages(output: &str) -> Vec<(String, String)> {
+    let valid = |name: &str| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for line in output.lines().map(crate::mutation::test_report::strip_csi) {
+        let Some(before) = line.trim_end().strip_suffix('`') else {
+            continue;
+        };
+        let Some((_, entry)) = before.rsplit_once('`') else {
+            continue;
+        };
+        let words: Vec<&str> = entry.split(' ').collect();
+        if let ["-p", package, "--test", name] = words.as_slice()
+            && valid(package)
+            && valid(name)
+            && !pairs
+                .iter()
+                .any(|(target, owner)| target == name && owner == package)
+        {
+            pairs.push(((*name).to_string(), (*package).to_string()));
+        }
+    }
+    pairs
+}
+
 /// The command that reruns only `targets`: the configured command with one
 /// `--test <name>` per target. [`cargo_failed_targets`] proved it has no `--`.
 pub fn cargo_rerun(command: &str, targets: &[String]) -> String {
@@ -718,6 +956,40 @@ mod tests {
             std::fs::create_dir_all(root.join(dir)).unwrap();
             std::fs::write(root.join(dir).join("Cargo.toml"), manifest).unwrap();
         }
+        // A test target whose test files are modules of `tests/it/main.rs`.
+        for (file, text) in [
+            (
+                "crates/core/tests/it/main.rs",
+                "//! Tests.\nmod foo;\nmod bar;\nmod support;\n#[path = \"other.rs\"]\nmod pathed;\n#[cfg(unix)]\nmod gated;\nmod deep;\nmod inline {\n    mod inner;\n}\nmod doctor;\nmod external;\nmod bare;\nmod parent;\nmod own;\n",
+            ),
+            // `doctor` shares its name with a module of the crate under test.
+            ("crates/core/tests/it/doctor.rs", "#[test]\nfn four() {}\n"),
+            (
+                "crates/core/tests/it/external.rs",
+                "use demo_core::doctor::run;\nuse ::doctor::x;\nfn f() { other::bar::g(); mycrate::doctor::h(); }\n",
+            ),
+            // Shared modules, named as `bare::`, `super::parent` and `self::own`.
+            ("crates/core/tests/it/bare.rs", "pub fn helper() {}\n"),
+            ("crates/core/tests/it/parent.rs", "pub fn helper() {}\n"),
+            ("crates/core/tests/it/own.rs", "pub fn helper() {}\n"),
+            (
+                "crates/core/tests/it/deep/y.rs",
+                "fn f() { bare::helper(); super::super::parent::helper(); }\nuse self::own;\n",
+            ),
+            (
+                "crates/core/tests/it/foo.rs",
+                "use crate::support::helper;\n#[test]\nfn one() {}\n",
+            ),
+            ("crates/core/tests/it/bar.rs", "#[test]\nfn two() {}\n"),
+            ("crates/core/tests/it/support.rs", "pub fn helper() {}\n"),
+            ("crates/core/tests/it/deep/mod.rs", "mod x;\n"),
+            ("crates/core/tests/it/deep/x.rs", "#[test]\nfn three() {}\n"),
+            ("crates/custom/tests/it/main.rs", "mod foo;\n"),
+        ] {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
         root
     }
 
@@ -744,7 +1016,7 @@ mod tests {
                 &["crates/core/tests/plan.rs", "crates/core/tests/plan.rs"]
             )
             .as_deref(),
-            Some("cargo test --workspace --offline --test plan")
+            Some("cargo test -p demo-core --offline --test plan")
         );
         assert_eq!(
             cargo_test_targets(
@@ -755,6 +1027,56 @@ mod tests {
             .as_deref(),
             Some("cargo +stable test --package=demo-core --test a_b-c")
         );
+        // A test module gets its target and a filter for its tests. A package that owns no
+        // changed test file leaves the package selection.
+        let core = "cargo test --offline -p demo-core";
+        let both = "cargo test --offline -p demo-gate -p demo-core";
+        for (command, files, narrowed) in [
+            (
+                core,
+                &["crates/core/tests/it/foo.rs"][..],
+                "cargo test --offline -p demo-core --test it -- foo::",
+            ),
+            (
+                core,
+                &["crates/core/tests/it/foo.rs", "crates/core/tests/it/bar.rs"],
+                "cargo test --offline -p demo-core --test it -- foo:: bar::",
+            ),
+            (
+                core,
+                &["crates/core/tests/plan.rs", "crates/core/tests/it/foo.rs"],
+                "cargo test --offline -p demo-core --test plan --test it",
+            ),
+            (
+                core,
+                &["crates/core/tests/it/doctor.rs"],
+                "cargo test --offline -p demo-core --test it -- doctor::",
+            ),
+            (
+                both,
+                &[
+                    "crates/core/tests/it/bar.rs",
+                    "crates/core/tests/it/doctor.rs",
+                ],
+                "cargo test --offline -p demo-core --test it -- bar:: doctor::",
+            ),
+            (
+                "RUST_LOG=off cargo +stable test --package=demo-gate -F x --package demo-core -j 2",
+                &["crates/core/tests/plan.rs"],
+                "RUST_LOG=off cargo +stable test -p demo-core -F x -j 2 --test plan",
+            ),
+            (
+                "cargo test --all -p demo-gate --offline",
+                &["crates/gate/tests/gate.rs"],
+                "cargo test -p demo-gate --offline --test gate",
+            ),
+        ] {
+            assert_eq!(
+                cargo_test_targets(&top, command, files).as_deref(),
+                Some(narrowed),
+                "{command} {files:?}"
+            );
+        }
     }
 
     #[test]
@@ -763,6 +1085,8 @@ mod tests {
         let core = ["crates/core/tests/plan.rs"];
         for command in [
             "cargo test --offline -p demo-gate",
+            "cargo test --offline -p demo-gate -p 'demo-core'",
+            "cargo test --offline -p demo-gate -p demo-core --features \"a b\"",
             "cargo test --offline",
             "cargo test --offline -p demo-core --lib",
             "cargo test --offline -p demo-core --test other",
@@ -789,6 +1113,23 @@ mod tests {
             ],
             &["crates/core/tests/bad name.rs"],
             &[],
+            // A shared support module, attributes on the declaration, a module in a deeper
+            // folder, an undeclared file and a crate with a `[[test]]` table.
+            &["crates/core/tests/it/support.rs"],
+            &["crates/core/tests/it/bare.rs"],
+            &["crates/core/tests/it/parent.rs"],
+            &["crates/core/tests/it/own.rs"],
+            &["crates/core/tests/it/pathed.rs"],
+            &["crates/core/tests/it/gated.rs"],
+            &["crates/core/tests/it/deep/x.rs"],
+            &["crates/core/tests/it/inner.rs"],
+            &["crates/core/tests/it/undeclared.rs"],
+            &["crates/core/tests/it/main.rs.orig"],
+            &["crates/custom/tests/it/foo.rs"],
+            &[
+                "crates/core/tests/it/foo.rs",
+                "crates/core/tests/it/support.rs",
+            ],
         ] {
             assert_eq!(
                 cargo_test_targets(&top, "cargo test --offline -p demo-core", files),
@@ -826,8 +1167,9 @@ mod tests {
                 command: "cargo test --offline -p demo-gate".into(),
                 paths: vec!["crates/gate/**".into()],
             }],
+            uncovered: vec![],
         };
-        let narrowed = for_test_first(
+        let narrowed = for_changed_tests(
             &top,
             &selected,
             &[
@@ -848,9 +1190,28 @@ mod tests {
             command: "cargo test --workspace --offline".into(),
             paths: None,
             more: vec![],
+            uncovered: vec![],
         };
-        let kept = for_test_first(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
+        let kept = for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
+        let two = SelectedTest {
+            command: "cargo test --offline -p demo-gate -p demo-core".into(),
+            paths: Some(vec!["crates/core/**".into()]),
+            more: vec![],
+            uncovered: vec![],
+        };
+        let modules = for_changed_tests(
+            &top,
+            &two,
+            &[
+                "crates/core/tests/it/bar.rs".into(),
+                "crates/core/tests/it/doctor.rs".into(),
+            ],
+        );
+        assert_eq!(
+            modules.command,
+            "cargo test --offline -p demo-core --test it -- bar:: doctor::"
+        );
     }
 
     #[test]
@@ -1011,6 +1372,24 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn cargo_target_packages_names_the_package_of_each_target() {
+        let output = "error: test failed, to rerun pass `-p adlc-conformance --test core`\n\
+            error: 3 targets failed:\n    `-p adlc-conformance --test core`\n    `-p adlc-core --test core`\n    `--test report`\n";
+        assert_eq!(
+            cargo_target_packages(output),
+            vec![
+                ("core".to_string(), "adlc-conformance".to_string()),
+                ("core".to_string(), "adlc-core".to_string())
+            ]
+        );
+        assert_eq!(
+            cargo_target_packages("    `-p web --test api`\n    `-p x y --test z`\n"),
+            vec![("api".to_string(), "web".to_string())]
+        );
+        assert!(cargo_target_packages("    `--test report`\n").is_empty());
     }
 
     #[test]
@@ -1215,5 +1594,122 @@ mod tests {
         for bad in ["", "a b", "::a", "a::", "a-b"] {
             assert!(!test_name(bad), "{bad}");
         }
+    }
+}
+
+/// How far a Cargo test command got, read line by line from its whole output. A command
+/// that the core stops at its time limit leaves no summary of its own, so these counts
+/// say where it was.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CargoProgress {
+    /// The last test binary that Cargo said it started, as Cargo names it, such as
+    /// `tests/report.rs (target/debug/deps/report-0a1b)` or `adlc_core` for doc tests.
+    pub last_started: Option<String>,
+    /// The test binaries that Cargo started: its `Running` and `Doc-tests` lines.
+    pub started: usize,
+    /// The test binaries that ended: their `test result:` lines.
+    pub finished: usize,
+    /// A failed test, a failed result line or a failed target appeared.
+    pub failed: bool,
+}
+
+impl CargoProgress {
+    /// The most characters of a started binary's name that the progress keeps.
+    const NAME_CHARS: usize = 200;
+
+    /// Reads one line of output.
+    pub fn line(&mut self, line: &str) {
+        let line = crate::mutation::test_report::strip_csi(line.trim_end_matches(['\n', '\r']));
+        let trimmed = line.trim();
+        let started = trimmed
+            .strip_prefix("Running ")
+            .or_else(|| trimmed.strip_prefix("Doc-tests "));
+        if let Some(name) = started.map(str::trim).filter(|name| !name.is_empty()) {
+            self.started += 1;
+            self.last_started = Some(
+                name.chars()
+                    .filter(|ch| !ch.is_control())
+                    .map(|ch| if ch == '`' { '\'' } else { ch })
+                    .take(Self::NAME_CHARS)
+                    .collect(),
+            );
+        } else if let Some(result) = line.strip_prefix("test result: ") {
+            self.finished += 1;
+            self.failed |= result.starts_with("FAILED");
+        } else if (line.starts_with("test ") && line.ends_with(" ... FAILED"))
+            || line.starts_with("error: test failed")
+        {
+            self.failed = true;
+        }
+    }
+
+    /// The progress of a whole output.
+    pub fn of(output: &str) -> Self {
+        let mut progress = Self::default();
+        for line in output.lines() {
+            progress.line(line);
+        }
+        progress
+    }
+
+    /// How far a stopped command got, as sentences for the owner.
+    pub fn text(&self) -> String {
+        let Some(last) = &self.last_started else {
+            return "The output named no Cargo test target that started, so the core cannot say how far the tests got.".into();
+        };
+        let failed = if self.failed {
+            "a test failed before the stop"
+        } else {
+            "no failed test was seen before the stop"
+        };
+        format!(
+            "The last test target that started was `{last}`. {} of {} started test targets finished, and {failed}.",
+            self.finished, self.started
+        )
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::CargoProgress;
+
+    #[test]
+    fn progress_counts_started_and_finished_binaries_and_sees_a_failure() {
+        let output = "   Compiling demo v0.1.0\n     Running unittests src/lib.rs (target/debug/deps/demo-0a1b)\n\nrunning 2 tests\ntest a ... ok\ntest b ... ok\n\ntest result: ok. 2 passed; 0 failed\n\n     Running tests/report.rs (target/debug/deps/report-2c3d)\n\nrunning 1 test\n";
+        let progress = CargoProgress::of(output);
+        assert_eq!(
+            progress,
+            CargoProgress {
+                last_started: Some("tests/report.rs (target/debug/deps/report-2c3d)".into()),
+                started: 2,
+                finished: 1,
+                failed: false,
+            }
+        );
+        let failed = CargoProgress::of(&format!("{output}test slow ... FAILED\n"));
+        assert!(failed.failed);
+        let result =
+            CargoProgress::of("test result: FAILED. 0 passed; 1 failed\n   Doc-tests demo\n");
+        assert_eq!(
+            (
+                result.finished,
+                result.failed,
+                result.last_started.as_deref()
+            ),
+            (1, true, Some("demo"))
+        );
+    }
+
+    #[test]
+    fn progress_keeps_a_started_name_short_and_free_of_backticks_and_colours() {
+        let progress = CargoProgress::of("\u{1b}[1m\u{1b}[32m     Running\u{1b}[0m tests/a`b.rs\n");
+        assert_eq!(progress.last_started.as_deref(), Some("tests/a'b.rs"));
+        let long = format!("     Running tests/{}.rs\n", "x".repeat(500));
+        let progress = CargoProgress::of(&long);
+        assert_eq!(progress.last_started.unwrap().chars().count(), 200);
+        assert_eq!(
+            CargoProgress::of("plain output\n"),
+            CargoProgress::default()
+        );
     }
 }

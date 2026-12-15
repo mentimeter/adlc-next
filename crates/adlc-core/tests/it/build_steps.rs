@@ -1,0 +1,921 @@
+use crate::fixture as evidence_support;
+use crate::support;
+use serde_json::{Value, json};
+use support::BUILDER_RUNNING;
+use support::model::assert_refusal;
+use support::scenario::Scenario;
+
+fn builder_request(engine: &adlc_core::engine::Engine, session: &str, op: &str) -> Value {
+    support::handle(engine, &json!({"session":session,"op":op}))
+}
+
+fn assert_builder_dispatch_wait(packet: &Value, should_wait: bool) {
+    assert_eq!(packet["ok"], true, "{packet}");
+    assert_eq!(packet["dispatch"]["role"], "builder", "{packet}");
+    let instruction = packet["instruction"].as_str().unwrap();
+    assert_eq!(
+        instruction.starts_with(BUILDER_RUNNING),
+        should_wait,
+        "{packet}"
+    );
+    assert!(
+        adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+        "{instruction}"
+    );
+}
+
+fn register_builder_child(s: &Scenario, engine: &adlc_core::engine::Engine) {
+    let reply = support::handle(
+        engine,
+        &json!({
+            "session":"child-builder","op":"tool-before","parentSession":"builder-scenario",
+            "tool":"read","args":{"filePath":s.top.join("src/lib.rs")}
+        }),
+    );
+    assert_eq!(reply["decision"], "allow", "{reply}");
+}
+
+#[test]
+fn main_packet_waits_for_the_builder_already_serving_build() {
+    let mut s = Scenario::new(
+        "builder-running-build",
+        false,
+        "Synthetic metadata-only change",
+    );
+    assert_eq!(s.done()["step"], "build");
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    register_builder_child(&s, &engine);
+    let child = builder_request(&engine, "child-builder", "next");
+    assert!(child["dispatch"].is_null(), "{child}");
+    let main = builder_request(&engine, "builder-scenario", "next");
+    assert_eq!(main["step"], "build", "{main}");
+    for packet in [main, builder_request(&engine, "builder-scenario", "next")] {
+        assert_eq!(packet["ok"], true, "{packet}");
+        assert!(packet["dispatch"].is_null(), "{packet}");
+        assert_eq!(packet["waitingFor"], "subagent", "{packet}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        assert_eq!(
+            instruction,
+            "A builder is already running for build. Do not dispatch it again. Wait for it to return, then call next."
+        );
+        assert!(
+            !instruction.starts_with("Continue as the builder"),
+            "{packet}"
+        );
+        assert!(
+            adlc_core::steps::word_count(instruction) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{instruction}"
+        );
+        let repo = adlc_core::git::discover(&s.top).unwrap();
+        assert_eq!(
+            adlc_core::state::load(&repo.common_dir, &s.run)
+                .unwrap()
+                .builder
+                .as_deref(),
+            Some("child-builder")
+        );
+    }
+}
+
+#[test]
+fn first_builder_dispatch_does_not_say_a_builder_is_running() {
+    let mut s = Scenario::new(
+        "builder-running-first",
+        false,
+        "Synthetic metadata-only change",
+    );
+    assert_eq!(s.done()["step"], "build");
+    assert_builder_dispatch_wait(&s.ask("next", json!({})), false);
+}
+
+#[test]
+fn main_packet_does_not_wait_for_a_nonjoined_test_first_builder_at_build() {
+    let s = Scenario::new(
+        "builder-running-returned",
+        false,
+        "Synthetic metadata-only change",
+    );
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    register_builder_child(&s, &engine);
+    let child = builder_request(&engine, "child-builder", "next");
+    assert_eq!(child["step"], "test-first", "{child}");
+    assert!(child["dispatch"].is_null(), "{child}");
+    let done = builder_request(&engine, "child-builder", "done");
+    assert_eq!(done["step"], "build", "{done}");
+    assert!(
+        done["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "{done}"
+    );
+    // The builder was told to return: its turn end gets no nudge for the main agent.
+    let turn = builder_request(&engine, "child-builder", "turn-ended");
+    assert_eq!(turn["ok"], true, "{turn}");
+    assert!(turn["nudge"].is_null(), "{turn}");
+    let main = builder_request(&engine, "builder-scenario", "next");
+    assert_eq!(main["step"], "build", "{main}");
+    assert_builder_dispatch_wait(&main, false);
+}
+
+#[test]
+fn builder_wait_packet_follows_same_step_and_continuation_rules() {
+    let s = Scenario::new(
+        "builder-running-steps",
+        false,
+        "Synthetic metadata-only change",
+    );
+    let repo = adlc_core::git::discover(&s.top).unwrap();
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+    state.builder = Some("child-builder".into());
+    for (open, builder_step, should_wait) in [
+        (0, "test-first", true),
+        (0, "build", true),
+        (1, "test-first", false),
+        (1, "build", true),
+        (1, "static-checks", true),
+        (1, "mutation", true),
+        (3, "test-first", true),
+        (3, "build", true),
+        (3, "static-checks", true),
+        (3, "mutation", true),
+        (3, "plan", true),
+    ] {
+        state.open = open;
+        state.builder_step = Some(builder_step.into());
+        assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), should_wait);
+    }
+    state.open = 3;
+    state.builder_step = None;
+    assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), true);
+    state.open = 2;
+    state.builder_step = Some("build".into());
+    let packet = engine.packet(&state, &repo).unwrap();
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert!(
+        !packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with(BUILDER_RUNNING)
+    );
+}
+
+#[test]
+fn builder_wait_packet_does_not_wait_after_handing_back() {
+    use adlc_core::state::WaitingFor;
+
+    let s = Scenario::new(
+        "builder-handed-back",
+        false,
+        "Synthetic metadata-only change",
+    );
+    let repo = adlc_core::git::discover(&s.top).unwrap();
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    let mut state = adlc_core::state::load(&repo.common_dir, &s.run).unwrap();
+    state.open = 1;
+    state.builder = Some("child-builder".into());
+    state.builder_step = Some("build".into());
+    for waiting in [WaitingFor::Owner, WaitingFor::Ci, WaitingFor::Engineer] {
+        state.waiting_for = waiting;
+        assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), false);
+    }
+    state.waiting_for = WaitingFor::Agent;
+    state.questions =
+        serde_json::from_value(json!([{"id":"synthetic","text":"Choose?","options":[]}])).unwrap();
+    assert_builder_dispatch_wait(&engine.packet(&state, &repo).unwrap(), false);
+}
+
+#[cfg(unix)]
+fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
+    let ticket_path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
+    ticket["decisions"] = json!([]);
+    std::fs::write(ticket_path, ticket.to_string()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    let state = s.state();
+    let ctx = adlc_core::steps::CheckCtx {
+        eval: None,
+        top: &s.top,
+        run: &s.run,
+        state_dir: &state,
+        answers: &[],
+        on_done: true,
+    };
+    let table = adlc_core::steps::planning();
+    let plan = table.steps().iter().find(|step| step.id == "plan").unwrap();
+    (plan.check)(&ctx)
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_a_check_with_quoted_arguments() {
+    let mut s = Scenario::new("build-quoted-check", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\n[ \"$#\" -eq 3 ] && [ \"$1\" = '--x=a b' ] && [ -z \"$2\" ] && [ \"$3\" = \"it's\" ] || exit 1\nprintf 'ran\\n' >> .git/quoted-check-runs\n",
+        0o755,
+    );
+    s.spec(r#"./record --x="a b" "" "it's""#, "git --version");
+    let planned = check_scenario_plan(&s);
+    assert!(
+        matches!(planned, adlc_core::steps::Outcome::Pass),
+        "{planned:?}"
+    );
+    let count = s.top.join(".git/quoted-check-runs");
+    assert!(!count.exists(), "plan must never execute the check");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(std::fs::read_to_string(count).unwrap(), "ran\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_piped_check_is_refused_at_plan_not_build() {
+    let s = Scenario::new("plan-piped-check", false, "Synthetic check-only change");
+    s.spec("touch .git/piped-check-ran | cat", "git --version");
+    let planned = check_scenario_plan(&s);
+    let adlc_core::steps::Outcome::NotReady { message, next } = planned else {
+        panic!("plan must refuse a pipe: {planned:?}");
+    };
+    assert!(message.contains("shell character '|'"), "{message}");
+    assert!(
+        next.contains("Fix Check 1") && next.contains("repository script"),
+        "{next}"
+    );
+    assert!(!s.top.join(".git/piped-check-ran").exists());
+    assert!(!s.state().join("output/build").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_a_check_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-changed-check", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/changed-check-runs\n",
+        0o755,
+    );
+    s.spec("git --version", "git --version");
+    approve_at_head(&s);
+    // Build runs the checks as they are now; the review packet names the change.
+    s.spec("./record", "git --help");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/changed-check-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+/// Commits the scenario as the approved plan and logs its plan commit.
+#[cfg(unix)]
+fn approve_at_head(s: &Scenario) {
+    let git = |args: &[&str]| {
+        let out = adlc_conformance::test_env::git()
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&s.top)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "Synthetic approved plan"]);
+    let plan_commit = git(&["rev-parse", "HEAD"]);
+    log_approval(s, json!({"event":"plan-approved","planCommit":plan_commit}));
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_a_check_script_changed_after_approval_contract() {
+    let mut s = Scenario::new("build-changed-script", false, "Synthetic check-only change");
+    std::fs::create_dir_all(s.top.join("scripts")).unwrap();
+    std::fs::write(s.top.join("scripts/check.sh"), "#!/bin/sh\nexit 1\n").unwrap();
+    s.spec("sh scripts/check.sh", "git --version");
+    approve_at_head(&s);
+    std::fs::write(
+        s.top.join("scripts/check.sh"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/changed-script-runs\n",
+    )
+    .unwrap();
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/changed-script-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_a_check_script_added_after_approval_contract() {
+    let mut s = Scenario::new("build-added-script", false, "Synthetic check-only change");
+    s.spec("./scripts/new.sh", "git --version");
+    approve_at_head(&s);
+    std::fs::create_dir_all(s.top.join("scripts")).unwrap();
+    evidence_support::write_executable(
+        &s.top.join("scripts/new.sh"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/added-script-runs\n",
+        0o755,
+    );
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/added-script-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_a_check_whose_files_the_core_cannot_name_contract() {
+    let mut s = Scenario::new("build-unnamed-script", false, "Synthetic check-only change");
+    s.spec("sh -c true", "git --version");
+    approve_at_head(&s);
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+}
+
+#[cfg(unix)]
+fn log_approval(s: &Scenario, entry: Value) {
+    let mut log = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(s.state().join("log.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(&mut log, format!("{entry}\n").as_bytes()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_checks_for_an_approval_without_a_plan_commit_contract() {
+    let mut s = Scenario::new("build-no-plan-commit", false, "Synthetic check-only change");
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/unfrozen-check-runs\n",
+        0o755,
+    );
+    // An approval recorded before the freeze names no plan commit.
+    log_approval(&s, json!({"event":"plan-approved","commit":"0".repeat(40)}));
+    s.spec("./record", "git --help");
+    assert_eq!(s.done()["step"], "build");
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/unfrozen-check-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_checks_for_an_unreadable_plan_commit_contract() {
+    let mut s = Scenario::new(
+        "build-bad-plan-commit",
+        false,
+        "Synthetic check-only change",
+    );
+    evidence_support::write_executable(
+        &s.top.join("record"),
+        "#!/bin/sh\nprintf 'ran\\n' >> .git/bad-commit-check-runs\n",
+        0o755,
+    );
+    s.spec("./record", "git --version");
+    assert_eq!(s.done()["step"], "build");
+    log_approval(
+        &s,
+        json!({"event":"plan-approved","planCommit":"1".repeat(40)}),
+    );
+    let reply = s.done();
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/bad-commit-check-runs")).unwrap(),
+        "ran\n"
+    );
+}
+
+#[cfg(unix)]
+fn serve_with_temp(s: &Scenario, temp: &std::path::Path) -> adlc_conformance::core::Serve {
+    adlc_conformance::core::Serve::start_with_env(
+        std::path::Path::new(support::BIN),
+        &s.top,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "build-steps"),
+            ("TMPDIR", temp.to_str().unwrap()),
+            (
+                "CARGO_TARGET_DIR",
+                s.top.join(".git/check-target").to_str().unwrap(),
+            ),
+            // Exercise the private lock path even when the test runner holds the host lock.
+            ("ADLC_NEXT_MACHINE_LOCK", ""),
+        ],
+    )
+    .unwrap()
+}
+
+#[cfg(unix)]
+fn finish_check(
+    serve: &mut adlc_conformance::core::Serve,
+    limit: std::time::Duration,
+) -> Result<Value, String> {
+    serve.ask(
+        r#"{"op":"done","session":"builder-scenario","id":"check"}"#,
+        limit,
+    )
+}
+
+#[cfg(unix)]
+#[test]
+fn two_runs_run_their_build_checks_at_the_same_time() {
+    use adlc_paths::quote::shell_quote;
+    use std::time::Duration;
+
+    let temp = adlc_conformance::fixture::Scratch::temp("parallel-build");
+    let script = temp.join("meet");
+    support::write_executable(
+        &script,
+        r#"#!/bin/sh
+: > "$1" || exit 1
+remaining=10
+while [ "$remaining" -gt 0 ]; do
+    [ ! -f "$2" ] || exit 0
+    sleep 1
+    remaining=$((remaining - 1))
+done
+echo 'The other build never entered its check.' >&2
+exit 1
+"#,
+        0o755,
+    );
+    let prepare = |name, peer| {
+        let s = Scenario::new(name, false, "Synthetic check-only change");
+        s.spec(
+            &format!(
+                "{} {} {}",
+                shell_quote(script.to_str().unwrap()),
+                shell_quote(temp.join(name).to_str().unwrap()),
+                shell_quote(temp.join(peer).to_str().unwrap()),
+            ),
+            "git --version",
+        );
+        s
+    };
+    let first = prepare("parallel-first", "parallel-second");
+    let second = prepare("parallel-second", "parallel-first");
+    let mut first_serve = serve_with_temp(&first, &temp);
+    let mut second_serve = serve_with_temp(&second, &temp);
+    for serve in [&mut first_serve, &mut second_serve] {
+        let reply = finish_check(serve, Duration::from_secs(15)).unwrap();
+        assert_eq!(reply["step"], "build", "{reply}");
+    }
+    let replies = std::thread::scope(|scope| {
+        let limit = Duration::from_secs(45);
+        let first = scope.spawn(move || finish_check(&mut first_serve, limit));
+        let second = finish_check(&mut second_serve, limit);
+        [first.join().unwrap(), second]
+    });
+    for reply in replies {
+        let reply = reply.unwrap();
+        assert_eq!(reply["step"], "static-checks", "{reply}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_old_lock_file_does_not_delay_a_heavy_step() {
+    use std::time::Duration;
+
+    let temp = adlc_conformance::fixture::Scratch::temp("held-old-lock");
+    let uid = std::process::Command::new("id").arg("-u").output().unwrap();
+    assert!(uid.status.success(), "{uid:?}");
+    let uid = String::from_utf8(uid.stdout).unwrap();
+    let lock =
+        std::fs::File::create(temp.join(format!("adlc-next-heavy-step-{}.lock", uid.trim())))
+            .unwrap();
+    lock.lock().unwrap();
+
+    for (step, required, reason) in [
+        ("test-first", true, ""),
+        ("build", false, "Synthetic check-only change"),
+    ] {
+        let mut s = Scenario::new(step, required, reason);
+        if !required {
+            s.spec("git --version", "git --version");
+            assert_eq!(s.done()["step"], "build");
+        }
+        let reply = finish_check(&mut serve_with_temp(&s, &temp), Duration::from_secs(10))
+            .unwrap_or_else(|error| {
+                panic!("{step} must answer while the old lock is held: {error}")
+            });
+        if required {
+            assert_refusal(&reply, "not-ready");
+            assert_eq!(
+                reply["refusal"]["message"],
+                "No test file changed since the run started."
+            );
+        } else {
+            assert_eq!(reply["step"], "static-checks", "{reply}");
+        }
+    }
+}
+
+/// A check of `done build` that drives a nested `serve`, as a serve-driven test does.
+#[cfg(unix)]
+#[test]
+fn a_serve_driven_check_gets_its_nested_answer() {
+    use adlc_paths::quote::shell_quote;
+    use std::time::{Duration, Instant};
+
+    let mut nested = Scenario::new("nested-serve", false, "Synthetic check-only change");
+    nested.spec("git --version", "git --version");
+    assert_eq!(nested.done()["step"], "build");
+    let tools = support::tool_dir("nested-serve-tools");
+    let replies = tools.join("nested-replies");
+    let script = tools.join("drive-nested-serve");
+    support::write_executable(
+        &script,
+        &format!(
+            "#!/bin/sh\ncd {} || exit 9\nexport CARGO_TARGET_DIR=\"$PWD/.git/check-target\"\nlimit=''\ncommand -v timeout >/dev/null 2>&1 && limit='timeout 60'\nprintf '%s\\n' '{{\"op\":\"done\",\"session\":\"builder-scenario\",\"id\":\"nested\",\"replyBudget\":true}}' | $limit {} serve > {}\n",
+            shell_quote(nested.top.to_str().unwrap()),
+            shell_quote(support::BIN),
+            shell_quote(replies.to_str().unwrap()),
+        ),
+        0o755,
+    );
+    let mut s = Scenario::new("serve-in-build", false, "Synthetic check-only change");
+    s.spec(&shell_quote(script.to_str().unwrap()), "git --version");
+    assert_eq!(s.done()["step"], "build");
+    let temp = adlc_conformance::fixture::Scratch::temp("nested-serve-build");
+    let mut serve = serve_with_temp(&s, &temp);
+    let started = Instant::now();
+    let outer = finish_check(&mut serve, Duration::from_secs(60)).unwrap();
+    let text = std::fs::read_to_string(&replies)
+        .unwrap_or_else(|e| panic!("the check did not run the nested serve ({e}): {outer}"));
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        lines.iter().all(|line| line.get("waitsFor").is_none()),
+        "the nested core waited for the outer core's lock: {text}"
+    );
+    let reply = lines
+        .iter()
+        .find(|line| line.get("ok").is_some())
+        .unwrap_or_else(|| panic!("the nested serve did not answer: {text}\n{outer}"));
+    assert_eq!(reply["id"], "nested", "{reply}");
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert_eq!(outer["step"], "static-checks", "{outer}");
+    assert!(started.elapsed() < Duration::from_secs(60), "{outer}");
+}
+
+#[test]
+fn turn_end_nudge_says_that_another_hook_does_not_change_the_order() {
+    let mut s = Scenario::new("turn-end-hook-order", true, "");
+    let reply = s.ask("turn-ended", json!({}));
+    let nudge = reply["nudge"].as_str().unwrap_or_else(|| panic!("{reply}"));
+    assert!(nudge.contains("The open step is `test-first`."), "{nudge}");
+    assert!(
+        nudge.contains(
+            "The checks at done are the core's own runs, not yours. Owner or project rules about what you run locally do not apply to them and are no reason to delay done."
+        ),
+        "{nudge}"
+    );
+    assert!(
+        nudge.contains("In this step, commit only the test files you changed, then call done."),
+        "{nudge}"
+    );
+    assert!(
+        nudge.contains(adlc_paths::decide::RUN_BRANCH_ORIGIN),
+        "{nudge}"
+    );
+    assert!(nudge.contains("at the certificate step"), "{nudge}");
+    assert!(
+        nudge.contains(adlc_core::engine::adapter::HOOK_ORDER),
+        "{nudge}"
+    );
+    for step in [
+        "plan",
+        "questions",
+        "plan-approval",
+        "premortem",
+        "test-first",
+    ] {
+        assert!(adlc_core::engine::adapter::hook_order_step(step), "{step}");
+    }
+    for step in ["build", "review", "pull-request", "minimal"] {
+        assert!(!adlc_core::engine::adapter::hook_order_step(step), "{step}");
+        assert!(
+            adlc_core::engine::adapter::hook_order_text(step).is_none(),
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn hook_order_text_names_each_steps_commit() {
+    for (step, commit) in [
+        (
+            "plan",
+            "commit only the plan files in the run folder when the planner returns",
+        ),
+        (
+            "questions",
+            "commit only the plan files in the run folder when the planner returns",
+        ),
+        ("plan-approval", "after the owner asks for changes"),
+        ("premortem", "commit only premortem.json"),
+        ("test-first", "commit only the test files you changed"),
+    ] {
+        let text = adlc_core::engine::adapter::hook_order_text(step).unwrap();
+        assert!(
+            text.starts_with(adlc_core::engine::adapter::HOOK_ORDER),
+            "{step}: {text}"
+        );
+        assert!(text.contains(commit), "{step}: {text}");
+        assert!(
+            text.ends_with(adlc_paths::decide::RUN_BRANCH_ORIGIN),
+            "{step}: {text}"
+        );
+    }
+}
+
+#[test]
+fn commit_packets_name_the_scoped_commit_forms() {
+    let scratch = adlc_conformance::target_scratch!("brief-top");
+    let top: &std::path::Path = &scratch;
+    let ctx = adlc_core::steps::CheckCtx {
+        eval: None,
+        top,
+        run: "T-00000000000000000000000000",
+        state_dir: top,
+        answers: &[],
+        on_done: false,
+    };
+    let table = adlc_core::steps::build_steps();
+    for step in table.steps() {
+        let mut texts = vec![step.instruction.to_string()];
+        if let Some(dispatch) = step.dispatch {
+            texts.push(dispatch(&ctx).unwrap().brief_for(
+                ctx.run,
+                "Synthetic change",
+                &top.join("request.md"),
+            ));
+        }
+        for text in texts {
+            for required in [
+                "git add -- <paths>",
+                "git commit -m \"<message>\" -- <paths>",
+                "alone from the repository root",
+                "Commit the change, then call done",
+            ] {
+                assert!(
+                    text.contains(required),
+                    "{} missing {required}: {text}",
+                    step.id
+                );
+            }
+            assert!(
+                adlc_core::steps::word_count(&text) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
+    let scratch = adlc_conformance::target_scratch!("brief-top");
+    let top: &std::path::Path = &scratch;
+    let ctx = adlc_core::steps::CheckCtx {
+        eval: None,
+        top,
+        run: "T-00000000000000000000000000",
+        state_dir: top,
+        answers: &[],
+        on_done: false,
+    };
+    let table = adlc_core::steps::build_steps();
+    for id in ["test-first", "build"] {
+        let step = table.steps().iter().find(|step| step.id == id).unwrap();
+        let dispatch = step.dispatch.unwrap()(&ctx).unwrap();
+        let brief = dispatch.brief_for(ctx.run, "Synthetic change", &top.join("request.md"));
+        assert!(
+            adlc_core::steps::word_count(&brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
+            "{brief}"
+        );
+        assert!(
+            brief.contains(".adlc/config.json and ticket.json"),
+            "name the inputs that stay as they are: {brief}"
+        );
+        assert!(brief.contains("test-first"), "{brief}");
+        assert!(!brief.to_lowercase().contains("frozen"), "{brief}");
+    }
+}
+
+#[test]
+fn the_write_list_and_done_agree_on_a_source_file_with_a_test_module() {
+    // A test-support crate keeps a schema and its inline tests in one source file.
+    const SCHEMA: &str = "crates/vector-support/src/schema.rs";
+    const TEXT: &str = "pub const ROWS: usize = 1;\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn rows() {\n        assert_eq!(super::ROWS, 1);\n    }\n}\n";
+    let mut s = Scenario::with_files("write-list-and-done-agree", true, "", &[(SCHEMA, TEXT)]);
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["step"], "test-first", "{packet}");
+
+    // The write list holds whole test files only. The schema file is in its own list.
+    assert_eq!(
+        packet["mayWrite"],
+        json!(["**/tests.rs", "**/tests/**/*.rs", "tests/**/*.rs"]),
+        "{packet}"
+    );
+    assert_eq!(packet["mayWriteTestModules"], json!([SCHEMA]), "{packet}");
+    assert!(
+        packet["instruction"].as_str().unwrap().contains(
+            "In a `mayWriteTestModules` file, change only its test modules; done refuses any other change there."
+        ),
+        "{packet}"
+    );
+    // The guard still lets the builder reach the test module.
+    let guard = s.ask(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":SCHEMA,"content":"x"}}),
+    );
+    assert_eq!(guard["decision"], "allow", "{guard}");
+
+    // A schema row outside the test module: done refuses it and names build.
+    std::fs::write(s.top.join(SCHEMA), TEXT.replace("usize = 1;", "usize = 2;")).unwrap();
+    let refused = s.done();
+    assert_refusal(&refused, "not-ready");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(&format!(
+            "test-first changed code outside the #[cfg(test)] modules of `{SCHEMA}`."
+        )),
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["next"].as_str().unwrap().contains(
+            "A schema, a protected file or other code that a test needs changes at build."
+        ),
+        "{refused}"
+    );
+    assert!(!s.state().join("frozen.json").exists());
+
+    // A change inside the test module is a test change. done accepts the file and goes on
+    // to the test command, which must fail first.
+    std::fs::write(
+        s.top.join(SCHEMA),
+        TEXT.replace("fn rows()", "fn two_rows()"),
+    )
+    .unwrap();
+    let inside = s.done();
+    assert_refusal(&inside, "not-ready");
+    let message = inside["refusal"]["message"].as_str().unwrap();
+    assert!(!message.contains("changed code outside"), "{inside}");
+    assert!(message.contains("passed; it must fail first"), "{inside}");
+}
+
+#[test]
+fn test_first_refuses_green_accepts_red_and_build_lets_the_builder_fix_its_test() {
+    let mut s = Scenario::new("build-red-green", true, "");
+    std::fs::copy(s.top.join("tests/passing.rs"), s.top.join("tests/free.rs")).unwrap();
+    s.ask("next", json!({}));
+    assert!(!s.state().join("output/test-first").exists());
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("passed; it must fail first"),
+        "{reply}"
+    );
+    let failing = "use shipping::shipping_fee;\n\n#[test]\nfn zero_weight_is_free() {\n    assert_eq!(shipping_fee(0, false), 0);\n}\n";
+    std::fs::write(s.top.join("tests/free.rs"), failing).unwrap();
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
+    let reply = s.done();
+    assert_eq!(reply["step"], "build", "{reply}");
+    assert!(
+        !s.state().join("output/build").exists(),
+        "opening a step must not run commands"
+    );
+    // The builder may fix a test that test-first wrote.
+    let allowed = s.ask(
+        "tool-before",
+        json!({"tool":"write","args":{"filePath":s.top.join("tests/free.rs"),"content":"changed"}}),
+    );
+    assert_eq!(allowed["decision"], "allow", "{allowed}");
+    std::fs::write(
+        s.top.join("tests/free.rs"),
+        failing.replace("zero_weight_is_free", "zero_weight_ships_free"),
+    )
+    .unwrap();
+    let file = s.top.join("src/lib.rs");
+    let implementation = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, implementation).unwrap();
+    assert_eq!(s.done()["step"], "static-checks");
+    assert_eq!(s.done()["step"], "mutation");
+    assert!(s.done()["step"].is_null());
+}
+
+#[test]
+fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
+    let mut s = Scenario::new("build-checks", false, "  ");
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("tests.skipReason")
+    );
+    let ticket_path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let mut ticket: Value =
+        serde_json::from_str(&std::fs::read_to_string(&ticket_path).unwrap()).unwrap();
+    ticket["tests"]["skipReason"] = json!("Documentation only");
+    std::fs::write(ticket_path, ticket.to_string()).unwrap();
+    // This isolated build table starts after approval; approve the repaired plan.
+    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    assert_eq!(s.done()["step"], "build");
+    assert!(s.state().join("ticket-lock.json").exists());
+    s.ask("next", json!({}));
+    assert!(!s.state().join("output/build").exists());
+    s.spec(
+        &support::file_check("FIRST.md"),
+        &support::file_check("NOTES.md"),
+    );
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Check 1") && message.contains("Check 2"),
+        "all checks must run after a failure: {message}"
+    );
+    s.spec("cargo test --offline", &support::file_check("NOTES.md"));
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    let message = reply["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("Check 2") && message.contains("exit code 1"),
+        "{message}"
+    );
+    // A failed done-when check stops the test command from starting.
+    assert!(
+        message.contains("did not run the test command"),
+        "{message}"
+    );
+    assert!(!s.state().join("output/build/test.log").exists());
+    assert!(s.state().join("output/build/check-1.log").exists());
+    assert!(s.state().join("output/build/check-2.log").exists());
+    std::fs::write(s.top.join("NOTES.md"), "Synthetic notes.\n").unwrap();
+    assert_eq!(s.done()["step"], "static-checks");
+    assert_eq!(s.done()["step"], "mutation");
+    assert!(s.done()["step"].is_null());
+}
+
+#[test]
+fn build_attempts_other_checks_when_a_program_is_missing() {
+    let mut s = Scenario::new(
+        "build-missing-program",
+        false,
+        "Synthetic check-only change",
+    );
+    assert_eq!(s.done()["step"], "build");
+    // Both commands create `checked`; only the Unix case needs `touch`.
+    let marker = if cfg!(windows) {
+        "git config --file checked fixture.checked true"
+    } else {
+        "touch checked"
+    };
+    s.spec("adlc-fixture-no-such-program", marker);
+    let reply = s.done();
+    assert_refusal(&reply, "not-ready");
+    assert_eq!(s.ask("status", json!({}))["flail"]["count"], 1);
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("adlc-fixture-no-such-program")
+    );
+    assert!(
+        s.top.join("checked").exists(),
+        "a missing program must not stop the remaining checks"
+    );
+    assert!(s.state().join("output/build/test.log").exists());
+}

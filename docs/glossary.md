@@ -13,16 +13,16 @@ Each term has one meaning in these docs.
 | **Certificate** | The chain of statements for one run. The pull request gate verifies it. |
 | **Core** | The `adlc-next` binary. It owns the workflow, the rules and every check. |
 | **Family** | The vendor group of a model. It is the text before the first `/` of the model id, such as `acme` in `acme/medium`. A model under a [virtual family](configuration.md#model-families) prefix is its own family. |
-| **Feedback round** | A person's reopen of a finished run to address picked pull request feedback, from a terminal, a remote decision or the core's confirmation page in chat. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
+| **Feedback round** | A person's reopen of a finished run to address picked pull request feedback, from their own words in the chat, the core's confirmation page, a remote decision or a terminal. The fix goes through build, the run's checks and review of the new diff, and a new certificate updates the same pull request. See [the contract](contract.md#pull-request-a-feedback-round). |
 | **Finding fingerprint** | A short id for one kind of finding, built from structured fields only: the evidence kind, the reviewer or mutation rule, the folder, and the built-in advice rule next to the finding, if any. It holds no finding text. `adlc-next learn report` counts them across merged runs, and `adlc-next learn propose` turns recurring ones into lint rules, review rules, agent notes and agent skills. See [the contract](contract.md#finding-fingerprints). |
 | **Fixer** | An AI subagent that fixes the review findings that the verifier confirmed. |
-| **Frozen tests** | The tests that `test-first` or `base-proof` accepted. After that, no step may change them, except in a re-freeze. |
-| **Re-freeze** | An owner-confirmed fix to a wrong frozen test at `build`. The core proves the new tests still fail without the change, then freezes them again. See [the contract](contract.md#re-freezing-at-build). |
+| **Tests of test-first** | The test files that the last passing `test-first` or `base-proof` commit added or changed. Later steps may change them; the gate comment then names each one. |
 | **Gate** | The pull request gate. It runs in CI and verifies the certificate of a pull request. |
 | **Human gate** | A run decision that a person may need to make, such as a plan approval. The `humanGates` setting says which ones need a person. See [the contract](contract.md#repository-humangates). It is not the pull request gate. |
 | **Model approver** | The packet-only `approver` role. After the rules, it approves or escalates a human gate decision that a person's run grant opens. Any doubt means a person decides. See [the contract](contract.md#the-model-approver). |
 | **Remote decision** | A person's signed approval, stop, archive or reopen of one run, answer to one open handover question, or install of one release core on the run's machine, made in a clone on another machine. An owner key in `humanGates.grantKeys` signs it, and the run's core acts on it once. See [the contract](contract.md#remote-decisions). |
-| **Delegated run signer** | One key that the owner accepts for one run on an agent's machine, for a limited time. The core makes the key for the run. The owner's remote plan approval names it, and the gate then lets it certify that run's statements. It never stands for a person. See [the contract](contract.md#delegated-run-signers). |
+| **Delegated run signer** | One key that the owner accepts for one run on an agent's machine, for a limited time. The core makes the key for the run. The owner's remote plan approval, or the owner's remote `delegate` decision for an express or policy run, names it. The gate then lets it certify that run's statements. It never stands for a person. See [the contract](contract.md#delegated-run-signers). |
+| **Owner countersignature** | The owner's remote decision that signs the closing statement of one run, after the run closes. It is an opt-in setting of the trusted base, `humanGates.ownerCountersign`. With it, the gate certifies only the exact chain that the owner countersigned, and only remote decisions count as a person's statements. See [the contract](contract.md#owner-countersignature). |
 | **Run grant** | A person's signed permission for runs to settle the human gates that it names without them. A grant key outside the repository signs it. See [the contract](contract.md#run-grants). |
 | **Harness** | The agent app that runs AI sessions, for example OpenCode. |
 | **Judge** | An AI role that decides signals that rules cannot decide. |
@@ -36,8 +36,10 @@ Each term has one meaning in these docs.
 | **Next action** | The instruction that the core returns with a refusal. It says what to do next. |
 | **Owner** | The person who asks for a change. The owner answers questions, approves plans and merges. |
 | **Pack** | A folder of data that teaches the core a language or a set of rules. It holds no program code. |
+| **Phase** | A display label for a step in session titles, such as `P3 Test` for `test-first`. It uses the numbers of the ADLC phases and changes no step or check. See [the contract](contract.md#phases-in-titles). |
 | **Planner** | An AI subagent that writes the ticket and the spec. |
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
+| **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. Only a dogfood repository that allows it takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |
 | **Refusal** | The core's answer when a check fails. It always comes with a next action. |
 | **Reviewer** | An AI role that looks for problems in a diff, with one focus, such as security or tests. |
 | **Rule pack** | Data that adds review rules, for example for accessibility. |
@@ -47,6 +49,7 @@ Each term has one meaning in these docs.
 | **Spec** | `spec.md`: the plan of a run, in plain prose. The owner approves the part above the `---` line. |
 | **Statement** | A small record that one step ran on one change, with its result. It is signed with the owner's git key. |
 | **Step** | One unit of work that the core gives to the agent. The core checks it before the next step. |
+| **Switched build** | One build of a private copy of the source that holds every mutant of a change, each behind a switch. A mutant is then one test run with its switch set, without a rebuild. See [the contract](contract.md#mutation-switched-build). |
 | **Ticket** | `ticket.json`: the machine data of a run, such as the request, signals, steps and answers. |
 | **Trust root** | A file that controls the process, such as CI workflows, agent instructions or `.adlc/config.json`. A change to one needs approval. |
 | **Verifier** | An AI subagent that checks each review finding against the code, to filter out invented ones. |

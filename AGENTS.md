@@ -4,9 +4,9 @@ This repository holds `adlc-next`, a tool that takes a code change from request 
 [How it works](docs/how-it-works.md) explains the design. [The contract](docs/contract.md) holds the exact rules.
 Read the contract sections that your change touches before you write code.
 
-## This repository will be public
+## This repository is public
 
-Write every file, commit message, issue and pull request as if it were public today. The history goes public too.
+Everyone can read every file, commit message, issue and pull request, and the whole history. Write for that reader.
 
 - No names of internal repositories, people, channels, tickets or customers.
 - No credentials, tokens or keys of any kind, and no credential-shaped test strings in committed files. Build such
@@ -22,10 +22,11 @@ Write every file, commit message, issue and pull request as if it were public to
   - The type is `feat`, `fix`, `docs`, `test`, `refactor`, `perf`, `ci`, `build` or `chore`.
   - The scope is the main area, without the `adlc-` prefix. Leave out the scope only when no single area fits.
   - Write the summary in lowercase and in the imperative mood. Do not end it with a period.
-- **Protected areas** need the owner's approval: tests and rule vectors, CI workflows, certificate and gate code, release
-  configuration, and `docs/contract.md`. Never weaken a test, a check or a vector to make a build pass. If a check is
-  wrong, say so in the pull request and leave it failing.
-- A change to the contract comes with the matching change to the conformance tests, in the same pull request.
+- Never weaken a test, a check or a vector to make a build pass. If a check is wrong, say so in the pull request and
+  leave it failing.
+- A change to the contract comes with the matching vector or behaviour test, in the same pull request.
+- Tests check behaviour, never the words of a doc or the name of another test. A new case is a vector line or a table
+  row, not a new `#[test]`. See [writing tests](CONTRIBUTING.md#writing-tests).
 
 ## A red main
 
@@ -38,6 +39,8 @@ Write every file, commit message, issue and pull request as if it were public to
 ## Rust
 
 - Stable Rust. Format with `cargo fmt`; lint with `cargo clippy -- -D warnings`.
+- Run only the tests that your change touches, for example `cargo nextest run -p <crate> <filter>`. Never run the full
+  test suite locally, even when you are not sure which tests are related. CI runs the full suite.
 - No `unsafe` outside a boundary with another system; say why in a comment where it is used.
 - Prefer the standard library. Add a dependency only when it removes real work, and say why in the pull request.
 - Errors name the next action for the reader.

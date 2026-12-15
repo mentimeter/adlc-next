@@ -20,8 +20,10 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
         return Ok(());
     }
     let error = |e: adlc_packs::PackError| Refusal::new("not-ready", e.message, e.next);
-    adlc_packs::freeze::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir).map_err(error)?;
-    adlc_packs::freeze::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir).map_err(error)?;
+    adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+        .map_err(error)?;
+    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+        .map_err(error)?;
     let signals = crate::signals::load(ctx.state_dir)?.ok_or_else(|| {
         Refusal::new(
             "signals-state",
@@ -29,11 +31,11 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
             "Restore signals.json and retry.",
         )
     })?;
-    let mut baseline = adlc_packs::freeze::core_run_fields(ctx.state_dir)
+    let mut baseline = adlc_packs::test_record::core_run_fields(ctx.state_dir)
         .map_err(error)?
         .unwrap_or(json!({}));
     baseline["existingWork"] = for_ticket(work);
-    let expected = adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
+    let expected = adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
     let steps: Vec<_> = signals
         .derived
         .steps
@@ -54,13 +56,14 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     )
     .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;
     if let Some(written) = written {
-        adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
+        adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
             .map_err(error)?;
     }
     if work["intent"]["source"] == "answer"
         && let Some(answer) = st.answers.iter().find(|a| a.question == "D1")
     {
-        let expected = adlc_packs::freeze::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
+        let expected =
+            adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
         let written = adlc_ticket::ticket::record_intent_answer_from(
             &path,
             &super::planning_read::question(&work["commitCount"]),
@@ -69,8 +72,55 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
             expected.as_deref(),
         )
         .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;
-        adlc_packs::freeze::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
+        adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
             .map_err(error)?;
     }
     Ok(())
+}
+
+/// `D1` is reserved for the intent answer of an existing-work run, so a planner question may not
+/// take it. Runs the reserved-id rule for a plan step.
+pub(crate) fn check_reserved_questions(ctx: &CheckCtx) -> Result<(), Refusal> {
+    let is_existing_work = std::fs::read(ctx.state_dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|state| state.get("existingWork").is_some_and(|w| !w.is_null()));
+    reserved_question_ids(ctx.top, ctx.run, is_existing_work, ctx.answers)
+}
+
+/// Refuses a `questions.json` entry with id `D1` in an existing-work run. The refusal names the
+/// lowest planner id from `D2` that the run does not use yet.
+pub(crate) fn reserved_question_ids(
+    top: &std::path::Path,
+    run: &str,
+    is_existing_work: bool,
+    answers: &[state::Answer],
+) -> Result<(), Refusal> {
+    if !is_existing_work {
+        return Ok(());
+    }
+    let listed: Option<Value> =
+        std::fs::read(top.join(format!(".adlc/changes/{run}/questions.json")))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let ids: Vec<&str> = listed
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|q| q["id"].as_str())
+        .collect();
+    if !ids.contains(&"D1") {
+        return Ok(());
+    }
+    let used = |id: &str| ids.contains(&id) || answers.iter().any(|a| a.question == id);
+    let free = (2..)
+        .map(|n| format!("D{n}"))
+        .find(|id| !used(id))
+        .expect("an unused id exists");
+    Err(Refusal::new(
+        "not-ready",
+        "questions.json: Question D1 uses an id that is reserved for the intent answer. Planner questions start at D2.",
+        format!("Renumber the question to {free}, the next free id, then call done."),
+    ))
 }

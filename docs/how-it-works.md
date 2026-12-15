@@ -115,33 +115,39 @@ The core still checks the diff, and new signals can add steps.
 |---|---|---|
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
 | `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
-| `plan-approval` | Shows the plan to the owner. | The owner's signature covers the exact plan text. |
-| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. Then the core freezes them. |
+| `plan-approval` | Shows the plan once in the chat and asks a one-line approval question. | The owner's signature covers the exact plan text. No build step runs before it. |
+| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. |
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
-| `build` | Changes the code. | The tests and every check pass. The frozen tests are unchanged. |
+| `build` | Changes the code, and may fix a test that `test-first` wrote. | The tests and every current Appendix check pass. |
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
 | `removal-check` | Deletes or rewrites tests of removed behavior. | No new test uses a removed name or file, unless it asserts that the behavior is gone. |
 | `advisory-check` | Nothing. | No dependency version that the change adds has a known critical or high advisory. |
 | `mutation` | Strengthens weak tests. | Every small deliberate bug in the changed lines makes a test fail, or the agent explains why it cannot. |
 | `review` | Dispatches reviewers and fixes confirmed findings. | A verifier confirms or dismisses each finding. |
 | `second-opinion` | Nothing. | A model from a different family reviews the change. |
-| `pull-request` | Opens the pull request. | An open pull request exists at the certified commit. |
+| `pull-request` | Writes the description by the repository's pull request template, and opens the pull request. | An open pull request exists at the certified commit, and its description keeps the template's headings and links the spec at a commit. |
 
 Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
 request. It drafts replies for the person to post. It changes nothing.
 
-To fix some of those items, the person runs `adlc-next reopen` with their ids. This opens a **feedback round** in the
-same run. The builder gets the items as data, never as instructions. The fix goes through build, the run's checks
-and review of the new diff. Then a new certificate updates the same pull request.
+To fix some of those items, the person says in the chat which items to address, and the agent relays their words.
+This opens a **feedback round** in the same run.
 
-When the run lives on another machine, the person runs `adlc-next reopen --remote` in their own clone. It signs a
-remote decision that names the certified commit, the round and the item ids. The run's core acts on it once.
+The builder gets the items as data, never as instructions. The fix goes through build, the run's checks and review of
+the new diff. Then a new certificate updates the same pull request.
 
-From a chat, the owner can ask the agent for the core's confirmation page for a reopen. The page shows the pull request
-head, the round and the picked items. Only the owner's click on that page in the same chat opens the round. See
+From a chat, the owner can also ask the agent for the core's confirmation page for a reopen. The page shows the pull
+request head, the round and the picked items, and the owner's click opens the round. See
 [feedback rounds from chat](contract.md#feedback-rounds-from-chat).
+
+When the run lives on another machine, the person signs a remote decision in their own clone: on the core's page in a
+chat there, or with `adlc-next reopen --remote`. It names the certified commit, the round and the item ids. The run's
+core acts on it once. `adlc-next reopen` in a terminal is the last route.
+
+Every owner decision works this way: the owner's words in the chat, or the core's page, come first, and the terminal
+comes last. See [owner decisions](contract.md#owner-decisions).
 
 The contract lists all signals and steps, with their exact rules: [signals](contract.md#5-signals),
 [steps](contract.md#6-steps).
@@ -174,14 +180,19 @@ A reviewer that you pin to one model stays, and the run notes that it shares the
 
 The adapter sends every file write and shell command to the core first. The core allows or denies it.
 
-- **Each step can write only certain paths.** For example, the planner can write only its run folder.
-- **Frozen tests stay frozen.** After `test-first`, a write to a frozen test is denied.
-- **Build steps can run ordinary programs.** While the agent writes tests and code, it can run scripts and tools
-  inside the worktree. The core checks the scope and the frozen tests again when the step is done.
+- **Each step can write only certain paths in the worktree.** For example, the planner can write only its run
+  folder. Review steps can write any file. Writes outside the worktree are allowed.
+- **The `.git` folder stays closed.** No step writes in a `.git` folder, in this repository or in another one.
+- **Run settings stay as approved.** After `test-first`, the run keeps its ticket as sealed, and the core reads the
+  test command from `.adlc/config.json` at the run base.
+- **Every step can run ordinary programs.** The agent can run scripts and tools, and use GitHub through `gh`. The
+  core checks the scope again when the step is done.
+- **Signing stays with the owner.** The agent cannot approve a plan, sign a decision or write a certificate ref.
+  It cannot force a push or merge a pull request.
 - **Trust roots need approval.** CI files, agent instructions and the repository settings are trust roots.
   A change to one raises a signal.
-- **Without the core, open runs stop.** If the adapter cannot reach the binary, it still allows reads.
-  It blocks other tools while a run is open. With no run open, tools work as usual.
+- **Without the core, tools still work.** If the adapter cannot reach the binary, every tool call passes with a
+  warning, because nothing can check it. Eval runs deny every call instead.
 
 These path rules stop mistakes and the common one-command escapes. They are a guardrail, not a sandbox.
 Confining a determined agent needs an operating-system sandbox, which `adlc-next` does not provide yet.
@@ -192,13 +203,16 @@ The core runs every check itself and reads the exit code. The agent cannot repor
 
 - **Tests.** The repository's test command, from `.adlc/config.json`, or the scoped commands that cover the change.
   These runs are the core's own. Rules about what the agent runs locally do not apply to them.
-  At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A frozen test
+  At `build`, the core also asks a `vitest run` or `jest` command for results that name each test file. A test of `test-first`
   that did not run then refuses. See [the contract](contract.md#runner-results-at-build).
 - **Static checks.** Type checks and lint from the language pack, plus the built-in `adlc-lint` security rules.
 - **Mutation testing.** The core makes small changes to the changed lines, such as flipping a comparison.
   A good test fails for each one. A surviving change means a test is too weak.
   The mutator uses [tree-sitter](https://tree-sitter.github.io) grammars, compiled to WebAssembly.
   They run sandboxed and give the same result on every platform.
+  For Rust and TypeScript, the core writes all the changes once into a private copy of the source, each behind a
+  switch. Then a change costs one test run of the tests that reach it, not a rebuild. See
+  [the contract](contract.md#mutation-switched-build).
 - **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
   confirmed ones. By default, fixes are reviewed once, then the run moves on.
 
@@ -243,7 +257,7 @@ adlc-next verify --base origin/main --head HEAD --pr 123 --repo owner/name --mod
 - It makes no AI calls and runs no command from the change. It only reads git objects.
 - It checks that every statement has a verified signature from an allowed email.
 - It checks that each statement still matches the code. After a clean rebase, it matches the commits by patch id.
-- It checks that the frozen tests did not change after `test-first`.
+- It lists the tests that changed after `test-first` in its comment. That line never fails the gate.
 - It posts one status comment on the pull request.
 
 It has three modes: `off`, `warn` and `enforce`. In `enforce` mode, a failed check fails the CI job.

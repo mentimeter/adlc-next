@@ -25,6 +25,13 @@ pub trait GitRead {
             )
         })
     }
+    /// Copies the owner's countersignature of the closing statement `commit` of run `id`
+    /// into the view (contract §10, "Owner countersignature"). `Ok(false)` when neither
+    /// the ref nor its branch mirror exists.
+    fn countersignature(&self, view: &Path, id: &str, commit: &str) -> Result<bool, Error> {
+        let reference = adlc_evidence::countersign_ref(id, commit)?;
+        copy_local_found(self.repo(), view, &reference)
+    }
 }
 fn cert_ref(id: &str) -> String {
     format!("refs/adlc/cert/{id}")
@@ -108,13 +115,22 @@ fn copy_local(
     reference: &str,
     missing: impl Fn() -> Error,
 ) -> Result<(), Error> {
+    if copy_local_found(repo, view, reference)? {
+        Ok(())
+    } else {
+        Err(missing())
+    }
+}
+
+/// Like [`copy_local`], with `Ok(false)` when neither name exists.
+fn copy_local_found(repo: &Path, view: &Path, reference: &str) -> Result<bool, Error> {
     let mirror = adlc_evidence::mirror_name(reference);
     let canonical_tip = local_tip(repo, reference)?;
     let mirror_tip = local_tip(repo, &mirror)?;
     let sha = match choose_source(canonical_tip.as_deref(), mirror_tip.as_deref()) {
         Ok(Source::Canonical) => canonical_tip,
         Ok(Source::Mirror) => mirror_tip,
-        Err(SourceRefusal::Missing) => return Err(missing()),
+        Err(SourceRefusal::Missing) => return Ok(false),
         Err(SourceRefusal::Split) => {
             return Err(split_error(
                 reference,
@@ -122,10 +138,12 @@ fn copy_local(
                 mirror_tip.as_deref().unwrap_or_default(),
             ));
         }
-    }
-    .ok_or_else(&missing)?;
+    };
+    let Some(sha) = sha else {
+        return Ok(false);
+    };
     run(view, &["update-ref", reference, &sha], &[])?;
-    Ok(())
+    Ok(true)
 }
 pub struct SafeGit(pub PathBuf);
 impl GitRead for SafeGit {
@@ -195,19 +213,37 @@ pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String, Error> {
             )
         })
 }
+/// The commit id of `reference`. Inside one verify, a full id that git already printed
+/// for this repository is not resolved again.
 pub(crate) fn resolve(top: &Path, reference: &str) -> Result<String, Error> {
-    text(
-        top,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{reference}^{{commit}}"),
-        ],
-    )
+    adlc_evidence::reuse_commit(top, reference, || {
+        text(
+            top,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{reference}^{{commit}}"),
+            ],
+        )
+    })
 }
 
+/// Whether `ancestor` is an ancestor of `descendant`. Inside one verify, the answer for
+/// two commit ids that [`resolve`] printed is kept.
 pub(crate) fn is_ancestor(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
+    adlc_evidence::reuse_ancestry(top, ancestor, descendant, || {
+        ancestry(top, ancestor, descendant)
+    })
+}
+
+/// The merge base of `base` and `head`. Inside one verify, the answer for two full ids is
+/// kept until the next check boundary.
+pub(crate) fn merge_base(top: &Path, base: &str, head: &str) -> Result<String, Error> {
+    adlc_evidence::reuse_merge_base(top, base, head, || text(top, &["merge-base", base, head]))
+}
+
+fn ancestry(top: &Path, ancestor: &str, descendant: &str) -> Result<bool, Error> {
     let status = command(top)?
         .args(["merge-base", "--is-ancestor", ancestor, descendant])
         .stdin(Stdio::null())
@@ -314,7 +350,7 @@ fn raw_paths(
     args.push("--");
     let invalid = || {
         error(
-            "Invalid frozen-file diff; check git and fetch the full head history, then retry.",
+            "Invalid test-file diff; check git and fetch the full head history, then retry.",
             HISTORY_NEXT,
         )
     };
@@ -421,8 +457,11 @@ impl Drop for View {
 }
 
 pub(crate) fn file(top: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
-    // ls-tree distinguishes absent files from missing/corrupt objects.
-    let entry = run(top, &["ls-tree", "-z", commit, "--", path], &[])?;
+    // ls-tree distinguishes absent files from missing/corrupt objects. A request reads
+    // each entry and blob of a full commit id once.
+    let read =
+        |args: &[&str]| adlc_evidence::reuse_object_output(top, args, || run(top, args, &[]));
+    let entry = read(&["ls-tree", "-z", commit, "--", path])?;
     if entry.is_empty() {
         return Ok(None);
     }
@@ -432,11 +471,11 @@ pub(crate) fn file(top: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8
             "Replace the symlink or submodule with a regular data file, commit it, then retry verify.",
         ));
     }
-    Ok(Some(run(
-        top,
-        &["cat-file", "blob", &format!("{commit}:{path}")],
-        &[],
-    )?))
+    Ok(Some(read(&[
+        "cat-file",
+        "blob",
+        &format!("{commit}:{path}"),
+    ])?))
 }
 
 /// CLI transport. Fetch runs in the clean view, never with clone-local helpers.
@@ -450,14 +489,27 @@ impl GitRead for FetchingGit {
         &self.top
     }
     fn certificate(&self, view: &Path, id: &str) -> Result<(), Error> {
-        self.fetch_reference(view, id, false)
+        self.fetch_reference(view, id, Kind::Certificate).map(drop)
     }
     fn evidence(&self, view: &Path, id: &str) -> Result<(), Error> {
-        self.fetch_reference(view, id, true)
+        self.fetch_reference(view, id, Kind::Evidence).map(drop)
+    }
+    fn countersignature(&self, view: &Path, id: &str, commit: &str) -> Result<bool, Error> {
+        self.fetch_reference(view, id, Kind::Countersignature(commit))
     }
 }
+/// The ref that [`FetchingGit`] fetches for a run.
+#[derive(Clone, Copy)]
+enum Kind<'a> {
+    Certificate,
+    Evidence,
+    /// The owner's countersignature of this closing statement commit. It may be missing.
+    Countersignature(&'a str),
+}
 impl FetchingGit {
-    fn fetch_reference(&self, view: &Path, id: &str, evidence: bool) -> Result<(), Error> {
+    /// Fetches the ref of `kind`, or its branch mirror, into the view. `Ok(false)` only
+    /// for a countersignature that origin does not hold.
+    fn fetch_reference(&self, view: &Path, id: &str, kind: Kind<'_>) -> Result<bool, Error> {
         if !self
             .remote
             .bytes()
@@ -476,10 +528,10 @@ impl FetchingGit {
             Ok(url) => url,
             Err(_) => {
                 let local = SafeGit(self.top.clone());
-                return if evidence {
-                    local.evidence(view, id)
-                } else {
-                    local.certificate(view, id)
+                return match kind {
+                    Kind::Certificate => local.certificate(view, id).map(|()| true),
+                    Kind::Evidence => local.evidence(view, id).map(|()| true),
+                    Kind::Countersignature(commit) => local.countersignature(view, id, commit),
                 };
             }
         };
@@ -504,10 +556,10 @@ impl FetchingGit {
                 "Set the certificate remote to an https://github.com/ URL, then retry verify.",
             ));
         }
-        let reference = if evidence {
-            evidence_ref(id)
-        } else {
-            cert_ref(id)
+        let reference = match kind {
+            Kind::Certificate => cert_ref(id),
+            Kind::Evidence => evidence_ref(id),
+            Kind::Countersignature(commit) => adlc_evidence::countersign_ref(id, commit)?,
         };
         let fetch_failed = || {
             if self.token.is_some() {
@@ -555,6 +607,10 @@ impl FetchingGit {
             match choose_source(canonical_tip.as_deref(), mirror_tip.as_deref()) {
                 Ok(Source::Canonical) => (reference.clone(), canonical_tip),
                 Ok(Source::Mirror) => (mirror.clone(), mirror_tip),
+                // A missing countersignature is the gate's finding, not a fetch error.
+                Err(SourceRefusal::Missing) if matches!(kind, Kind::Countersignature(_)) => {
+                    return Ok(false);
+                }
                 Err(SourceRefusal::Missing) => return Err(fetch_failed()),
                 Err(SourceRefusal::Split) => {
                     return Err(split_error(
@@ -565,6 +621,7 @@ impl FetchingGit {
                 }
             };
         let mut cmd = fetch_from(view, &url, &source, &reference, self.token.as_deref())?;
+        let _refs = adlc_evidence::git_runs(&cmd);
         let out = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -590,7 +647,7 @@ impl FetchingGit {
                 "Retry verify after the run's publication finishes.",
             ));
         }
-        Ok(())
+        Ok(true)
     }
 }
 /// Fetches `reference` on origin into the same name in the view.

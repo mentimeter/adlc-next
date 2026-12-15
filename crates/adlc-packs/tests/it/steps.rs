@@ -1,0 +1,2541 @@
+use crate::evidence_repo;
+#[path = "../support/lint_step.rs"]
+mod lint_step;
+#[path = "../support/runner_proof_step.rs"]
+mod runner_proof_step;
+#[path = "../support/storybook_step.rs"]
+mod storybook_step;
+use crate::support;
+#[path = "../support/team_lint_step.rs"]
+mod team_lint_step;
+#[path = "../support/test_proof_step.rs"]
+mod test_proof_step;
+use adlc_packs::{
+    changes,
+    steps::{self, Ctx, Verdict},
+};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const RUN: &str = "T-00000000000000000000000000";
+
+/// `build` runs the done-when checks first, then the test command. A failed check stops the
+/// test command from starting (contract §6, "`build`: the order of the checks"). Each row:
+/// name, test command, first check, the body of `./check` for a slow test command, the
+/// step budget, the exit of each command in run order, and the trace causes.
+#[test]
+fn build_records_the_test_and_each_check() {
+    let pass = support::file_check("Cargo.toml");
+    type Row<'a> = (
+        &'a str,
+        String,
+        String,
+        Option<&'a str>,
+        Duration,
+        [Value; 3],
+        &'a [&'a str],
+    );
+    let rows: [Row; 3] = [
+        (
+            "every command passes",
+            pass.clone(),
+            pass.clone(),
+            None,
+            steps::STEP_BUDGET,
+            [json!(0), json!(0), json!(0)],
+            &[],
+        ),
+        (
+            "a slow test command",
+            "./check".into(),
+            pass.clone(),
+            Some("exec sleep 30"),
+            Duration::from_secs(3),
+            [json!(0), json!(0), json!("timeout")],
+            &[steps::TIMED_OUT_CAUSE],
+        ),
+        (
+            "a failed check",
+            support::file_check("missing-test"),
+            support::file_check("missing-check"),
+            None,
+            steps::STEP_BUDGET,
+            [json!(1), json!(0), json!("not-run")],
+            &["check-failed"],
+        ),
+    ];
+    for (name, test, check, slow, budget, exits, causes) in rows {
+        if slow.is_some() && !cfg!(unix) {
+            continue;
+        }
+        let s = Scenario::new(
+            &format!("trace-build-{}", name.replace(' ', "-")),
+            false,
+            &test,
+        );
+        s.spec(&check, &support::file_check("Cargo.lock"));
+        #[cfg(unix)]
+        if slow.is_some() {
+            s.script("exit 0");
+        }
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{name}");
+        #[cfg(unix)]
+        if let Some(body) = slow {
+            s.script(body);
+        }
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.budget(budget)));
+        let records: Vec<_> = trace
+            .commands
+            .iter()
+            .map(|command| {
+                (
+                    command["kind"].clone(),
+                    command["id"].clone(),
+                    command["exit"].clone(),
+                )
+            })
+            .collect();
+        let [one, two, three] = exits;
+        assert_eq!(
+            records,
+            [
+                (json!("check"), json!("check-1"), one),
+                (json!("check"), json!("check-2"), two),
+                (json!("test"), json!("test"), three),
+            ],
+            "{name}"
+        );
+        assert_eq!(trace.causes, causes, "{name}");
+        if causes.is_empty() {
+            assert_eq!(verdict, Verdict::Pass, "{name}");
+        } else {
+            let Verdict::NotReady { message, .. } = verdict else {
+                panic!("{name}: expected a refusal, got {verdict:?}");
+            };
+            if name == "a failed check" {
+                assert!(message.contains("Check 1 (`"), "{message}");
+                assert!(
+                    message.contains("The core did not run the test command `"),
+                    "{message}"
+                );
+            }
+        }
+    }
+}
+
+struct Scenario {
+    top: PathBuf,
+    state: PathBuf,
+    required: bool,
+    // Keep the guard last so its dependents drop first.
+    _scratch: adlc_conformance::fixture::Scratch,
+}
+impl Scenario {
+    fn new(label: &str, required: bool, command: &str) -> Self {
+        let scratch = support::scratch(label);
+        let top = scratch.path.clone();
+        support::fixture(&top);
+        let state = top.join(".git/adlc-next/runs").join(RUN);
+        std::fs::create_dir_all(&state).unwrap();
+        changes::record_base(&top, &state).unwrap();
+        std::fs::create_dir_all(top.join(".adlc")).unwrap();
+        std::fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":command}}).to_string(),
+        )
+        .unwrap();
+        support::commit_config(&top);
+        let dir = top.join(".adlc/changes").join(RUN);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut ticket: Value = serde_json::from_str(include_str!(
+            "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
+        ))
+        .unwrap();
+        ticket["id"] = json!(RUN);
+        ticket["tests"] = json!({"required":required,"skipReason":"Synthetic scenario"});
+        std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
+        let scenario = Self {
+            top,
+            state,
+            required,
+            _scratch: scratch,
+        };
+        scenario.spec(
+            &support::file_check("Cargo.toml"),
+            &support::file_check("Cargo.lock"),
+        );
+        adlc_packs::test_record::accept_planner_ticket(&scenario.top, RUN, &scenario.state)
+            .unwrap();
+        scenario
+    }
+    fn ctx(&self) -> Ctx<'_> {
+        self.budget(steps::STEP_BUDGET)
+    }
+    fn budget(&self, budget: Duration) -> Ctx<'_> {
+        Ctx {
+            top: &self.top,
+            run: RUN,
+            run_dir: &self.state,
+            deadline: Instant::now() + budget,
+            tests_required: self.required,
+            config_only_no_test: false,
+            frozen_at: None,
+            frozen_base: None,
+            built_tree: None,
+            existing_work: None,
+        }
+    }
+    fn spec(&self, one: &str, two: &str) {
+        std::fs::write(self.top.join(".adlc/changes").join(RUN).join("spec.md"),
+            format!("# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{one}`\nCheck 2: `{two}`\n")).unwrap();
+    }
+    fn red(&self) {
+        std::fs::write(
+            self.top.join("tests/new.rs"),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        assert_eq!(steps::test_first(&self.ctx()), Verdict::Pass);
+    }
+    #[cfg(unix)]
+    fn script(&self, body: &str) {
+        let path = self.top.join("check");
+        evidence_repo::write_executable(&path, &format!("#!/bin/sh\n{body}\n"), 0o755);
+    }
+}
+fn scoped_scenario() -> Scenario {
+    let s = Scenario::new(
+        "scoped-test-command",
+        true,
+        &support::file_check("missing-full-command"),
+    );
+    std::fs::write(s.top.join(".adlc/config.json"), json!({"test":{
+        "command":support::file_check("missing-full-command"),
+        "scopes":[{"paths":["src/**","tests/**"],"command":support::file_check("src/scoped.rs")}]
+    }}).to_string()).unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.red();
+    std::fs::write(
+        s.top.join("src/scoped.rs"),
+        "// Synthetic implementation.\n",
+    )
+    .unwrap();
+    s
+}
+
+/// At `test-first`, a changed test module of a Cargo test target limits the command to
+/// that target and a filter for the module (contract §11.1, "Cargo test targets at
+/// `test-first`"). A filter that matches no failing test cannot pass the step. Each row:
+/// name, what the fake Cargo does after it saves its arguments, and whether the step passes.
+#[cfg(unix)]
+#[test]
+fn test_first_limits_cargo_to_the_changed_test_module() {
+    for (name, body, passes) in [
+        (
+            "a failing test in the module",
+            "echo 'test foo::missing ... FAILED'; exit 101",
+            true,
+        ),
+        ("a filter that matches no test", "exit 0", false),
+    ] {
+        let s = Scenario::new(
+            &format!("module-filter-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod foo;\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" > .git/cargo-args\n{body}\n"),
+            0o755,
+        );
+        std::fs::write(
+            s.top.join("tests/it/foo.rs"),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), "test --test it -- foo::", "{name}");
+        if passes {
+            assert_eq!(verdict, Verdict::Pass, "{name}");
+        } else {
+            let message = refusal(verdict, "./cargo test --test it -- foo::");
+            assert!(message.contains("must fail first"), "{name}: {message}");
+        }
+    }
+}
+
+/// With `test.broadTests` set to `ci`, `build` limits a Cargo test command to the targets
+/// of the changed tests, as `test-first` does. CI runs the broad tests (contract §11,
+/// "Broad tests in CI"). Without the setting, `build` runs the command as configured.
+/// Each row: name, the extra `test` settings, and the arguments that Cargo gets at build.
+#[cfg(unix)]
+#[test]
+fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
+    for (name, extra, expected) in [
+        ("broad tests run locally", json!({}), "test"),
+        (
+            "broad tests run in CI",
+            json!({"broadTests":"ci","ciChecks":["tests"]}),
+            "test --test new",
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!("broad-tests-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        let mut test = json!({"command":"./cargo test"});
+        for (key, value) in extra.as_object().unwrap() {
+            test[key] = value.clone();
+        }
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({ "test": test }).to_string(),
+        )
+        .unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(s.top.join(".git/cargo-exit"), "101").unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > .git/cargo-args\nexit_code=$(cat .git/cargo-exit)\nif [ \"$exit_code\" = 0 ]; then echo 'test missing ... ok'; else echo 'test missing ... FAILED'; fi\nexit \"$exit_code\"\n",
+            0o755,
+        );
+        s.red();
+        std::fs::write(s.top.join(".git/cargo-exit"), "0").unwrap();
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        assert_eq!(args.trim_end(), expected, "{name}");
+    }
+}
+
+#[test]
+fn build_falls_back_when_the_change_leaves_every_scope() {
+    let s = scoped_scenario();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let path = s.top.join("Cargo.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap();
+    text.push_str("\n# Outside the test scope.\n");
+    std::fs::write(path, text).unwrap();
+    refusal(
+        steps::build(&s.ctx()),
+        &support::file_check("missing-full-command"),
+    );
+}
+
+/// Two scopes, one over `src/**` and one over `tests/**`, so a change in both folders
+/// selects both commands. The change holds `src/start.rs` and the test `tests/new.rs`.
+fn two_scope_scenario(label: &str, src: &str, tests: &str) -> Scenario {
+    let s = Scenario::new(label, true, &support::file_check("missing-full-command"));
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{
+            "command":support::file_check("missing-full-command"),
+            "scopes":[
+                {"paths":["src/**"],"command":src},
+                {"paths":["tests/**"],"command":tests}
+            ]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join("src/start.rs"), "// Synthetic start.\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn test_first_fails_when_one_selected_scope_command_fails() {
+    let s = two_scope_scenario(
+        "two-scopes-one-fails",
+        &support::file_check("Cargo.toml"),
+        &support::file_check("missing-in-tests"),
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/test-first");
+    assert!(output.join("test.log").exists());
+    assert!(output.join("test-2.log").exists());
+}
+
+#[test]
+fn test_first_refuses_when_every_selected_scope_command_passes() {
+    let (a, b) = (
+        support::file_check("Cargo.toml"),
+        support::file_check("Cargo.lock"),
+    );
+    let s = two_scope_scenario("two-scopes-both-pass", &a, &b);
+    let message = refusal(steps::test_first(&s.ctx()), &format!("`{a} && {b}`"));
+    assert!(message.contains("must fail first"), "{message}");
+}
+
+#[test]
+fn build_runs_every_selected_scope_command() {
+    let s = two_scope_scenario(
+        "two-scopes-build",
+        &support::file_check("src/done.rs"),
+        &support::file_check("Cargo.toml"),
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join("src/done.rs"), "// Synthetic implementation.\n").unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/build");
+    assert!(output.join("test.log").exists());
+    assert!(output.join("test-2.log").exists());
+    std::fs::remove_file(s.top.join("src/done.rs")).unwrap();
+    let message = refusal(steps::build(&s.ctx()), "Test command (scope `src/**`)");
+    assert!(!message.contains("scope `tests/**`"), "{message}");
+}
+
+fn refusal(verdict: Verdict, text: &str) -> String {
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected refusal naming {text}");
+    };
+    assert!(message.contains(text), "{message}");
+    assert!(!next.trim().is_empty());
+    message
+}
+
+#[test]
+fn test_first_ignores_format_failures_outside_test_files() {
+    if !support::isolate_cargo("steps::test_first_ignores_format_failures_outside_test_files") {
+        return;
+    }
+    let s = Scenario::new(
+        "format-outside-tests",
+        true,
+        &support::file_check("missing"),
+    );
+    let path = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&path).unwrap() + "\npub fn extra( )->u32{1}\n";
+    std::fs::write(path, source).unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.red();
+    let log = std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
+    assert!(log.replace('\\', "/").contains("src/lib.rs"), "{log}");
+}
+
+#[test]
+fn test_first_uses_the_format_replacement() {
+    for command in [
+        "git --version",
+        "git diff --no-index -- tests/new.rs Cargo.toml",
+        "missing-synthetic-formatter",
+    ] {
+        let s = Scenario::new("format-replacement", true, &support::file_check("missing"));
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":support::file_check("missing")},"staticChecks":{"rust/format":command}}).to_string(),
+        ).unwrap();
+        support::commit_config(&s.top);
+        std::fs::write(
+            s.top.join("tests/new.rs"),
+            "#[test] fn missing( ){panic!(\"missing\");}\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        if command.starts_with("git diff") {
+            let message = refusal(verdict, command);
+            assert!(
+                message.contains("rust/format") && message.contains("tests/new.rs"),
+                "{message}"
+            );
+        } else {
+            assert_eq!(verdict, Verdict::Pass);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_reads_format_paths_from_the_log_and_expands_only_tests() {
+    for (path, refuses) in [("a\\tests\\new.rs", true), ("other-tests/new.rs", false)] {
+        let s = Scenario::new("format-output-path", true, "test -f missing");
+        s.script(&format!(
+            "[ \"$#\" = 1 ] && [ \"$1\" = tests/new.rs ] || exit 2\nprintf '%s\\n' '{path}'\ni=0\nwhile [ \"$i\" -lt 500 ]; do\n  printf '%s\\n' 'synthetic padding'\n  i=$((i + 1))\ndone\nexit 1"
+        ));
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check {files}"}}).to_string(),
+        ).unwrap();
+        support::commit_config(&s.top);
+        std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+        std::fs::write(s.top.join("src/changed.rs"), "// Synthetic change.\n").unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        if refuses {
+            let message = refusal(verdict, "rust/format");
+            assert!(
+                message.contains("Unformatted test files: `tests/new.rs`."),
+                "{message}"
+            );
+            assert!(
+                !message
+                    .split_once("synthetic padding")
+                    .unwrap()
+                    .1
+                    .contains("tests/new.rs"),
+                "the path must be named before the tail: {message}"
+            );
+        } else {
+            assert_eq!(verdict, Verdict::Pass);
+        }
+        let log =
+            std::fs::read_to_string(s.state.join("output/test-first/rust-format.log")).unwrap();
+        assert!(log.starts_with(path) && log.len() > 4096, "{log}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_an_exhausted_format_budget_without_freezing() {
+    let s = Scenario::new("format-budget", true, "test -f missing");
+    s.script("sleep 2");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+            .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    refusal(
+        steps::test_first(&s.budget(Duration::from_secs(1))),
+        "The step time budget ran out while `rust/format` ran.",
+    );
+    assert!(s.state.join("output/test-first/rust-format.log").exists());
+}
+
+#[test]
+fn skipped_test_first_runs_no_format_check() {
+    let s = Scenario::new("skip-format", false, "git --version");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"git --version"},"staticChecks":{"rust/format":"git diff --no-index --output=.git/format-ran -- tests/new.rs Cargo.toml"}})
+            .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
+    std::fs::write(s.top.join("tests/new.rs"), "#[test] fn unformatted( ){}\n").unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join(".git/format-ran").exists());
+    assert!(!s.state.join("output/test-first/rust-format.log").exists());
+}
+
+#[test]
+fn prepare_without_test_first_seals_ticket_and_skip_rejects_drift() {
+    let s = Scenario::new("prepare-ticket-seal", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let path = format!(".adlc/changes/{RUN}/ticket.json");
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("ticket-seal.json")).unwrap()).unwrap();
+    let expected = adlc_packs::test_record::freeze(&s.top, std::slice::from_ref(&path)).unwrap();
+    assert_eq!(record["sha256"], expected.files[0].sha256);
+    assert_eq!(steps::mutation(&s.ctx()), Verdict::Pass);
+    let mut bytes = std::fs::read(s.top.join(&path)).unwrap();
+    bytes.push(b'\n');
+    std::fs::write(s.top.join(&path), bytes).unwrap();
+    let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    let quoted = |path: &std::path::Path| format!("'{}'", user_path(path).replace('\'', "'\\''"));
+    assert_eq!(
+        next,
+        format!(
+            "Restore {path} from the core's sealed copy, in a POSIX shell: cp {} {}, then call done again.",
+            quoted(&s.state.join("ticket-sealed.json")),
+            quoted(&s.top.join(&path)),
+        )
+    );
+}
+
+fn user_path(p: &std::path::Path) -> String {
+    #[cfg(windows)]
+    {
+        let path = p.to_string_lossy().replace('\\', "/");
+        if let Some(path) = path.strip_prefix("//?/UNC/") {
+            format!("//{path}")
+        } else {
+            path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+        }
+    }
+    #[cfg(not(windows))]
+    p.to_string_lossy().into_owned()
+}
+
+#[test]
+fn skipped_mutation_without_a_build_snapshot_claims_no_static_coverage() {
+    let s = Scenario::new("skipped-mutation-no-build", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let totals = adlc_packs::mutation::check_with_totals(&s.ctx()).unwrap();
+    assert!(totals.get("staticCheckBase").is_none(), "{totals}");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn required_mutation_without_a_build_snapshot_refuses() {
+    let s = Scenario::new("required-mutation-missing-build", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    assert!(!s.state.join("built.json").exists());
+    refusal(steps::mutation(&ctx), "built.json");
+}
+
+#[test]
+fn verified_requirement_runs_mutation_despite_frozen_planning_skip() {
+    let s = Scenario::new("trusted-mutation-requirement", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let mut ctx = s.ctx();
+    ctx.tests_required = true;
+    assert_eq!(steps::mutation(&ctx), Verdict::Pass);
+    assert!(
+        s.state.join("mutation/result.json").is_file(),
+        "a verified requirement must execute mutation, not take the ticket's skip"
+    );
+}
+
+#[test]
+fn damaged_ticket_seal_is_not_adopted_by_a_skip_or_preparation() {
+    let s = Scenario::new("damaged-ticket-seal", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let ticket = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let before = std::fs::read(&ticket).unwrap();
+    std::fs::write(s.state.join("ticket-seal.json"), "{").unwrap();
+    for verdict in [
+        steps::mutation(&s.ctx()),
+        steps::prepare_without_test_first(&s.ctx()),
+    ] {
+        let (message, next) = mutation_refusal(verdict);
+        assert!(message.contains("ticket-seal.json"), "{message}");
+        assert!(next.contains("restart"), "{next}");
+    }
+    assert_eq!(std::fs::read(ticket).unwrap(), before);
+    assert_eq!(
+        std::fs::read(s.state.join("ticket-seal.json")).unwrap(),
+        b"{"
+    );
+}
+
+#[test]
+fn deleting_the_ticket_seal_cannot_create_an_unlocked_seal() {
+    let s = Scenario::new("lost-ticket-seal-state", false, "git --version");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::remove_file(s.state.join("ticket-seal.json")).unwrap();
+    let error = adlc_packs::test_record::verify_ticket(&s.top, RUN, &s.state).unwrap_err();
+    assert!(error.next.contains("restart"), "{error}");
+    let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let written =
+        adlc_ticket::ticket::record_answer(&path, "D2", "Keep this boundary?", "Yes", None)
+            .unwrap()
+            .unwrap();
+    assert!(adlc_packs::test_record::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
+    assert!(!s.state.join("ticket-seal.json").exists());
+}
+
+#[test]
+fn locked_ticket_rejects_planner_and_core_resealing() {
+    let s = Scenario::new("immutable-ticket", false, "git --version");
+    assert_eq!(steps::prepare_without_test_first(&s.ctx()), Verdict::Pass);
+    let seal = std::fs::read(s.state.join("ticket-seal.json")).unwrap();
+    assert!(adlc_packs::test_record::accept_planner_ticket(&s.top, RUN, &s.state).is_err());
+    let path = s.top.join(format!(".adlc/changes/{RUN}/ticket.json"));
+    let written =
+        adlc_ticket::ticket::record_answer(&path, "D2", "Change the frozen plan?", "No", None)
+            .unwrap()
+            .unwrap();
+    assert!(adlc_packs::test_record::seal_ticket(&s.top, RUN, &s.state, &written).is_err());
+    assert_eq!(
+        std::fs::read(s.state.join("ticket-seal.json")).unwrap(),
+        seal
+    );
+    refusal(steps::mutation(&s.ctx()), "keeps its ticket as sealed");
+}
+
+fn mutation_ready(label: &str) -> Scenario {
+    let command = format!("./.git/mutation-baseline{}", std::env::consts::EXE_SUFFIX);
+    let s = Scenario::new(label, true, &command);
+    // The helper models a baseline whose result changes without editing frozen
+    // files or implementation. Its control files stay outside the code snapshot.
+    std::fs::write(
+        s.top.join(".git/baseline_helper.rs"),
+        r#"
+use std::{fs,process};
+fn main() {
+    match fs::read_to_string(".git/baseline-mode").unwrap_or_default().as_str() {
+        "pass" => {},
+        _ => process::exit(1),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = std::process::Command::new("rustc")
+        .arg(".git/baseline_helper.rs")
+        .arg("-o")
+        .arg(command.trim_start_matches("./"))
+        .current_dir(&s.top)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    s.red();
+    std::fs::write(s.top.join(".git/baseline-mode"), "pass").unwrap();
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap().replace(
+        "    if weight_kg > 30 {",
+        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+    );
+    std::fs::write(file, source).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    s
+}
+
+fn mutation_refusal(verdict: Verdict) -> (String, String) {
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("expected mutation refusal")
+    };
+    (message, next)
+}
+
+#[test]
+fn baseline_failure_names_allowed_test_repairs_and_restoring_the_build() {
+    let s = mutation_ready("baseline-repair");
+    std::fs::write(s.top.join(".git/baseline-mode"), "fail").unwrap();
+    let (message, next) = mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(message.contains("without mutants"), "{message}");
+    assert!(next.contains("Fix or remove the new test files"), "{next}");
+    assert!(
+        next.contains("no new tests") && next.contains("restore the implementation from build"),
+        "{next}"
+    );
+}
+
+#[test]
+fn malformed_mutation_notes_name_the_run_file_and_required_schema() {
+    let s = mutation_ready("mutation-notes-schema");
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    let expected = format!(
+        "Fix .adlc/changes/{RUN}/mutation.json to {{\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}}]}} with {{mutant, reason}} entries."
+    );
+    for text in [
+        "{".to_string(),
+        json!({"schema":"other","explanations":[]}).to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":{}}).to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":7,"reason":"reason"}]})
+            .to_string(),
+        json!({"schema":"adlc.mutation-notes/1","explanations":[{"mutant":"id"}]}).to_string(),
+    ] {
+        std::fs::write(&path, &text).unwrap();
+        let (_, next) = mutation_refusal(steps::mutation(&s.ctx()));
+        assert_eq!(next, expected, "invalid notes: {text}");
+    }
+}
+
+#[test]
+fn a_pass_on_explanations_records_each_explained_survivor() {
+    let s = mutation_ready("mutation-explained-record");
+    mutation_refusal(steps::mutation(&s.ctx()));
+    assert!(adlc_packs::mutation::explained_survivors(&s.state).is_empty());
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("mutation/result.json")).unwrap())
+            .unwrap();
+    let survivors: Vec<&Value> = report["mutants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["outcome"] == "survived")
+        .collect();
+    assert!(!survivors.is_empty() && survivors.len() <= adlc_packs::mutation::MAX_EXPLAINED);
+    let path = s.top.join(format!(".adlc/changes/{RUN}/mutation.json"));
+    let notes: Vec<Value> = survivors
+        .iter()
+        .map(|m| json!({"mutant":m["id"],"reason":" No test can observe this synthetic case. "}))
+        .collect();
+    std::fs::write(
+        &path,
+        json!({"schema":"adlc.mutation-notes/1","explanations":notes}).to_string(),
+    )
+    .unwrap();
+    let expected: Vec<Value> = survivors
+        .iter()
+        .map(|m| {
+            json!({
+                "mutant": m["id"], "path": m["file"], "line": m["line"],
+                "original": m["original"], "replacement": m["replacement"],
+                "reason": "No test can observe this synthetic case.",
+            })
+        })
+        .collect();
+    // The totals of a pass are the statement's `mutation` evidence record.
+    let totals = adlc_packs::mutation::check_with_totals(&s.ctx()).unwrap();
+    assert_eq!(totals["explained"], json!(expected));
+    assert_eq!(
+        adlc_packs::mutation::explained_survivors(&s.state),
+        expected
+    );
+    // Status totals keep their shape.
+    assert!(adlc_packs::mutation::totals(&s.state).is_some());
+}
+
+#[test]
+fn test_first_refuses_a_test_that_rewrites_itself_before_panicking() {
+    if !support::isolate_cargo(
+        "steps::test_first_refuses_a_test_that_rewrites_itself_before_panicking",
+    ) {
+        return;
+    }
+    let s = Scenario::new("self-rewrite", true, "cargo test --offline");
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn rewrites_itself() {\n    std::fs::write(\"tests/new.rs\", \"#[test] fn empty() {}\\n\").unwrap();\n    panic!(\"synthetic failure\");\n}\n").unwrap();
+    refusal(
+        steps::test_first(&s.ctx()),
+        "Test files changed while the test command ran",
+    );
+}
+
+#[test]
+fn fixture_marker_vectors_pass() {
+    const FILE: &str = "test-first/fixture-marker.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/test-first/fixture-marker.jsonl"),
+    )
+    .expect("read fixture-marker vectors");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let output: Vec<&str> = case
+            .get("output")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        let refuses = adlc_packs::fixture_not_run_line(&output.join("\n")).is_some();
+        if refuses != (case.str("expect") == "refuse") {
+            failures.push(format!("{}: refuses = {refuses}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_fixture_that_did_not_run_without_freezing() {
+    let s = Scenario::new("fixture-not-run", true, "./check");
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    let marker = adlc_packs::FIXTURE_NOT_RUN;
+    s.script(&format!(
+        "echo 'running 1 test'\necho '  {marker} the fake tool sits inside the checkout'\nexit 101"
+    ));
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("a fixture that did not run must refuse");
+    };
+    assert!(
+        message.contains("a test fixture did not run")
+            && message.contains("the fake tool sits inside the checkout"),
+        "{message}"
+    );
+    assert!(next.contains("Fix the fixture"), "{next}");
+    // The marker counts only at the start of a line, so quoted source text does not refuse.
+    s.script(&format!(
+        "echo 'let marker = \"{marker} quoted\";'\necho 'missing behaviour'\nexit 101"
+    ));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn test_timeout_vectors_pass() {
+    const FILE: &str = "test-first/test-timeout.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/test-first/test-timeout.jsonl"),
+    )
+    .expect("read test-timeout vectors");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let output: Vec<&str> = case
+            .get("output")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect();
+        let expected: Vec<String> = case
+            .get("timedOut")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap().to_owned())
+            .collect();
+        let found = adlc_packs::timed_out_tests(&output.join("\n"));
+        if found != expected {
+            failures.push(format!("{}: found {found:?}", case.at()));
+        }
+        let Some(expect) = case.value.get("expect").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let texts = |field: &str| -> Vec<String> {
+            case.value
+                .get(field)
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .map(|text| text.as_str().unwrap().to_owned())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let refusal =
+            adlc_packs::test_first_timeout_refusal(&output.join("\n"), &texts("runTests"));
+        let cause = refusal
+            .as_ref()
+            .map_or("pass", |error| error.cause.unwrap_or("none"));
+        if cause != expect {
+            failures.push(format!("{}: judged {cause}", case.at()));
+            continue;
+        }
+        let Some(refusal) = refusal else { continue };
+        for (field, text, wanted) in [
+            ("messageIncludes", &refusal.message, true),
+            ("nextIncludes", &refusal.next, true),
+            ("nextExcludes", &refusal.next, false),
+        ] {
+            for part in texts(field) {
+                if text.contains(&part) != wanted {
+                    failures.push(format!("{}: {field} {part:?} in {text:?}", case.at()));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_tests_that_timed_out_without_a_record() {
+    let s = Scenario::new("test-timed-out", true, "./check");
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn waits_for_serve() {\n    panic!(\"no answer\");\n}\n",
+    )
+    .unwrap();
+    s.script(
+        "echo 'running 2 tests'\necho 'test waits_for_serve has been running for over 60 seconds'\necho 'test quick ... ok'\necho 'test waits_for_serve ... FAILED'\necho 'test result: FAILED. 1 passed; 1 failed'\nexit 101",
+    );
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("a test that timed out must refuse");
+    };
+    assert!(
+        message.contains("likely timed out: `waits_for_serve`.")
+            && message.contains("A timeout is not proof")
+            && !message.contains("`quick`"),
+        "{message}"
+    );
+    assert!(next.contains("fail fast"), "{next}");
+    // A slow test that passes is not a timeout; the failure of a fast test is proof.
+    s.script(
+        "echo 'test slow has been running for over 60 seconds'\necho 'test slow ... ok'\necho 'test missing ... FAILED'\nexit 101",
+    );
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    // Only the run's tests are proof (rows: name, script, refusal message or pass).
+    for (name, script, refusal) in [
+        (
+            "unrelated-timeout-fast-run-test",
+            "echo 'test existing_work::carries_evidence has been running for over 60 seconds'\necho 'test new::waits_for_serve ... FAILED'\necho 'test existing_work::carries_evidence ... FAILED'\nexit 101",
+            None,
+        ),
+        (
+            "unrelated-timeout-only",
+            "echo 'test new::waits_for_serve ... ok'\necho 'test existing_work::carries_evidence has been running for over 60 seconds'\necho 'test existing_work::carries_evidence ... FAILED'\nexit 101",
+            Some(
+                "`existing_work::carries_evidence`. The environment, such as a loaded machine, is the likely cause.",
+            ),
+        ),
+    ] {
+        let s = Scenario::new(name, true, "./check");
+        std::fs::write(
+            s.top.join("tests/new.rs"),
+            "#[test]\nfn waits_for_serve() {\n    panic!(\"no answer\");\n}\n",
+        )
+        .unwrap();
+        s.script(script);
+        match (steps::test_first(&s.ctx()), refusal) {
+            (Verdict::Pass, None) => {}
+            (Verdict::NotReady { message, next }, Some(text)) => {
+                assert!(message.contains(text), "{name}: {message}");
+                // The builder cannot change a test outside the run.
+                assert!(
+                    next.contains("Do not change the named tests") && !next.contains("fail fast"),
+                    "{name}: {next}"
+                );
+            }
+            (verdict, _) => panic!("{name}: {verdict:?}"),
+        }
+    }
+}
+
+#[test]
+fn static_checks_retest_code_changed_after_build() {
+    if !support::isolate_cargo("steps::static_checks_retest_code_changed_after_build") {
+        return;
+    }
+    let s = Scenario::new("retest", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(s.state.join("built.json").exists());
+    let file = s.top.join("src/lib.rs");
+    let broken = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("else { 500 }", "else { 7 }");
+    std::fs::write(file, broken).unwrap();
+    refusal(steps::static_checks(&s.ctx()), "Test command");
+}
+
+#[test]
+fn static_checks_require_a_saved_build_snapshot() {
+    if !support::isolate_cargo("steps::static_checks_require_a_saved_build_snapshot") {
+        return;
+    }
+    let s = Scenario::new("missing-built", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    refusal(steps::static_checks(&s.ctx()), "built.json");
+}
+
+#[test]
+fn static_checks_retest_code_changed_by_a_static_command() {
+    if !support::isolate_cargo("steps::static_checks_retest_code_changed_by_a_static_command") {
+        return;
+    }
+    let s = Scenario::new("static-rewrite", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver")
+    {
+        let source = std::fs::read_to_string("src/lib.rs").unwrap();
+        std::fs::write("src/lib.rs", source.replace("else { 500 }", "else { 7 }")).unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let message = refusal(
+        steps::static_checks(&s.ctx()),
+        "A static check changed the code",
+    );
+    assert!(message.contains("src/lib.rs"), "{message}");
+    refusal(steps::static_checks(&s.ctx()), "Test command");
+    assert!(
+        std::fs::read_to_string(s.top.join("src/lib.rs"))
+            .unwrap()
+            .contains("else { 7 }")
+    );
+}
+
+#[test]
+fn built_snapshot_includes_deleted_paths() {
+    if !support::isolate_cargo("steps::built_snapshot_includes_deleted_paths") {
+        return;
+    }
+    let s = Scenario::new("built-deletion", false, "cargo test --offline");
+    std::fs::write(s.top.join("old.txt"), "old synthetic file").unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::remove_file(s.top.join("old.txt")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let built: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("built.json")).unwrap()).unwrap();
+    let deleted = built["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["path"] == "old.txt")
+        .unwrap();
+    assert!(deleted["sha256"].is_null());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_a_command_that_edits_a_test_of_test_first() {
+    if !support::isolate_cargo("steps::build_refuses_a_command_that_edits_a_test_of_test_first") {
+        return;
+    }
+    let s = Scenario::new("rechecks", false, "./check");
+    s.script("exit 0");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::fs::write(s.top.join("tests/new.rs"), "synthetic test").unwrap();
+    support::commit(&s.top);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    ctx.frozen_base = Some(changes::base(&s.state).unwrap());
+    s.script("printf '%s' changed > tests/new.rs");
+    refusal(
+        steps::build(&ctx),
+        "Test files changed while the build checks ran: `tests/new.rs`.",
+    );
+}
+
+// These commands exercise POSIX sleep and its timeout, not a Cargo fixture.
+#[cfg(unix)]
+#[test]
+fn a_step_budget_covers_all_commands_and_names_checks_not_run() {
+    if !support::isolate_cargo("steps::a_step_budget_covers_all_commands_and_names_checks_not_run")
+    {
+        return;
+    }
+    let s = Scenario::new("budget", false, "test -f Cargo.toml");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    s.spec("sleep 30", "sleep 30");
+    let started = Instant::now();
+    let message = refusal(steps::build(&s.budget(Duration::from_secs(1))), "Check 1");
+    // Each command sleeps 30 s. The bound leaves room for a loaded host.
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the budget must cover the whole step: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        message.contains("Check 2") && message.contains("budget"),
+        "{message}"
+    );
+    assert!(
+        !s.state.join("output/build/check-2.log").exists(),
+        "the second command must not start after expiry"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_step_level_timeout() {
+    if !support::isolate_cargo("steps::test_first_refuses_a_step_level_timeout") {
+        return;
+    }
+    let s = Scenario::new("step-timeout", true, "sleep 2");
+    std::fs::write(s.top.join("tests/new.rs"), "synthetic changed test").unwrap();
+    refusal(
+        // Leave room for Git/setup under parallel scenario load. The command
+        // must still start and time out, not be skipped for an expired budget.
+        steps::test_first(&s.budget(Duration::from_secs(1))),
+        "TimedOut",
+    );
+    assert!(s.state.join("output/test-first/test.log").exists());
+}
+
+#[test]
+fn test_first_requires_a_changed_test_file() {
+    if !support::isolate_cargo("steps::test_first_requires_a_changed_test_file") {
+        return;
+    }
+    let s = Scenario::new("no-test-change", true, "cargo test --offline");
+    refusal(
+        steps::test_first(&s.ctx()),
+        "No test file changed since the run started",
+    );
+    assert!(!s.state.join("output/test-first").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn build_refuses_code_changed_by_a_later_check() {
+    if !support::isolate_cargo("steps::build_refuses_code_changed_by_a_later_check") {
+        return;
+    }
+    let s = Scenario::new("check-edits-code", false, "cargo test --offline");
+    s.script("sed -i.bak 's/else { 500 }/else { 7 }/' src/lib.rs\nrm -f src/lib.rs.bak");
+    s.spec("test -f Cargo.toml", "./check");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    refusal(steps::build(&s.ctx()), "changed the code while it ran");
+    assert!(!s.state.join("built.json").exists());
+}
+
+#[test]
+fn static_checks_refuse_code_unformatted_by_a_static_command() {
+    if !support::isolate_cargo("steps::static_checks_refuse_code_unformatted_by_a_static_command") {
+        return;
+    }
+    let s = Scenario::new("static-unformats", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    if std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver")
+    {
+        let source = std::fs::read_to_string("src/lib.rs").unwrap();
+        let (from, to) = ("else { 500 }", "else {     500     }");
+        std::fs::write("src/lib.rs", source.replace(from, to)).unwrap();
+    }
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    refusal(
+        steps::static_checks(&s.ctx()),
+        "A static check changed the code",
+    );
+    refusal(steps::static_checks(&s.ctx()), "rust/format");
+}
+
+#[cfg(unix)]
+#[test]
+fn build_accepts_a_changed_symlink_to_a_directory() {
+    if !support::isolate_cargo("steps::build_accepts_a_changed_symlink_to_a_directory") {
+        return;
+    }
+    let s = Scenario::new("dir-symlink", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    std::os::unix::fs::symlink("src", s.top.join("linkdir")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let before = std::fs::read(s.state.join("built.json")).unwrap();
+    std::fs::remove_file(s.top.join("linkdir")).unwrap();
+    std::os::unix::fs::symlink("tests", s.top.join("linkdir")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_ne!(std::fs::read(s.state.join("built.json")).unwrap(), before);
+}
+
+#[test]
+fn build_snapshots_a_nested_repository_by_its_commit() {
+    if !support::isolate_cargo("steps::build_snapshots_a_nested_repository_by_its_commit") {
+        return;
+    }
+    let s = Scenario::new("nested-repo", false, "cargo test --offline");
+    let nested = s.top.join("nested");
+    std::fs::create_dir(&nested).unwrap();
+    support::git(&nested, &["init", "--quiet", "--initial-branch=master"]);
+    std::fs::write(nested.join("note"), "one").unwrap();
+    support::commit(&nested);
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let before = std::fs::read(s.state.join("built.json")).unwrap();
+    std::fs::write(nested.join("note"), "two").unwrap();
+    support::commit(&nested);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_ne!(std::fs::read(s.state.join("built.json")).unwrap(), before);
+}
+
+#[test]
+fn cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks() {
+    if !support::isolate_cargo(
+        "steps::cargo_scenarios_use_an_isolated_target_for_tests_and_static_checks",
+    ) {
+        return;
+    }
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .expect("scenario must override CARGO_TARGET_DIR");
+    assert_eq!(target.file_name().unwrap(), "isolated-cargo-target");
+    let s = Scenario::new("cargo-env", false, "cargo test --offline");
+    std::fs::write(
+        s.top.join("build.rs"),
+        r#"fn main() {
+    println!("cargo:rerun-if-env-changed=RUSTC_WORKSPACE_WRAPPER");
+    let clippy = std::env::var("RUSTC_WORKSPACE_WRAPPER")
+        .unwrap_or_default()
+        .contains("clippy-driver");
+    let path = if clippy {
+        ".git/static-target"
+    } else {
+        ".git/test-target"
+    };
+    std::fs::write(path, std::env::var("CARGO_TARGET_DIR").unwrap()).unwrap();
+}
+"#,
+    )
+    .unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert_eq!(steps::static_checks(&s.ctx()), Verdict::Pass);
+    for path in [".git/test-target", ".git/static-target"] {
+        assert_eq!(
+            PathBuf::from(std::fs::read_to_string(s.top.join(path)).unwrap()),
+            target
+        );
+    }
+}
+
+#[test]
+fn saved_state_errors_ask_the_owner_to_restart_the_run() {
+    if !support::isolate_cargo("steps::saved_state_errors_ask_the_owner_to_restart_the_run") {
+        return;
+    }
+    let s = Scenario::new("restart-state", false, "cargo test --offline");
+    let expected = "The run's saved state is missing or changed. Ask the owner to restart the run with /adlc-next.";
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let Verdict::NotReady { next, .. } = steps::static_checks(&s.ctx()) else {
+        panic!("missing built.json must refuse");
+    };
+    assert_eq!(next, expected);
+    std::fs::write(s.state.join("built.json"), "broken").unwrap();
+    let Verdict::NotReady { next, .. } = steps::static_checks(&s.ctx()) else {
+        panic!("invalid built.json must refuse");
+    };
+    assert_eq!(next, expected);
+}
+
+#[cfg(unix)]
+#[test]
+fn cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair() {
+    if !support::isolate_cargo(
+        "steps::cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair",
+    ) {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "cannot_hash_a_changed_file_names_a_permission_fix_not_state_repair",
+    ) {
+        return;
+    }
+    let s = Scenario::new("unreadable", false, "cargo test --offline");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let file = s.top.join("unreadable");
+    std::fs::write(&file, "synthetic file").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let verdict = steps::build(&s.ctx());
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("an unreadable changed file must refuse");
+    };
+    assert!(
+        message.contains("Cannot hash changed file `unreadable`"),
+        "{message}"
+    );
+    assert!(
+        next.contains("readable") && !next.contains("built.json"),
+        "{next}"
+    );
+}
+
+#[test]
+fn build_removes_a_lock_file_that_the_test_command_creates() {
+    if !support::isolate_cargo("steps::build_removes_a_lock_file_that_the_test_command_creates") {
+        return;
+    }
+    let s = Scenario::new("generated-lock", false, "cargo test --offline");
+    support::git(&s.top, &["rm", "Cargo.lock"]);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.spec("cargo test --offline", &support::file_check("Cargo.lock"));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join("Cargo.lock").exists());
+    // The done-when check sees the lock file while it runs; the core removes it after.
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join("Cargo.lock").exists());
+    assert!(s.state.join("built.json").exists());
+}
+
+/// Build runs `rust/format` beside the test command (contract §11.1, "Static checks beside
+/// build's tests"). It keeps the pass only when the work tree did not change while the
+/// commands ran, and keeps it in the run's state folder.
+fn static_pass_kept(label: &str, drop_lock: bool) -> Scenario {
+    let s = Scenario::new(label, false, "cargo test --offline");
+    if drop_lock {
+        support::git(&s.top, &["rm", "Cargo.lock"]);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+    }
+    s.spec("cargo test --offline", &support::file_check("Cargo.toml"));
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    let file = s.top.join("src/lib.rs");
+    let source = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(file, format!("{source}// Synthetic change.\n")).unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(
+        s.state
+            .join("output/static-checks/rust-format.log")
+            .exists()
+    );
+    assert!(!s.top.join("static-overlap.json").exists());
+    s
+}
+
+#[test]
+fn build_keeps_a_static_pass_when_the_tree_did_not_change() {
+    if !support::isolate_cargo("steps::build_keeps_a_static_pass_when_the_tree_did_not_change") {
+        return;
+    }
+    let s = static_pass_kept("static-pass-kept", false);
+    assert!(s.state.join("static-overlap.json").is_file());
+}
+
+#[test]
+fn build_keeps_no_static_pass_when_the_tree_changed_while_it_ran() {
+    if !support::isolate_cargo(
+        "steps::build_keeps_no_static_pass_when_the_tree_changed_while_it_ran",
+    ) {
+        return;
+    }
+    // The test command creates Cargo.lock while the format check runs. The core removes
+    // it after, as a check output, but the format check saw another tree.
+    let s = static_pass_kept("static-pass-dropped", true);
+    assert!(!s.top.join("Cargo.lock").exists());
+    assert!(!s.state.join("static-overlap.json").exists());
+}
+
+/// A format check at test-first that runs `body`, after the base drops `Cargo.lock`.
+#[cfg(unix)]
+fn output_scenario(label: &str, body: &str) -> Scenario {
+    let s = Scenario::new(label, true, "test -f missing");
+    support::git(&s.top, &["rm", "--quiet", "Cargo.lock"]);
+    // The run base holds the config, so the run reads it.
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{"command":"test -f missing"},"staticChecks":{"rust/format":"./check"}})
+            .to_string(),
+    )
+    .unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.script(body);
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+    s
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_removes_a_declared_output_that_a_check_creates() {
+    let s = output_scenario("declared-output", "printf 'lock\\n' > Cargo.lock");
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+    assert!(!s.top.join("Cargo.lock").exists());
+    let record = std::fs::read_to_string(s.state.join(steps::CHECK_OUTPUTS_FILE)).unwrap();
+    let lines: Vec<Value> = record
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    // The format check removes first. Clippy, which runs next, can create its own lock file.
+    assert!(
+        !lines.is_empty() && lines.iter().all(|line| line["path"] == "Cargo.lock"),
+        "{record}"
+    );
+    // SHA-256 of "lock\n".
+    assert_eq!(
+        lines[0]["sha256"], "d8c9f2728aa278ebcd33ccedf3ad309a866870ad5fb93a03526b4b7655c9e911",
+        "{record}"
+    );
+}
+
+/// A check output is only a new regular file at a declared path. Each row: the check's
+/// shell body, the path that the refusal names, and whether that path existed before.
+#[cfg(unix)]
+#[test]
+fn test_first_refuses_a_check_that_writes_anything_but_a_new_declared_output() {
+    for (body, path, existed) in [
+        ("ln -s check Cargo.lock", "Cargo.lock", false),
+        (
+            "mkdir -p Cargo.lock && touch Cargo.lock/x",
+            "Cargo.lock",
+            false,
+        ),
+        ("printf 'lock\\n' > generated.lock", "generated.lock", false),
+        (
+            "mkdir -p nested && printf 'lock\\n' > nested/Cargo.lock",
+            "nested/Cargo.lock",
+            false,
+        ),
+        ("printf 'changed\\n' > Cargo.lock", "Cargo.lock", true),
+    ] {
+        let s = output_scenario("declared-output-kind", body);
+        if existed {
+            std::fs::write(s.top.join(path), "untracked before the check\n").unwrap();
+        }
+        let message = refusal(
+            steps::test_first(&s.ctx()),
+            "A format check changed the code",
+        );
+        assert!(message.contains(path), "{body}: {message}");
+        assert!(
+            std::fs::symlink_metadata(s.top.join(path)).is_ok(),
+            "{body}"
+        );
+        assert!(!s.state.join(steps::CHECK_OUTPUTS_FILE).exists(), "{body}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_new_tests_ask_for_read_access_not_a_run_restart() {
+    if !support::isolate_cargo("steps::unreadable_new_tests_ask_for_read_access_not_a_run_restart")
+    {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    if adlc_conformance::test_env::skip_when_permissions_are_ignored(
+        "unreadable_new_tests_ask_for_read_access_not_a_run_restart",
+    ) {
+        return;
+    }
+    let s = Scenario::new("unreadable-test", true, "cargo test --offline");
+    let test = s.top.join("tests/new.rs");
+    std::fs::write(&test, "synthetic new test").unwrap();
+    std::fs::set_permissions(&test, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let verdict = steps::test_first(&s.ctx());
+    std::fs::set_permissions(&test, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let Verdict::NotReady { message, next } = verdict else {
+        panic!("an unreadable new test must refuse");
+    };
+    assert!(message.contains("tests/new.rs"), "{message}");
+    assert!(
+        next.contains("readable") && !next.contains("restart"),
+        "{next}"
+    );
+    assert!(!s.state.join("output/test-first").exists());
+}
+
+const INLINE_MODULE: &str = "\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn missing() {\n        panic!(\"missing behaviour\");\n    }\n}\n";
+
+/// A scenario whose failing test is an inline `#[cfg(test)]` module in `src/lib.rs`.
+fn inline_module_scenario(label: &str) -> (Scenario, String) {
+    let s = Scenario::new(label, true, &support::file_check("missing-full-command"));
+    let lib = s.top.join("src/lib.rs");
+    let mut text = std::fs::read_to_string(&lib).unwrap();
+    text.push_str(INLINE_MODULE);
+    std::fs::write(&lib, &text).unwrap();
+    (s, text)
+}
+
+#[test]
+fn a_code_change_beside_an_inline_test_module_is_sent_to_build() {
+    let (s, text) = inline_module_scenario("inline-module-build-route");
+    // A schema row that the new test needs sits outside the module, in the same file.
+    std::fs::write(
+        s.top.join("src/lib.rs"),
+        text.replace("return 9900;", "return 9901;"),
+    )
+    .unwrap();
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("a code change outside the test module passed test-first");
+    };
+    assert!(
+        message.contains("outside the #[cfg(test)] modules of `src/lib.rs`"),
+        "{message}"
+    );
+    assert!(
+        next.starts_with("Restore the code outside the test modules"),
+        "{next}"
+    );
+    assert!(next.ends_with(steps::WAITS_FOR_BUILD), "{next}");
+}
+
+#[test]
+fn test_first_refuses_an_inline_module_file_that_cannot_be_parsed() {
+    let (s, text) = inline_module_scenario("inline-module-syntax");
+    std::fs::write(s.top.join("src/lib.rs"), format!("{text}fn broken( {{\n")).unwrap();
+    refusal(
+        steps::test_first(&s.ctx()),
+        "The core cannot parse `src/lib.rs` (the file has a syntax error), so it cannot find the #[cfg(test)] module. It treats the whole file as code",
+    );
+}
+
+/// A fake `cargo` for the rerun scenarios. Its first run in build prints Cargo's
+/// failed-target list for `target`. `rerun` is what a run with `--test <target>` does.
+#[cfg(unix)]
+fn flaky_scenario(label: &str, command: &str, target: &str, rerun: &str) -> Scenario {
+    let s = Scenario::new(label, true, command);
+    let cargo = s.top.join("cargo");
+    evidence_repo::write_executable(&cargo, "#!/bin/sh\nexit 1\n", 0o755);
+    s.red();
+    std::fs::write(s.top.join("src/flaky.rs"), "// Synthetic change.\n").unwrap();
+    evidence_repo::write_executable(
+        &cargo,
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'--test {target}'*) {rerun} ;;\nesac\nprintf '%s\\n' 'test missing ... ok' 'test result: FAILED. 0 passed; 1 failed' 'error: 1 target failed:' '    `-p shipping --test {target}`'\nexit 101\n"
+        ),
+        0o755,
+    );
+    s
+}
+
+#[cfg(unix)]
+#[test]
+fn build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files() {
+    let s = flaky_scenario(
+        "flaky-pass",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: ok. 1 passed'; exit 0",
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/build");
+    assert!(output.join("test.log").exists());
+    assert!(output.join("test-rerun.log").exists());
+    assert!(
+        steps::statement_flaky(&s.state, "build", &"0".repeat(40))
+            .unwrap_err()
+            .message
+            .contains("another tree")
+    );
+    let record: adlc_evidence::FlakyEvidence =
+        serde_json::from_slice(&std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap()).unwrap();
+    assert_eq!(record.shape_problem(), None);
+    assert_eq!(record.step, "build");
+    assert_eq!(
+        record.tree,
+        support::git(&s.top, &["rev-parse", "HEAD^{tree}"])
+    );
+    let [rerun] = record.reruns.as_slice() else {
+        panic!("one flaky command: {record:?}");
+    };
+    assert_eq!(rerun.command, "./cargo test --no-fail-fast");
+    assert_eq!(rerun.rerun, "./cargo test --no-fail-fast --test passing");
+    assert_eq!(rerun.exit, 101);
+    assert_eq!(rerun.failed, ["passing"]);
+    assert!(rerun.first_log.contains("1 target failed"), "{rerun:?}");
+    assert!(rerun.rerun_log.contains("test result: ok"), "{rerun:?}");
+    let bytes = steps::statement_flaky(&s.state, "build", &record.tree)
+        .unwrap()
+        .expect("the build statement names the flaky pass");
+    assert_eq!(
+        bytes,
+        std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap()
+    );
+    assert_eq!(
+        steps::statement_flaky(&s.state, "static-checks", &record.tree).unwrap(),
+        None
+    );
+    // A later passing build without a flake clears the record.
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\necho 'test missing ... ok'\nexit 0\n",
+        0o755,
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_test_outside_the_change_is_named_and_recorded() {
+    let s = flaky_scenario(
+        "untouched-failure",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+    );
+    let error = match steps::build(&s.ctx()) {
+        Verdict::NotReady { message, next } => (message, next),
+        other => panic!("{other:?}"),
+    };
+    assert!(
+        error.0.contains(
+            "The failed test targets `passing` are tests that this run did not write or change."
+        ),
+        "{}",
+        error.0
+    );
+    for part in [
+        "can still fail because of the change",
+        "do not change or skip that test",
+        "`--test-report <report>`",
+    ] {
+        assert!(error.1.contains(part), "{part}: {}", error.1);
+    }
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.untouched, ["passing"]);
+    assert!(record.frozen.is_empty() && record.changed.is_empty());
+    assert!(record.only_untouched());
+    assert_eq!(
+        adlc_packs::test_failure::last(&s.state, &"0".repeat(40)),
+        None
+    );
+}
+
+/// A fake `cargo` that prints `passing` passing test lines of target `new`, then one failure.
+#[cfg(unix)]
+fn noisy_cargo(s: &Scenario, passing: usize, end: &str) {
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\necho '     Running tests/new.rs'\necho 'running {} tests'\ni=0\nwhile [ $i -lt {passing} ]; do echo \"test synthetic::case_$i ... ok\"; i=$((i+1)); done\nprintf '%s\\n' 'test synthetic::broken ... FAILED' '' 'failures:' '' '---- synthetic::broken stdout ----' 'test synthetic::inner ... ok' 'assertion failed: left == right' '' 'failures:' '    synthetic::broken' '' 'test result: FAILED. {passing} passed; 1 failed' '' {end}\nexit 101\n",
+            passing + 1
+        ),
+        0o755,
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_refusal_leaves_out_passing_test_lines_and_names_the_full_log() {
+    let s = flaky_scenario(
+        "trimmed-failure",
+        "./cargo test --no-fail-fast",
+        "new",
+        "exit 1",
+    );
+    // Enough passing lines to fill the 4 KiB tail many times over.
+    noisy_cargo(
+        &s,
+        400,
+        "'error: 1 target failed:' '    `-p shipping --test new`'",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(!message.contains("synthetic::case_"), "{message}");
+    let log = s.state.join("output/build/test.log");
+    let shown = log.strip_prefix(&s.top).unwrap().display().to_string();
+    assert!(
+        message.contains(&format!(
+            "[Left out 400 passing `test … ok` lines. The full log is `{shown}`.]\n"
+        )),
+        "{message}"
+    );
+    // Every failure line stays, in order: the failure block, the list and the summary.
+    let failure = "     Running tests/new.rs\nrunning 401 tests\ntest synthetic::broken ... FAILED\n\nfailures:\n\n---- synthetic::broken stdout ----\ntest synthetic::inner ... ok\nassertion failed: left == right\n\nfailures:\n    synthetic::broken\n\ntest result: FAILED. 400 passed; 1 failed\n\nerror: 1 target failed:\n    `-p shipping --test new`\n";
+    assert!(message.contains(failure), "{message}");
+    let log = std::fs::read_to_string(log).unwrap();
+    assert_eq!(log.matches(" ... ok\n").count(), 401);
+    assert!(
+        next.contains(
+            "rerun only the failed test targets `new` with `./cargo test --no-fail-fast --test new`. `done` still runs the whole test command."
+        ),
+        "{next}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fail_fast_build_refusal_names_the_failed_target_and_its_rerun_command() {
+    let s = flaky_scenario("trimmed-fail-fast", "./cargo test", "new", "exit 1");
+    noisy_cargo(
+        &s,
+        3,
+        "'error: test failed, to rerun pass `-p shipping --test new`'",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        message.contains("[Left out 3 passing `test … ok` lines. The full log is `"),
+        "{message}"
+    );
+    assert!(
+        message.contains("test result: FAILED. 3 passed; 1 failed\n"),
+        "{message}"
+    );
+    assert!(
+        next.contains("rerun only the failed test targets `new` with `./cargo test --test new`."),
+        "{next}"
+    );
+    // Output without passing lines stays as it was, with no note.
+    noisy_cargo(
+        &s,
+        0,
+        "'error: test failed, to rerun pass `-p shipping --lib`'",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    assert!(!message.contains("Left out"), "{message}");
+    assert!(
+        message.contains("test synthetic::inner ... ok\n"),
+        "{message}"
+    );
+    // A failed library target names no integration target, so there is no rerun command.
+    assert!(!next.contains("rerun only"), "{next}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record() {
+    let s = flaky_scenario(
+        "frozen-failure",
+        "./cargo test --no-fail-fast",
+        "new",
+        "exit 0",
+    );
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("did not write or change"), "{message}");
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.frozen, ["new"]);
+    assert!(!record.only_untouched());
+    // The next check removes the old record first; a pass writes none.
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\necho 'test missing ... ok'\necho 'test result: ok. 1 passed'\nexit 0\n",
+        0o755,
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    assert!(!s.state.join(adlc_packs::test_failure::FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_command_stopped_at_its_time_limit_gets_no_rerun() {
+    let s = flaky_scenario(
+        "flaky-timeout",
+        "./cargo test --no-fail-fast",
+        "passing",
+        "exit 0",
+    );
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\ncase \"$*\" in\n  *'--test passing'*) exit 0 ;;\nesac\nprintf '%s\\n' 'error: 1 target failed:' '    `--test passing`'\nexec sleep 30\n",
+        0o755,
+    );
+    let message = refusal(
+        steps::build(&s.budget(Duration::from_secs(3))),
+        "failed with a timeout",
+    );
+    assert!(!message.contains("rerun"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+/// A test command that the core stops at its time limit goes to the owner when no test
+/// failed before the stop (contract §6, "`build`: a test command stopped at its time
+/// limit"). Each row: name, what the fake Cargo prints before it hangs, whether the change
+/// also holds a file outside every scope, and whether the stop is the change's fault.
+#[cfg(unix)]
+#[test]
+fn a_test_command_stopped_at_its_time_limit_goes_to_the_owner() {
+    let started = "printf '%s\\n' '     Running tests/it/main.rs (target/debug/deps/it-0)'";
+    for (name, before, outside, real) in [
+        ("no failed test", started.to_string(), false, false),
+        (
+            "a test failed before the stop",
+            format!("{started} 'test it::slow ... FAILED'"),
+            false,
+            true,
+        ),
+        (
+            "a file outside every scope",
+            started.to_string(),
+            true,
+            false,
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!("timed-out-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{
+                "command":"./cargo test --workspace",
+                "scopes":[{"paths":["src/**","tests/**"],"command":"./cargo test -p scoped"}]
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        // The fake Cargo reads its behaviour from the Git folder, so changing it changes
+        // no file of the run.
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            "#!/bin/sh\nexec sh .git/fake-cargo.sh \"$@\"\n",
+            0o755,
+        );
+        let behave = |body: &str| {
+            std::fs::write(s.top.join(".git/fake-cargo.sh"), format!("{body}\n")).unwrap();
+        };
+        behave("exit 1");
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        s.red();
+        std::fs::write(s.top.join("src/slow.rs"), "// Synthetic change.\n").unwrap();
+        if outside {
+            let path = s.top.join("Cargo.toml");
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            text.push_str("\n# Outside every test scope.\n");
+            std::fs::write(path, text).unwrap();
+        }
+        behave(&format!("{before}\nexec sleep 30"));
+        let (verdict, trace) =
+            adlc_packs::trace::recording(|| steps::build(&s.budget(Duration::from_secs(3))));
+        let Verdict::NotReady { message, next } = verdict else {
+            panic!("{name}: expected a refusal, got {verdict:?}");
+        };
+        let cause = if real {
+            "test-failed"
+        } else {
+            steps::TIMED_OUT_CAUSE
+        };
+        assert!(trace.causes.contains(&cause), "{name}: {:?}", trace.causes);
+        assert_eq!(
+            next.contains("fix every failed check"),
+            real,
+            "{name}: {next}"
+        );
+        assert_eq!(
+            message.contains("The whole test command `./cargo test --workspace` ran because no test.scopes entry covers the changed file `Cargo.toml`."),
+            outside,
+            "{name}: {message}"
+        );
+        if name == "no failed test" {
+            for fact in [
+                "Test command (scope `src/**, tests/**`) (`./cargo test -p scoped`) ran for ",
+                " s, and the core stopped it at the step time limit.",
+                "The last test target that started was `tests/it/main.rs (target/debug/deps/it-0)`. 0 of 1 started test targets finished, and no failed test was seen before the stop.",
+                "Check 1 (`test -f Cargo.toml`) passed.",
+                "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit.",
+            ] {
+                assert!(message.contains(fact), "{name}: {fact}\n{message}");
+            }
+            assert!(next.starts_with("Do not change code for this"), "{next}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fail_fast_cargo_run_gets_no_rerun() {
+    // Without --no-fail-fast, Cargo stops at the first failed target, so later
+    // targets never ran and a rerun of the failed one proves nothing about them.
+    let s = flaky_scenario("flaky-fail-fast", "./cargo test", "passing", "exit 0");
+    refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+/// Replaces the fake `cargo` of a [`flaky_scenario`]. A run with `--test passing` passes.
+/// Any other run executes the shell lines of `first` and exits with 101.
+#[cfg(unix)]
+fn first_run(s: &Scenario, first: &str) {
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'--test passing'*) echo 'test result: ok. 1 passed'; exit 0 ;;\nesac\n{first}\nexit 101\n"
+        ),
+        0o755,
+    );
+}
+
+/// The whole command fails for real and its rerun never starts.
+#[cfg(unix)]
+fn assert_no_rerun(s: &Scenario) {
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("rerun of"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join("output/build/test-full.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+fn passing_scenario(label: &str) -> Scenario {
+    flaky_scenario(
+        label,
+        "./cargo test --no-fail-fast",
+        "passing",
+        "echo 'test result: ok. 1 passed'; exit 0",
+    )
+}
+
+#[cfg(unix)]
+const ONLY_PASSING: &str =
+    "printf '%s\\n' 'error: 1 target failed:' '    `-p shipping --test passing`' >&2";
+
+#[cfg(unix)]
+#[test]
+fn a_second_failed_target_list_gets_no_rerun() {
+    // tests/new.rs is frozen. Cargo's own list names it. A list below it names only an
+    // unprotected target.
+    for stream in ["", " >&2"] {
+        let s = passing_scenario("flaky-two-lists");
+        first_run(
+            &s,
+            &format!(
+                "printf '%s\\n' 'error: 2 targets failed:' '    `-p shipping --test new`' '    `-p shipping --test passing`'{stream}\n{ONLY_PASSING}"
+            ),
+        );
+        assert_no_rerun(&s);
+    }
+    // Two lists that name the same unprotected target get no rerun either.
+    let s = passing_scenario("flaky-two-equal-lists");
+    first_run(&s, &format!("{ONLY_PASSING}\n{ONLY_PASSING}"));
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_test_first_target_named_anywhere_in_the_output_gets_no_rerun() {
+    // The last list names only an unprotected target, but an earlier line names the frozen
+    // target as failed. Text in front of Cargo's words hides nothing.
+    for line in [
+        "error: test failed, to rerun pass `-p shipping --test new`",
+        "noise error: test failed, to rerun pass `--test new`",
+        "    `-p shipping --test new`",
+    ] {
+        for stream in ["", " >&2"] {
+            let s = passing_scenario("flaky-named-frozen");
+            first_run(&s, &format!("echo '{line}'{stream}\n{ONLY_PASSING}"));
+            assert_no_rerun(&s);
+        }
+    }
+    // A failed target that the last list leaves out gets no rerun, also when it is unprotected.
+    let s = passing_scenario("flaky-named-other");
+    first_run(
+        &s,
+        &format!("echo 'error: test failed, to rerun pass `--test other`' >&2\n{ONLY_PASSING}"),
+    );
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun() {
+    // The process writes nothing. It only keeps the output open past the settle time, so
+    // it could have written below Cargo's list.
+    let s = passing_scenario("flaky-late-output");
+    first_run(&s, &format!("(sleep 0.3) &\n{ONLY_PASSING}"));
+    assert_no_rerun(&s);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files() {
+    // tests/common/mod.rs is no target of its own. Any failed target can use it, so the
+    // failure can be the run's own.
+    let s = passing_scenario("flaky-helper-module");
+    std::fs::create_dir_all(s.top.join("tests/common")).unwrap();
+    std::fs::write(s.top.join("tests/common/mod.rs"), "// Synthetic helper.\n").unwrap();
+    assert_no_rerun(&s);
+}
+
+/// A fake fail-fast `cargo` whose first run fails in library unit tests `names` of package
+/// `shipping`. `alone` is what the rerun of those tests alone does, and `again` what a later
+/// run of the whole command does.
+#[cfg(unix)]
+fn unit_flaky_scenario(label: &str, names: &[&str], alone: &str, again: &str) -> Scenario {
+    let s = flaky_scenario(label, "./cargo test", "passing", "exit 0");
+    let marker = s.state.join("cargo-ran");
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        &format!(
+            "#!/bin/sh\ncase \"$*\" in\n  *'-- --exact'*) {alone} ;;\nesac\nif [ -f '{marker}' ]; then {again}; fi\ntouch '{marker}'\nprintf '%s\\n' {}\nexit 101\n",
+            unit_failure_lines(names),
+            marker = marker.display(),
+        ),
+        0o755,
+    );
+    s
+}
+
+/// The quoted output lines of a fail-fast `cargo test` run whose library target failed in
+/// the tests `names`.
+#[cfg(unix)]
+fn unit_failure_lines(names: &[&str]) -> String {
+    let mut lines = vec![
+        "running 2 tests".to_string(),
+        String::new(),
+        "failures:".into(),
+    ];
+    for name in names {
+        lines.push(String::new());
+        lines.push(format!("---- {name} stdout ----"));
+        lines.push("    synthetic load failure".into());
+    }
+    lines.push(String::new());
+    lines.push("failures:".into());
+    lines.extend(names.iter().map(|name| format!("    {name}")));
+    lines.push(String::new());
+    lines.push(format!(
+        "test result: FAILED. 0 passed; {} failed",
+        names.len()
+    ));
+    lines.push(String::new());
+    lines.push("error: test failed, to rerun pass `-p shipping --lib`".into());
+    let quoted: Vec<String> = lines.iter().map(|line| format!("'{line}'")).collect();
+    quoted.join(" ")
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner() {
+    // tests/new.rs, the test of test-first, defines `missing`. Each failed test also fails
+    // when it runs alone, so the failure is real.
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str], bool);
+    let rows: [Row; 3] = [
+        (
+            "failed before",
+            &["new_mod::tests::missing", "lock::tests::free"],
+            &["lock::tests::free"],
+            true,
+        ),
+        (
+            "passed at test-first",
+            &["new_mod::tests::missing"],
+            &["lock::tests::free"],
+            false,
+        ),
+        (
+            "a changed test",
+            &[
+                "new_mod::tests::missing",
+                "lock::tests::free",
+                "flaky::tests::mine",
+            ],
+            &["lock::tests::free", "flaky::tests::mine"],
+            false,
+        ),
+    ];
+    for (name, at_test_first, at_build, before) in rows {
+        let s = Scenario::new(
+            &format!("before-change-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        let cargo = |names: &[&str]| {
+            evidence_repo::write_executable(
+                &s.top.join("cargo"),
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n  *'-- --exact'*) echo 'test result: FAILED. 0 passed; 1 failed'; exit 101 ;;\nesac\nprintf '%s\\n' {}\nexit 101\n",
+                    unit_failure_lines(names)
+                ),
+                0o755,
+            );
+        };
+        cargo(at_test_first);
+        s.red();
+        let recorded = adlc_packs::test_failure::before_change(&s.state)
+            .map(|record| record.names())
+            .unwrap_or_default();
+        let expected: Vec<&str> = at_test_first
+            .iter()
+            .copied()
+            .filter(|test| *test != "new_mod::tests::missing")
+            .collect();
+        assert_eq!(recorded, expected, "{name}");
+        assert_eq!(
+            adlc_packs::test_failure::before_change_instruction(&s.state)
+                .is_some_and(|text| text.contains("`lock::tests::free`")),
+            expected.contains(&"lock::tests::free"),
+            "{name}"
+        );
+        std::fs::write(
+            s.top.join("src/flaky.rs"),
+            "// Synthetic change.\n#[test]\nfn mine() {}\n",
+        )
+        .unwrap();
+        cargo(at_build);
+        let (verdict, trace) = adlc_packs::trace::recording(|| steps::build(&s.ctx()));
+        let Verdict::NotReady { message, next } = verdict else {
+            panic!("{name}: expected a refusal, got {verdict:?}");
+        };
+        assert_eq!(
+            trace.causes.contains(&steps::BEFORE_CHANGE_CAUSE),
+            before,
+            "{name}: {:?}",
+            trace.causes
+        );
+        assert_eq!(
+            message.contains(
+                "The failed tests `lock::tests::free` also failed at test-first, before the change."
+            ),
+            before,
+            "{name}: {message}"
+        );
+        assert_eq!(
+            next.contains("can still fail because of the change"),
+            !before,
+            "{name}: {next}"
+        );
+        // The check still fails, and the build record names the failure as before.
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+        assert!(
+            record
+                .tests
+                .untouched
+                .contains(&"lock::tests::free".to_string()),
+            "{name}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_unit_test_outside_the_change_that_passes_alone_is_a_flaky_pass_by_name() {
+    let s = unit_flaky_scenario(
+        "unit-flaky-pass",
+        &["lock::tests::free"],
+        "echo 'test result: ok. 1 passed'; exit 0",
+        "echo 'test missing ... ok'; echo 'test result: ok. 2 passed'; exit 0",
+    );
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let output = s.state.join("output/build");
+    for log in ["test.log", "test-rerun.log", "test-full.log"] {
+        assert!(output.join(log).exists(), "{log}");
+    }
+    let record: adlc_evidence::FlakyEvidence =
+        serde_json::from_slice(&std::fs::read(s.state.join(steps::FLAKY_FILE)).unwrap()).unwrap();
+    assert_eq!(record.shape_problem(), None);
+    let [rerun] = record.reruns.as_slice() else {
+        panic!("one flaky command: {record:?}");
+    };
+    assert_eq!(rerun.command, "./cargo test");
+    assert_eq!(rerun.failed, ["lock::tests::free"]);
+    assert_eq!(
+        rerun.rerun,
+        "./cargo test -p shipping --lib -- --exact lock::tests::free && ./cargo test"
+    );
+    assert_eq!(rerun.exit, 101);
+    assert!(rerun.first_log.contains("lock::tests::free"), "{rerun:?}");
+    assert!(rerun.rerun_log.contains("2 passed"), "{rerun:?}");
+    assert!(!s.state.join(adlc_packs::test_failure::FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_unit_test_outside_the_change_that_fails_alone_too_is_named_and_recorded() {
+    let s = unit_flaky_scenario(
+        "unit-flaky-real",
+        &["lock::tests::free"],
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+        "exit 0",
+    );
+    let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+        panic!("expected a refusal");
+    };
+    for part in [
+        "(`./cargo test -p shipping --lib -- --exact lock::tests::free`), failed too, so this is a real failure",
+        "The failed tests `lock::tests::free` are tests that this run did not write or change.",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        next.contains("can still fail because of the change"),
+        "{next}"
+    );
+    assert!(!s.state.join("output/build/test-full.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.tests.untouched, ["lock::tests::free"]);
+    assert!(record.only_untouched() && !record.any_frozen());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_fail_fast_flake_needs_the_whole_command_to_pass_once_more() {
+    // The failed tests pass alone, but the whole command fails again: a real failure.
+    let s = unit_flaky_scenario(
+        "unit-flaky-whole",
+        &["lock::tests::free"],
+        "echo 'test result: ok. 1 passed'; exit 0",
+        "echo 'test result: FAILED. 0 passed; 1 failed'; exit 101",
+    );
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(
+        message.contains(
+            "but the whole test command failed when it ran once more, so this is a real failure"
+        ),
+        "{message}"
+    );
+    assert!(s.state.join("output/build/test-full.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_unit_test_that_the_run_wrote_or_changed_is_never_rerun() {
+    // tests/new.rs, frozen at test-first, defines `missing`; the change defines `mine`.
+    let s = unit_flaky_scenario(
+        "unit-flaky-frozen",
+        &["new_mod::tests::missing", "flaky::tests::mine"],
+        "exit 0",
+        "exit 0",
+    );
+    std::fs::write(
+        s.top.join("src/flaky.rs"),
+        "// Synthetic change.\n#[test]\nfn mine() {}\n",
+    )
+    .unwrap();
+    let message = refusal(steps::build(&s.ctx()), "failed with exit code 101");
+    assert!(!message.contains("real failure"), "{message}");
+    assert!(!message.contains("did not write or change"), "{message}");
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.tests.frozen, ["new_mod::tests::missing"]);
+    assert_eq!(record.tests.changed, ["flaky::tests::mine"]);
+    assert!(record.any_frozen() && !record.only_untouched());
+}
+
+/// Notices in the vectors are prefixes: the loader's own message follows them.
+#[test]
+fn team_lint_vectors_pass() {
+    use adlc_packs::team_rules::TeamRules;
+    for line in include_str!("../../../../conformance/vectors/review/team-lint.jsonl").lines() {
+        let v: Value = serde_json::from_str(line).unwrap();
+        let to_map = |key: &str| {
+            v[key]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, t)| (k.clone(), t.as_str().unwrap().to_string()))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let guides = to_map("guides");
+        let mut governed_by = to_map("governedBy");
+        for path in guides.keys() {
+            governed_by
+                .entry(path.clone())
+                .or_insert_with(|| path.clone());
+        }
+        let rules = TeamRules {
+            guides,
+            notices: vec![],
+            governed_by,
+        };
+        let path = v["path"].as_str().unwrap().to_string();
+        let text = v["text"].as_str().unwrap().as_bytes().to_vec();
+        let lines = (1..=text.split(|b| *b == b'\n').count()).collect();
+        let input = adlc_lint::Input {
+            renamed_from: None,
+            path,
+            bytes: text,
+            changed: Some(lines),
+            test: false,
+        };
+        let team = adlc_packs::team_lint::docs(&rules, &[], std::slice::from_ref(&input)).unwrap();
+        let expected: Vec<&str> = v["expect"]["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            team.notices.len(),
+            expected.len(),
+            "{}: {:?}",
+            v["id"],
+            team.notices
+        );
+        for (notice, prefix) in team.notices.iter().zip(&expected) {
+            assert!(notice.starts_with(prefix), "{}: {notice}", v["id"]);
+        }
+        let mut linter = adlc_lint::Linter::load(team.docs).unwrap();
+        let known = linter.ids();
+        let report = linter.lint(&[input], &known, &adlc_lint::Limits::default());
+        let found: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.rule.starts_with(adlc_packs::team_lint::RULE_PREFIX))
+            .map(|f| f.rule.clone())
+            .collect();
+        assert_eq!(json!(found), v["expect"]["findings"], "{}", v["id"]);
+    }
+}
+
+/// A scenario whose committed base config lists `globs` in `test.dataFiles`, with extra
+/// top-level config keys from `extra`. The test command fails, as at test-first.
+fn test_data_scenario(label: &str, globs: &[&str], extra: Value) -> Scenario {
+    let s = Scenario::new(label, true, &support::file_check("missing-test"));
+    let mut config = json!({"test":{
+        "command":support::file_check("missing-test"),
+        "dataFiles":globs,
+    }});
+    for (key, value) in extra.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s
+}
+
+#[test]
+fn test_data_comes_only_from_the_base_config() {
+    let s = Scenario::new(
+        "test-data-worktree",
+        true,
+        &support::file_check("missing-test"),
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    // The worktree config names the glob, but the run base does not.
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test":{
+            "command":support::file_check("missing-test"),
+            "dataFiles":["testdata/*.jsonl"],
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
+    assert!(steps::test_data_globs(&s.top, &s.state).is_empty());
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    refusal(steps::test_first(&s.ctx()), "No test file changed");
+}
+
+#[test]
+fn test_first_refuses_a_matched_path_that_cannot_be_test_data() {
+    let s = test_data_scenario(
+        "test-data-protected",
+        &["testdata/*.csv"],
+        json!({"signals":{"trust-root-change":{"paths":["testdata/keys*.csv"]}}}),
+    );
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/keys.csv"), "synthetic\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    let message = refusal(steps::test_first(&s.ctx()), "cannot be test data");
+    assert!(message.contains("testdata/keys.csv"), "{message}");
+}
+
+#[test]
+fn a_protected_data_file_that_a_test_needs_is_sent_to_build() {
+    let s = test_data_scenario(
+        "test-data-build-route",
+        &["testdata/**/*.jsonl"],
+        json!({"humanGates":{"floorPaths":["testdata/schema/**"]}}),
+    );
+    std::fs::create_dir_all(s.top.join("testdata/schema")).unwrap();
+    std::fs::write(s.top.join("testdata/schema/rows.jsonl"), "{\"row\":1}\n").unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/new.rs"),
+        "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+    )
+    .unwrap();
+    let Verdict::NotReady { message, next } = steps::test_first(&s.ctx()) else {
+        panic!("test-first changed a protected data file");
+    };
+    assert!(
+        message.contains("`testdata/schema/rows.jsonl`"),
+        "{message}"
+    );
+    assert!(!message.contains("cases.jsonl"), "{message}");
+    assert!(next.ends_with(steps::WAITS_FOR_BUILD), "{next}");
+
+    // Without the protected file, the test and its plain data pass.
+    std::fs::remove_file(s.top.join("testdata/schema/rows.jsonl")).unwrap();
+    assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn an_invalid_test_data_glob_leaves_nothing_writable() {
+    let s = test_data_scenario("test-data-invalid", &["testdata/**"], json!({}));
+    assert!(steps::test_data_globs(&s.top, &s.state).is_empty());
+    std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+    std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"case\":1}\n").unwrap();
+    let Verdict::NotReady { message, .. } = steps::test_first(&s.ctx()) else {
+        panic!("an invalid base config must refuse");
+    };
+    assert!(message.contains("test.dataFiles"), "{message}");
+}
+
+/// Commits the scenario as the approved plan and logs its plan commit.
+#[cfg(unix)]
+fn approve_at_head(s: &Scenario) {
+    support::commit(&s.top);
+    let plan = support::git(&s.top, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        s.state.join("log.jsonl"),
+        format!("{}\n", json!({"event":"plan-approved","planCommit":plan})),
+    )
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn build_runs_checks_that_changed_after_approval_and_lists_them_for_review() {
+    let script = "#!/bin/sh\nprintf 'ran\\n' >> .git/check-runs\n";
+    let write_script = |s: &Scenario, path: &str| {
+        let path = s.top.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        evidence_repo::write_executable(&path, script, 0o755);
+    };
+    type Change = fn(&Scenario);
+    let cases: [(&str, &str, Change, &str); 4] = [
+        (
+            "changed-command",
+            "./scripts/check.sh",
+            |s| s.spec("./scripts/check.sh", "true"),
+            "Check 2 changed after the owner approved the plan. The approved check is `git --version`.",
+        ),
+        (
+            "changed-script",
+            "./scripts/check.sh",
+            |s| {
+                let path = s.top.join("scripts/check.sh");
+                let text = std::fs::read_to_string(&path).unwrap();
+                std::fs::write(path, text + "true\n").unwrap();
+            },
+            "Check 1 runs `scripts/check.sh`, which changed after the owner approved the plan.",
+        ),
+        (
+            "removed-script",
+            "./scripts/check.sh",
+            |s| {
+                s.spec("true", "git --version");
+                std::fs::remove_file(s.top.join("scripts/check.sh")).unwrap();
+            },
+            "Check 1 changed after the owner approved the plan.",
+        ),
+        (
+            "added-script",
+            "./scripts/new.sh",
+            |s| {
+                let path = s.top.join("scripts/new.sh");
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                evidence_repo::write_executable(
+                    &path,
+                    "#!/bin/sh\nprintf 'ran\\n' >> .git/check-runs\n",
+                    0o755,
+                );
+            },
+            "Check 1 runs `scripts/new.sh`, which was added after the owner approved the plan.",
+        ),
+    ];
+    for (label, check, change, line) in cases {
+        let s = Scenario::new(label, false, "git --version");
+        if check == "./scripts/check.sh" {
+            write_script(&s, "scripts/check.sh");
+        }
+        s.spec(check, "git --version");
+        approve_at_head(&s);
+        assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{label}");
+        change(&s);
+        let lines = steps::checks_changed_after_approval(&s.ctx()).unwrap();
+        assert!(lines.iter().any(|l| l.contains(line)), "{label}: {lines:?}");
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
+        if label != "removed-script" {
+            assert_eq!(
+                std::fs::read_to_string(s.top.join(".git/check-runs")).unwrap(),
+                "ran\n",
+                "{label}: build runs the check as it is now"
+            );
+        }
+    }
+}

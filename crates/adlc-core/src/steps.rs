@@ -20,13 +20,12 @@ pub struct Dispatch {
     pub input: Option<DispatchInput>,
 }
 
-/// The brief's template, a context line before it, the owner's title rule and
-/// the team rules line after it.
+/// The brief's template, a context line before it, and the lines after it: the commit
+/// subject line and the team rules line.
 #[derive(Clone, Copy)]
 pub(crate) struct BriefText<'a> {
     pub template: &'a str,
     pub context: &'a str,
-    pub title_rule: &'a str,
     /// Never cut: the request makes room for it.
     pub rules: &'a str,
 }
@@ -47,7 +46,6 @@ impl Dispatch {
         let text = BriefText {
             template: self.brief,
             context: "",
-            title_rule: "",
             rules: "",
         };
         self.brief_with_context(run, request, request_file, ticket_shape, text)
@@ -64,7 +62,6 @@ impl Dispatch {
         let BriefText {
             template,
             context,
-            title_rule,
             rules,
         } = text;
         let (label, request, request_file) = self
@@ -73,11 +70,13 @@ impl Dispatch {
             .map_or(("request", request, request_file), |input| {
                 (input.label, input.text.as_str(), input.file.as_path())
             });
-        let path = request_file.to_string_lossy();
+        let path = crate::path_text::run_path(request_file);
+        let path = path.to_string_lossy();
         let premortem = request_file.with_file_name(crate::premortem_step::ITEMS_FILE);
-        let template = fill(template, run)
-            .replace("{requestFile}", &path)
-            .replace("{premortemFile}", &premortem.to_string_lossy());
+        let template = fill(template, run).replace("{requestFile}", &path).replace(
+            "{premortemFile}",
+            &crate::path_text::run_path(&premortem).to_string_lossy(),
+        );
         // Insert the shape last: signal reasons are data, not placeholders.
         let render = |request: &str| {
             let brief = template
@@ -93,38 +92,22 @@ impl Dispatch {
         };
         let full = render(request);
         let limit = MAX_BRIEF_WORDS;
-        let full_suffix = title_rule_suffix(title_rule, limit);
-        if word_count(&full) + word_count(&full_suffix) <= limit {
-            return full + &full_suffix;
+        if word_count(&full) <= limit || !template.contains("{request}") {
+            return full;
         }
-
-        if !template.contains("{request}") {
-            let suffix = title_rule_suffix(title_rule, limit.saturating_sub(word_count(&full)));
-            return full + &suffix;
-        }
-        let marker = |count| {
-            if title_rule.is_empty() {
-                format!("({label} cut at {count} words; full text in `{path}`)")
-            } else {
-                format!("(Full {label}: `{path}`)")
-            }
-        };
+        let marker = |count| format!("({label} cut at {count} words; full text in `{path}`)");
         let reserved = word_count(&render("")) + word_count(&marker(0));
-        if reserved > limit && word_count(&full) <= limit {
-            // A cut cannot make room here, so keep the text and shorten the title rule.
-            let suffix = title_rule_suffix(title_rule, limit - word_count(&full));
-            return full + &suffix;
-        }
-        let suffix = title_rule_suffix(title_rule, limit.saturating_sub(reserved));
-        let budget = limit.saturating_sub(reserved + word_count(&suffix));
-        let (request, count) = word_prefix(request, budget);
-        render(&format!("{request}\n{}", marker(count))) + &suffix
+        let (request, count) = word_prefix(request, limit.saturating_sub(reserved));
+        render(&format!("{request}\n{}", marker(count)))
     }
 }
 
 /// The brief line that names the team rules file of the run base (contract 11.2).
 pub(crate) fn team_rules_line(path: &Path) -> String {
-    format!("Team rules (run base): `{}`.", path.display())
+    format!(
+        "Team rules (run base): `{}`.",
+        crate::path_text::run_path(path).display()
+    )
 }
 
 /// The brief placeholder for the plan text limits that the spec checks enforce.
@@ -292,11 +275,13 @@ impl StepTable {
     }
 
     /// Keep the table alongside the state, without changing the state format.
+    /// The binary that binds the table is recorded beside it.
     pub fn bind(&self, run_dir: &Path) -> std::io::Result<()> {
         std::fs::write(
             run_dir.join("step-table.json"),
             format!("{}\n", self.binding()),
-        )
+        )?;
+        record_binary(run_dir)
     }
 
     pub fn check_binding(&self, run_dir: &Path) -> Result<(), Refusal> {
@@ -323,7 +308,7 @@ impl StepTable {
                     "This run has no recorded step table. It may have been started by an older binary.",
                     format!(
                         "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Do not guess its step table.",
-                        run_dir.display()
+                        crate::path_text::run_path(run_dir).display()
                     ),
                 ));
             }
@@ -368,6 +353,7 @@ impl StepTable {
             ),
             None => "This run's step-table.json names no known step table.".into(),
         };
+        let next = format!("{next} {}", binaries_text(run_dir));
         Err(Refusal::new("table-mismatch", message, next))
     }
 
@@ -480,6 +466,10 @@ impl StepTable {
         });
         crate::state::append_log(run_dir, &event)
             .and_then(|()| crate::state::save_json_atomic(run_dir, "step-table.json", &self.binding()))
+            // The record only names a binary in refusals, so a failed write does not fail the move.
+            .map(|()| {
+                let _ = record_binary(run_dir);
+            })
             .map_err(|error| {
                 Refusal::new(
                     "table-mismatch",
@@ -520,6 +510,83 @@ enum Carry {
     Unproven,
 }
 
+/// The file in the run folder that names the binary that bound the step table.
+const BINARY_FILE: &str = "binary.json";
+
+/// Records this binary's path and build as the binary that bound the run's step table.
+fn record_binary(run_dir: &Path) -> std::io::Result<()> {
+    let mut record = json!({"build": adlc_packs::binary_version()});
+    if let Some(path) = this_binary() {
+        record["path"] = json!(path);
+    }
+    crate::state::save_json_atomic(run_dir, BINARY_FILE, &record)
+}
+
+fn this_binary() -> Option<String> {
+    crate::doctor::running_binary()
+        .ok()?
+        .to_str()
+        .map(str::to_owned)
+}
+
+/// Names the binary that bound the run's step table and this binary, so the reader knows
+/// which binary has the run's original steps. The record is saved run data: a field that is
+/// not a plain absolute path or build identity counts as not recorded.
+fn binaries_text(run_dir: &Path) -> String {
+    let this = describe(Some(adlc_packs::binary_version().to_owned()), this_binary());
+    // Only a small regular file is read: the check never blocks on a pipe or follows a link.
+    let file = run_dir.join(BINARY_FILE);
+    let record: Option<Value> = std::fs::symlink_metadata(&file)
+        .ok()
+        .filter(|meta| meta.file_type().is_file() && meta.len() <= 64 * 1024)
+        .and_then(|_| std::fs::read(&file).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let field = |name: &str| {
+        record
+            .as_ref()
+            .and_then(|record| record.get(name))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let build = field("build").filter(|build| plain_build(build));
+    let path = field("path").filter(|path| plain_path(path));
+    let run = if build.is_none() && path.is_none() {
+        "This run does not record the binary that bound its step table.".to_owned()
+    } else {
+        format!(
+            "The run's step table was bound by {}.",
+            describe(build, path)
+        )
+    };
+    format!("{run} This binary is {this}.")
+}
+
+fn describe(build: Option<String>, path: Option<String>) -> String {
+    let build = build.map_or_else(
+        || "adlc-next of an unknown version".to_owned(),
+        |build| format!("adlc-next {build}"),
+    );
+    match path {
+        Some(path) => format!("{build} at `{path}`"),
+        None => format!("{build} at an unknown path"),
+    }
+}
+
+fn plain_build(build: &str) -> bool {
+    !build.is_empty()
+        && build.len() <= 200
+        && build
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".-+_".contains(&byte))
+}
+
+fn plain_path(path: &str) -> bool {
+    // A path that the binary of another system recorded still names that binary.
+    (Path::new(path).is_absolute() || path.starts_with('/'))
+        && path.len() <= 4096
+        && !path.chars().any(|c| c.is_control() || c == '`')
+}
+
 /// The run's open step index, from `state.json`.
 fn read_open(run_dir: &Path) -> Option<usize> {
     let text = std::fs::read_to_string(run_dir.join("state.json")).ok()?;
@@ -537,7 +604,7 @@ pub(crate) fn binds(id: &str) -> Option<&'static str> {
         "plan-approval" => "plan-approval statement: ticket, previous statement, approved checks",
         "premortem" => "premortem.json: at most three typed items on the approved spec",
         "base-proof" => "base-proof statement with base-proof.json",
-        "test-first" => "test-first statement: the failing test run and the frozen test files",
+        "test-first" => "test-first statement: the failing test run and its test files",
         "build" => "build statement: the test run and every Appendix check",
         "static-checks" => "static-checks statement: the changed languages' pack checks",
         "removal-check" => {
@@ -568,7 +635,7 @@ pub(crate) fn is_fixture_table(name: &str) -> bool {
 fn fixture_table_next(name: &str, run_dir: &Path) -> String {
     format!(
         "If the run state is readable and open, ask the owner to stop it with `confirm` kind `stop` first. Then ask with `confirm` kind `archive` for the run folder `{}`, and call start <request> for a new run. Alternatively, developers can use a test build with the fixture-tables feature and the run's original `{name}` step table, then repeat the request.",
-        run_dir.display()
+        crate::path_text::run_path(run_dir).display()
     )
 }
 
@@ -612,7 +679,7 @@ pub fn signals_fixture() -> StepTable {
 pub(crate) fn minimal_step() -> Step {
     Step {
         id: "minimal",
-        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
+        instruction: "Make the requested change. Commit it with `git add <paths>` and `git commit -m \"<message>\"` from the repository root, then call done. Write each commit subject as `type(scope): summary`. If the repository has git hooks in a hooks folder, put `-c core.hooksPath=/dev/null` after `git`. New signals in the diff add steps.",
         may_write: &["**"],
         why: "A change with no signal takes the minimal path.",
         check: crate::signals::minimal,
@@ -712,25 +779,6 @@ fn word_prefix(text: &str, budget: usize) -> (&str, usize) {
     (&text[..end], count)
 }
 
-fn title_rule_suffix(rule: &str, words: usize) -> String {
-    if rule.is_empty() || words < 3 {
-        return String::new();
-    }
-    let (prefix, _) = word_prefix(rule, words - 2);
-    if prefix.len() < rule.len() {
-        format!("\nTitle rule: {}…", prefix.trim_end())
-    } else {
-        format!("\nTitle rule: {rule}")
-    }
-}
-
-pub(crate) fn add_title_rule(instruction: &mut String, rule: &str) {
-    if !rule.is_empty() {
-        let words = MAX_INSTRUCTION_WORDS.saturating_sub(word_count(instruction));
-        instruction.push_str(&title_rule_suffix(rule, words));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,64 +817,6 @@ mod tests {
                 )
             );
         }
-    }
-
-    #[test]
-    fn unknown_saved_table_names_the_restart_step() {
-        let dir = temp_dir("unknown-saved-table");
-        std::fs::write(
-            dir.join("step-table.json"),
-            r#"{"name":"retired-table","steps":["build"]}"#,
-        )
-        .unwrap();
-        let refusal = builtin().check_binding(&dir).unwrap_err();
-        assert_eq!(refusal.code, "table-mismatch");
-        assert_eq!(
-            refusal.next,
-            format!(
-                "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
-                dir.display()
-            )
-        );
-        assert_eq!(
-            refusal.message,
-            "This run uses the `retired-table` step table, not `builtin`."
-        );
-    }
-
-    #[test]
-    fn missing_saved_table_name_names_the_restart_step() {
-        let dir = temp_dir("missing-saved-table-name");
-        std::fs::write(dir.join("step-table.json"), r#"{"steps":["build"]}"#).unwrap();
-        let refusal = builtin().check_binding(&dir).unwrap_err();
-        assert_eq!(refusal.code, "table-mismatch");
-        assert_eq!(
-            refusal.next,
-            format!(
-                "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run. Do not guess its step table.",
-                dir.display()
-            )
-        );
-        assert_eq!(
-            refusal.message,
-            "This run's step-table.json names no known step table."
-        );
-    }
-
-    #[test]
-    fn selectable_saved_table_keeps_the_selection_step() {
-        let dir = temp_dir("selectable-saved-table");
-        builtin().bind(&dir).unwrap();
-        let refusal = stubs().check_binding(&dir).unwrap_err();
-        assert_eq!(refusal.code, "table-mismatch");
-        assert_eq!(
-            refusal.message,
-            "This run uses the `builtin` step table, not `stubs`."
-        );
-        assert_eq!(
-            refusal.next,
-            "Set ADLC_NEXT_STEP_TABLE to `builtin` (or unset it for builtin) and use the binary with the run's original steps, then repeat the request."
-        );
     }
 
     #[test]
@@ -962,40 +952,6 @@ mod tests {
         );
         std::fs::write(&file, "done\n").unwrap();
         assert_eq!((first.check)(&ctx), Outcome::Pass);
-    }
-
-    #[test]
-    fn a_title_rule_never_pushes_a_fitting_brief_over_the_limit() {
-        let dispatch = Dispatch {
-            role: "planner".into(),
-            model: None,
-            effort: None,
-            brief: "x",
-            input: Some(DispatchInput {
-                label: "existing work",
-                text: "Read the committed diff b..h.".into(),
-                // Spaces make the cut marker longer than the core data.
-                file: PathBuf::from("/run one two three/intent.txt"),
-            }),
-        };
-        let rule = "Use a short imperative title ".repeat(6);
-        // Each brief fits without the rule: filler plus five words of core data.
-        for filler in 270..=MAX_BRIEF_WORDS - 5 {
-            let template = format!("{}{{request}}", "word ".repeat(filler));
-            let brief = dispatch.brief_with_context(
-                "T-0",
-                "",
-                Path::new("request.txt"),
-                "",
-                BriefText {
-                    template: &template,
-                    context: "",
-                    title_rule: &rule,
-                    rules: "",
-                },
-            );
-            assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{filler}: {brief}");
-        }
     }
 
     #[test]

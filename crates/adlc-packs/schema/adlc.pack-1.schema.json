@@ -20,11 +20,16 @@
         "attribute": { "type": "string", "minLength": 1 },
         "excludeAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "innerAttributeItem": { "type": "string", "minLength": 1 },
+        "shebangItem": { "type": "string", "minLength": 1 },
         "conditionAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "assertionNames": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "definitionItems": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "importItem": { "type": "string", "minLength": 1 },
-        "pathSeparator": { "type": "string", "minLength": 1 }
+        "pathSeparator": { "type": "string", "minLength": 1 },
+        "macroImportItems": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "macroImportAttributes": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "moduleFiles": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+        "modulePathAttribute": { "type": "string", "minLength": 1 }
       }
     },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
@@ -35,6 +40,22 @@
         "addedTestNames": { "$ref": "#/$defs/globs" },
         "addedTestForbiddenDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
         "relatedPrefixes": { "type": "array", "items": { "$ref": "#/$defs/words" } },
+        "parallel": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "shared": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["dir", "nextTo", "ownDirs"],
+              "properties": {
+                "dir": { "type": "string", "minLength": 1 },
+                "nextTo": { "type": "string", "minLength": 1 },
+                "ownDirs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+              }
+            }
+          }
+        },
         "stopAt": {
           "type": "object",
           "additionalProperties": false,
@@ -98,6 +119,7 @@
                   "selectAll": { "$ref": "#/$defs/words" }
                 }
               },
+              "scriptOptions": { "$ref": "#/$defs/words" },
               "dependents": {
                 "type": "object",
                 "additionalProperties": false,
@@ -106,6 +128,110 @@
                   "roots": { "$ref": "#/$defs/words" },
                   "args": { "$ref": "#/$defs/words" },
                   "each": { "$ref": "#/$defs/words" }
+                }
+              },
+              "coverage": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["env", "list", "units", "object", "merge", "report", "fix"],
+                "properties": {
+                  "env": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "value"],
+                      "properties": {
+                        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+                        "value": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  },
+                  "list": { "$ref": "#/$defs/words" },
+                  "units": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "select"],
+                      "properties": {
+                        "kind": { "type": "string", "minLength": 1 },
+                        "select": { "$ref": "#/$defs/words" }
+                      }
+                    }
+                  },
+                  "objects": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 1 }
+                  },
+                  "object": { "$ref": "#/$defs/words" },
+                  "tools": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["dir", "relative"],
+                    "properties": {
+                      "dir": { "$ref": "#/$defs/words" },
+                      "relative": { "type": "string", "minLength": 1 }
+                    }
+                  },
+                  "merge": { "$ref": "#/$defs/words" },
+                  "report": { "$ref": "#/$defs/words" },
+                  "fix": { "type": "string", "minLength": 1 }
+                }
+              },
+              "switch": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["check"],
+                "properties": {
+                  "env": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "value"],
+                      "properties": {
+                        "name": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" },
+                        "value": { "type": "string", "minLength": 1 }
+                      }
+                    }
+                  },
+                  "list": { "$ref": "#/$defs/words" },
+                  "units": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["kind", "select"],
+                      "properties": {
+                        "kind": { "type": "string", "minLength": 1 },
+                        "select": { "$ref": "#/$defs/words" }
+                      }
+                    }
+                  },
+                  "rest": { "$ref": "#/$defs/words" },
+                  "files": { "$ref": "#/$defs/words" },
+                  "workers": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "threads": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" }
+                    }
+                  },
+                  "check": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["args", "error"],
+                    "properties": {
+                      "command": { "type": "string", "minLength": 1 },
+                      "args": { "$ref": "#/$defs/words" },
+                      "error": { "type": "string", "minLength": 1 }
+                    }
+                  }
                 }
               }
             }
@@ -194,6 +320,20 @@
       }
     },
     "checkOutputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
+    "versionChecks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["program", "missing", "fix"],
+        "properties": {
+          "program": { "type": "string", "minLength": 1 },
+          "missing": { "type": "string", "minLength": 1 },
+          "fix": { "type": "string", "minLength": 1 },
+          "minimumMajor": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
     "syntaxCheck": { "type": "string", "minLength": 1 },
     "setup": {
       "type": "object",

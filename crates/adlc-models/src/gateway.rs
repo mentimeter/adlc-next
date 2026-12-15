@@ -55,7 +55,6 @@ impl GatewayProvider {
         if let Some(key) = ApiKey::judge_from_env() {
             provider = provider.with_scrub_key(key);
         }
-        provider.curl = crate::curl::curl_program();
         Ok(provider)
     }
 
@@ -66,7 +65,9 @@ impl GatewayProvider {
             key,
             scrub_keys: Vec::new(),
             base: base.trim_end_matches('/').into(),
-            curl: "curl".into(),
+            // The absolute path that the route pin holds (contract §8, "Route variables"),
+            // never a bare name that a later search path could answer.
+            curl: crate::curl::curl_program(),
             deadline: None,
         })
     }

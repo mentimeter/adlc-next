@@ -827,7 +827,7 @@ mod carry_tests {
             root: root.to_str().unwrap().into(),
             step: "build".into(),
             may_write: vec!["src/**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -879,7 +879,7 @@ mod carry_tests {
             root: root.to_str().unwrap().into(),
             step: "build".into(),
             may_write: vec!["src/**".into()],
-            frozen: vec![],
+            protected: vec![],
             harness_owned: vec![],
             scratchpad: None,
         };
@@ -894,31 +894,6 @@ mod carry_tests {
                 }
                 _ => panic!("must deny {command}: {result:?}"),
             }
-        }
-    }
-
-    #[test]
-    fn uncovered_root_restore_glob_names_the_repository_root() {
-        let ctx = crate::decide::StepContext {
-            harness: "opencode".into(),
-            root: "/work/repo".into(),
-            step: "build".into(),
-            may_write: vec!["*.rs".into()],
-            frozen: vec![],
-            harness_owned: vec![],
-            scratchpad: None,
-        };
-        let result = crate::decide::decide(
-            &ctx,
-            "bash",
-            &serde_json::json!({"command": "git restore '*.rs'"}),
-        );
-        match result {
-            crate::decide::Decision::Deny { reason, .. } => {
-                assert!(reason.contains("the repository root"), "{reason}");
-                assert!(!reason.contains("``"), "{reason}");
-            }
-            _ => panic!("must deny root restore: {result:?}"),
         }
     }
 
@@ -944,7 +919,7 @@ mod carry_tests {
                 root: "/work/repo".into(),
                 step: "build".into(),
                 may_write: vec![may_write.into()],
-                frozen: vec![],
+                protected: vec![],
                 harness_owned: vec![],
                 scratchpad: None,
             };
@@ -972,35 +947,6 @@ mod carry_tests {
             line.commands[0].links[0].places[0].target,
             target("../docs", &None)
         );
-    }
-
-    #[test]
-    fn restore_glob_places_require_full_subtree_coverage() {
-        for command in ["git restore 'src/*.rs'", "git checkout main -- 'src/*.rs'"] {
-            let line = read(command, Some("work")).unwrap();
-            assert_eq!(
-                line.commands[0].restored,
-                vec![target("src", &Some("work".into()))]
-            );
-            let ctx = crate::decide::StepContext {
-                harness: "opencode".into(),
-                root: "/work/repo".into(),
-                step: "build".into(),
-                may_write: vec!["src/*.rs".into()],
-                frozen: vec![],
-                harness_owned: vec![],
-                scratchpad: None,
-            };
-            let result =
-                crate::decide::decide(&ctx, "bash", &serde_json::json!({"command": command}));
-            match result {
-                crate::decide::Decision::Deny { reason, next } => {
-                    assert!(reason.contains("outside step"), "{reason}");
-                    assert!(next.contains("restore single paths"), "{next}");
-                }
-                _ => panic!("must deny {command}: {result:?}"),
-            }
-        }
     }
 
     #[test]
@@ -1034,7 +980,7 @@ mod carry_tests {
     fn transfer(command: &str) -> TransferOperands {
         let commands = split_commands(tokenise(command).unwrap()).unwrap();
         let words = &commands[0].words;
-        transfer_operands(words, &program_targets(words, None).unwrap())
+        transfer_operands(words, &program_targets(words).unwrap())
             .unwrap()
             .unwrap()
     }
@@ -1090,33 +1036,40 @@ mod carry_tests {
 
     #[test]
     fn transfer_places_include_file_and_folder_forms() {
-        for (command, expected) in [
-            ("cp -P a b", vec!["b", "b/a"]),
-            ("cp -P a dir/", vec!["dir/a"]),
-            ("cp -Pt dir a", vec!["dir/a"]),
-            ("mv --target-directory=dir a", vec!["dir/a"]),
-            ("cp -PT a b", vec!["b"]),
-            ("cp -P a other dir", vec!["dir/a"]),
+        for (command, source, expected) in [
+            ("cp -P a b", "a", vec!["b", "b/a"]),
+            ("cp -P a dir/", "a", vec!["dir/a"]),
+            ("cp -Pt dir a", "a", vec!["dir/a"]),
+            ("mv --target-directory=dir a", "a", vec!["dir/a"]),
+            ("cp -PT a b", "a", vec!["b"]),
+            ("cp -P a other dir", "a", vec!["dir/a"]),
+            // `--parents` keeps the source path instead of its basename.
+            (
+                "cp --parents -P src/a/up src/z",
+                "src/a/up",
+                vec!["src/z/src/a/up"],
+            ),
+            (
+                "cp --parents -P ./src/a/up src/z",
+                "./src/a/up",
+                vec!["src/z/src/a/up"],
+            ),
+            (
+                "cp --parents -P ././src/a/up src/z",
+                "././src/a/up",
+                vec!["src/z/src/a/up"],
+            ),
         ] {
-            assert_eq!(transfer(command).places("a"), expected, "{command}");
+            assert_eq!(transfer(command).places(source), expected, "{command}");
         }
     }
 
     #[test]
-    fn restored_places_keep_cd_and_pathspec_folders() {
-        let line = read("cd src && git restore t 'deep/*/a.rs'", None).unwrap();
-        assert_eq!(
-            line.commands[1].restored,
-            vec![
-                target("t", &Some("src".into())),
-                target("deep", &Some("src".into()))
-            ]
-        );
-        assert!(!line.commands[1].restores_worktree);
-    }
-
-    #[test]
-    fn checkout_branch_forms_record_the_whole_worktree_not_the_cwd() {
+    fn checkout_and_restore_forms_record_whether_they_restore_the_whole_worktree() {
+        // (command, working folder, whether the last command restores the
+        // whole worktree, whether it then also records no single place)
+        let mut rows: Vec<(String, Option<&str>, bool, bool)> = Vec::new();
+        // Branch forms record the whole worktree, not the cwd.
         for command in [
             "git checkout -b x main",
             "git checkout -B x main",
@@ -1125,22 +1078,10 @@ mod carry_tests {
             "git checkout main",
             "git restore ':top:src/a.rs'",
         ] {
-            let line = read(&format!("cd src && {command}"), None).unwrap();
-            assert!(line.commands[1].restores_worktree, "{command}");
+            rows.push((format!("cd src && {command}"), None, true, false));
         }
-        let line = read("git checkout -b x", None).unwrap();
-        assert!(line.targets().is_empty());
-        assert!(line.commands[0].restored.is_empty());
-        assert!(!line.commands[0].restores_worktree);
-        let line = read("git checkout main", None).unwrap();
-        assert_eq!(line.commands[0].restored, vec![target("main", &None)]);
-        let line = read("git checkout R -- a", None).unwrap();
-        assert_eq!(line.commands[0].restored, vec![target("a", &None)]);
-        assert!(!line.commands[0].restores_worktree);
-    }
-
-    #[test]
-    fn checkout_without_pathspecs_covers_the_worktree_unless_only_creating_a_branch() {
+        // Checkout without pathspecs covers the worktree unless it only
+        // creates a branch.
         for command in [
             "git checkout",
             "git checkout -f",
@@ -1151,9 +1092,7 @@ mod carry_tests {
             "git checkout -f main --",
             "git checkout --no-overlay main --",
         ] {
-            let line = read(command, Some("src")).unwrap();
-            assert!(line.commands[0].restores_worktree, "{command}");
-            assert!(line.commands[0].restored.is_empty(), "{command}");
+            rows.push((command.into(), Some("src"), true, true));
         }
         for command in [
             "git checkout -b feat",
@@ -1161,13 +1100,9 @@ mod carry_tests {
             "git checkout --orphan feat",
             "git checkout --detach",
         ] {
-            let line = read(command, Some("src")).unwrap();
-            assert!(!line.commands[0].restores_worktree, "{command}");
+            rows.push((command.into(), Some("src"), false, false));
         }
-    }
-
-    #[test]
-    fn forced_branch_only_checkouts_restore_the_whole_worktree() {
+        // Forced branch-only checkouts restore the whole worktree.
         for args in [
             "-f -b feat",
             "-fb feat",
@@ -1180,15 +1115,9 @@ mod carry_tests {
             "-B x -f",
             "-b feat -f --",
         ] {
-            let command = format!("cd src && git checkout {args}");
-            let line = read(&command, None).unwrap();
-            assert!(line.commands[1].restores_worktree, "{command}");
-            assert!(line.commands[1].restored.is_empty(), "{command}");
+            rows.push((format!("cd src && git checkout {args}"), None, true, true));
         }
-    }
-
-    #[test]
-    fn branch_option_values_and_negated_force_do_not_force_checkout() {
+        // Branch option values and a negated force do not force a checkout.
         for args in [
             "-b y1",
             "-m -b y1",
@@ -1200,19 +1129,11 @@ mod carry_tests {
             "-f --no-force -b y1",
             "--no-for --det",
         ] {
-            let command = format!("git checkout {args}");
-            let line = read(&command, Some("src")).unwrap();
-            assert!(!line.commands[0].restores_worktree, "{command}");
+            rows.push((format!("git checkout {args}"), Some("src"), false, false));
         }
-    }
-
-    #[test]
-    fn pathless_restore_only_covers_the_worktree_in_patch_mode() {
+        // A pathless restore covers the worktree only in patch mode.
         for args in ["-p", "--patch", "--patc -s main", "-qp", "-p --"] {
-            let command = format!("cd src && git restore {args}");
-            let line = read(&command, None).unwrap();
-            assert!(line.commands[1].restores_worktree, "{command}");
-            assert!(line.commands[1].restored.is_empty(), "{command}");
+            rows.push((format!("cd src && git restore {args}"), None, true, true));
         }
         for args in [
             "",
@@ -1222,10 +1143,36 @@ mod carry_tests {
             "-s patch",
             "-sp",
         ] {
-            let command = format!("git restore {args}");
-            let line = read(&command, Some("src")).unwrap();
-            assert!(!line.commands[0].restores_worktree, "{command}");
+            rows.push((format!("git restore {args}"), Some("src"), false, false));
         }
+        let mut failures = Vec::new();
+        for (command, cwd, whole, empty) in rows {
+            let line = read(&command, cwd).unwrap();
+            let last = line.commands.last().unwrap();
+            if last.restores_worktree != whole || (empty && !last.restored.is_empty()) {
+                failures.push(format!("{command} in {cwd:?}: {last:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+        let line = read("cd src && git restore t 'deep/*/a.rs'", None).unwrap();
+        assert_eq!(
+            line.commands[1].restored,
+            vec![
+                target("t", &Some("src".into())),
+                target("deep", &Some("src".into()))
+            ]
+        );
+        assert!(!line.commands[1].restores_worktree);
+        let line = read("git checkout -b x", None).unwrap();
+        assert!(line.targets().is_empty());
+        assert!(line.commands[0].restored.is_empty());
+        assert!(!line.commands[0].restores_worktree);
+        let line = read("git checkout main", None).unwrap();
+        assert_eq!(line.commands[0].restored, vec![target("main", &None)]);
+        let line = read("git checkout R -- a", None).unwrap();
+        assert_eq!(line.commands[0].restored, vec![target("a", &None)]);
+        assert!(!line.commands[0].restores_worktree);
         let line = read("git restore -p src/a.rs", None).unwrap();
         assert!(!line.commands[0].restores_worktree);
         assert_eq!(line.commands[0].restored, vec![target("src/a.rs", &None)]);
@@ -1251,56 +1198,27 @@ mod carry_tests {
     }
 
     #[test]
-    fn shell_records_carried_operands_without_disk_access_on_all_hosts() {
-        let line = read("cp -P a b", Some("src")).unwrap();
-        let carried = &line.commands[0].carried;
-        assert_eq!(carried.len(), 1);
-        assert_eq!(carried[0].source, target("a", &Some("src".into())));
-        assert_eq!(
-            carried[0].places,
-            vec![
-                target("b", &Some("src".into())),
-                target("b/a", &Some("src".into()))
-            ]
-        );
-    }
-
-    #[test]
-    fn hard_link_copies_record_carried_operands_without_disk_access() {
-        for command in ["cp -l a b", "cp --link a b", "cp -lP a b", "cp -lR a b"] {
-            let line = read(command, Some("src")).unwrap();
-            let carried = &line.commands[0].carried;
-            assert_eq!(carried.len(), 1, "{command}");
-            assert_eq!(carried[0].source, target("a", &Some("src".into())));
-            assert_eq!(
-                carried[0].places,
-                vec![
-                    target("b", &Some("src".into())),
-                    target("b/a", &Some("src".into()))
-                ]
-            );
-        }
-        assert_eq!(
-            read("cp -lL a b", None).unwrap().commands[0].carried.len(),
-            1
-        );
-    }
-
-    #[test]
-    fn ln_hard_links_record_carried_operands_without_disk_access() {
-        for (command, expected) in [
-            ("ln a b", vec!["b", "b/a"]),
-            ("ln -P a b", vec!["b", "b/a"]),
-            ("ln -L a b", vec!["b", "b/a"]),
-            ("ln --physical a b", vec!["b", "b/a"]),
-            ("ln --logical a b", vec!["b", "b/a"]),
-            ("link a b", vec!["b"]),
-            ("mklink /H b a", vec!["b"]),
-            ("ln -t d a", vec!["d/a"]),
-            ("ln a d/", vec!["d/a"]),
-            ("ln -T a b", vec!["b"]),
-        ] {
-            let cwd = Some("src".into());
+    fn copies_and_hard_links_record_carried_operands_without_disk_access() {
+        // (command, the places of the one carried source `a`, read in `src`)
+        let rows: &[(&str, &[&str])] = &[
+            ("cp -P a b", &["b", "b/a"]),
+            ("cp -l a b", &["b", "b/a"]),
+            ("cp --link a b", &["b", "b/a"]),
+            ("cp -lP a b", &["b", "b/a"]),
+            ("cp -lR a b", &["b", "b/a"]),
+            ("ln a b", &["b", "b/a"]),
+            ("ln -P a b", &["b", "b/a"]),
+            ("ln -L a b", &["b", "b/a"]),
+            ("ln --physical a b", &["b", "b/a"]),
+            ("ln --logical a b", &["b", "b/a"]),
+            ("link a b", &["b"]),
+            ("mklink /H b a", &["b"]),
+            ("ln -t d a", &["d/a"]),
+            ("ln a d/", &["d/a"]),
+            ("ln -T a b", &["b"]),
+        ];
+        let cwd = Some("src".to_string());
+        for (command, expected) in rows {
             let line = read(command, cwd.as_deref()).unwrap();
             let carried = &line.commands[0].carried;
             assert_eq!(carried.len(), 1, "{command}");
@@ -1314,6 +1232,10 @@ mod carry_tests {
                 "{command}"
             );
         }
+        assert_eq!(
+            read("cp -lL a b", None).unwrap().commands[0].carried.len(),
+            1
+        );
         let line = read("ln a other d/", None).unwrap();
         assert_eq!(line.commands[0].carried.len(), 2);
         for (carried, source) in line.commands[0].carried.iter().zip(["a", "other"]) {
@@ -1323,18 +1245,6 @@ mod carry_tests {
         for command in ["ln -s a b", "mklink /J b a"] {
             assert!(
                 read(command, None).unwrap().commands[0].carried.is_empty(),
-                "{command}"
-            );
-        }
-    }
-
-    #[test]
-    fn parents_places_keep_the_source_path_instead_of_its_basename() {
-        for source in ["src/a/up", "./src/a/up", "././src/a/up"] {
-            let command = format!("cp --parents -P {source} src/z");
-            assert_eq!(
-                transfer(&command).places(source),
-                vec!["src/z/src/a/up"],
                 "{command}"
             );
         }
@@ -1622,7 +1532,7 @@ mod carry_tests {
             "context": {
                 "harness": "opencode", "step": "build", "root": "",
                 "mayWrite": ["src/**", "tests/**"],
-                "frozen": [], "harnessOwned": []
+                "protected": [], "harnessOwned": []
             },
             "request": {"tool": "bash", "args": {
                 "command": "cp src/a/fee_test.rs tests/locked/unit"

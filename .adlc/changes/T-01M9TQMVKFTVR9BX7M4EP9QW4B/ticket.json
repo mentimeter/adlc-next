@@ -1,0 +1,81 @@
+{
+  "decisions": [
+    {
+      "answer": "Delete the lock outright: runs never wait for each other",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today every adlc-next run on this computer waits in one line for builds, test suites and mutation, even across repositories. The issue asks to stop that. Should the shared lock go away completely, or stay as a setting that is off unless someone turns it on?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01M9TQMVKFTVR9BX7M4EP9QW4B",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/1731",
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#1731"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/1731"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/machine_lock.rs",
+    "crates/adlc-core/src/lib.rs",
+    "crates/adlc-core/src/engine.rs",
+    "crates/adlc-core/src/engine/done.rs",
+    "crates/adlc-core/src/serve.rs",
+    "crates/adlc-core/src/base_tests.rs",
+    "crates/adlc-core/src/doctor.rs",
+    "crates/adlc-core/src/dashboard/mod.rs",
+    "crates/adlc-core/src/timing.rs",
+    "crates/adlc-core/src/core_scratch.rs",
+    "crates/adlc-packs/src/command.rs",
+    "crates/adlc-packs/src/steps.rs",
+    "crates/adlc-core/tests/it/build_steps.rs",
+    "crates/adlc-core/tests/it/doctor.rs",
+    "crates/adlc-core/tests/it/dashboard.rs",
+    "crates/adlc-core/tests/it/dashboard_live.rs",
+    "crates/adlc-core/tests/it/dashboard_render.rs",
+    "crates/adlc-core/tests/it/existing_work.rs",
+    "crates/adlc-core/tests/it/run_passes_gate.rs",
+    "crates/adlc-packs/tests/it/base_proof.rs",
+    "crates/adlc-packs/tests/it/static_overlap.rs",
+    ".github/scripts/test-git-starts.ts",
+    "docs/contract.md",
+    "docs/troubleshooting.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The packet provides only an issue URL and no details about the requested change, so it is not possible to determine whether behavior would change."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "planner: The issue leaves one owner decision open: delete the machine lock outright, or keep it as an opt-in setting that is off by default."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Remove the machine-wide lock so parallel runs check at the same time"
+}

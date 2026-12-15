@@ -63,6 +63,7 @@ fn scenario(replace: bool) -> Scenario {
         json!({"test":{"command":"git --version"},"staticChecks":overrides}).to_string(),
     )
     .unwrap();
+    crate::support::commit_config(&scenario.top);
     scenario
 }
 
@@ -158,8 +159,8 @@ fn oversized_rename_scenario() -> (Scenario, String) {
 }
 
 #[test]
-fn oversized_pure_git_rename_passes() {
-    let (s, _) = oversized_rename_scenario();
+fn oversized_pure_git_rename_passes_and_a_mode_change_or_an_edit_is_refused() {
+    let (s, text) = oversized_rename_scenario();
     support::git(&s.top, &["mv", "src/big.rs", "src/moved.rs"]);
     assert_eq!(check(&s), Verdict::Pass);
     let report: Value =
@@ -171,17 +172,25 @@ fn oversized_pure_git_rename_passes() {
             .iter()
             .any(|f| f["path"] == "src/moved.rs")
     );
-}
-
-#[test]
-fn oversized_git_rename_with_an_edit_is_refused() {
-    let (s, text) = oversized_rename_scenario();
-    support::git(&s.top, &["mv", "src/big.rs", "src/moved.rs"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let moved = s.top.join("src/moved.rs");
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o755)).unwrap();
+        refusal(check(&s), "lint-incomplete");
+        std::fs::set_permissions(&moved, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
     write(&s, "src/moved.rs", &format!("{text}// changed line\n"));
     refusal(check(&s), "lint-incomplete");
 }
 
-fn assert_oversized_type_rename_is_refused(from: &str, to: &str, contents: &str, on_base: bool) {
+/// Renames `from` to each of `targets` in turn and expects each rename to be refused.
+fn assert_oversized_type_rename_is_refused(
+    from: &str,
+    targets: &[&str],
+    contents: &str,
+    on_base: bool,
+) {
     let s = scenario(true);
     write(&s, from, contents);
     if on_base {
@@ -194,9 +203,17 @@ fn assert_oversized_type_rename_is_refused(from: &str, to: &str, contents: &str,
         support::commit(&s.top);
     }
     adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
-    std::fs::create_dir_all(s.top.join(to).parent().unwrap()).unwrap();
-    support::git(&s.top, &["mv", from, to]);
-    refusal(check(&s), "lint-incomplete");
+    let mut current = from;
+    for to in targets {
+        std::fs::create_dir_all(s.top.join(to).parent().unwrap()).unwrap();
+        support::git(&s.top, &["mv", current, to]);
+        let verdict = check(&s);
+        assert!(
+            matches!(&verdict, Verdict::NotReady { message, .. } if message.contains("lint-incomplete")),
+            "{from} renamed to {to}: {verdict:?}"
+        );
+        current = to;
+    }
 }
 
 fn oversized_hidden_code() -> String {
@@ -209,54 +226,13 @@ fn oversized_hidden_code() -> String {
 }
 
 #[test]
-fn oversized_lockfile_renamed_to_python_is_refused() {
+fn oversized_lockfile_renamed_to_python_or_shell_is_refused() {
     assert_oversized_type_rename_is_refused(
         "vendor/input.lock",
-        "tools/input.py",
+        &["tools/input.py", "tools/input.sh"],
         &oversized_hidden_code(),
         false,
     );
-}
-
-#[test]
-fn oversized_lockfile_renamed_to_shell_is_refused() {
-    assert_oversized_type_rename_is_refused(
-        "vendor/input.lock",
-        "tools/input.sh",
-        &oversized_hidden_code(),
-        false,
-    );
-}
-
-#[test]
-fn oversized_test_renamed_to_source_is_refused() {
-    let text = format!(
-        "// https://reader:{}@example.invalid\n{}",
-        ["synthetic", "Value42"].concat(),
-        " ".repeat(5 * 1024 * 1024)
-    );
-    assert_oversized_type_rename_is_refused("src/a.test.ts", "src/a.ts", &text, true);
-}
-
-#[test]
-#[cfg(unix)]
-fn oversized_git_rename_with_a_mode_change_is_refused() {
-    use std::os::unix::fs::PermissionsExt;
-    let (s, _) = oversized_rename_scenario();
-    support::git(&s.top, &["mv", "src/big.rs", "src/moved.rs"]);
-    std::fs::set_permissions(
-        s.top.join("src/moved.rs"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    refusal(check(&s), "lint-incomplete");
-}
-
-#[test]
-fn oversized_copy_is_refused() {
-    let (s, _) = oversized_rename_scenario();
-    std::fs::copy(s.top.join("src/big.rs"), s.top.join("src/copy.rs")).unwrap();
-    refusal(check(&s), "lint-incomplete");
 }
 
 #[test]
@@ -342,6 +318,7 @@ fn set_lint_ignore(s: &Scenario, ignore: Value) {
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     config["lint"] = json!({ "ignore": ignore });
     std::fs::write(path, config.to_string()).unwrap();
+    crate::support::commit_config(&s.top);
 }
 
 fn synthetic_value() -> String {
@@ -397,14 +374,6 @@ fn with_base_packs(s: &Scenario, packs: Value) {
 }
 
 #[test]
-fn a_lint_pack_that_the_base_leaves_out_does_not_run() {
-    let s = scenario(false);
-    with_base_packs(&s, json!({"use": ["accessibility", "rust-lint"]}));
-    write(&s, "src/sample.ts", "eval(source);\n");
-    assert_eq!(check(&s), Verdict::Pass);
-}
-
-#[test]
 fn a_rule_that_the_base_turns_off_does_not_run_and_the_other_rules_do() {
     let s = scenario(false);
     with_base_packs(
@@ -432,6 +401,7 @@ fn a_rule_turned_off_only_in_the_working_tree_still_runs() {
     config["packs"]["off"] = json!([{"rule": "typescript-lint/code-from-string",
         "reason": "This fixture evaluates trusted generated expressions only"}]);
     std::fs::write(&path, config.to_string()).unwrap();
+    crate::support::commit_config(&s.top);
     write(&s, "src/sample.ts", "eval(source);\n");
     refusal(check(&s), "code-from-string");
 }

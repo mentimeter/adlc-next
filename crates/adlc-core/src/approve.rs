@@ -34,6 +34,11 @@ pub enum Source<'a> {
         words: &'a str,
         session: &'a str,
         table: &'a crate::steps::StepTable,
+        /// Whether the relay needs the trusted base's `humanGates.chatApproval`: the
+        /// request came through Claude Code's `adlc_next` tool, or the run's adapter has no
+        /// relayed `approve` of its own (contract §8, "Plan approval in the chat under
+        /// Claude Code").
+        opt_in: bool,
     },
     /// An owner's signed decision from another machine, already checked against the run
     /// base's keys (contract §7.2, "Remote decisions").
@@ -70,6 +75,62 @@ impl Source<'_> {
             Self::Prompt { .. } => ApprovalSource::Prompt,
         }
     }
+
+    /// Where the approval came from, as the run log and `current-approval.json` name it.
+    fn origin(self) -> approval::Origin {
+        match self {
+            Self::Terminal => approval::Origin::Terminal,
+            Self::Chat => approval::Origin::Chat,
+            Self::ChatTyped { .. } => approval::Origin::ChatTyped,
+            Self::AgentRelayed { .. } => approval::Origin::AgentRelayed,
+            Self::Remote { .. } => approval::Origin::Remote,
+            Self::Prompt { .. } => approval::Origin::Prompt,
+        }
+    }
+}
+
+/// Who approved the plan and through what, as the notice after the approval names them.
+/// `None` for an approval whose own reply already names it: the human gate policy's
+/// "Decided without you" notice, and the eval notice.
+fn approved_by(origin: approval::Origin) -> Option<(&'static str, &'static str)> {
+    use approval::Origin;
+    Some(match origin {
+        Origin::Terminal => ("the owner", "adlc-next approve in the terminal"),
+        Origin::Chat => ("the owner", "the approval prompt in the chat"),
+        Origin::ChatTyped => ("the owner", "their own words in the chat approval prompt"),
+        Origin::AgentRelayed => ("the owner", "their words in the chat, relayed by the agent"),
+        Origin::Remote => ("the owner", "a signed remote decision"),
+        Origin::Prompt => ("the owner", "the harness's question prompt"),
+        Origin::Express => ("express approval", "the owner's settings"),
+        Origin::Policy | Origin::Grant | Origin::Eval => return None,
+    })
+}
+
+/// Adds a notice that names a recorded approval to the first `next`, `done` or `status`
+/// reply after it (contract §8, "Approval source"). The agent may not have seen the
+/// approval: a page or prompt tool call can end without a result after the core signed.
+pub(crate) fn tell_approval(dir: &Path, reply: &mut Value) {
+    if reply["ok"] == false {
+        return;
+    }
+    let Some(untold) = approval::untold(dir) else {
+        return;
+    };
+    let Some((who, via)) = approved_by(untold.origin) else {
+        return;
+    };
+    if approval::mark_told(dir, &untold.id).is_err() {
+        return;
+    }
+    let notice = format!(
+        "The plan was approved by {who} via {via} ({}). Do not ask the owner to approve it again, even when a page or prompt tool call ended without a result.",
+        untold.id
+    );
+    let combined = reply["notice"]
+        .as_str()
+        .filter(|existing| !existing.is_empty())
+        .map_or_else(|| notice.clone(), |existing| format!("{existing} {notice}"));
+    reply["notice"] = json!(combined);
 }
 
 pub trait Confirm {
@@ -174,171 +235,6 @@ pub fn prompt_body(covered: &Covered) -> String {
     blocks.join("\n\n")
 }
 
-// Find spaces outside inline code and links. When the markup is uncertain,
-// leave the entire line alone rather than risk changing what the owner reads.
-fn prose_breaks(line: &str) -> Option<(Vec<usize>, Vec<usize>)> {
-    let bytes = line.as_bytes();
-    let mut breaks = Vec::new();
-    let mut starts = Vec::new();
-    let mut code = 0;
-    let mut brackets = 0;
-    let mut label_start = 0;
-    let mut destination = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        let byte = bytes[i];
-        if byte == b'`' && destination == 0 {
-            let start = i;
-            while i < bytes.len() && bytes[i] == b'`' {
-                i += 1;
-            }
-            let count = i - start;
-            if code == 0 {
-                code = count;
-                if count < 3 && brackets == 0 {
-                    starts.push(start);
-                }
-            } else if code == count {
-                code = 0;
-            }
-            continue;
-        }
-        if code > 0 {
-            i += 1;
-            continue;
-        }
-        if destination > 0 {
-            match byte {
-                b'(' => destination += 1,
-                b')' => destination -= 1,
-                b' ' | b'\t' | b'\\' | b'\'' | b'"' | b'<' | b'>' => return None,
-                _ => {}
-            }
-            i += 1;
-            continue;
-        }
-        match byte {
-            b'[' => {
-                if brackets == 0 {
-                    label_start = i;
-                }
-                brackets += 1;
-            }
-            b']' => {
-                if brackets == 0 {
-                    return None;
-                }
-                brackets -= 1;
-                if brackets == 0 {
-                    if bytes.get(i + 1) != Some(&b':') {
-                        starts.push(label_start);
-                    }
-                    if bytes.get(i + 1) == Some(&b'(') {
-                        destination = 1;
-                        i += 1;
-                    }
-                }
-            }
-            b'\\' | b'\t' | b'<' | b'>' => return None,
-            b'*' | b'_' | b'|' if brackets == 0 => return None,
-            b' ' if brackets == 0 && i > 0 && bytes[i - 1] != b' ' => breaks.push(i + 1),
-            _ => {}
-        }
-        i += 1;
-    }
-    if code != 0 || brackets != 0 || destination != 0 {
-        return None;
-    }
-    starts.sort_unstable();
-    Some((breaks, starts))
-}
-
-// Break prose at single spaces outside markup. A long token, code, or link
-// cannot be split without changing its meaning; keep it intact past the limit.
-fn wrap_prompt_lines(text: &str) -> String {
-    let mut wrapped = String::new();
-    let mut fence: Option<(char, usize)> = None;
-    for (index, line) in text.split('\n').enumerate() {
-        if index > 0 {
-            wrapped.push('\n');
-        }
-        let trimmed = line.trim_start();
-        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~');
-        let count = marker.map_or(0, |c| trimmed.chars().take_while(|next| *next == c).count());
-        if let Some((open, length)) = fence {
-            wrapped.push_str(line);
-            if marker == Some(open) && count >= length && trimmed[count..].trim().is_empty() {
-                fence = None;
-            }
-            continue;
-        }
-        if count >= 3 {
-            fence = marker.map(|c| (c, count));
-            wrapped.push_str(line);
-            continue;
-        }
-        if line.chars().next().is_some_and(char::is_whitespace) || trimmed.starts_with('#') {
-            wrapped.push_str(line);
-            continue;
-        }
-        let Some((breaks, starts)) = prose_breaks(line) else {
-            wrapped.push_str(line);
-            continue;
-        };
-        let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-        let list_prefix = if line.starts_with("- ") || line.starts_with("+ ") {
-            2
-        } else if digits > 0
-            && matches!(line.as_bytes().get(digits), Some(b'.' | b')'))
-            && line.as_bytes().get(digits + 1) == Some(&b' ')
-        {
-            digits + 2
-        } else {
-            0
-        };
-        let mut rest = line;
-        let mut consumed = 0;
-        while rest.encode_utf16().count() > 120 {
-            let mut units = 0;
-            let mut split = None;
-            for (offset, ch) in rest.char_indices() {
-                units += ch.len_utf16();
-                if units > 120 {
-                    break;
-                }
-                let boundary = consumed + offset + 1;
-                if ch == ' ' && boundary > list_prefix && breaks.binary_search(&boundary).is_ok() {
-                    let next = &rest[offset + 1..];
-                    let first = next.chars().next();
-                    let digits = next.bytes().take_while(u8::is_ascii_digit).count();
-                    let numbered = digits > 0
-                        && matches!(next.as_bytes().get(digits), Some(b'.' | b')'))
-                        && next.as_bytes().get(digits + 1) == Some(&b' ');
-                    let prose_start = first.is_some_and(|c| {
-                        !c.is_whitespace() && (c.is_alphanumeric() || !c.is_ascii())
-                    }) && !numbered;
-                    let markup_start = starts.binary_search(&boundary).is_ok();
-                    if prose_start || markup_start {
-                        split = Some(offset + 1);
-                    }
-                }
-            }
-            let Some(split) = split else { break };
-            wrapped.push_str(&rest[..split]);
-            wrapped.push('\n');
-            rest = &rest[split..];
-            consumed += split;
-        }
-        wrapped.push_str(rest);
-    }
-    wrapped
-}
-
-/// The plan body as shown in a question form.
-pub(crate) fn question_body(covered: &Covered) -> String {
-    wrap_prompt_lines(&prompt_body(covered))
-}
-
 /// A local file as a Markdown link destination, in angle brackets when it needs them.
 /// Windows paths use `/` only, as git reports the repository root that way.
 pub fn link(label: &str, path: &std::path::Path) -> String {
@@ -353,20 +249,19 @@ pub fn link(label: &str, path: &std::path::Path) -> String {
     }
 }
 
-/// The `question` tool arguments that show the covered plan in the harness chat:
-/// the title, the covered sections, and a link to the full spec. No ids: the core
-/// binds the answer to the plan through the session and the shown text.
-pub fn prompt(spec: &std::path::Path, title: Option<&str>, covered: &Covered) -> Value {
-    let heading = title
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map_or(String::new(), |title| format!("### {title}\n\n"));
+/// The approval prompt's question: one line, with a link to the full spec. The plan
+/// itself is in the reply text above the prompt, once.
+pub fn prompt_question(spec: &std::path::Path) -> String {
+    format!("Approve the plan above? {}", link("See spec", spec))
+}
+
+/// The `question` tool arguments of the chat approval prompt: one line and a link to the
+/// spec. No plan text and no ids. The core binds the answer to the covered plan through
+/// the forwarded nonce, which names the approval and its digest (contract §7.1, "When it
+/// signs").
+pub fn prompt(spec: &std::path::Path) -> Value {
     json!({"questions": [{
-        "question": format!(
-            "{heading}{}\n\nApprove this plan? {}.",
-            question_body(covered),
-            link("See the full spec", spec)
-        ),
+        "question": prompt_question(spec),
         "header": PROMPT_HEADER,
         "options": [
             {"label": "Approve", "description": "Sign the plan with your git signing key and go on to the build."},
@@ -375,41 +270,19 @@ pub fn prompt(spec: &std::path::Path, title: Option<&str>, covered: &Covered) ->
     }]})
 }
 
-/// The fixed parts of the native approval form, around the quoted plan text.
-const APPROVAL_UI_START: &str = "root = Stack([plan, actions])\nplan = Text(";
-const APPROVAL_UI_END: &str = ")\nactions = Row([approve, change])\napprove = Button(\"Approve\", \"primary\")\nchange = Button(\"Change\", \"secondary\")";
+/// The spec of `run`, as an absolute path.
+pub fn spec_path(repo: &Repo, run: &str) -> std::path::PathBuf {
+    repo.top.join(format!(".adlc/changes/{run}/spec.md"))
+}
 
-/// Exact page arguments for the current covered plan and its notices.
-pub(crate) fn page_args(
-    repo: &Repo,
-    st: &state::RunState,
-    covered: &Covered,
-) -> Result<Value, Refusal> {
-    let id = format!("approval-{}", &covered.hash()[7..19]);
-    let title = crate::planning::plan_title(&repo.top, &st.run).unwrap_or_else(|| "Plan".into());
-    let body = format!(
-        "### {title}\n\n{}\n\nApproval: {id}\nCovered digest: {}",
-        required_prompt_body(covered, repo, st)?,
-        covered.hash()
-    );
-    let ui = format!(
-        "{APPROVAL_UI_START}{}{APPROVAL_UI_END}",
-        serde_json::to_string(&body).expect("plan text serializes")
-    );
-    // The fixed form around the plan holds the `Approve` button, so the scan
-    // reads only the shown text. The guard allows this exact page (§8).
-    if adlc_paths::decide::page_text_has_signing(&body) {
-        return Err(Refusal::new(
-            "approval-page-content",
-            format!("The plan for approval `{id}` cannot be shown safely on a page."),
-            format!(
-                "Show the current approval request in chat and relay the owner's approval with the approve action, passing `{id}` as question."
-            ),
-        ));
-    }
-    Ok(
-        json!({"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}}),
-    )
+/// Runs every check that signing runs and that does not need the owner, so a plan that
+/// would fail signing gets no prompt (contract §7.1, "Checks before the prompt").
+pub(crate) fn preflight(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
+    check_plan_and_answers(repo, st)?;
+    crate::test_command::require_clean_for_approval(repo, st)?;
+    prompt_notices(repo, st)?;
+    signing::for_person(repo, st)?;
+    Ok(())
 }
 
 /// Terminal approval.
@@ -432,10 +305,25 @@ fn again(source: Source<'_>) -> &'static str {
             "show the current approval request and relay the owner's approval with the approve action"
         }
         ApprovalSource::Remote => {
-            "ask the owner to sign a new approval with adlc-next approve --remote"
+            "ask the owner to sign a new approval on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote"
         }
         ApprovalSource::Prompt => "show the packet's nativeQuestion approval prompt again",
     }
+}
+
+/// What an approval form answered after the owner's approval of the current plan is signed
+/// says. The earlier approval counts, so the owner is not asked again.
+pub(crate) const ALREADY_APPROVED: &str = "The owner's earlier approval of this plan is already signed, so this answer signed nothing new.";
+/// The agent's next action after [`ALREADY_APPROVED`].
+pub(crate) const ALREADY_APPROVED_NEXT: &str = "Tell the owner that their approval counts. Do not ask again. Call adlc_next with action next: the core closes `plan-approval` and returns the next step.";
+
+/// Whether the owner's approval of the run's current plan is signed while no approval
+/// question is open, so a late form answer finds the plan already approved.
+pub(crate) fn already_signed(repo: &Repo, st: &state::RunState) -> bool {
+    st.status == RunStatus::Open
+        && !st.eval
+        && !st.questions.iter().any(|q| q.id.starts_with("approval-"))
+        && planning::has_approval_for(&repo.top, &st.run, None).unwrap_or(false)
 }
 
 fn no_open_approval(source: Source<'_>) -> Refusal {
@@ -452,7 +340,7 @@ fn no_open_approval(source: Source<'_>) -> Refusal {
 fn prompt_mismatch() -> Refusal {
     Refusal::new(
         "approval-prompt-mismatch",
-        "The chat prompt did not show the core's plan text, so the plan was not signed.",
+        "The chat prompt was not the core's approval prompt for the plan that is covered now, so the plan was not signed.",
         "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the approve action.",
     )
 }
@@ -465,6 +353,7 @@ pub(crate) fn approve_relayed(
     question: &str,
     reply: &str,
     table: &crate::steps::StepTable,
+    opt_in: bool,
 ) -> Result<String, Refusal> {
     struct Relay;
     impl Confirm for Relay {
@@ -481,6 +370,7 @@ pub(crate) fn approve_relayed(
             words: &words,
             session,
             table,
+            opt_in,
         },
         &mut Relay,
     )
@@ -687,7 +577,7 @@ fn approve_person(
             return Err(Refusal::new(
                 "remote-checks",
                 "The Appendix checks changed after the owner signed the remote approval, so nothing was signed.",
-                "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+                "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         // The owner signed the gated signals too: the approval covers no other.
@@ -704,7 +594,7 @@ fn approve_person(
                     "The approval would cover the gated signals {}, which the owner's remote approval does not list, so nothing was signed.",
                     missing.join(", ")
                 ),
-                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval with adlc-next approve --remote.",
+                "Call done so the plan's ticket records the run's signals, push the run branch, then ask the owner to sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
             ));
         }
         statement
@@ -744,17 +634,16 @@ fn approve_person(
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    let mut event = json!({"ts": ts, "event": "plan-approved", "source": source.signed().as_str(), "commit": commit, "planCommit": plan_commit, "digest": digest});
+    let origin = source.origin();
+    let mut event = json!({"ts": ts, "event": "plan-approved", "source": origin.as_str(), "commit": commit, "planCommit": plan_commit, "digest": digest});
     match source {
         Source::ChatTyped { words, judge } => {
-            event["source"] = json!("chat-typed");
             event["words"] = json!(words);
             if let Some(model) = judge {
                 event["judge"] = json!(model);
             }
         }
         Source::AgentRelayed { words, .. } => {
-            event["source"] = json!("agent-relayed");
             event["words"] = json!(words);
         }
         Source::Remote { id, .. } => {
@@ -780,7 +669,7 @@ fn approve_person(
             "Make the approval folder writable, then call next.",
         )
     })?;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    approval::record_approval(&dir, &covered, origin).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the planner's ticket-writing phase.",
@@ -833,12 +722,17 @@ fn check_relay(
         question,
         session,
         table,
+        opt_in,
         ..
     } = source
     else {
         return Ok(());
     };
     crate::eval::check_run(None, repo, st)?;
+    // Checked before the run lock and again under it, from the trusted base only.
+    if opt_in && !crate::chat_approval::allowed_by_base(repo, st) {
+        return Err(crate::chat_approval::off());
+    }
     if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
         return Err(Refusal::new(
             "approval-session-changed",
@@ -876,7 +770,7 @@ fn check_remote_plan(source: Source<'_>, current: &Covered) -> Result<(), Refusa
         Source::Remote { plan, .. } if current.hash() != plan => Err(Refusal::new(
             "remote-plan",
             "The plan changed after the owner signed the remote approval, so nothing was signed.",
-            "Ask the owner to read the current plan and sign a new approval with adlc-next approve --remote.",
+            "Ask the owner to read the current plan and sign a new approval: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.",
         )),
         _ => Ok(()),
     }
@@ -917,43 +811,31 @@ fn recheck_open(
     Ok(covered)
 }
 
-/// Accepts a chat approval only for the shown plan and an authorized session.
+/// What the agent reads when the answered `question` call is not the core's exact
+/// approval prompt.
+pub(crate) const CHANGED_PROMPT: &str = "Nothing was signed: this question is not the core's approval prompt. A rephrased question, other options or a page do not count. Call the `question` tool with the packet's `approvalPrompt` args unchanged. Call adlc_next with action next to see them again. This overrides any harness advice to draw a page or reword the question.";
+
+/// Accepts a chat approval only for the core's exact prompt and an authorized session.
+/// The prompt shows no plan text: the forwarded nonce binds it to the approval id and the
+/// covered digest, which never appear in visible text.
 struct ChatConfirm<'a> {
     repo: &'a Repo,
     run: &'a str,
-    shown: &'a str,
     session: &'a str,
-    bound_digest: Option<String>,
-    page: Option<&'a Value>,
+    input: &'a Value,
     forwarded: &'a Value,
 }
 
 impl ChatConfirm<'_> {
-    fn shows(&self, covered: &Covered, st: &state::RunState) -> bool {
-        required_question_body(covered, self.repo, st).is_ok_and(|body| self.shown.contains(&body))
+    fn shows(&self, st: &state::RunState) -> bool {
+        *self.input == prompt(&spec_path(self.repo, &st.run))
     }
 }
 
-pub(crate) fn required_prompt_body(
-    covered: &Covered,
-    repo: &Repo,
-    st: &state::RunState,
-) -> Result<String, Refusal> {
-    Ok(prompt_body(covered) + &prompt_notices(repo, st)?)
-}
-
-/// The wrapped body and notices used by a question form.
-pub(crate) fn required_question_body(
-    covered: &Covered,
-    repo: &Repo,
-    st: &state::RunState,
-) -> Result<String, Refusal> {
-    Ok(question_body(covered) + &wrap_prompt_lines(&prompt_notices(repo, st)?))
-}
-
-fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
+pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> {
     Ok(crate::test_command::notice(repo, st)?
         + &crate::away::notice(st)
+        + &crate::proxy_answer::notice(st)
         + &crate::signals::late_signal_notice(repo, st)?
         + &crate::human_gates::lapsed_notice(repo, st)
         + &crate::signals::why_person_notice(repo, st)?)
@@ -961,17 +843,9 @@ fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String, Refusal> 
 
 impl Confirm for ChatConfirm<'_> {
     fn confirm(&mut self, _text: &str, digest: &str) -> bool {
-        if self
-            .bound_digest
-            .as_deref()
-            .is_some_and(|bound| bound != digest)
-        {
-            return false;
-        }
         planning::covered_plan(&self.repo.top, self.run).is_ok_and(|covered| {
             covered.hash() == digest
-                && state::load(&self.repo.common_dir, self.run)
-                    .is_ok_and(|st| self.shows(&covered, &st))
+                && state::load(&self.repo.common_dir, self.run).is_ok_and(|st| self.shows(&st))
         })
     }
 
@@ -983,41 +857,14 @@ impl Confirm for ChatConfirm<'_> {
                 "Show the approval prompt in the chat that holds the run.",
             ));
         }
-        if !self.shows(covered, st) {
+        if !self.shows(st) {
             return Err(prompt_mismatch());
         }
-        if let Some(page) = self.page {
-            if st.capabilities.get("approvalPage") != Some(&true)
-                || page_args(self.repo, st, covered).ok().as_ref() != Some(page)
-            {
-                return Err(prompt_mismatch());
-            }
-            let id = format!("approval-{}", &covered.hash()[7..19]);
-            let dir = state::run_dir(&self.repo.common_dir, &st.run);
-            match approval::any_other_request(&dir, &id, |old| {
-                page_args(self.repo, st, old).ok().as_ref() == Some(page)
-            }) {
-                Ok(false) => {}
-                Ok(true) | Err(_) => {
-                    return Err(Refusal::new(
-                        "approval-page-ambiguous",
-                        "The page may also match an older plan, so nothing was signed.",
-                        "Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the approve action.",
-                    ));
-                }
-            }
-        } else {
-            // A wrapped line can match an older plan with a real line break.
-            let id = format!("approval-{}", &covered.hash()[7..19]);
-            let dir = state::run_dir(&self.repo.common_dir, &st.run);
-            let wrapped = question_body(covered) != prompt_body(covered);
-            match approval::any_other_request(&dir, &id, |old| {
-                let body = question_body(old);
-                (wrapped || body != prompt_body(old)) && self.shown.contains(&body)
-            }) {
-                Ok(false) => {}
-                Ok(true) | Err(_) => return Err(prompt_mismatch()),
-            }
+        // The nonce names the covered digest that the prompt was issued for. A plan
+        // that changed since then has another digest, so a stale answer signs nothing.
+        let dir = state::run_dir(&self.repo.common_dir, &st.run);
+        if !crate::forward::covers(&dir, &covered.hash()) {
+            return Err(prompt_mismatch());
         }
         Ok(())
     }
@@ -1030,7 +877,7 @@ impl Confirm for ChatConfirm<'_> {
             Err(Refusal::new(
                 "forward-mismatch",
                 "Nothing was signed or confirmed.",
-                "Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.",
+                "Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.",
             ))
         }
     }
@@ -1139,14 +986,6 @@ pub(crate) fn chat_from_cli(repo: &Repo, request: &Value) -> Value {
 }
 
 fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
-    // OpenChamber answers that reach the chat as a message. Only the approval
-    // form is read here; a confirmation still needs its page's own result.
-    if request.get("inbox").is_some() {
-        return match inbox_page(request) {
-            Some(page) => page_with_judge(repo, &page, judge),
-            None => json!({"ok":true,"text":null}),
-        };
-    }
     if request["input"]["questions"]
         .as_array()
         .is_some_and(|questions| {
@@ -1155,103 +994,17 @@ fn chat_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<
                 .any(|q| q["header"] == "Owner confirmation")
         })
     {
-        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."});
+        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."});
     }
     if request["input"]["action"] == "render.page"
         || request["tool"]
             .as_str()
             .is_some_and(adlc_paths::tools::is_render_tool)
     {
-        let confirmation = crate::confirm::chat(repo, request);
-        if !confirmation["text"].is_null() {
-            return confirmation;
-        }
-        return page_with_judge(repo, request, judge);
+        // The core shows no approval page: only a confirmation page is read here.
+        return crate::confirm::chat(repo, request);
     }
-    chat_question(repo, request, judge, None)
-}
-
-/// Rebuilds the render result of the native approval form from an OpenChamber
-/// answer that arrived as a chat message, so the page checks apply unchanged.
-///
-/// - A later answer (`answerLater`) carries the shown page program in its text.
-/// - An inline answer (a form in the agent's reply) is read with the answered
-///   message, which must hold exactly one form, shaped as the approval form.
-///
-/// Any other message is not an approval answer and returns `None`.
-fn inbox_page(request: &Value) -> Option<Value> {
-    let item = &request["inbox"];
-    if item["type"] != "synthetic" {
-        return None;
-    }
-    let payload = &item["payload"];
-    let metadata = &payload["metadata"];
-    let (ui, answer) = if metadata["source"] == "openchamber-page-answer" {
-        if metadata["outcome"] != "answered" {
-            return None;
-        }
-        // The page and the owner's data are one JSON line; user text in it is escaped.
-        let mut pages = payload["text"]
-            .as_str()?
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|line| line.get("page").is_some() && line.get("data").is_some());
-        let page = pages.next()?;
-        if pages.next().is_some() || page["title"] != "Plan approval" {
-            return None;
-        }
-        (
-            page["page"].clone(),
-            json!({"answered":true,"data":page["data"]}),
-        )
-    } else if let Some(block) = metadata.get("openchamberUiBlockAnswer") {
-        let message = &request["message"];
-        if message["type"] != "assistant" {
-            return None;
-        }
-        let text = message["content"]
-            .as_array()?
-            .iter()
-            .filter(|part| part["type"] == "text")
-            .filter_map(|part| part["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        // The quoted plan text holds no raw line break, so a fence cannot end inside it.
-        let mut forms = text
-            .split("```openui-lang\n")
-            .skip(1)
-            .filter_map(|rest| rest.split_once("\n```").map(|(form, _)| form));
-        let form = forms.next()?;
-        if forms.next().is_some()
-            || !form.starts_with(APPROVAL_UI_START)
-            || !form.ends_with(APPROVAL_UI_END)
-        {
-            return None;
-        }
-        let answer = &block["answer"];
-        let pick = answer["picks"]
-            .as_array()
-            .filter(|picks| picks.len() == 1)
-            .map(|picks| &picks[0]);
-        // The approval form's buttons carry no value; one pick and nothing skipped.
-        let answered = pick
-            .is_some_and(|pick| pick["button"].is_string() && pick["value"].is_null())
-            && answer["skipped"].as_array().is_some_and(Vec::is_empty);
-        let button = pick.map_or(Value::Null, |pick| pick["button"].clone());
-        (
-            json!(form),
-            json!({"answered":answered,"data":{"button":button,"values":answer["values"]}}),
-        )
-    } else {
-        return None;
-    };
-    Some(json!({
-        "session": request["session"],
-        "tool": "openchamber_render",
-        "input": {"action":"render.page","parameters":{"title":"Plan approval","ui":ui,"awaitAnswer":true}},
-        "metadata": {"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":answer}},
-        "nonces": request["nonces"],
-    }))
+    chat_question(repo, request, judge)
 }
 
 /// Prefer the render tool's structured answer when it is present. A broken or
@@ -1290,133 +1043,7 @@ pub(crate) fn page_answer(request: &Value) -> Result<(Option<&Value>, Option<&Va
     }
 }
 
-fn page_with_judge(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
-    let refusal = |message: &str| json!({"ok":true,"text":format!("{message} Nothing was signed. Call next for the current approval request.")});
-    let unrelated = || json!({"ok":true,"text":null});
-    if !adlc_paths::decide::rendered_page_asks_for_answer("openchamber_render", &request["input"]) {
-        return unrelated();
-    }
-    let approval_title = request["input"]["parameters"]["title"] == "Plan approval";
-    if !request["tool"]
-        .as_str()
-        .is_some_and(adlc_paths::tools::is_render_tool)
-    {
-        return if approval_title {
-            refusal("The result came from a different tool.")
-        } else {
-            unrelated()
-        };
-    }
-    let Some(session) = request["session"]
-        .as_str()
-        .filter(|session| !session.trim().is_empty())
-    else {
-        return if approval_title {
-            refusal("The page has no session.")
-        } else {
-            unrelated()
-        };
-    };
-    let Some(st) = state::find_open_run_of(&repo.common_dir, session) else {
-        return if approval_title {
-            refusal("This chat has no open run.")
-        } else {
-            unrelated()
-        };
-    };
-    let dir = state::run_dir(&repo.common_dir, &st.run);
-    if state::step_id(&dir, st.open).as_deref() != Some("plan-approval") {
-        return json!({"ok":true,"text":null});
-    }
-    if st.eval {
-        return eval_refusal().to_json();
-    }
-    if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
-        return refusal("This chat cannot approve the run.");
-    }
-    let Ok(covered) = planning::covered_plan(&repo.top, &st.run) else {
-        return refusal("The current plan cannot be read.");
-    };
-    let digest = covered.hash();
-    let id = format!("approval-{}", &digest[7..19]);
-    if !st.questions.iter().any(|question| question.id == id) {
-        return refusal("This page is not the current approval page.");
-    }
-    match crate::forward::check_approval(repo, &st.run, &id, request) {
-        Ok(true) => {}
-        Ok(false) => return json!({"ok":true,"text":crate::forward::REFUSAL}),
-        Err(error) => {
-            let mut reply = error.to_json();
-            reply["text"] = json!(crate::forward::REFUSAL);
-            return reply;
-        }
-    }
-    if st.capabilities.get("approvalPage") != Some(&true)
-        || page_args(repo, &st, &covered).ok().as_ref() != Some(&request["input"])
-    {
-        return refusal("This page is not the current approval page.");
-    }
-    let Ok((Some(data), answer_note)) = page_answer(request) else {
-        return refusal("The page returned no readable answer.");
-    };
-    let Some(button) = data["button"].as_str() else {
-        return refusal("The page returned no choice.");
-    };
-    if !["Approve", "Change"].contains(&button) {
-        return refusal("The page returned an unknown choice.");
-    }
-    fn read_note(note: Option<&Value>) -> Option<&str> {
-        match note {
-            None | Some(Value::Null) => Some(""),
-            Some(Value::String(note)) => Some(note.as_str()),
-            _ => None,
-        }
-    }
-    let Some(note) = read_note(data.get("note")) else {
-        return refusal("The page returned an unreadable note.");
-    };
-    let Some(extra_note) = read_note(answer_note) else {
-        return refusal("The page returned an unreadable note.");
-    };
-    if !note.is_empty() && !extra_note.is_empty() && note != extra_note {
-        return refusal("The page returned conflicting notes.");
-    }
-    let note = if note.is_empty() { extra_note } else { note };
-    let spec = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
-    let title = planning::plan_title(&repo.top, &st.run);
-    let mut input = prompt(&spec, title.as_deref(), &covered);
-    let Some(text) = input["questions"][0]["question"].as_str() else {
-        return refusal("The approval prompt cannot be read.");
-    };
-    let Ok(body) = required_question_body(&covered, repo, &st) else {
-        return refusal("The approval notice cannot be read.");
-    };
-    input["questions"][0]["question"] = json!(text.replacen(&question_body(&covered), &body, 1));
-    let answer = if button == "Approve" && !note.is_empty() {
-        format!("Approve {note}")
-    } else {
-        button.to_string()
-    };
-    let synthetic =
-        json!({"session":session,"input":input,"answers":[[answer]],"nonces":request["nonces"]});
-    let mut reply = chat_question(repo, &synthetic, judge, Some((&request["input"], digest)));
-    if button == "Change"
-        && !note.is_empty()
-        && let Some(text) = reply["text"].as_str()
-    {
-        reply["text"] = json!(format!(
-            "{text} The page note was not submitted; ask the owner to provide it in the follow-up."
-        ));
-    }
-    reply
-}
-
-fn chat_question(
-    repo: &Repo,
-    request: &Value,
-    judge: impl FnOnce() -> Option<Judge>,
-    page: Option<(&Value, String)>,
-) -> Value {
+fn chat_question(repo: &Repo, request: &Value, judge: impl FnOnce() -> Option<Judge>) -> Value {
     let text = |text: String| json!({"ok": true, "text": text});
     // A refusal reaches the person through the agent, so ask for it word for word.
     let refuse = |message: String| {
@@ -1444,14 +1071,21 @@ fn chat_question(
         return eval_refusal().to_json();
     }
     if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
-        return refuse(format!(
-            "This chat does not hold run {}, so nothing was signed. Show the current approval request in the chat that holds the run.",
-            st.run
-        ));
+        return refuse(
+            "This chat does not hold the run, so nothing was signed. Show the current approval request in the chat that holds the run.".into(),
+        );
     }
     let Some(approval) = st.questions.iter().find(|q| q.id.starts_with("approval-")) else {
+        if already_signed(repo, &st) {
+            return text(format!("{ALREADY_APPROVED} {ALREADY_APPROVED_NEXT}"));
+        }
         return refuse("There is no open plan approval, so nothing was signed. Call adlc_next with action next.".into());
     };
+    // Only the core's exact prompt counts. A rephrased question, other options or a
+    // second question sign nothing (contract §7.1, "When it signs").
+    if request["input"] != prompt(&spec_path(repo, &st.run)) {
+        return text(CHANGED_PROMPT.into());
+    }
     match crate::forward::check_approval(repo, &st.run, &approval.id, request) {
         Ok(true) => {}
         Ok(false) => return text(crate::forward::REFUSAL.into()),
@@ -1503,14 +1137,11 @@ fn chat_question(
             approval.id
         ));
     }
-    let shown = question["question"].as_str().unwrap_or_default();
     let mut confirm = ChatConfirm {
         repo,
         run: &st.run,
-        shown,
         session,
-        bound_digest: page.as_ref().map(|(_, digest)| digest.clone()),
-        page: page.as_ref().map(|(page, _)| *page),
+        input: &request["input"],
         forwarded: request,
     };
     let typed = answer != "Approve";
@@ -1531,18 +1162,8 @@ fn chat_question(
         if approval.id != format!("approval-{}", &digest[7..19]) {
             return not_signed(no_open_approval(Source::Chat));
         }
-        if !confirm.shows(&covered, &st) {
-            return not_signed(prompt_mismatch());
-        }
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        // The shown body is not an injective rendering of the covered bytes.
-        match approval::any_other_request(&dir, &approval.id, |old| shown.contains(&question_body(old))) {
-            Ok(false) => {}
-            Ok(true) => return refuse("This prompt also matches an older covered plan, so nothing was signed. Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the current question id.".into()),
-            Err(_) => return refuse("The core could not check whether this prompt matches an older plan, so nothing was signed. Call next to show the current approval request. Ask the owner to approve that plan, then relay their words with the current question id.".into()),
-        }
-        confirm.bound_digest = Some(digest);
-        if page.is_some() || !matches!(word.as_str(), "approve" | "approved") {
+        if !matches!(word.as_str(), "approve" | "approved") {
             // This call runs before approve_from takes the run lock.
             match judge_approval(judge(), &dir, &cleaned) {
                 Ok((used, candidate)) => {
@@ -1617,7 +1238,7 @@ pub(crate) fn eval_refusal() -> Refusal {
 }
 
 /// Next action for a stop that an eval run cannot take from the chat or a pipe.
-pub(crate) const EVAL_STOP_NEXT: &str = "Ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
+pub(crate) const EVAL_STOP_NEXT: &str = "An eval run stops only from a terminal, which has no chat route: ask the owner to run adlc-next stop --run ID in a terminal, with ADLC_NEXT_EVAL set to the path of that run's eval config.";
 
 /// `confirm` with kind `stop` in an eval run. The owner stops an eval run in a terminal (contract 7.5).
 pub(crate) fn eval_stop_refusal() -> Refusal {
@@ -1665,7 +1286,7 @@ pub(crate) fn approve_eval(
     st.count_intervention("plan-approval", "approve");
     st.questions.retain(|q| q.id != id);
     st.waiting_for = WaitingFor::Agent;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    approval::record_approval(&dir, &covered, approval::Origin::Eval).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the eval approval phase.",
@@ -1778,7 +1399,7 @@ pub(crate) fn approve_express(
     });
     st.questions.clear();
     st.waiting_for = WaitingFor::Agent;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    approval::record_approval(&dir, &covered, approval::Origin::Express).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the express approval phase.",
@@ -1933,7 +1554,12 @@ pub(crate) fn approve_policy(
     });
     st.questions.clear();
     st.waiting_for = WaitingFor::Agent;
-    approval::record_person_approval(&dir, &covered).map_err(|_| {
+    let origin = if policy.grant_for(&gates).is_some() {
+        approval::Origin::Grant
+    } else {
+        approval::Origin::Policy
+    };
+    approval::record_approval(&dir, &covered, origin).map_err(|_| {
         Refusal::new(
             "state-io",
             "Cannot close the policy approval phase.",
@@ -1951,6 +1577,12 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
     let plan = planning::checked_plan(&repo.top, run)?;
+    crate::existing_work::ticket::reserved_question_ids(
+        &repo.top,
+        run,
+        st.existing_work.is_some(),
+        &st.answers,
+    )?;
     let answers: Vec<_> = st
         .answers
         .iter()
@@ -1961,7 +1593,29 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
         return Err(planning::problems(errors));
     }
     planning::check_answer_sources(&repo.top, run, &st.answers)?;
+    planning::check_shown_questions(&repo.top, run, &st.answers, &st.planning_questions)?;
+    check_no_unanswered_question(&plan, st)?;
     Ok(plan)
+}
+
+/// No path records a plan approval while `questions.json` lists a question without an answer:
+/// the core asks it before a new approval request (contract §8, "Plan approval").
+fn check_no_unanswered_question(plan: &plan::Plan, st: &state::RunState) -> Result<(), Refusal> {
+    let questions = plan::questions(plan).map_err(planning::problems)?;
+    let Some(question) = questions
+        .iter()
+        .find(|q| !st.answers.iter().any(|a| a.question == q.id))
+    else {
+        return Ok(());
+    };
+    let id = &question.id;
+    Err(Refusal::new(
+        "not-ready",
+        format!("questions.json: Question {id} has no answer, so no plan approval is recorded."),
+        format!(
+            "Call done so the core asks {id} before a new approval request. To drop the question, remove it from questions.json, then call done."
+        ),
+    ))
 }
 
 #[cfg(test)]
@@ -2001,29 +1655,38 @@ mod express_tests {
     }
 
     #[test]
-    fn wrapped_question_refuses_an_older_plan_with_the_same_rendering() {
+    fn a_chat_answer_signs_only_the_digest_that_its_nonce_names() {
         let (_scratch, repo, st, _) = fixture(|_, _| {});
-        let mut old = planning::covered_plan(&repo.top, &st.run).unwrap();
-        old.intent = format!("{} {}", "a".repeat(119), "b".repeat(20));
-        let mut current = old.clone();
-        current.intent = old.intent.replacen(' ', " \n", 1);
-        assert_ne!(old.hash(), current.hash());
-        assert_eq!(question_body(&old), question_body(&current));
+        let current = planning::covered_plan(&repo.top, &st.run).unwrap();
+        let mut old = current.clone();
+        old.intent = format!("{} changed", old.intent);
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        approval::decide(&dir, &old, &[]).unwrap();
-        approval::decide(&dir, &current, &[]).unwrap();
-        let shown = question_body(&current);
+        let input = prompt(&spec_path(&repo, &st.run));
         let forwarded = json!({});
         let confirm = ChatConfirm {
             repo: &repo,
             run: &st.run,
-            shown: &shown,
             session: &st.session,
-            bound_digest: None,
-            page: None,
+            input: &input,
             forwarded: &forwarded,
         };
-        assert!(confirm.recheck(&st, &current).is_err());
+        // (digest in the nonce record, signs)
+        for (digest, signs) in [
+            (None, false),
+            (Some(old.hash()), false),
+            (Some(current.hash()), true),
+        ] {
+            let _ = std::fs::remove_file(dir.join("approval-forward.json"));
+            if let Some(digest) = &digest {
+                state::save_json_atomic(
+                    &dir,
+                    "approval-forward.json",
+                    &json!({"question":"approval-x","digest":digest,"hash":"h"}),
+                )
+                .unwrap();
+            }
+            assert_eq!(confirm.recheck(&st, &current).is_ok(), signs, "{digest:?}");
+        }
     }
 
     #[test]
@@ -2047,93 +1710,42 @@ mod express_tests {
     }
 
     #[test]
-    fn native_page_quotes_markdown_as_one_ui_string() {
+    fn only_the_exact_one_line_prompt_counts_as_shown() {
         let (_scratch, repo, st, _) = fixture(|_, _| {});
-        let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
-        covered.intent = "A quote: \" and a slash: \\\n\n```text\nkeep  spaces\n```".into();
-        let raw = required_prompt_body(&covered, &repo, &st).unwrap();
-        let page = page_args(&repo, &st, &covered).unwrap();
-        let ui = page["parameters"]["ui"].as_str().unwrap();
-        let encoded = serde_json::to_string(&raw).unwrap();
-        assert!(ui.contains(&encoded[1..encoded.len() - 1]), "{ui}");
-    }
-
-    #[test]
-    fn native_page_keeps_the_existing_render_content_guard() {
-        let (_scratch, repo, st, _) = fixture(|_, _| {});
-        let mut covered = planning::covered_plan(&repo.top, &st.run).unwrap();
-        for text in [
-            "Describe refs/adlc in the guide.",
-            "Then run adlc-next approve in a terminal.",
-            "Run `git update-ref refs/heads/x HEAD` first.",
-        ] {
-            covered.intent = text.into();
-            let error = page_args(&repo, &st, &covered).unwrap_err();
-            assert_eq!(error.code, "approval-page-content");
-            let id = format!("approval-{}", &covered.hash()[7..19]);
-            assert!(error.message.contains(&id), "{}", error.message);
-            assert!(error.next.contains(&id), "{}", error.next);
-        }
-        // The page's own `Approve` button and a link that names the repository
-        // do not count as a signing command together.
-        for text in [
-            "Describe adlc-next in the guide.",
-            "See https://github.com/example/adlc-next/issues/7.\n\nThe owner can approve it later.",
-        ] {
-            covered.intent = text.into();
-            let page = page_args(&repo, &st, &covered).unwrap();
-            assert!(
-                page["parameters"]["ui"]
-                    .as_str()
-                    .unwrap()
-                    .contains("Button(\"Approve\""),
-                "{page}"
-            );
-        }
-    }
-
-    #[test]
-    fn question_notices_wrap_and_still_bind_the_shown_body() {
-        let (_scratch, repo, mut st, _) = fixture(|_, _| {});
-        let covered = planning::covered_plan(&repo.top, &st.run).unwrap();
-        let note = "Detailed answer ".repeat(20);
-        st.answers.push(state::Answer {
-            question: "D2".into(),
-            text: note.clone(),
-            reply: None,
-            by: state::AnswerBy::Away,
-            at: 1,
-        });
-        let body = required_question_body(&covered, &repo, &st).unwrap();
-        assert!(body.lines().all(|line| line.encode_utf16().count() <= 120));
-        assert!(body.replace('\n', "").contains(note.trim_end()));
+        let spec = spec_path(&repo, &st.run);
+        let exact = prompt(&spec);
+        let question = exact["questions"][0]["question"].as_str().unwrap();
+        assert!(!question.contains('\n'), "{question}");
+        assert!(question.contains(&link("See spec", &spec)), "{question}");
+        assert!(!question.contains("approval-") && !question.contains("sha256:"));
+        let mut reworded = exact.clone();
+        reworded["questions"][0]["question"] = json!("Approve this plan?");
+        let mut options = exact.clone();
+        options["questions"][0]["options"][1]["label"] = json!("Later");
+        let mut header = exact.clone();
+        header["questions"][0]["header"] = json!("Approval");
+        let mut second = exact.clone();
+        second["questions"]
+            .as_array_mut()
+            .unwrap()
+            .push(exact["questions"][0].clone());
         let forwarded = json!({});
-        let confirm = ChatConfirm {
-            repo: &repo,
-            run: &st.run,
-            shown: &body,
-            session: &st.session,
-            bound_digest: None,
-            page: None,
-            forwarded: &forwarded,
-        };
-        assert!(confirm.shows(&covered, &st));
-        let missing_notice = prompt_body(&covered);
-        let altered = ChatConfirm {
-            shown: &missing_notice,
-            ..confirm
-        };
-        assert!(!altered.shows(&covered, &st));
-    }
-
-    #[test]
-    fn allows_a_standard_checked_plan_without_risk() {
-        let (_scratch, repo, st, settings) = fixture(|_, _| {});
-        assert!(
-            express_eligible(&repo, &st, &settings, &["behavior-change".into()])
-                .unwrap()
-                .is_some()
-        );
+        for (input, shown) in [
+            (&exact, true),
+            (&reworded, false),
+            (&options, false),
+            (&header, false),
+            (&second, false),
+        ] {
+            let confirm = ChatConfirm {
+                repo: &repo,
+                run: &st.run,
+                session: &st.session,
+                input,
+                forwarded: &forwarded,
+            };
+            assert_eq!(confirm.shows(&st), shown, "{input}");
+        }
     }
 
     #[test]
@@ -2180,6 +1792,67 @@ mod express_tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn an_unanswered_question_blocks_every_approval_path() {
+        let (_scratch, repo, st, settings) = fixture(|_, _| {});
+        assert!(check_plan_and_answers(&repo, &st).is_ok());
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_some()
+        );
+        let folder = repo.top.join(".adlc/changes").join(&st.run);
+        fs::write(
+            folder.join("questions.json"),
+            r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+        )
+        .unwrap();
+        let refusal = check_plan_and_answers(&repo, &st).err().unwrap();
+        assert_eq!(refusal.code, "not-ready");
+        assert!(
+            refusal.message.contains("Question D1 has no answer"),
+            "{refusal:?}"
+        );
+        assert!(
+            express_eligible(&repo, &st, &settings, &[])
+                .unwrap()
+                .is_none()
+        );
+        // A malformed questions file also records no approval.
+        fs::write(folder.join("questions.json"), "{").unwrap();
+        assert!(check_plan_and_answers(&repo, &st).is_err());
+    }
+
+    #[test]
+    fn a_reserved_intent_id_blocks_approval_in_existing_work() {
+        let (_scratch, repo, mut st, _settings) = fixture(|_, _| {});
+        st.existing_work = Some(json!({"intent": {"source": "answer", "decision": "D1"}}));
+        // The intent answer counts as an answer to D1, so the unanswered-question check passes.
+        st.answers.push(state::Answer {
+            question: "D1".into(),
+            text: "These commits".into(),
+            reply: None,
+            by: Default::default(),
+            at: 0,
+        });
+        let folder = repo.top.join(".adlc/changes").join(&st.run);
+        fs::write(
+            folder.join("questions.json"),
+            r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+        )
+        .unwrap();
+        let refusal = check_plan_and_answers(&repo, &st).err().unwrap();
+        assert_eq!(refusal.code, "not-ready");
+        assert_eq!(
+            refusal.message,
+            "questions.json: Question D1 uses an id that is reserved for the intent answer. Planner questions start at D2."
+        );
+        assert_eq!(
+            refusal.next,
+            "Renumber the question to D2, the next free id, then call done."
+        );
     }
 
     macro_rules! blocks_signal {

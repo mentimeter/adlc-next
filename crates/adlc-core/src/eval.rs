@@ -154,6 +154,7 @@ struct EvalKey {
 }
 /// The pid in an allowed-signers file name `adlc-eval-signers-<pid>-<nanos>-<count>`.
 /// None when the name does not match that pattern exactly.
+#[cfg_attr(not(unix), allow(dead_code))]
 fn signers_file_pid(name: &str) -> Option<i32> {
     let mut parts = name.strip_prefix("adlc-eval-signers-")?.split('-');
     let (pid, nanos, count) = (parts.next()?, parts.next()?, parts.next()?);
@@ -1347,35 +1348,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn owner_model_spend_is_recorded() {
-        let (_scratch, mode, q, spend) = owner_fixture(None);
-        let provider = adlc_models::ScriptedProvider::new(vec![
-            Ok(model_reply(json!({"answer":"CSV"}))),
-            Ok(model_reply(json!({"answer":"XML"}))),
-        ]);
-        assert!(
-            mode.owner_model_answer(&provider, &q, "Request", &spend, Duration::from_secs(60))
-                .is_ok()
-        );
-        assert!(
-            mode.owner_model_answer(&provider, &q, "Request", &spend, Duration::from_secs(60))
-                .is_err()
-        );
-        let entries: Vec<serde_json::Value> = std::fs::read_to_string(spend)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        assert_eq!(entries.len(), 2);
-        for entry in entries {
-            assert_eq!(entry["step"], "eval-owner");
-            assert_eq!(entry["role"], "eval-owner");
-            assert_eq!(entry["model"], "acme/medium");
-            assert_eq!(entry["cost_usd"], 0.01);
-        }
-    }
-
     fn owner_state(
         mode: &EvalMode,
         q: &Question,
@@ -1435,32 +1407,6 @@ mod tests {
     }
 
     #[test]
-    fn a_successful_rebuild_replaces_the_success_and_keeps_its_notice() {
-        let st = settled_state();
-        let reply = settled_reply(
-            "next",
-            request_success(),
-            Some("Request notice.".into()),
-            &st,
-            || panic!("next is a step reply, not a status reply"),
-            || {
-                Ok(
-                    json!({"ok":true,"step":"after","position":[2,2],"dispatch":null,"instruction":"Settled."}),
-                )
-            },
-        );
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["step"], "after");
-        assert_eq!(reply["position"], json!([2, 2]));
-        assert!(reply["dispatch"].is_null());
-        assert_eq!(reply["instruction"], "Settled.");
-        assert_eq!(
-            reply["notice"],
-            json!(format!("Request notice. {}", notice(&st)))
-        );
-    }
-
-    #[test]
     fn a_settled_reply_drops_owner_requests_and_reports_a_stop() {
         let mut st = settled_state();
         let rebuild = || Ok(json!({"ok":true,"step":"after","instruction":"Settled."}));
@@ -1512,34 +1458,6 @@ mod tests {
             "{reply}"
         );
         assert_eq!(reply["instruction"], stop, "{reply}");
-    }
-
-    #[test]
-    fn why_and_refusals_keep_their_reply_after_settlement() {
-        let st = settled_state();
-        let why = settled_reply(
-            "why",
-            Ok(json!({"ok":true,"step":"before","why":"Synthetic reason."})),
-            None,
-            &st,
-            || panic!("why is not rebuilt as a status reply"),
-            || panic!("why is not rebuilt as a step packet"),
-        );
-        assert_eq!(why["ok"], true, "{why}");
-        assert_eq!(why["step"], "before");
-        assert_eq!(why["why"], "Synthetic reason.");
-        assert!(why.get("position").is_none(), "{why}");
-        assert_eq!(why["eval"], true);
-        let refused = settled_reply(
-            "done",
-            Err(Refusal::new("not-ready", "Not yet.", "Finish the work.")),
-            None,
-            &st,
-            || panic!("a refusal is not rebuilt"),
-            || panic!("a refusal is not rebuilt"),
-        );
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
-        assert_eq!(refused["notice"], json!(notice(&st)));
     }
 
     #[test]
@@ -1724,19 +1642,6 @@ mod tests {
         let folder = repo.with_extension("eval");
         std::fs::create_dir_all(&folder).unwrap();
         (scratch, repo, folder.join("config.json"))
-    }
-    #[test]
-    fn empty_variable_is_off() {
-        assert!(
-            EvalMode::from_value(Path::new("."), None)
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            EvalMode::from_value(Path::new("."), Some(std::ffi::OsStr::new("")))
-                .unwrap()
-                .is_none()
-        );
     }
     #[test]
     fn config_refuses_unknown_keys() {

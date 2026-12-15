@@ -11,6 +11,7 @@ use std::{
 };
 
 const DEFAULT_SESSION_TITLE_RULE: &str = "{label}";
+const DEFAULT_TASK_NAME_RULE: &str = "{label}";
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -39,9 +40,13 @@ pub struct Settings {
     pub plan_review_team: bool,
     pub approval_express: bool,
     pub pull_request_draft: bool,
+    /// Comment on the named issue where the build differs from it, after the pull request opens.
+    pub pull_request_issue_comment: bool,
     pub pull_request_title_rule: String,
+    pub pull_request_description_rule: String,
     pub branch_name_rule: String,
     pub session_title_rule: String,
+    pub task_name_rule: String,
     pub questions_level: QuestionsLevel,
     pub notify_waiting: bool,
     /// The personal human gate level. Only a standing grant carries it into a run
@@ -57,9 +62,12 @@ impl Default for Settings {
             plan_review_team: false,
             approval_express: false,
             pull_request_draft: false,
+            pull_request_issue_comment: false,
             pull_request_title_rule: String::new(),
+            pull_request_description_rule: String::new(),
             branch_name_rule: String::new(),
             session_title_rule: DEFAULT_SESSION_TITLE_RULE.into(),
+            task_name_rule: DEFAULT_TASK_NAME_RULE.into(),
             questions_level: QuestionsLevel::default(),
             notify_waiting: false,
             human_gates_level: None,
@@ -217,10 +225,29 @@ fn definitions() -> Vec<Definition> {
                 option(json!(true), "Draft", "Leave the pull request as a draft."),
             ],
         },
+        Definition {
+            key: "pullRequest.issueComment",
+            title: "Issue comment",
+            meaning: "After the pull request opens, comment on the named GitHub or Linear issue where the build differs from what the issue states.",
+            default: json!(false),
+            options: vec![
+                option(json!(false), "Off", "Post no comment on the issue."),
+                option(
+                    json!(true),
+                    "Comment",
+                    "List on the issue what the build does differently from it.",
+                ),
+            ],
+        },
         text(
             "pullRequest.titleRule",
             "Pull request title rule",
-            "Type a rule for commit subjects and pull request titles. An empty answer clears it.",
+            "Type a rule for pull request titles. Commit subjects keep the conventional commit form. An empty answer clears it.",
+        ),
+        text(
+            "pullRequest.descriptionRule",
+            "Pull request description rule",
+            "Type a rule for pull request descriptions. It never removes a heading of the repository's template. An empty answer clears it.",
         ),
         text(
             "branch.nameRule",
@@ -233,6 +260,14 @@ fn definitions() -> Vec<Definition> {
                 "session.titleRule",
                 "Session title rule",
                 "Type a label template using {label}, {request}, {repo} or {run}. An empty answer turns off automatic session titles.",
+            )
+        },
+        Definition {
+            default: json!(DEFAULT_TASK_NAME_RULE),
+            ..text(
+                "task.nameRule",
+                "Worktree task name rule",
+                "Type a label template for the OpenChamber worktree task using {label}, {request}, {repo} or {run}. An empty answer turns off automatic task names.",
             )
         },
         Definition {
@@ -333,7 +368,37 @@ fn valid_text(key: &str, text: &str) -> bool {
     {
         return false;
     }
-    key != "session.titleRule" || fill_session_rule(text, "", "", "", "").is_some()
+    !matches!(key, "session.titleRule" | "task.nameRule")
+        || fill_session_rule(text, "", "", "", "").is_some()
+}
+
+/// Fills a title rule. An empty rule turns the title off.
+fn fill_label_rule(
+    rule: &str,
+    request: &str,
+    repo: &Path,
+    run: &str,
+    ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
+) -> Option<String> {
+    if rule.is_empty() {
+        return None;
+    }
+    let repo = repo
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    let label = if rule.contains("{label}") {
+        crate::session_title::request_label(request, ticket_title)
+    } else {
+        String::new()
+    };
+    let request = if rule.contains("{request}") {
+        scrub_title(first_title_line(request))
+    } else {
+        String::new()
+    };
+    let title = fill_session_rule(rule, &label, &request, &repo, run)?;
+    Some(short_title(&title))
 }
 
 fn fill_session_rule(
@@ -365,7 +430,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -382,6 +447,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
             "approval",
             "branch",
             "session",
+            "task",
             "questions",
             "notify",
         ],
@@ -529,25 +595,6 @@ mod test_path_tests {
         assert!(Settings::read(&first).unwrap().approval_express);
         assert!(Settings::read(&second).unwrap().approval_express);
     }
-
-    #[test]
-    fn test_settings_restores_previous_path_even_on_panic() {
-        let default = configured_path();
-        let outer = Path::new("outer-settings.json");
-        let inner = Path::new("inner-settings.json");
-        {
-            let _guard = test_settings(outer);
-            assert_eq!(configured_path().as_deref(), Some(outer));
-            let result = std::panic::catch_unwind(|| {
-                let _guard = test_settings(inner);
-                assert_eq!(configured_path().as_deref(), Some(inner));
-                panic!("synthetic panic");
-            });
-            assert!(result.is_err());
-            assert_eq!(configured_path().as_deref(), Some(outer));
-        }
-        assert_eq!(configured_path(), default);
-    }
 }
 pub(crate) fn first_title_line(text: &str) -> &str {
     text.split(['\n', '\r', '\u{2028}', '\u{2029}'])
@@ -609,25 +656,18 @@ impl Settings {
         run: &str,
         ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
     ) -> Option<String> {
-        if self.session_title_rule.is_empty() {
-            return None;
-        }
-        let repo = repo
-            .file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default();
-        let label = if self.session_title_rule.contains("{label}") {
-            crate::session_title::request_label(request, ticket_title)
-        } else {
-            String::new()
-        };
-        let request = if self.session_title_rule.contains("{request}") {
-            scrub_title(first_title_line(request))
-        } else {
-            String::new()
-        };
-        let title = fill_session_rule(&self.session_title_rule, &label, &request, &repo, run)?;
-        Some(short_title(&title))
+        fill_label_rule(&self.session_title_rule, request, repo, run, ticket_title)
+    }
+
+    /// The label of the OpenChamber worktree task, by `task.nameRule`. `None` turns naming off.
+    pub(crate) fn task_name(
+        &self,
+        request: &str,
+        repo: &Path,
+        run: &str,
+        ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
+    ) -> Option<String> {
+        fill_label_rule(&self.task_name_rule, request, repo, run, ticket_title)
     }
     fn read_for_run(path: &Path, legacy_only: bool) -> Result<Self, Refusal> {
         let value = if legacy_only {
@@ -659,9 +699,12 @@ impl Settings {
                     plan_review_team: boolean("planReview.team")?,
                     approval_express: boolean("approval.express")?,
                     pull_request_draft: boolean("pullRequest.draft")?,
+                    pull_request_issue_comment: boolean("pullRequest.issueComment")?,
                     pull_request_title_rule: text("pullRequest.titleRule")?,
+                    pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     branch_name_rule: text("branch.nameRule")?,
                     session_title_rule: text("session.titleRule")?,
+                    task_name_rule: text("task.nameRule")?,
                     questions_level: serde_json::from_value(get("questions.level")?)
                         .expect("validated questions level"),
                     notify_waiting: boolean("notify.waiting")?,
@@ -1054,103 +1097,6 @@ fn core_path(path: PathBuf) -> Result<String, Refusal> {
     Ok(text)
 }
 
-/// A core inside the repository can be rebuilt or rewritten by a step.
-/// An unreadable path counts as inside.
-fn core_in_repository(exe: &str, roots: &[&Path]) -> bool {
-    let Ok(core) = fs::canonicalize(exe) else {
-        return true;
-    };
-    roots
-        .iter()
-        .any(|root| fs::canonicalize(root).map_or(true, |root| core.starts_with(root)))
-}
-
-pub(crate) enum LiteralCommand {
-    List,
-    Set(&'static str, Value),
-}
-
-/// Only literal settings calls bypass the open step's repository-write scope.
-/// Do not parse arbitrary shell text here: assignments, wrappers and chains stay guarded.
-/// `roots` are the repository's working trees. A core inside one gets no allowance.
-pub(crate) fn literal_command(tool: &str, args: &Value, roots: &[&Path]) -> Option<LiteralCommand> {
-    let exe = current_core().ok()?;
-    if core_in_repository(&exe, roots) {
-        return None;
-    }
-    literal_command_for(&exe, tool, args)
-}
-
-fn literal_command_for(exe: &str, tool: &str, args: &Value) -> Option<LiteralCommand> {
-    if !matches!(tool, "bash" | "shell") {
-        return None;
-    }
-    let command = args.get("command")?.as_str()?.trim();
-    let exe = exe.to_owned();
-    if let Some(words) = adlc_paths::shell::literal_words(command)
-        && let [program, sub, action, key, answer] = words.as_slice()
-        && program == &exe
-        && sub == "settings"
-        && action == "set"
-        && matches!(
-            key.as_str(),
-            "owner.away" | "approval.express" | "planReview.team"
-        )
-    {
-        let definition = definitions().into_iter().find(|def| def.key == key)?;
-        return match_answer(&definition, answer)
-            .map(|value| LiteralCommand::Set(definition.key, value));
-    }
-    let mut prefixes = vec![
-        shell_quote(&exe),
-        format!("'{}'", exe.replace('\'', "'\\''")),
-    ];
-    // A double-quoted path is literal only when it cannot expand or escape.
-    if !exe.contains(['$', '`', '\\', '"']) {
-        prefixes.push(format!("\"{exe}\""));
-    }
-    let rest = prefixes
-        .iter()
-        .find_map(|prefix| command.strip_prefix(&format!("{prefix} settings")));
-    let Some(rest) = rest else {
-        // Doctor may pin the absolute symlink used to start this process,
-        // even when the OS reports its resolved path as current_exe.
-        let pin = command.strip_suffix(" settings")?;
-        let invoked = std::env::args_os().next()?.into_string().ok()?;
-        return (Path::new(&invoked).is_absolute()
-            && pin == single_quote(&invoked)
-            && fs::canonicalize(&invoked).ok()? == fs::canonicalize(&exe).ok()?)
-        .then_some(LiteralCommand::List);
-    };
-    if rest.is_empty() {
-        return Some(LiteralCommand::List);
-    }
-    let rest = rest.strip_prefix(" set ")?;
-    let (key, token) = rest.split_once(' ')?;
-    let definition = definitions()
-        .into_iter()
-        .find(|definition| definition.key == key)?;
-    if definition.is_text() {
-        let text = token
-            .strip_prefix('\'')?
-            .strip_suffix('\'')?
-            .replace("'\\''", "'");
-        return (single_quote(&text) == token)
-            .then(|| LiteralCommand::Set(definition.key, json!(text)));
-    }
-    let answer = if (token.starts_with('\'') && token.ends_with('\''))
-        || (token.starts_with('"') && token.ends_with('"'))
-    {
-        token.get(1..token.len().checked_sub(1)?)?
-    } else {
-        if token.chars().any(char::is_whitespace) {
-            return None;
-        }
-        token
-    };
-    match_answer(&definition, answer).map(|value| LiteralCommand::Set(definition.key, value))
-}
-
 fn shell_quote(text: &str) -> String {
     if !text.is_empty()
         && text
@@ -1164,12 +1110,6 @@ fn shell_quote(text: &str) -> String {
 }
 pub(crate) fn single_quote(text: &str) -> String {
     adlc_paths::quote::shell_quote(text)
-}
-pub(crate) fn terminal_set_command(key: &str, value: &Value) -> String {
-    let value = value
-        .as_str()
-        .map_or_else(|| value.to_string(), single_quote);
-    format!("adlc-next settings set {key} {value}")
 }
 fn option_text(option: &OptionValue) -> String {
     option
@@ -1224,7 +1164,7 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
         })?;
     let value = match_answer(&definition, answer).ok_or_else(|| {
         if definition.is_text() {
-            let placeholders = if key == "session.titleRule" {
+            let placeholders = if matches!(key, "session.titleRule" | "task.nameRule") {
                 " Use only {label}, {request}, {repo} and {run} as placeholders."
             } else {
                 ""
@@ -1430,56 +1370,6 @@ fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::R
 mod allowance_tests {
     use super::*;
 
-    fn allowed(exe: &str, command: &str) -> Option<&'static str> {
-        match literal_command_for(exe, "bash", &json!({"command":command}))? {
-            LiteralCommand::List => Some("list"),
-            LiteralCommand::Set(key, _) => Some(key),
-        }
-    }
-
-    #[test]
-    fn a_double_quoted_core_path_counts_only_without_expansions() {
-        let plain = "/opt/adlc next/adlc-next";
-        assert_eq!(
-            allowed(
-                plain,
-                &format!("\"{plain}\" settings set worktree.mode new")
-            ),
-            Some("worktree.mode")
-        );
-        assert_eq!(
-            allowed(
-                plain,
-                &format!("\"{plain}\" settings set approval.express false")
-            ),
-            Some("approval.express")
-        );
-        assert_eq!(
-            allowed(plain, &format!("\"{plain}\" settings")),
-            Some("list")
-        );
-        for exe in [
-            "/opt/$HOME/adlc-next",
-            "/opt/a$b/adlc-next",
-            "/opt/a`b`/adlc-next",
-            "/opt/a\"b/adlc-next",
-        ] {
-            for command in [
-                format!("\"{exe}\" settings set worktree.mode new"),
-                format!("\"{exe}\" settings set approval.express false"),
-                format!("\"{exe}\" settings"),
-            ] {
-                assert_eq!(allowed(exe, &command), None, "{command}");
-            }
-            let quoted = single_quote(exe);
-            assert_eq!(
-                allowed(exe, &format!("{quoted} settings set worktree.mode new")),
-                Some("worktree.mode"),
-                "{quoted}"
-            );
-        }
-    }
-
     #[test]
     fn a_replaced_core_path_is_refused() {
         let refusal = core_path(PathBuf::from("/opt/adlc/adlc-next (deleted)")).unwrap_err();
@@ -1493,35 +1383,5 @@ mod allowance_tests {
             core_path(PathBuf::from("/opt/adlc/adlc-next")).unwrap(),
             "/opt/adlc/adlc-next"
         );
-    }
-
-    #[test]
-    fn a_core_inside_the_repository_gets_no_allowance() {
-        let root = crate::testutil::temp_dir("settings-core-in-repository");
-        let repo = root.join("repo");
-        let outside = root.join("installed");
-        fs::create_dir_all(repo.join("target/debug")).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        let inside_core = repo.join("target/debug/adlc-next");
-        let outside_core = outside.join("adlc-next");
-        fs::write(&inside_core, "").unwrap();
-        fs::write(&outside_core, "").unwrap();
-        let roots = [repo.as_path()];
-        assert!(core_in_repository(inside_core.to_str().unwrap(), &roots));
-        assert!(!core_in_repository(outside_core.to_str().unwrap(), &roots));
-        // A path that cannot be resolved counts as inside.
-        let missing = outside.join("missing");
-        assert!(core_in_repository(missing.to_str().unwrap(), &roots));
-        assert!(core_in_repository(
-            outside_core.to_str().unwrap(),
-            &[missing.as_path()]
-        ));
-        #[cfg(unix)]
-        {
-            // A link outside the repository to a core inside it still counts as inside.
-            let link = outside.join("linked-core");
-            std::os::unix::fs::symlink(&inside_core, &link).unwrap();
-            assert!(core_in_repository(link.to_str().unwrap(), &roots));
-        }
     }
 }

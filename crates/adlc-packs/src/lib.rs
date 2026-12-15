@@ -6,7 +6,6 @@ mod check_files;
 pub mod command;
 pub mod config;
 pub mod external;
-pub mod freeze;
 pub mod learned_lint;
 pub mod manifest;
 pub mod rule_packs;
@@ -21,12 +20,14 @@ pub mod test_failure;
 mod test_imports;
 pub mod test_modules;
 mod test_proof;
+pub mod test_record;
 pub mod test_results;
 mod test_runner;
 pub mod test_targets;
 pub mod trace;
 pub mod visual_capture;
 pub mod visual_check;
+pub mod whole_skip;
 
 /// The identity of this build, for cache keys: the crate version plus the
 /// build commit that a release build bakes in (`ADLC_BUILD_COMMIT`). Without a
@@ -126,6 +127,13 @@ pub fn timed_out_tests(output: &str) -> Vec<String> {
     setup::timed_out_tests(output)
 }
 
+/// The `test-first` refusal for failing test output with timed-out tests, or `None` when
+/// the output is proof. `run_tests` are the function names in the run's changed test files.
+pub fn test_first_timeout_refusal(output: &str, run_tests: &[String]) -> Option<PackError> {
+    let run = setup::RunTests::from_names(run_tests.iter().cloned());
+    setup::timeout_refusal(output, "The test command", Some(&run))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackError {
     pub message: String,
@@ -195,6 +203,9 @@ mod mutation_related_unit;
 #[cfg(all(test, windows))]
 #[path = "../tests/support/mutation_related_windows.rs"]
 mod mutation_related_windows;
+#[cfg(all(test, unix))]
+#[path = "../tests/support/mutation_script_unit.rs"]
+mod mutation_script_unit;
 #[cfg(test)]
 #[path = "../tests/support/mutation_step_packs.rs"]
 mod mutation_step_tests;
@@ -204,3 +215,28 @@ mod snapshot_read_tests;
 #[cfg(test)]
 #[path = "../tests/support/test_runner_unit.rs"]
 mod test_runner_unit;
+
+/// Commits `.adlc/config.json`, also its removal. The run's checks read the config from
+/// commits, never from the working tree (contract §6, "The run's config").
+#[cfg(test)]
+pub(crate) fn commit_config_for_tests(top: &std::path::Path) {
+    let git = |args: &[&str]| adlc_conformance::test_env::git_in(top, args);
+    git(&["add", "-A", "--", ".adlc/config.json"]).unwrap();
+    // `diff --quiet` fails when the index holds a change.
+    if git(&["diff", "--cached", "--quiet"]).is_ok() {
+        return;
+    }
+    git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--quiet",
+        "-m",
+        "Config",
+    ])
+    .unwrap();
+}

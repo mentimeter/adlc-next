@@ -401,6 +401,16 @@ pub fn put_evidence(
     kind: EvidenceKind,
     bytes: &[u8],
 ) -> Result<EvidenceRef, Error> {
+    // One entry is one local write: its git writes share one read of the settings.
+    crate::memo::reuse_writes(|| put_evidence_once(repo, ticket, kind, bytes))
+}
+
+fn put_evidence_once(
+    repo: &Path,
+    ticket: &str,
+    kind: EvidenceKind,
+    bytes: &[u8],
+) -> Result<EvidenceRef, Error> {
     let known = crate::scrub::known_from_env();
     let known: Vec<_> = known.iter().map(String::as_str).collect();
     let scrubbed;
@@ -562,11 +572,13 @@ pub fn in_branch_mirror(branch: &str) -> bool {
     branch == "adlc" || branch.starts_with("adlc/")
 }
 
-/// Reads the run's existing publication refs and their local object ids.
+/// Reads the run's existing publication refs and their local object ids, live. Callers
+/// compare two snapshots to find refs that another process created, so a kept ref answer
+/// ([`crate::reuse_ref`]) must not stand in.
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
     let mut local = Vec::new();
     for reference in refs(ticket)? {
-        if let Some(oid) = git::resolve(repo, &reference)? {
+        if let Some(oid) = git::resolve_live(repo, &reference)? {
             local.push((reference, oid));
         }
     }
@@ -582,10 +594,7 @@ pub fn remove_created_refs(
 ) -> Result<(), Error> {
     let allowed = refs(ticket)?;
     if seen.iter().any(|(name, oid)| {
-        !allowed.contains(name)
-            || !matches!(oid.len(), 40 | 64)
-            || !oid.bytes().all(|b| b.is_ascii_hexdigit())
-            || oid.bytes().all(|b| b == b'0')
+        !allowed.contains(name) || !crate::object_id(oid) || oid.bytes().all(|b| b == b'0')
     }) {
         return Err(Error::new(
             "A ref or object id is not a valid ticket evidence snapshot.",
@@ -674,7 +683,7 @@ pub(crate) fn publish_with(
     namespace: Namespace,
     publisher: &crate::program::Publisher,
 ) -> Result<bool, PublishError> {
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(false);
     }
     let local = local_refs(repo, ticket)?;
@@ -927,7 +936,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
         .ok()
         .as_deref()
         != Some(&reference)
-        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+        || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(refused(
             "HEAD is detached, moved, or is not on the run branch.",
@@ -968,7 +977,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
 /// other ref. `Ok(false)` without origin, or when every push URL already holds `head`.
 pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
@@ -978,7 +987,7 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Er
         .as_deref()
         .map(str::trim)
         != Some(reference.as_str())
-        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+        || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(Error::new(
             "HEAD is detached, moved, or is not on the run branch, so the core did not push it.",
@@ -1191,6 +1200,65 @@ fn ssh_url(url: &str) -> bool {
     }
 }
 
+/// Read one branch of origin and obtain its commit without updating refs or FETCH_HEAD.
+/// The caller supplies the Git deadline and can fall back to its local tracking ref.
+pub fn fetch_branch_tip(repo: &Path, branch: &str) -> Option<String> {
+    let publisher = crate::program::Publisher::new(repo).ok()?;
+    let read = |args: &[&str]| {
+        let mut command = crate::git_publish_command(repo).ok()?;
+        let output = crate::git_output_limited(command.args(args), &[], 64 * 1024).ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8(output.stdout).ok())
+            .flatten()
+    };
+    let (push, _) = push_destinations(&publisher, "origin").ok()?;
+    let destination = read(&["remote", "get-url", "origin"])?;
+    let destination = destination.trim_end_matches(['\r', '\n']);
+    if ssh_url(destination) || push.lines().any(ssh_url) {
+        return None;
+    }
+    let reference = format!("refs/heads/{branch}");
+    let pack = if crate::program::local_url(destination) {
+        Some(format!(
+            "--upload-pack={}",
+            publisher.pack("upload-pack", destination).ok()?
+        ))
+    } else {
+        None
+    };
+    let mut args = vec!["ls-remote", "--refs"];
+    args.extend(pack.as_deref());
+    args.extend(["--", "origin", &reference]);
+    let refs = read(&args)?;
+    let tip = refs.lines().find_map(|line| {
+        let (oid, name) = line.split_once('\t')?;
+        (name == reference && crate::object_id(oid)).then_some(oid)
+    })?;
+    let commit = format!("{tip}^{{commit}}");
+    let have_tip = || git::resolve(repo, &commit).ok().flatten().is_some();
+    if !have_tip() {
+        let mut args = vec![
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--no-write-fetch-head",
+            "--refmap=",
+        ];
+        args.extend(pack.as_deref());
+        args.extend(["--", "origin", &reference]);
+        read(&args)?;
+        if !have_tip() {
+            return None;
+        }
+    }
+    Some(tip.to_owned())
+}
+
 /// Checks that origin accepts a push to a ref under `refs/adlc/`.
 ///
 /// A dry run cannot answer this: it never reaches the server's ref rules. So
@@ -1266,7 +1334,7 @@ fn probe_publication_inner(
     tips: &mut Vec<String>,
 ) -> Result<PublicationProbe, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(PublicationProbe::NoOrigin);
     }
     let Some(head) = git::resolve(repo, "HEAD")? else {

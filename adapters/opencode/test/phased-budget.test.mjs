@@ -4,6 +4,7 @@ import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
@@ -11,14 +12,21 @@ import { fakeContext } from "./fake-context.mjs";
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
-async function exercise(t, mode) {
+async function exercise(t, mode, scenario) {
   const dir = await mkdtemp(join(tmpdir(), "adlc-phased-budget-"));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   const closed = [];
+  const budget = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, mode, ...args], opts);
+    if (mode === "slow-done" && closed.length === 0) {
+      const lines = createInterface({ input: child.stdout });
+      lines.on("line", line => {
+        if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
+      });
+    }
     closed.push(new Promise(resolve => child.once("close", resolve)));
     return child;
   });
@@ -27,6 +35,7 @@ async function exercise(t, mode) {
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
+    if (scenario) return await scenario(fake, budget.promise, () => closed.length);
     return await fake.drive({ args: { action: "start", request: "Edit README.md" } });
   } finally {
     fake.stop();
@@ -47,6 +56,30 @@ test("staged frames restart the timer and requests opt in", async t => {
 
 for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage", "double-budget"]) {
   test(`${mode} stops the core`, async t => {
-    await assert.rejects(exercise(t, mode), /stopped or sent an invalid reply/);
+    await assert.rejects(exercise(t, mode), /sent a reply that is not JSON or breaks the protocol/);
   });
 }
+
+test("a long done does not hold up tool checks or status", async t => {
+  await exercise(t, "slow-done", async (fake, budget, serveSpawns) => {
+    const status = session => fake.drive({ session, args: { action: "status" } });
+    assert.equal((await status("main")).result.ok, true);
+    assert.equal(serveSpawns(), 1);
+
+    const done = fake.drive({ session: "subagent", args: { action: "done" } });
+    const earlyDone = done.then(() => assert.fail("done replied before the quick calls"));
+    await Promise.race([budget, earlyDone]);
+
+    const started = performance.now();
+    const quick = Promise.all([
+      fake.drive({ session: "main", tool: "write", args: { filePath: "note.md" } }),
+      status("main"),
+    ]);
+    const [write, state] = await Promise.race([quick, earlyDone]);
+    assert.equal(write.decision, "allow");
+    assert.equal(state.result.ok, true);
+    assert.ok(performance.now() - started < 2000, "quick calls took more than 2 seconds");
+    assert.equal(serveSpawns(), 2);
+    assert.equal((await done).result.ok, true);
+  });
+});

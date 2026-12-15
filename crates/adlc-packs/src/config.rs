@@ -5,13 +5,71 @@ use std::path::Path;
 
 pub const MISSING_TEST_COMMAND: &str = "The repository has no test.command.";
 
+/// Where a reader takes `.adlc/config.json` from.
+#[derive(Debug, Clone, Copy)]
+pub enum At<'a> {
+    /// The file in the working tree, as `doctor` and the planning steps read it.
+    Worktree,
+    /// The run's config (contract §6, "The run's config"): the file at the run base, whose
+    /// run folder this is. When that file has no test command, the file committed at HEAD
+    /// counts instead, so a test command that an older run repaired at `test-first` counts.
+    Run(&'a Path),
+}
+
+/// The text of the run's config ([`At::Run`]), or `None` when neither commit holds it.
+pub fn run_config_text(top: &Path, run_dir: &Path) -> Result<Option<String>, PackError> {
+    config_text(top, At::Run(run_dir)).map_err(|e| {
+        PackError::new(
+            format!(".adlc/config.json: Cannot read the run's config: {e}."),
+            "Check that the run base commit is in the repository, then call done again.",
+        )
+    })
+}
+
+/// The text of `.adlc/config.json` at `at`, or `None` when it holds no such file.
+fn config_text(top: &Path, at: At<'_>) -> Result<Option<String>, std::io::Error> {
+    match at {
+        At::Worktree => {
+            match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
+                Ok(text) => Ok(Some(text)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        }
+        At::Run(run_dir) => {
+            let base =
+                crate::changes::base(run_dir).map_err(|e| std::io::Error::other(e.message))?;
+            let read = |commit: &str| {
+                crate::team_rules::base_text(top, commit, ".adlc/config.json")
+                    .map_err(std::io::Error::other)
+            };
+            let at_base = read(&base)?;
+            let has_command = at_base
+                .as_deref()
+                .is_some_and(|text| parse_test_settings(text).is_ok_and(|test| test.is_some()));
+            if has_command {
+                return Ok(at_base);
+            }
+            let head =
+                crate::changes::git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+                    .map_err(|e| std::io::Error::other(e.message))?;
+            if !head.status.success() {
+                return Ok(at_base);
+            }
+            let head = String::from_utf8_lossy(&head.stdout).trim().to_owned();
+            Ok(read(&head)?.or(at_base))
+        }
+    }
+}
+
 pub fn static_checks(
     top: &Path,
+    at: At<'_>,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+    let text = match config_text(top, at) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(Default::default()),
         Err(e) => return Err(static_check_error(format!("Cannot read the file: {e}."))),
     };
     static_checks_from(&text, packs)
@@ -67,11 +125,12 @@ pub fn static_checks_from(
 /// A missing file or setting turns on none.
 pub fn test_results(
     top: &Path,
+    at: At<'_>,
     packs: &[crate::manifest::Pack],
 ) -> Result<std::collections::BTreeMap<String, String>, PackError> {
-    match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
-        Ok(text) => test_results_from(&text, packs),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+    match config_text(top, at) {
+        Ok(Some(text)) => test_results_from(&text, packs),
+        Ok(None) => Ok(Default::default()),
         Err(e) => Err(results_error(format!("Cannot read the file: {e}."))),
     }
 }
@@ -118,12 +177,12 @@ pub fn test_results_from(
     Ok(formats)
 }
 
-pub fn test_command(top: &Path) -> Result<Option<String>, PackError> {
-    Ok(test_config(top)?.map(|test| test.command))
+pub fn test_command(top: &Path, at: At<'_>) -> Result<Option<String>, PackError> {
+    Ok(test_config(top, at)?.map(|test| test.command))
 }
 
-pub fn test_commands(top: &Path) -> Result<Vec<String>, PackError> {
-    Ok(commands(test_config(top)?))
+pub fn test_commands(top: &Path, at: At<'_>) -> Result<Vec<String>, PackError> {
+    Ok(commands(test_config(top, at)?))
 }
 
 /// Read test commands from config bytes already read by the caller.
@@ -226,6 +285,9 @@ pub struct SelectedTest {
     pub paths: Option<Vec<String>>,
     /// Further selected entries, in config order. Empty unless several entries cover the change.
     pub more: Vec<SelectedScope>,
+    /// The changed files that no entry covers, when that made the step run `test.command`
+    /// (rule 7 of "Scoped test commands"). Empty otherwise.
+    pub uncovered: Vec<String>,
 }
 
 impl SelectedTest {
@@ -290,9 +352,10 @@ impl SelectedTest {
 /// `test.command`.
 pub fn select_test_command(
     top: &Path,
+    at: At<'_>,
     files: &[String],
 ) -> Result<Option<SelectedTest>, PackError> {
-    let Some(test) = test_config(top)? else {
+    let Some(test) = test_config(top, at)? else {
         return Ok(None);
     };
     let files: Vec<_> = files
@@ -306,6 +369,7 @@ pub fn select_test_command(
         command: test.command.clone(),
         paths: None,
         more: Vec::new(),
+        uncovered: Vec::new(),
     };
     if config_changed || files.is_empty() {
         return Ok(Some(full()));
@@ -321,11 +385,20 @@ pub fn select_test_command(
         (Some((index, _)), None) => vec![index],
         (Some(_), Some(_)) => return Ok(Some(full())),
         (None, _) => {
-            if !files
+            let uncovered: Vec<String> = files
                 .iter()
-                .all(|file| test.scopes.iter().any(|scope| covers(scope, file)))
-            {
-                return Ok(Some(full()));
+                .filter(|file| !test.scopes.iter().any(|scope| covers(scope, file)))
+                .map(|file| (*file).clone())
+                .collect();
+            if !uncovered.is_empty() {
+                return Ok(Some(SelectedTest {
+                    uncovered: if test.scopes.is_empty() {
+                        Vec::new()
+                    } else {
+                        uncovered
+                    },
+                    ..full()
+                }));
             }
             let mut uncovered = files.clone();
             let mut picked = Vec::new();
@@ -357,6 +430,7 @@ pub fn select_test_command(
         command: first.command,
         paths: Some(first.paths),
         more: scopes.collect(),
+        uncovered: Vec::new(),
     }))
 }
 
@@ -368,23 +442,10 @@ pub struct ReviewTests {
 /// Review uses scopes as a quick check, not evidence for the whole change.
 pub fn select_review_tests(
     top: &Path,
-    frozen_run: Option<&Path>,
+    at: At<'_>,
     files: &[String],
 ) -> Result<Option<ReviewTests>, PackError> {
-    let test = if let Some(run_dir) = frozen_run {
-        let error = || {
-            PackError::new(
-                "The review test config does not match the frozen .adlc/config.json.",
-                "Restore the frozen config and call done.",
-            )
-        };
-        let bytes = crate::freeze::Frozen::load(run_dir)?
-            .and_then(|frozen| frozen.read_matching(top, ".adlc/config.json"))
-            .ok_or_else(error)?;
-        parse_test_settings(std::str::from_utf8(&bytes).map_err(|_| error())?)?
-    } else {
-        test_config(top)?
-    };
+    let test = test_config(top, at)?;
     let Some(test) = test else {
         return Ok(None);
     };
@@ -441,10 +502,10 @@ fn with_dependents(scopes: &[ScopedCommand], start: Vec<usize>) -> Vec<bool> {
     selected
 }
 
-fn test_config(top: &Path) -> Result<Option<TestSettings>, PackError> {
-    let text = match adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json")) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+fn test_config(top: &Path, at: At<'_>) -> Result<Option<TestSettings>, PackError> {
+    let text = match config_text(top, at) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(None),
         Err(e) => {
             return Err(PackError::new(
                 format!(".adlc/config.json: Cannot read the file: {e}."),
@@ -480,15 +541,27 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
         .as_object()
         .ok_or_else(|| error("test must be an object.".into()))?;
     for key in test.keys() {
-        if !["command", "scopes", "results", "dataFiles"].contains(&key.as_str()) {
+        if ![
+            "command",
+            "scopes",
+            "results",
+            "dataFiles",
+            "budgetSeconds",
+            "broadTests",
+            "ciChecks",
+        ]
+        .contains(&key.as_str())
+        {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results and dataFiles, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests and ciChecks, then call done."
                 ),
             ));
         }
     }
+    step_budget_of(test.get("budgetSeconds"))?;
+    ci_checks_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
         None | Some(Value::Null) => {
@@ -676,4 +749,230 @@ fn dependents_cycle(scopes: &[ScopedCommand]) -> Option<Vec<usize>> {
             .then(|| visit(scopes, index, &mut marks, &mut Vec::new()))
             .flatten()
     })
+}
+
+/// The most mutant workers that `mutation.workers` may ask for.
+pub const MUTATION_WORKERS_MAX: u64 = 8;
+
+/// `mutation.workers` in the text of a `.adlc/config.json`: how many workers may run
+/// mutants of a pack that allows it. Absent means 1, which keeps every mutant on the
+/// sequential path. `"auto"` means [`auto_workers`] of the cores that this process may use.
+pub fn mutation_workers_from(text: &str) -> Result<usize, PackError> {
+    let error = |message: String| {
+        PackError::new(
+            format!(".adlc/config.json: {message}"),
+            format!(
+                "Set mutation.workers to an integer from 1 to {MUTATION_WORKERS_MAX} or to \"auto\", or remove it, then call done."
+            ),
+        )
+    };
+    let config: Value =
+        serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
+    match config.get("mutation").map(|section| section.get("workers")) {
+        None | Some(None) => Ok(1),
+        Some(Some(Value::String(auto))) if auto == "auto" => Ok(auto_workers(cores())),
+        Some(Some(value)) => value
+            .as_u64()
+            .filter(|workers| (1..=MUTATION_WORKERS_MAX).contains(workers))
+            .and_then(|workers| usize::try_from(workers).ok())
+            .ok_or_else(|| error(format!("mutation.workers is {value}."))),
+    }
+}
+
+/// The mutation pause limit in minutes from the run base. Absent means two step budgets.
+pub fn mutation_runaway_minutes(top: &Path, run_dir: &Path) -> Result<Option<u64>, PackError> {
+    const MAX_MINUTES: u64 = 1440;
+    let error = |message: String| {
+        PackError::new(
+            message,
+            format!(
+                "Set mutation.runawayMinutes in .adlc/config.json at the run base to a whole number from 0 to {MAX_MINUTES}, or remove it for the default of two step budgets."
+            ),
+        )
+    };
+    let base = crate::changes::base(run_dir)?;
+    let Some(text) =
+        crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(error)?
+    else {
+        return Ok(None);
+    };
+    let config: Value = serde_json::from_str(&text)
+        .map_err(|e| error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    config
+        .get("mutation")
+        .and_then(|section| section.get("runawayMinutes"))
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|minutes| *minutes <= MAX_MINUTES)
+                .ok_or_else(|| {
+                    error(format!(
+                        ".adlc/config.json: mutation.runawayMinutes is {value}."
+                    ))
+                })
+        })
+        .transpose()
+}
+
+/// The cores that this process may use. The standard library reads the CPU affinity and,
+/// on Linux, the CPU quota of the process's cgroup.
+pub fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
+/// The workers for `cores` cores: half of them, from 1 to the most that the setting allows.
+/// The other half is headroom for the threads of each test run and for the programs that
+/// tests start.
+pub fn auto_workers(cores: usize) -> usize {
+    (cores / 2).clamp(1, MUTATION_WORKERS_MAX as usize)
+}
+
+/// The least and the most seconds that `test.budgetSeconds` may set.
+pub const STEP_BUDGET_SECONDS: std::ops::RangeInclusive<u64> = 300..=3600;
+
+/// `test.budgetSeconds` in the text of a `.adlc/config.json`: the step budget that the
+/// commands of one step check share. Absent means [`crate::steps::STEP_BUDGET`].
+pub fn step_budget_from(text: &str) -> Result<std::time::Duration, PackError> {
+    let config: Value = serde_json::from_str(text)
+        .map_err(|e| step_budget_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    step_budget_of(
+        config
+            .get("test")
+            .and_then(|test| test.get("budgetSeconds")),
+    )
+}
+
+/// The step budget of the config at the commit `base`, or of the file in the working tree
+/// when `base` is `None`. A missing config means the default.
+pub fn step_budget(top: &Path, base: Option<&str>) -> Result<std::time::Duration, PackError> {
+    let text = match base {
+        Some(base) => {
+            crate::team_rules::base_text(top, base, ".adlc/config.json").map_err(|message| {
+                PackError::new(
+                    message,
+                    "Check that the run base commit is in the repository, then call done again.",
+                )
+            })?
+        }
+        None => config_text(top, At::Worktree).map_err(|e| {
+            step_budget_error(format!(".adlc/config.json: Cannot read the file: {e}."))
+        })?,
+    };
+    text.map_or(Ok(crate::steps::STEP_BUDGET), |text| {
+        step_budget_from(&text)
+    })
+}
+
+/// The CI checks that verify the broad tests, when `test.broadTests` is `ci` (contract
+/// §11, "Broad tests in CI"). `None` when the broad tests run locally, the default.
+pub fn ci_checks_from(text: &str) -> Result<Option<Vec<String>>, PackError> {
+    let value: Value = serde_json::from_str(text)
+        .map_err(|e| ci_checks_error(format!(".adlc/config.json: Invalid JSON: {e}.")))?;
+    match value.get("test").and_then(Value::as_object) {
+        Some(test) => ci_checks_of(test),
+        None => Ok(None),
+    }
+}
+
+/// [`ci_checks_from`] for the config at `at`. A missing file runs the broad tests locally.
+pub fn ci_checks(top: &Path, at: At<'_>) -> Result<Option<Vec<String>>, PackError> {
+    match config_text(top, at) {
+        Ok(Some(text)) => ci_checks_from(&text),
+        Ok(None) => Ok(None),
+        Err(e) => Err(ci_checks_error(format!(
+            ".adlc/config.json: Cannot read the file: {e}."
+        ))),
+    }
+}
+
+/// Longest CI check name. GitHub limits a check run name to 255 bytes.
+const CI_CHECK_NAME_BYTES: usize = 255;
+/// Most CI checks that `test.ciChecks` can name.
+const CI_CHECKS: usize = 16;
+
+fn ci_checks_of(test: &serde_json::Map<String, Value>) -> Result<Option<Vec<String>>, PackError> {
+    let ci = match test.get("broadTests") {
+        None => false,
+        Some(Value::String(mode)) if mode == "local" => false,
+        Some(Value::String(mode)) if mode == "ci" => true,
+        Some(value) => {
+            return Err(ci_checks_error(format!(
+                ".adlc/config.json: test.broadTests is {value}."
+            )));
+        }
+    };
+    let Some(list) = test.get("ciChecks") else {
+        return if ci {
+            Err(ci_checks_error(
+                ".adlc/config.json: test.broadTests is \"ci\", and test.ciChecks is missing."
+                    .into(),
+            ))
+        } else {
+            Ok(None)
+        };
+    };
+    if !ci {
+        return Err(ci_checks_error(
+            ".adlc/config.json: test.ciChecks needs test.broadTests set to \"ci\".".into(),
+        ));
+    }
+    let invalid = || {
+        ci_checks_error(format!(
+            ".adlc/config.json: test.ciChecks must be a list of 1 to {CI_CHECKS} different CI check names."
+        ))
+    };
+    let list = list
+        .as_array()
+        .filter(|list| (1..=CI_CHECKS).contains(&list.len()))
+        .ok_or_else(invalid)?;
+    let mut names: Vec<String> = Vec::new();
+    for name in list {
+        let name = name
+            .as_str()
+            .filter(|name| {
+                !name.trim().is_empty()
+                    && name.len() <= CI_CHECK_NAME_BYTES
+                    && !name.chars().any(char::is_control)
+            })
+            .ok_or_else(invalid)?;
+        if names.iter().any(|known| known == name) {
+            return Err(invalid());
+        }
+        names.push(name.to_owned());
+    }
+    Ok(Some(names))
+}
+
+fn ci_checks_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        format!(
+            "Set test.broadTests to \"ci\" and test.ciChecks to a list of 1 to {CI_CHECKS} CI check names, such as [\"tests (ubuntu-latest)\"], or remove both to run the broad tests locally, then call done."
+        ),
+    )
+}
+
+fn step_budget_of(value: Option<&Value>) -> Result<std::time::Duration, PackError> {
+    match value {
+        None => Ok(crate::steps::STEP_BUDGET),
+        Some(value) => value
+            .as_u64()
+            .filter(|seconds| STEP_BUDGET_SECONDS.contains(seconds))
+            .map(std::time::Duration::from_secs)
+            .ok_or_else(|| {
+                step_budget_error(format!(".adlc/config.json: test.budgetSeconds is {value}."))
+            }),
+    }
+}
+
+fn step_budget_error(message: String) -> PackError {
+    PackError::new(
+        message,
+        format!(
+            "Set test.budgetSeconds to a whole number of seconds from {} to {}, or remove it for the default of {} s, then call done.",
+            STEP_BUDGET_SECONDS.start(),
+            STEP_BUDGET_SECONDS.end(),
+            crate::steps::STEP_BUDGET.as_secs()
+        ),
+    )
 }

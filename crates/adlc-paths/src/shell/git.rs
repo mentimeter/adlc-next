@@ -72,12 +72,20 @@ pub(super) fn git_global_options(
             )));
         };
         // A leading separator without a drive is rooted on the current Windows
-        // drive or share, not relative to the previous -C folder.
-        ambiguous_folder |= root.is_some_and(|root| has_drive(root) || root.starts_with("\\\\"))
-            && dir.starts_with(['/', '\\']);
+        // drive or share, not relative to the previous -C folder. A `\\?\C:\` folder
+        // names one exact folder on a drive. Only the personal-settings scan reads it,
+        // to prove a separate repository or to name its writes.
+        let windows_root = root.is_some_and(|root| has_drive(root) || root.starts_with("\\\\"));
+        let exact = windows_root && separate && crate::verbatim::is_verbatim_drive(dir);
+        ambiguous_folder |= windows_root && dir.starts_with(['/', '\\']) && !exact;
         let mut next = Vec::new();
         for cwd in &folders {
-            union(&mut next, &[join_folder(cwd, dir)]);
+            let folder = if exact {
+                Some(dir.to_string())
+            } else {
+                join_folder(cwd, dir)
+            };
+            union(&mut next, &[folder]);
         }
         changed_folders.extend(next.iter().cloned());
         folders = next;
@@ -93,7 +101,7 @@ pub(super) fn git_global_options(
     if validate_root
         && words
             .get(i)
-            .is_some_and(|word| matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout"))
+            .is_some_and(|word| git_worktree_writer(&word.text))
         && let Some(root) = root
     {
         for cwd in &changed_folders {
@@ -333,39 +341,11 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     }
     if GIT_READ_ONLY.contains(&sub) {
-        // `--output=<file>` writes a file, and a git that reads short forms reads
-        // `--out` the same way. A longer name, such as `--output-indicator-new`, is
-        // a display option.
-        if rest.iter().any(|a| {
-            a.text.strip_prefix("--").is_some_and(|long| {
-                spells_long_option(
-                    long.split_once('=').map_or(long, |(key, _)| key),
-                    &["output"],
-                )
-            })
-        }) {
-            return Err(format!("git {sub} with an output file"));
-        }
-        // `git grep -O<program>` runs the program. Git reads the long name by any
-        // unique prefix.
-        if sub == "grep"
-            && rest.iter().take_while(|a| a.text != "--").any(|a| {
-                // The option may sit in a cluster of short options, such as `-nO`.
-                (a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('O'))
-                    || a.text.strip_prefix("--").is_some_and(|long| {
-                        spells_long_option(
-                            long.split_once('=').map_or(long, |(key, _)| key),
-                            &["open-files-in-pager"],
-                        )
-                    })
-            })
-        {
-            return Err("git grep with a program to open files".into());
+        if let Some(why) = git_read_writes(sub, rest.iter().map(|a| a.text.as_str())) {
+            return Err(why);
         }
         Ok(Vec::new())
-    } else if (sub == "branch"
-        && rest.len() == 1
-        && matches!(rest[0].literal()?, "--show-current" | "--list"))
+    } else if git_listing(sub, rest)
         || (sub == "worktree"
             && rest
                 .first()
@@ -374,6 +354,12 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
         Ok(Vec::new())
     } else if matches!(sub, "checkout" | "restore") {
         Ok(git_restore(sub, rest)?.targets)
+    } else if sub == "switch" {
+        Ok(git_switch(rest)?.targets)
+    } else if sub == "stash" {
+        Ok(git_stash(rest)?
+            .map(|restore| restore.targets)
+            .unwrap_or_default())
     } else if sub == "rm" {
         let mut options_end = false;
         for word in rest {
@@ -388,6 +374,53 @@ pub(super) fn git(args: &[Word]) -> Result<Vec<String>, String> {
         operands(rest, &[])
     } else {
         Err(format!("git {sub}"))
+    }
+}
+
+/// `git branch` and `git remote` in the forms that only list: `branch` with the flags
+/// `-a`, `-r`, `-v`, `-vv`, `--all`, `--remotes`, `--verbose` and `--show-current`, with
+/// `--list` and patterns, or with `--contains`, `--merged` or `--no-merged` and one
+/// revision; `remote` bare or with `-v`, and `remote get-url NAME`. A branch name without
+/// `--list` would create a branch, so no other operand passes. `--format` and `--sort` can
+/// name signature fields, so they stay out.
+pub(super) fn git_listing(sub: &str, rest: &[Word]) -> bool {
+    let words: Option<Vec<&str>> = rest.iter().map(|word| word.literal().ok()).collect();
+    let Some(words) = words else {
+        return false;
+    };
+    if rest.iter().any(|word| word.ansi_escape) {
+        return false;
+    }
+    match sub {
+        "branch" => {
+            let mut at = 0;
+            let mut listing = false;
+            while let Some(&word) = words.get(at) {
+                match word {
+                    "-a" | "-r" | "-v" | "-vv" | "--all" | "--remotes" | "--verbose"
+                    | "--show-current" | "--no-color" | "--color=never" => {}
+                    "--list" | "-l" => listing = true,
+                    "--contains" | "--merged" | "--no-merged" | "--points-at" => {
+                        listing = true;
+                        match words.get(at + 1) {
+                            Some(revision) if !revision.starts_with('-') => at += 1,
+                            _ => return false,
+                        }
+                    }
+                    option if option.starts_with('-') => return false,
+                    // A pattern after `--list`.
+                    _ if listing => {}
+                    _ => return false,
+                }
+                at += 1;
+            }
+            true
+        }
+        "remote" => {
+            matches!(words.as_slice(), [] | ["-v"] | ["--verbose"])
+                || matches!(words.as_slice(), ["get-url", name] if !name.starts_with('-'))
+        }
+        _ => false,
     }
 }
 
@@ -482,6 +515,14 @@ pub(super) struct GitRestore {
     pub(super) targets: Vec<String>,
     pub(super) places: Vec<PathspecPlace>,
     pub(super) worktree: bool,
+    /// The revisions that the files may come from: `--source` of `git restore`, or the
+    /// tree-ish of `git checkout`. Empty when git restores from the index.
+    pub(super) sources: Vec<String>,
+    /// The first operand of `git checkout` without `--`. Git reads it as a tree-ish
+    /// when it names one, and as a pathspec otherwise.
+    pub(super) maybe_source: Option<String>,
+    /// The pathspecs for the Cargo config check: the targets, and `.` for a switch.
+    pub(super) pathspecs: Vec<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -570,7 +611,7 @@ pub(super) fn git_restore_value(
     name: &str,
     attached: Option<&str>,
     args: &mut std::slice::Iter<'_, Word>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let value = match attached {
         Some(value) => value,
         None => args
@@ -581,7 +622,7 @@ pub(super) fn git_restore_value(
     if value.is_empty() || value.starts_with('-') {
         return Err(format!("git {sub} {name} needs a plain nonempty value"));
     }
-    Ok(())
+    Ok(value.to_string())
 }
 
 /// Git pathspecs may restore links absent from disk, not just ordinary files.
@@ -600,7 +641,10 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
             options_end = true;
             if checkout {
                 // The last operand before -- is a ref, never a pathspec.
-                ref_before_end = restore.targets.pop().is_some();
+                if let Some(source) = restore.targets.pop() {
+                    restore.sources.push(source);
+                    ref_before_end = true;
+                }
             }
         } else if !options_end && text.starts_with("--") {
             let (name, attached) = text
@@ -619,7 +663,12 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
                 _ => {}
             }
             match kind {
-                GitRestoreOption::Value => git_restore_value(sub, name, attached, &mut args)?,
+                GitRestoreOption::Value => {
+                    let value = git_restore_value(sub, name, attached, &mut args)?;
+                    if !checkout && name == "source" {
+                        restore.sources.push(value);
+                    }
+                }
                 GitRestoreOption::Flag if attached.is_some() => {
                     return Err(format!("git {sub} --{name} takes no value"));
                 }
@@ -633,17 +682,30 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
                 if flag == 'U' || checkout && matches!(flag, 'b' | 'B') || !checkout && flag == 's'
                 {
                     let value = &text[1 + at + flag.len_utf8()..];
-                    git_restore_value(
+                    let value = git_restore_value(
                         sub,
                         &format!("-{flag}"),
                         (!value.is_empty()).then_some(value),
                         &mut args,
                     )?;
+                    if !checkout && flag == 's' {
+                        restore.sources.push(value);
+                    }
                     break;
                 }
             }
         } else {
             restore.targets.push(text.into());
+        }
+    }
+    // Without `--`, `git checkout` reads its first operand as a tree-ish when it names
+    // one. The first operand may then be a source too. A lone operand that names a
+    // revision switches the whole worktree to it.
+    restore.pathspecs = restore.targets.clone();
+    if checkout && !options_end && !restore.targets.is_empty() {
+        restore.maybe_source = Some(restore.targets[0].clone());
+        if restore.targets.len() == 1 {
+            restore.pathspecs.push(".".into());
         }
     }
     restore.worktree = if checkout {
@@ -656,6 +718,131 @@ pub(super) fn git_restore(sub: &str, args: &[Word]) -> Result<GitRestore, String
     restore.places = places;
     restore.worktree |= worktree;
     Ok(restore)
+}
+
+/// Whether `sub` is a git command whose `-C` folder the guard checks: it changes files of
+/// the worktree that it runs in.
+pub(super) fn git_worktree_writer(sub: &str) -> bool {
+    matches!(
+        sub,
+        "rm" | "mv" | "restore" | "checkout" | "switch" | "stash"
+    )
+}
+
+/// `git switch -c <new-branch> [<start>]`: the one form of `git switch` that the guard reads. It
+/// writes no path. With a start point it can change any file that differs there, as
+/// `git checkout -b <new-branch> <start>` does.
+pub(super) fn git_switch(args: &[Word]) -> Result<GitRestore, String> {
+    let mut created = false;
+    let mut start: Vec<String> = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let text = literal_word(word)?;
+        match text {
+            "-q" | "--quiet" => {}
+            "-c" | "--create" => {
+                if created {
+                    return Err("git switch names a new branch twice".into());
+                }
+                created = true;
+                let name = literal_word(
+                    words
+                        .next()
+                        .ok_or_else(|| format!("git switch {text} needs a branch name"))?,
+                )?;
+                if name.is_empty() || name.starts_with('-') {
+                    return Err(format!(
+                        "git switch {text} needs a branch name, not `{name}`"
+                    ));
+                }
+            }
+            _ if text.starts_with('-') => {
+                return Err(format!(
+                    "git switch {text}; the guard reads only `git switch -c <new-branch> [<start>]`"
+                ));
+            }
+            _ => start.push(text.into()),
+        }
+    }
+    if !created || start.len() > 1 {
+        return Err("git switch without -c, or with more than one start point".into());
+    }
+    let mut restore = GitRestore {
+        worktree: !start.is_empty(),
+        ..GitRestore::default()
+    };
+    if !start.is_empty() {
+        restore.pathspecs.push(".".into());
+    }
+    restore.sources = start;
+    Ok(restore)
+}
+
+/// `git stash [push] [-q] [-k] [-m <message>] [-- <pathspec>...]` restores the paths to `HEAD`,
+/// as `git checkout HEAD -- <pathspec>...` does, so it is read as that restore. `git stash list`
+/// and `git stash show` only read: they give `None`. Every other stash command, including
+/// `pop`, `apply` and `drop`, is unknown, and so are `-u`, `-a` and `-p`.
+pub(super) fn git_stash(args: &[Word]) -> Result<Option<GitRestore>, String> {
+    let first = args.first().map(|word| word.text.as_str());
+    if matches!(first, Some("list" | "show")) {
+        // `git stash list` takes the options of `git log`, and `show` those of `git show`.
+        let mut as_log = args.to_vec();
+        as_log[0].text = if first == Some("list") { "log" } else { "show" }.into();
+        return if git_read_unsafe_options(&as_log) {
+            Err(format!(
+                "git stash {} with an option that can run a program or write a file",
+                args[0].text
+            ))
+        } else {
+            Ok(None)
+        };
+    }
+    let options = match first {
+        None => args,
+        Some("push") => &args[1..],
+        Some(text) if text.starts_with('-') => args,
+        Some(other) => return Err(format!("git stash {other}")),
+    };
+    let mut pathspecs = vec![{
+        let mut end = Word::new();
+        end.text = "--".into();
+        end
+    }];
+    let mut words = options.iter();
+    while let Some(word) = words.next() {
+        let text = literal_word(word)?;
+        if text == "--" {
+            pathspecs.extend(words.by_ref().cloned());
+            break;
+        }
+        match text {
+            "-q" | "--quiet" | "-k" | "--keep-index" | "--no-keep-index" => {}
+            "-m" | "--message" => {
+                let message = literal_word(
+                    words
+                        .next()
+                        .ok_or_else(|| format!("git stash {text} needs a message"))?,
+                )?;
+                if message.starts_with('-') {
+                    return Err(format!("git stash {text} needs a message, not `{message}`"));
+                }
+            }
+            _ if text.starts_with("--message=") => {}
+            _ if text.starts_with('-') => {
+                return Err(format!(
+                    "git stash {text}; the guard reads only -q, -k and -m, and a stash of untracked files is not read"
+                ));
+            }
+            _ => {
+                return Err(
+                    "git stash with a pathspec before `--`; put the pathspecs after `--`".into(),
+                );
+            }
+        }
+    }
+    let mut restore = git_restore("checkout", &pathspecs)?;
+    restore.sources.push("HEAD".into());
+    Ok(Some(restore))
 }
 
 pub(super) struct PathspecPlace {
@@ -689,4 +876,72 @@ pub(super) fn pathspec_places(paths: &[String]) -> (Vec<PathspecPlace>, bool) {
         }
     }
     (places, worktree)
+}
+
+#[cfg(test)]
+mod verbatim_folder_tests {
+    use super::*;
+
+    fn words(command: &str) -> Vec<Word> {
+        let mut commands = split_commands(tokenise(command).unwrap()).unwrap();
+        commands.remove(0).words
+    }
+
+    const WINDOWS_ROOT: &str = r"C:\work\repo";
+
+    #[test]
+    fn the_settings_scan_reads_a_verbatim_drive_folder_as_one_exact_folder() {
+        let words = words(r"git -C '\\?\D:\home\x\.config' status");
+        let (_, folders, ambiguous) = git_global_options(
+            &words,
+            &vec![Some("src".into())],
+            Some(WINDOWS_ROOT),
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(!ambiguous);
+        assert_eq!(folders, vec![Some(r"\\?\D:\home\x\.config".to_string())]);
+    }
+
+    #[test]
+    fn every_other_rooted_folder_stays_ambiguous() {
+        // The guard's own decision does not read the verbatim form.
+        let verbatim = words(r"git -C '\\?\D:\home\x' status");
+        assert!(
+            git_global_options(&verbatim, &vec![None], Some(WINDOWS_ROOT), true, false).is_err()
+        );
+        let (_, _, ambiguous) =
+            git_global_options(&verbatim, &vec![None], Some(WINDOWS_ROOT), false, false).unwrap();
+        assert!(ambiguous);
+        // A share, a drive-relative or a rooted folder is not one exact folder on a drive.
+        for command in [
+            r"git -C '\\?\UNC\server\share' status",
+            r"git -C '\\?\D:' status",
+            r"git -C '\\server\share' status",
+            r"git -C '\outside' status",
+            "git -C /outside status",
+        ] {
+            let words = words(command);
+            assert!(
+                git_global_options(&words, &vec![None], Some(WINDOWS_ROOT), true, true).is_err(),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_posix_root_keeps_a_verbatim_spelling_as_a_relative_name() {
+        let words = words(r"git -C '\\?\D:\x' status");
+        let (_, folders, ambiguous) = git_global_options(
+            &words,
+            &vec![Some("src".into())],
+            Some("/work/repo"),
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(!ambiguous);
+        assert_eq!(folders, vec![Some(r"src/\\?\D:\x".to_string())]);
+    }
 }

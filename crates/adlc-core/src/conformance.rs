@@ -195,39 +195,60 @@ fn signing_reply(input: &Value) -> Value {
         let v: adlc_evidence::HostVerification =
             serde_json::from_value(input["verification"].clone())
                 .map_err(|_| "invalid-verification")?;
-        Ok::<_, &str>(adlc_evidence::judge_allowed(
-            &v,
-            &domain,
-            input["step"].as_str().unwrap_or_default(),
-            input["actor"].as_str().unwrap_or_default(),
-            adlc_evidence::Allowed {
-                express: input["allowExpress"].as_bool().unwrap_or(false),
-                policy: input["allowPolicy"].as_bool().unwrap_or(false),
-                policy_waiver: input["allowPolicyWaiver"].as_bool().unwrap_or(false),
-            },
+        // A `signing/delegated-signer.jsonl` vector: `baseConfig` and `policy` are the
+        // trusted base's files. One that sets `signing.delegatedSigners` to `off` turns the
+        // delegation off, and one whose signing settings do not parse is a config error,
+        // never a silent file.
+        let files: Vec<String> = ["baseConfig", "policy"]
+            .iter()
+            .filter_map(|name| input.get(*name))
+            .map(Value::to_string)
+            .collect();
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let allowed =
+            adlc_evidence::delegated_signers_allowed_in(&files).map_err(|_| "config-error")?;
+        Ok::<_, &str>((
+            adlc_evidence::judge_allowed(
+                &v,
+                &domain,
+                input["step"].as_str().unwrap_or_default(),
+                input["actor"].as_str().unwrap_or_default(),
+                adlc_evidence::Allowed {
+                    express: input["allowExpress"].as_bool().unwrap_or(false),
+                    policy: input["allowPolicy"].as_bool().unwrap_or(false),
+                    policy_waiver: input["allowPolicyWaiver"].as_bool().unwrap_or(false),
+                },
+            ),
+            allowed,
         ))
     })();
-    // A `signing/delegated-signer.jsonl` vector: `delegation` is the holding delegation
-    // whose key verifies the statement's signature.
-    let result = result.map(|outcome| match input.get("delegation") {
-        None => outcome,
-        Some(delegation) => {
-            let delegation = delegation.as_object().map(|d| adlc_evidence::Delegation {
+    // `delegation` is the delegation of the run. `signedBy` is the public key that signed
+    // the statement; absent, it is the delegated key.
+    let result = result.map(|(outcome, allowed)| match input.get("delegation") {
+        Some(delegation) if allowed => {
+            let field = |name: &str| {
+                delegation
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            let delegation = adlc_evidence::Delegation {
                 id: "remote-000000000000".into(),
-                key: d
-                    .get("key")
+                key: field("key"),
+                expires: field("expires"),
+                // A delegation from the owner's `delegate` decision names its issue time.
+                from: delegation
+                    .get("from")
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .into(),
-                expires: d
-                    .get("expires")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .into(),
-            });
+                    .map(str::to_string),
+            };
+            let signer = input["signedBy"]
+                .as_str()
+                .map_or_else(|| delegation.key.clone(), str::to_string);
             adlc_evidence::delegated_outcome(
                 outcome,
-                delegation.as_ref(),
+                adlc_evidence::delegation_for_signer(&delegation, &signer),
                 input["step"].as_str().unwrap_or_default(),
                 input["actor"].as_str().unwrap_or_default(),
                 input["source"]
@@ -238,6 +259,7 @@ fn signing_reply(input: &Value) -> Value {
             )
             .0
         }
+        _ => outcome,
     });
     let mut reply = match result {
         Ok(outcome) => serde_json::to_value(outcome).expect("serializable outcome"),

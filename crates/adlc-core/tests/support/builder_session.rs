@@ -53,11 +53,6 @@ impl BuilderRun {
             .join(format!(".adlc/changes/{}/spec.md", fixture.run));
         std::fs::write(spec, format!("# Ready\n\n## Intent\nReturn true when ready.\n\n## Done when\nReady is true.\nThe package stays valid.\n\n## Out of scope\n- Other behavior.\n\n{changed_tests}---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git rev-parse --is-inside-work-tree`\n")).unwrap();
         commit(&fixture.top);
-        let first = fixture.ask("s", "done", json!({}));
-        assert!(
-            support::planning::commit_after_refusal(&fixture.top, &first),
-            "{first}"
-        );
         let mut planned = fixture.ask("s", "done", json!({}));
         if second_signal || !changed_tests.is_empty() {
             assert_eq!(planned["step"], "plan-approval", "{planned}");
@@ -255,15 +250,11 @@ fn saved_signals(f: &BuilderRun) -> Value {
     serde_json::from_slice(&std::fs::read(f.dir().join("signals.json")).unwrap()).unwrap()
 }
 
-fn assert_test_change_refused(reply: &Value) {
-    assert_eq!(reply["refusal"]["code"], "existing-test-change", "{reply}");
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("tests/ready.rs"),
-        "{reply}"
-    );
+/// A change to an existing test never refuses `done`. The signal records it, and review
+/// reads it (contract section 5, "`existing-test-change`"). The step's other checks still
+/// apply, such as a test that must fail first.
+fn assert_test_change_passes(reply: &Value) {
+    assert_ne!(reply["refusal"]["code"], "existing-test-change", "{reply}");
 }
 
 #[test]
@@ -272,42 +263,8 @@ fn build_uses_the_approved_changed_test_reason() {
 }
 
 #[test]
-fn build_refuses_an_unlisted_changed_test() {
+fn build_passes_an_unlisted_changed_test_and_records_the_signal() {
     check_changed_test_at_build("");
-}
-
-#[test]
-fn build_refuses_only_the_unlisted_changed_test_when_both_are_edited() {
-    let other = "tests/other.rs";
-    let started = BuilderRun::start_with_base_tests(
-        false,
-        true,
-        &[
-            ("tests/ready.rs", BASE_TEST),
-            (other, "#[test]\nfn other() {}\n"),
-        ],
-    );
-    let (mut f, _) = BuilderRun::plan(started, false, true, CHANGED_TESTS);
-    std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
-    commit(&f.top);
-    let building = f.ask("s", "done", json!({}));
-    assert_eq!(building["step"], "build", "{building}");
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        BASE_TEST.replace("assert!(!", "assert!("),
-    )
-    .unwrap();
-    std::fs::write(f.top.join(other), "#[test]\nfn renamed() {}\n").unwrap();
-    let refused = f.green("s");
-    assert_eq!(
-        refused["refusal"]["code"], "existing-test-change",
-        "{refused}"
-    );
-    for field in ["message", "next"] {
-        let text = refused["refusal"][field].as_str().unwrap();
-        assert!(text.contains(other), "{refused}");
-        assert!(!text.contains("tests/ready.rs"), "{refused}");
-    }
 }
 
 fn check_changed_test_at_build(changed_tests: &str) {
@@ -324,92 +281,35 @@ fn check_changed_test_at_build(changed_tests: &str) {
     )
     .unwrap();
     let checked = f.green("s");
-    if changed_tests.is_empty() {
-        assert_test_change_refused(&checked);
-    } else {
-        assert_eq!(checked["step"], "static-checks", "{checked}");
-        assert_eq!(checked["ok"], true, "{checked}");
-        assert!(
-            checked["questions"].is_null() || checked["questions"] == json!([]),
-            "{checked}"
-        );
-        let saved = saved_signals(&f);
-        assert_eq!(
-            saved["steps"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter(|step| *step == "plan-approval")
-                .count(),
-            1,
-            "{saved}"
-        );
-    }
+    assert_eq!(checked["step"], "static-checks", "{checked}");
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert!(
+        checked["questions"].is_null() || checked["questions"] == json!([]),
+        "{checked}"
+    );
+    // The signal adds review, and never a new plan approval.
+    let saved = saved_signals(&f);
+    let steps = saved["steps"].as_array().unwrap();
+    let approvals = steps.iter().filter(|step| *step == "plan-approval").count();
+    assert_eq!(approvals, usize::from(!changed_tests.is_empty()), "{saved}");
+    assert!(steps.iter().any(|step| step == "review"), "{saved}");
     assert!(existing_test_signal(&f));
 }
 
 #[test]
-fn existing_assertion_rewrite_needs_an_approved_plan_line() {
+fn existing_assertion_rewrite_passes_test_first_and_records_the_signal() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
     let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
     std::fs::write(f.top.join("tests/ready.rs"), &rewritten).unwrap();
     commit(&f.top);
-    assert_test_change_refused(&f.ask("s", "done", json!({})));
-    assert!(existing_test_signal(&f));
-
-    let spec = f.top.join(format!(".adlc/changes/{}/spec.md", f.run));
-    let original = std::fs::read_to_string(&spec).unwrap();
-    let edited = original.replace("\n---", &format!("\n{CHANGED_TESTS}---"));
-    std::fs::write(&spec, edited).unwrap();
-    commit(&f.top);
-    assert_test_change_refused(&f.ask("s", "done", json!({})));
-
-    std::fs::write(&spec, &original).unwrap();
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        format!("{BASE_TEST}{NEW_TEST}"),
-    )
-    .unwrap();
-    commit(&f.top);
     let checked = f.ask("s", "done", json!({}));
-    assert_eq!(checked["step"], "plan-approval", "{checked}");
-    assert!(
-        existing_test_signal(&f),
-        "restoring the test must not drop the signal"
-    );
-    let follow = f.ask(
-        "s",
-        "answer",
-        json!({"question":checked["questions"][0]["id"],"text":"change"}),
-    );
-    let revise = f.ask("s", "answer", json!({"question":follow["questions"][0]["id"],"text":"Keep the original test and document the additional check."}));
-    assert_eq!(revise["dispatch"]["role"], "planner", "{revise}");
-    let ticket = spec.with_file_name("ticket.json");
-    let ticket_before = std::fs::read(&ticket).unwrap();
-    for (path, decision) in [(&spec, "allow"), (&ticket, "deny")] {
-        let guard = f.ask(
-            "s",
-            "tool-before",
-            json!({"tool":"write","args":{"filePath":path,"content":"synthetic"}}),
-        );
-        assert_eq!(guard["decision"], decision, "{guard}");
-    }
-    std::fs::write(
-        &spec,
-        original.replace("Other behavior.", "The original test stays in place."),
-    )
-    .unwrap();
-    commit(&f.top);
-    let revised = f.ask("s", "next", json!({}));
-    assert_ne!(revised["questions"][0]["id"], checked["questions"][0]["id"]);
-    support::signing::approve_signal_plan(&f.top, &f.run);
-    let build = f.ask("s", "done", json!({}));
-    assert_eq!(build["step"], "build", "{build}");
-    assert_eq!(std::fs::read(ticket).unwrap(), ticket_before);
+    assert_test_change_passes(&checked);
+    assert_eq!(checked["step"], "build", "{checked}");
+    assert!(existing_test_signal(&f));
 }
 
 #[test]
-fn static_checks_refuses_rewrite_of_an_existing_test_after_build() {
+fn static_checks_passes_a_rewrite_of_an_existing_test_after_build() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
     std::fs::write(
         f.top.join("tests/extra.rs"),
@@ -438,12 +338,12 @@ fn static_checks_refuses_rewrite_of_an_existing_test_after_build() {
     )
     .unwrap();
     commit(&f.top);
-    assert_test_change_refused(&f.ask("s", "done", json!({})));
+    assert_test_change_passes(&f.ask("s", "done", json!({})));
     assert!(existing_test_signal(&f));
 }
 
 #[test]
-fn inserting_ignore_before_an_existing_test_requires_approval() {
+fn inserting_ignore_before_an_existing_test_records_the_signal() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
     std::fs::write(
         f.top.join("tests/ready.rs"),
@@ -451,19 +351,12 @@ fn inserting_ignore_before_an_existing_test_requires_approval() {
     )
     .unwrap();
     commit(&f.top);
-    let refused = f.ask("s", "done", json!({}));
-    assert_test_change_refused(&refused);
-    assert!(
-        refused["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("after the existing ones")
-    );
+    assert_test_change_passes(&f.ask("s", "done", json!({})));
     assert!(existing_test_signal(&f));
 }
 
 #[test]
-fn appending_ignore_to_an_existing_test_file_requires_approval() {
+fn appending_ignore_to_an_existing_test_file_records_the_signal() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
     let ignored = NEW_TEST.replacen("#[test]", "#[test]\n#[ignore]", 1);
     std::fs::write(
@@ -472,31 +365,8 @@ fn appending_ignore_to_an_existing_test_file_requires_approval() {
     )
     .unwrap();
     commit(&f.top);
-    assert_test_change_refused(&f.ask("s", "done", json!({})));
+    assert_test_change_passes(&f.ask("s", "done", json!({})));
     assert!(existing_test_signal(&f));
-}
-
-#[test]
-fn appended_marker_refusal_names_the_marker_and_its_line() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    let line = r#"#[ignore = "optional exercise"]"#;
-    let ignored = NEW_TEST.replacen("#[test]", &format!("#[test]\n{line}"), 1);
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        format!("{BASE_TEST}{ignored}"),
-    )
-    .unwrap();
-    commit(&f.top);
-    let refused = f.ask("s", "done", json!({}));
-    assert_test_change_refused(&refused);
-    let message = refused["refusal"]["message"].as_str().unwrap();
-    assert!(
-        message.contains(&format!("`tests/ready.rs` adds `#[ignore` in `{line}`")),
-        "{refused}"
-    );
-    let next = refused["refusal"]["next"].as_str().unwrap();
-    assert!(next.contains("reword the line"), "{refused}");
-    assert!(next.contains("## Changed tests"), "{refused}");
 }
 
 #[test]
@@ -536,7 +406,12 @@ fn minimal_test_rewrite_escalates_to_a_plan_and_build() {
     if support::planning::commit_after_refusal(&f.top, &checked) {
         checked = f.ask("s", "done", json!({}));
     }
-    assert_test_change_refused(&checked);
+    // At `plan`, the plan must still give a reason for each existing test that the work
+    // already changed.
+    assert_eq!(
+        checked["refusal"]["code"], "existing-test-change",
+        "{checked}"
+    );
     let revised = std::fs::read_to_string(&spec)
         .unwrap()
         .replace("\n---", &format!("\n{CHANGED_TESTS}---"));
@@ -583,28 +458,7 @@ fn changing_a_test_to_a_symlink_is_not_a_mode_only_edit() {
         .unwrap();
     assert!(status.success());
     std::os::unix::fs::symlink(BASE_TEST, f.top.join("tests/ready.rs")).unwrap();
-    assert_test_change_refused(&f.ask("s", "done", json!({})));
-}
-
-#[test]
-fn changed_test_check_reports_a_plan_read_error() {
-    let (mut f, _) = BuilderRun::prepare(false, true, true, "");
-    std::fs::remove_file(f.top.join(format!(".adlc/changes/{}/spec.md", f.run))).unwrap();
-    std::fs::write(
-        f.top.join("tests/ready.rs"),
-        BASE_TEST.replace("assert!(!", "assert!("),
-    )
-    .unwrap();
-    commit(&f.top);
-    let checked = f.ask("s", "done", json!({}));
-    assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
-    assert!(
-        checked["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("spec.md"),
-        "{checked}"
-    );
+    assert_test_change_passes(&f.ask("s", "done", json!({})));
     assert!(existing_test_signal(&f));
 }
 
@@ -623,16 +477,7 @@ fn approved_existing_assertion_rewrite_passes_test_first() {
         existing_test_signal(&f),
         "approved rewrite must record the diff signal"
     );
-
-    let spec = f.top.join(format!(".adlc/changes/{}/spec.md", f.run));
-    let approved = std::fs::read_to_string(&spec).unwrap();
-    std::fs::write(&spec, approved.replace("defaults", "switches")).unwrap();
-    assert_test_change_refused(&f.green("s"));
-    assert!(!f.dir().join("output/build").exists());
-
-    std::fs::write(spec, approved).unwrap();
-    commit(&f.top);
-    let checked = f.ask("s", "done", json!({}));
+    let checked = f.green("s");
     assert_eq!(checked["step"], "static-checks", "{checked}");
 }
 
@@ -651,9 +496,9 @@ fn adding_an_assertion_to_an_existing_test_file_does_not_raise_the_signal() {
 }
 
 #[test]
-fn build_refuses_a_renamed_base_test_without_test_first() {
+fn build_passes_a_renamed_base_test_without_test_first() {
     if super::fixture::isolated(
-        "builder_session::build_refuses_a_renamed_base_test_without_test_first",
+        "full_lifecycle::builder_session::build_passes_a_renamed_base_test_without_test_first",
     ) {
         return;
     }
@@ -664,7 +509,7 @@ fn build_refuses_a_renamed_base_test_without_test_first() {
     )
     .unwrap();
     commit(&f.top);
-    assert_test_change_refused(&f.ask("s", "done", json!({})));
+    assert_test_change_passes(&f.ask("s", "done", json!({})));
     assert!(existing_test_signal(&f));
 }
 
@@ -684,7 +529,9 @@ fn continues(packet: &Value, step: &str) {
 
 #[test]
 fn builder_handback_does_not_spend_a_try() {
-    if super::fixture::isolated("builder_session::builder_handback_does_not_spend_a_try") {
+    if super::fixture::isolated(
+        "full_lifecycle::builder_session::builder_handback_does_not_spend_a_try",
+    ) {
         return;
     }
     let (mut f, _) = BuilderRun::new(false);
@@ -701,8 +548,13 @@ fn builder_handback_does_not_spend_a_try() {
         "builder handback spent a try"
     );
     f.ask("s", "next", json!({}));
-    f.ask("s", "turn-ended", json!({}));
-    assert_eq!(f.state()["flail"]["test-first"], 2);
+    let reply = f.ask("s", "turn-ended", json!({}));
+    assert!(reply["nudge"].is_string(), "{reply}");
+    assert_eq!(
+        f.state()["flail"]["test-first"],
+        1,
+        "a turn end spent a try"
+    );
 }
 
 fn hand_back(packet: &Value) {
@@ -753,8 +605,50 @@ fn rust_fixture_one_builder_session_runs_from_test_first_to_mutation() {
 }
 
 #[test]
+fn test_first_insert_into_an_existing_test_file_keeps_one_builder() {
+    const LATER_TEST: &str = "\n#[test]\nfn later() {\n    let _ = builder_fixture::ready();\n}\n";
+    let base = format!("{BASE_TEST}{LATER_TEST}");
+    let (mut f, planned) = BuilderRun::plan(
+        BuilderRun::start_with_base_tests(false, true, &[("tests/ready.rs", &base)]),
+        false,
+        true,
+        "",
+    );
+    assert!(
+        planned["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("Dispatch the builder once"),
+        "{planned}"
+    );
+    assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
+    // The new test goes between the two existing tests, so the old lines are no longer a prefix.
+    std::fs::write(
+        f.top.join("tests/ready.rs"),
+        format!("{BASE_TEST}{NEW_TEST}{LATER_TEST}"),
+    )
+    .unwrap();
+    commit(&f.top);
+    let packet = f.ask("b", "done", json!({}));
+    assert!(existing_test_signal(&f), "{packet}");
+    continues(&packet, "build");
+    assert_eq!(f.state()["builder"], "b");
+    let saved = saved_signals(&f);
+    assert!(
+        saved["reviewers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reviewer| reviewer == "tests"),
+        "{saved}"
+    );
+}
+
+#[test]
 fn second_signal_keeps_two_builder_dispatches() {
-    if super::fixture::isolated("builder_session::second_signal_keeps_two_builder_dispatches") {
+    if super::fixture::isolated(
+        "full_lifecycle::builder_session::second_signal_keeps_two_builder_dispatches",
+    ) {
         return;
     }
     let (mut f, planned) = BuilderRun::new(true);
@@ -923,7 +817,8 @@ fn builder_writes_only_tests_until_test_first_passes() {
     assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
     continues(&f.red("b"), "build");
     assert_eq!(f.guard("src/lib.rs")["decision"], "allow");
-    assert_eq!(f.guard("tests/ready.rs")["decision"], "deny");
+    // Build may fix a test that test-first wrote.
+    assert_eq!(f.guard("tests/ready.rs")["decision"], "allow");
 }
 
 #[test]
@@ -953,36 +848,24 @@ fn guard_write(f: &mut BuilderRun, path: &str, content: &str) -> Value {
 }
 
 #[test]
-fn build_guard_denies_an_unlisted_test_change_with_the_done_refusal() {
+fn build_guard_allows_a_changed_base_test_and_done_records_the_signal() {
     let (mut f, _) = BuilderRun::prepare(false, true, true, "");
     std::fs::write(f.top.join("tests/extra.rs"), NEW_TEST.trim_start()).unwrap();
     commit(&f.top);
     assert_eq!(f.ask("s", "done", json!({}))["step"], "build");
 
-    let appended = guard_write(&mut f, "tests/ready.rs", &format!("{BASE_TEST}{NEW_TEST}"));
-    assert_eq!(appended["decision"], "allow", "{appended}");
     let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
-    let denied = guard_write(&mut f, "tests/ready.rs", &rewritten);
-    assert_eq!(denied["decision"], "deny", "{denied}");
-    let marked = guard_write(
-        &mut f,
-        "tests/ready.rs",
-        &format!("{BASE_TEST}\n#[ignore]\n#[test]\nfn later() {{}}\n"),
-    );
-    assert_eq!(marked["decision"], "deny", "{marked}");
-    assert!(
-        marked["next"]
-            .as_str()
-            .unwrap()
-            .ends_with(adlc_paths::existing_tests::MARKER_NEXT),
-        "{marked}"
-    );
-
+    for content in [
+        format!("{BASE_TEST}{NEW_TEST}"),
+        rewritten.clone(),
+        format!("{BASE_TEST}\n#[ignore]\n#[test]\nfn later() {{}}\n"),
+    ] {
+        let reply = guard_write(&mut f, "tests/ready.rs", &content);
+        assert_eq!(reply["decision"], "allow", "{reply}");
+    }
     std::fs::write(f.top.join("tests/ready.rs"), &rewritten).unwrap();
-    let refused = f.green("s");
-    assert_test_change_refused(&refused);
-    assert_eq!(denied["reason"], refused["refusal"]["message"], "{refused}");
-    assert_eq!(denied["next"], refused["refusal"]["next"], "{refused}");
+    assert_test_change_passes(&f.green("s"));
+    assert!(existing_test_signal(&f));
 }
 
 #[test]
@@ -1046,28 +929,21 @@ fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
     let reply = guard_write(&mut f, "tests/ready.rs", BASE_TEST);
     assert_eq!(reply["decision"], "allow", "{reply}");
 
-    // A real change to a base test still denies, through each tool.
+    // A real change to a base test passes the guard too; `done` records the signal.
     let rewritten = BASE_TEST.replace("assert!(!", "assert!(");
     let reply = guard_write(&mut f, "tests/ready.rs", &format!("{rewritten}{NEW_TEST}"));
-    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_eq!(reply["decision"], "allow", "{reply}");
     let edit = json!({"filePath":file,"oldString":"assert!(!builder_fixture","newString":"assert!(builder_fixture"});
     let reply = guard_call(&mut f, "edit", edit);
-    assert_eq!(reply["decision"], "deny", "{reply}");
-    let marked = format!("{BASE_TEST}\n#[ignore]\n#[test]\nfn later() {{}}\n");
-    let reply = guard_write(&mut f, "tests/ready.rs", &marked);
-    assert_eq!(reply["decision"], "deny", "{reply}");
+    assert_eq!(reply["decision"], "allow", "{reply}");
     for command in [
         "echo x > tests/ready.rs",
         "git show HEAD:tests/ready.rs > tests/ready.rs",
-        "git show HEAD:tests/ready.rs >> tests/ready.rs",
-        "git show HEAD:src/lib.rs > tests/ready.rs",
         "git checkout -- tests/ready.rs",
-        "git checkout HEAD~1 -- tests/ready.rs",
         "git restore tests/ready.rs",
-        "git checkout HEAD -- tests/ready.rs && echo x > tests/ready.rs",
     ] {
         let reply = guard_call(&mut f, "bash", bash(command));
-        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert_eq!(reply["decision"], "allow", "{command}: {reply}");
     }
 
     // After a commit of the append, HEAD holds the new tests. Fixing them and
@@ -1085,11 +961,6 @@ fn test_first_guard_allows_fixing_appended_tests_and_restoring_the_file() {
         bash("git restore --source=HEAD -- tests/ready.rs"),
     );
     assert_eq!(reply["decision"], "allow", "{reply}");
-
-    // A filter attribute could change what git writes, so the restore gets the normal check.
-    std::fs::write(f.top.join(".gitattributes"), "tests/** filter=synthetic\n").unwrap();
-    let reply = guard_call(&mut f, "bash", bash("git checkout HEAD -- tests/ready.rs"));
-    assert_eq!(reply["decision"], "deny", "{reply}");
 }
 
 const BASE_DATA: &str = "{\"case\":\"base\"}\n";
@@ -1115,7 +986,7 @@ fn data_run(changed_tests: &str) -> (BuilderRun, Value) {
 /// Test data from `test.dataFiles` is writable at test-first, freezes with the tests, and
 /// an existing data file follows the `## Changed tests` rule of existing tests.
 #[test]
-fn test_data_is_written_at_test_first_frozen_and_kept_as_an_existing_test() {
+fn test_data_is_written_at_test_first_and_counts_as_an_existing_test() {
     let (mut f, planned) = data_run("");
     assert_eq!(planned["step"], "test-first", "{planned}");
     let may_write = planned["mayWrite"].as_array().unwrap();
@@ -1125,9 +996,8 @@ fn test_data_is_written_at_test_first_frozen_and_kept_as_an_existing_test() {
     );
     let appended = format!("{BASE_DATA}{{\"case\":\"new\"}}\n");
     for (path, content, decision) in [
-        // An appended data line can override an earlier case, so it needs a reason too.
-        ("testdata/cases.jsonl", appended.as_str(), "deny"),
-        ("testdata/cases.jsonl", "{\"case\":\"changed\"}\n", "deny"),
+        ("testdata/cases.jsonl", appended.as_str(), "allow"),
+        ("testdata/cases.jsonl", "{\"case\":\"changed\"}\n", "allow"),
         ("testdata/new.jsonl", "{\"case\":\"new\"}\n", "allow"),
         ("testdata/new.rs", "pub fn new() {}\n", "deny"),
     ] {
@@ -1140,35 +1010,15 @@ fn test_data_is_written_at_test_first_frozen_and_kept_as_an_existing_test() {
     commit(&f.top);
     let built = f.ask("s", "done", json!({}));
     assert_eq!(built["step"], "build", "{built}");
-    let frozen: Value =
-        serde_json::from_slice(&std::fs::read(f.dir().join("frozen.json")).unwrap()).unwrap();
-    assert!(
-        frozen["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|file| file["path"] == "testdata/new.jsonl"),
-        "{frozen}"
-    );
 
-    // A changed line in base test data refuses as a changed existing test does.
+    // A changed line in base test data records the signal, as a changed existing test does.
     std::fs::write(
         f.top.join("testdata/cases.jsonl"),
         "{\"case\":\"changed\"}\n",
     )
     .unwrap();
-    let refused = f.green("s");
-    assert_eq!(
-        refused["refusal"]["code"], "existing-test-change",
-        "{refused}"
-    );
-    assert!(
-        refused["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("testdata/cases.jsonl"),
-        "{refused}"
-    );
+    assert_test_change_passes(&f.green("s"));
+    assert!(existing_test_signal(&f));
 }
 
 #[test]

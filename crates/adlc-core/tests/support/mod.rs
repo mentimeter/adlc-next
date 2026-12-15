@@ -1,5 +1,5 @@
 //! Shared helpers for the integration tests.
-//! Each new test file links another binary on Linux. See [disk measurements](README.md).
+//! The test binary loads this module once, in `tests/it/main.rs`. See [disk measurements](README.md).
 #![allow(dead_code)]
 
 pub mod model;
@@ -12,6 +12,13 @@ pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this ste
 
 use std::path::PathBuf;
 use std::process::Command;
+
+/// The text that agent text shows for `file` in the run folder of `run`, when the Git common
+/// folder is `<repo>/.git` (contract section 2, paths in text): `repo` in platform form, then
+/// `/.git/adlc-next/runs/<run>/<file>`. On platforms whose separator is `/`, this is the path.
+pub fn run_file_text(repo: &std::path::Path, run: &str, file: &str) -> String {
+    format!("{}/.git/adlc-next/runs/{run}/{file}", repo.display())
+}
 
 /// Tools the core finds through its trusted lookup. That lookup skips every PATH folder
 /// inside a checkout, including Cargo's target folder, so a fake one there never runs.
@@ -53,6 +60,42 @@ pub fn write_executable(path: &std::path::Path, contents: &str, mode: u32) {
         );
     }
     write_executable_in_checkout(path, contents, mode);
+}
+
+/// The file name and contents of a stand-in OpenCode that exits 0. Doctor looks for
+/// `opencode.cmd` on Windows, and for `opencode` elsewhere.
+pub fn opencode_stand_in() -> (&'static str, &'static str) {
+    if cfg!(windows) {
+        ("opencode.cmd", "@exit /b 0\r\n")
+    } else {
+        ("opencode", "#!/bin/sh\nexit 0\n")
+    }
+}
+
+/// Puts a stand-in OpenCode in `dir`, so a PATH that holds `dir` finds OpenCode.
+pub fn write_opencode_stand_in(dir: &std::path::Path, mode: u32) -> PathBuf {
+    let (name, contents) = opencode_stand_in();
+    let path = dir.join(name);
+    write_executable(&path, contents, mode);
+    path
+}
+
+/// Puts a stand-in OpenCode beside the binary under test, once per test process, and returns
+/// that folder. A PATH that holds only this folder then finds OpenCode.
+pub fn opencode_beside_binary() -> &'static std::path::Path {
+    static STAND_IN: std::sync::Once = std::sync::Once::new();
+    let folder = std::path::Path::new(BIN).parent().unwrap();
+    STAND_IN.call_once(|| {
+        let (name, contents) = opencode_stand_in();
+        let stand_in = folder.join(name);
+        if !stand_in.is_file() {
+            // Write beside the binary, then rename, so a parallel test never sees a partial file.
+            let tmp = folder.join(format!("{name}.tmp{}", std::process::id()));
+            write_executable_in_checkout(&tmp, contents, 0o755);
+            std::fs::rename(&tmp, &stand_in).unwrap();
+        }
+    });
+    folder
 }
 
 /// Write an executable script anywhere, including a trusted tool name inside a checkout.

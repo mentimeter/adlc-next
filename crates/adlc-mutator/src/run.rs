@@ -270,8 +270,24 @@ pub fn run(
     timeout: Duration,
     runner: &mut impl Runner,
 ) -> Result<(), MutatorError> {
+    run_reporting(top, state, mutants, deadline, timeout, runner, &mut |_| {})
+}
+
+/// Runs the mutants as [`run`] does, and calls `decided` with each mutant as soon as it has an
+/// outcome and `result.json` holds it. A cut mutant stays pending and is not reported.
+pub fn run_reporting(
+    top: &Path,
+    state: &Path,
+    mutants: &mut [Mutant],
+    deadline: Instant,
+    timeout: Duration,
+    runner: &mut impl Runner,
+    decided: &mut dyn FnMut(&Mutant),
+) -> Result<(), MutatorError> {
     let mut times = ResetTimes::default();
-    let result = run_inner(top, state, mutants, deadline, timeout, runner, &mut times);
+    let result = run_inner(
+        top, state, mutants, deadline, timeout, runner, decided, &mut times,
+    );
     result.and(times.finish())
 }
 fn align_line_endings(mutant: &mut Mutant, source: &[u8]) -> Result<(), MutatorError> {
@@ -307,6 +323,8 @@ fn align_line_endings(mutant: &mut Mutant, source: &[u8]) -> Result<(), MutatorE
     mutant.end = start + mutant.original.len();
     Ok(())
 }
+// The loop needs each input; a struct for them would only rename the arguments.
+#[allow(clippy::too_many_arguments)]
 fn run_inner(
     top: &Path,
     state: &Path,
@@ -314,12 +332,17 @@ fn run_inner(
     deadline: Instant,
     timeout: Duration,
     runner: &mut impl Runner,
+    decided: &mut dyn FnMut(&Mutant),
     times: &mut ResetTimes,
 ) -> Result<(), MutatorError> {
     recover(top, state)?;
     fs::create_dir_all(state).map_err(error)?;
     let mut finished_here = false;
-    for index in 0..mutants.len() {
+    // The mutants that the runner decides without a rebuild run first. They are fast, so a
+    // slow mutant before them must not use the time of the call.
+    let mut order = (0..mutants.len()).collect::<Vec<_>>();
+    order.sort_by_key(|index| !runner.first(&mutants[*index]));
+    for index in order {
         if mutants[index].outcome != "pending" {
             continue;
         }
@@ -329,58 +352,105 @@ fn run_inner(
         }
         // After a mutant finished in this call, start no mutant that the time left cannot
         // finish. It stays pending, and the next call gives it a whole budget.
+        let fast = runner.first(&mutants[index]);
         if finished_here
-            && expected(
+            && expected_of_kind(
                 mutants,
                 runner.test_command(&mutants[index].file).map(|(c, _)| c),
+                fast,
             )
             .is_some_and(|expected| left < expected)
         {
             break;
         }
         let mutant = &mut mutants[index];
-        let file = path(top, &mutant.file)?;
-        let original = fs::read(&file).map_err(error)?;
-        align_line_endings(mutant, &original)?;
-        save_synced(&state.join("restore.bin"), &original)?;
-        sync_dir(state)?;
-        let mutated = mutant.apply(&original);
-        let temporary = temporary(&file.canonicalize().map_err(error)?);
-        save_synced(
-            &state.join("restore.json.tmp"),
-            json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&original)),"mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(&mutated))})
-                .to_string().as_bytes(),
-        )?;
-        fs::rename(state.join("restore.json.tmp"), state.join("restore.json")).map_err(error)?;
-        sync_dir(state)?;
-        times.0.insert(file.clone());
-        let mut restore = Restore {
-            file,
-            temporary,
-            original,
-            state: state.to_path_buf(),
-            armed: true,
-        };
-        write(&restore.file, &restore.temporary, &mutated, true)?;
-        let left = runner.time_left(deadline);
-        if left.is_zero() {
-            restore.restore()?;
-            break;
-        }
         let start = Instant::now();
-        let allowed = timeout.min(left);
-        if let Some((command, tests)) = runner.test_command(&mutant.file) {
-            mutant.command = Some(command.into());
-            mutant.tests = Some(tests);
+        // The time that `before_classic` took, which is no part of the mutant's time.
+        let mut gate = Duration::ZERO;
+        let mut limit = runner.limit(timeout);
+        let mut allowed = limit.min(left);
+        // A runner with a switched build decides the mutant without a change to the source.
+        let mut ran = None;
+        if runner.switches(mutant) {
+            let left = runner.time_left(deadline);
+            if left.is_zero() {
+                break;
+            }
+            allowed = limit.min(left);
+            if let Some((command, tests)) = runner.test_command(&mutant.file) {
+                mutant.command = Some(command.into());
+                mutant.tests = Some(tests);
+            }
+            ran = runner.run_switched(mutant, allowed)?;
         }
-        let ran = runner.run_mutant(mutant, allowed);
-        let killing_file = runner.take_killing_file();
-        let syntax_check = runner.take_syntax_check();
-        let stopped_at = runner.take_stopped_at();
+        if ran.is_none() {
+            // The source holds its original bytes here. The runner may need a run on it before
+            // the first mutant that it writes into the source.
+            let started = Instant::now();
+            let go = runner.before_classic(deadline)?;
+            gate = started.elapsed();
+            if !go {
+                break;
+            }
+            limit = runner.limit(timeout);
+        }
+        let (ran, killing_file, syntax_check, stopped_at, subset) = match ran {
+            Some(ran) => (
+                ran,
+                runner.take_killing_file(),
+                None,
+                runner.take_stopped_at(),
+                None,
+            ),
+            None => {
+                let file = path(top, &mutant.file)?;
+                let original = fs::read(&file).map_err(error)?;
+                align_line_endings(mutant, &original)?;
+                save_synced(&state.join("restore.bin"), &original)?;
+                sync_dir(state)?;
+                let mutated = mutant.apply(&original);
+                let temporary = temporary(&file.canonicalize().map_err(error)?);
+                save_synced(
+                    &state.join("restore.json.tmp"),
+                    json!({"file":mutant.file,"temporary":temporary.file_name().and_then(|s| s.to_str()),"originalSha256":adlc_evidence::lower_hex(&Sha256::digest(&original)),"mutantSha256":adlc_evidence::lower_hex(&Sha256::digest(&mutated))})
+                        .to_string().as_bytes(),
+                )?;
+                fs::rename(state.join("restore.json.tmp"), state.join("restore.json"))
+                    .map_err(error)?;
+                sync_dir(state)?;
+                times.0.insert(file.clone());
+                let mut restore = Restore {
+                    file,
+                    temporary,
+                    original,
+                    state: state.to_path_buf(),
+                    armed: true,
+                };
+                write(&restore.file, &restore.temporary, &mutated, true)?;
+                let left = runner.time_left(deadline);
+                if left.is_zero() {
+                    restore.restore()?;
+                    break;
+                }
+                allowed = limit.min(left);
+                if let Some((command, tests)) = runner.test_command(&mutant.file) {
+                    mutant.command = Some(command.into());
+                    mutant.tests = Some(tests);
+                }
+                let ran = runner.run_mutant(mutant, allowed);
+                let killing_file = runner.take_killing_file();
+                let syntax_check = runner.take_syntax_check();
+                let stopped_at = runner.take_stopped_at();
+                let subset = runner.take_subset();
+                restore.restore()?;
+                let ran = ran?;
+                runner.after_restore(deadline)?;
+                (ran, killing_file, syntax_check, stopped_at, subset)
+            }
+        };
         let decided_by = runner.take_command();
-        restore.restore()?;
-        let ran = ran?;
-        let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < timeout);
+        let path = runner.take_path();
+        let cut = ran == RunResult::Cut || (ran == RunResult::TimedOut && allowed < limit);
         if !cut {
             if let Some((command, tests)) = decided_by {
                 mutant.command = Some(command);
@@ -388,6 +458,11 @@ fn run_inner(
             }
             mutant.killing_file = killing_file.filter(|_| ran == RunResult::Failed);
             mutant.stopped_at = stopped_at.filter(|_| ran == RunResult::Failed);
+            mutant.subset = subset;
+            if let Some((decided, reach)) = path {
+                mutant.path = Some(decided);
+                mutant.reach = reach;
+            }
             mutant.syntax_check = Some(syntax_check.unwrap_or_else(SyntaxCheck::not_run));
             mutant.outcome = match ran {
                 RunResult::Passed => "survived",
@@ -398,7 +473,7 @@ fn run_inner(
             }
             .into();
         }
-        mutant.ms = start.elapsed().as_millis();
+        mutant.ms = start.elapsed().saturating_sub(gate).as_millis();
         mutant.timeout_ms = allowed.as_millis();
         let mut result = match fs::read(state.join("result.json")) {
             Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(error)?,
@@ -410,18 +485,41 @@ fn run_inner(
         if cut {
             break;
         }
+        decided(&mutants[index]);
         finished_here = true;
     }
     Ok(())
 }
 
 /// The longest time of a finished mutant that ran `command` in this result. Carried mutants
-/// ran under another result, so they do not count. `None` without such a mutant.
-fn expected(mutants: &[Mutant], command: Option<&str>) -> Option<Duration> {
+/// ran under another result, so they do not count. Mutants that a switched build decided
+/// do not count either. `None` without such a mutant.
+pub fn expected(mutants: &[Mutant], command: Option<&str>) -> Option<Duration> {
+    expected_of_kind(mutants, command, false)
+}
+
+/// The longest time of a finished mutant of the same kind in this result. For a mutant that
+/// the runner decides without a rebuild, the kind is every mutant that the switched build
+/// decided. For any other mutant, it is every other mutant that ran `command`. Carried
+/// mutants ran under another result, so they do not count. `None` without such a mutant.
+fn expected_of_kind(mutants: &[Mutant], command: Option<&str>, fast: bool) -> Option<Duration> {
+    let switched = |m: &Mutant| {
+        matches!(
+            m.path,
+            Some(crate::DecidedBy::Switch | crate::DecidedBy::SwitchWhole)
+        )
+    };
     let command = command?;
     mutants
         .iter()
-        .filter(|m| m.outcome != "pending" && !m.carried && m.command.as_deref() == Some(command))
+        .filter(|m| m.outcome != "pending" && !m.carried)
+        .filter(|m| {
+            if fast {
+                switched(m)
+            } else {
+                !switched(m) && m.command.as_deref() == Some(command)
+            }
+        })
         .filter(|m| m.timeout_ms > 0)
         .map(|m| m.ms)
         .max()

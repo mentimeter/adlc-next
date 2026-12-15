@@ -16,7 +16,7 @@ impl Scenario {
     pub fn new(label: &str, required: bool, reason: &str) -> Self {
         Self::with_files(label, required, reason, &[])
     }
-    /// Like `new`, with extra files committed in the run's base.
+    /// Like `new`, with extra files or replacements committed in the run's base.
     pub fn with_files(label: &str, required: bool, reason: &str, files: &[(&str, &str)]) -> Self {
         let top = super::scratch_repo(label);
         let source =
@@ -31,17 +31,17 @@ impl Scenario {
             std::fs::write(target, text).unwrap();
         }
         std::fs::write(top.join(".gitignore"), "/target\n").unwrap();
-        for (path, text) in files {
-            let target = top.join(path);
-            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-            std::fs::write(target, text).unwrap();
-        }
         std::fs::create_dir_all(top.join(".adlc")).unwrap();
         std::fs::write(
             top.join(".adlc/config.json"),
             r#"{"test":{"command":"cargo test --offline"}}"#,
         )
         .unwrap();
+        for (path, text) in files {
+            let target = top.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(target, text).unwrap();
+        }
         for args in [
             vec!["add", "."],
             vec![
@@ -101,8 +101,12 @@ impl Scenario {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
-        adlc_packs::freeze::accept_planner_ticket(&scenario.top, &scenario.run, &scenario.state())
-            .unwrap();
+        adlc_packs::test_record::accept_planner_ticket(
+            &scenario.top,
+            &scenario.run,
+            &scenario.state(),
+        )
+        .unwrap();
         // A fixed table has no live signal engine. Seed its test requirement as
         // validated chain evidence, never by reading the mutable ticket.
         if required {

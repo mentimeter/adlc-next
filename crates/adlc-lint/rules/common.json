@@ -219,6 +219,14 @@
         "\\b(?:read_to_string|fs::read|File::open|readFileSync|readFile|createReadStream|readTextFile(?:Sync)?|Bun\\.file)\\s*\\(\\s*new\\s+URL\\(\\s*[\"'`](?P<value>[^\"'`\\r\\n]*\\.(?:rs|tsx?|[mc]ts|jsx?|[mc]js))[\"'`]"
       ],
       "value": {"capture": "value", "notMatch": "(?i)(?:^|/)(?:fixtures?|__fixtures__|testdata|test[-_]data|snapshots?|__snapshots__|golden)/"}
+    },
+    {
+      "id": "test-names-mutation-switch",
+      "severity": "error",
+      "message": "This test names the mutation switch. A test that reads the switch can fail for every mutant, and then it does not check what the code does.",
+      "fix": "Remove the name. Call the code and check its result. When the line only names the prefix, such as a test of the switch itself, add an `adlc-lint-ignore test-names-mutation-switch` comment with a reason. Never build the name in parts to avoid this check.",
+      "tests": "only",
+      "pattern": "(?i)ADLC_SWITCH_"
     }
   ]
 }

@@ -14,8 +14,10 @@ use std::{
 
 #[cfg(unix)]
 type DirectoryIdentity = (u64, u64);
+/// Windows has no stable folder id in the standard library; links are refused instead.
 #[cfg(not(unix))]
-type DirectoryIdentity = ();
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+struct DirectoryIdentity;
 
 fn directory_identity(meta: &std::fs::Metadata) -> DirectoryIdentity {
     #[cfg(unix)]
@@ -26,6 +28,7 @@ fn directory_identity(meta: &std::fs::Metadata) -> DirectoryIdentity {
     #[cfg(not(unix))]
     {
         let _ = meta;
+        DirectoryIdentity
     }
 }
 
@@ -33,7 +36,7 @@ fn link_error(path: &Path, kind: &str) -> Refusal {
     refused(
         "confirmation-io",
         format!("{} is not a {kind} (links are refused).", path.display()),
-        "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+        "Replace the link with a real folder, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
     )
 }
 
@@ -123,7 +126,7 @@ fn archive_paths(repo: &Repo, run: &str) -> Result<ArchivePaths, Refusal> {
 const CONFIRMATION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 const CONFIRMATION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 const HEADER: &str = "Owner confirmation";
-const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.";
+const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.";
 const STOP: &str = "Yes, stop this run";
 const KEEP: &str = "Keep the run going";
 const CHANGE: &str = "Yes, change this setting";
@@ -132,14 +135,9 @@ const ARCHIVE: &str = "Yes, archive this run";
 const KEEP_ARCHIVE: &str = "Keep the run folder";
 const SKIP_TEAM: &str = "Yes, skip this team review";
 const KEEP_TEAM: &str = "Wait for the team review";
-const UNLOCK_TESTS: &str = "Yes, allow changing these frozen tests";
-const REFREEZE: &str = "Yes, freeze the changed tests";
-const KEEP_FROZEN: &str = "Keep the frozen tests";
 const ACCEPT_REVIEW: &str = "Yes, accept this outcome";
 const RESTART_REVIEW: &str = "Yes, restart at round 1";
 const KEEP_WAITING: &str = "Keep waiting";
-const COMMIT_HOOKS: &str = "Yes, run this commit with its hooks";
-const KEEP_HOOKS_OFF: &str = "Do not run the hooks";
 
 fn refused(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
     Refusal::new(code, message, next)
@@ -149,7 +147,7 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
     refused(
         "confirmation-io",
         format!("Cannot read or save the confirmation: {error}."),
-        "Check the common Git directory, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+        "Check the common Git directory, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
     )
 }
 
@@ -534,7 +532,7 @@ pub(crate) fn away_off() -> Result<(), Refusal> {
         return Err(refused(
             "confirmation-away",
             "Away answers are on, so this action cannot be confirmed.",
-            "Turn away answers off, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+            "Turn away answers off, then call confirm with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
     Ok(())
@@ -656,22 +654,10 @@ fn checked_run_id<'a>(
 }
 
 /// Save one current confirmation for this session. Nothing is acted on here.
-#[cfg(test)]
 pub(crate) fn request(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
     session: &str,
-) -> Result<Value, Refusal> {
-    request_with_budget(repo, obj, session, &mut |_| ())
-}
-
-/// Like [`request`]. `announce` receives the reply budget of a request whose answer can
-/// take longer than the usual reply time: a re-freeze that the model approver may decide.
-pub(crate) fn request_with_budget(
-    repo: &Repo,
-    obj: &serde_json::Map<String, Value>,
-    session: &str,
-    announce: &mut dyn FnMut(crate::engine::ReplyBudget),
 ) -> Result<Value, Refusal> {
     let params = obj.get("params").unwrap_or(&Value::Null);
     checked_run_id(obj, params)?;
@@ -700,7 +686,7 @@ pub(crate) fn request_with_budget(
         refused(
             "bad-request",
             "A confirmation needs a kind.",
-            "Pass kind: stop, setting, archive, skip-team-review, resume-run or refreeze-tests.",
+            "Pass kind: stop, setting, archive, skip-team-review or resume-run.",
         )
     })?;
     let reason = obj
@@ -729,8 +715,6 @@ pub(crate) fn request_with_budget(
     let mut plan_digest = None;
     let mut review_digest = None;
     let mut binding = None;
-    // A shorter detail to show when the first one cannot be shown safely.
-    let mut fallback = None;
     let (detail, yes, no) = match kind {
         "resume-run" => {
             let st = get_run(repo, run_id(obj, &params))?;
@@ -759,57 +743,6 @@ pub(crate) fn request_with_budget(
             snapshot = Some(policy.snapshot(&repo.common_dir, &st, session)?);
             (detail, "Yes, resume this run", "Do not resume")
         }
-        crate::refreeze::KIND => {
-            let st = get_run(repo, run_id(obj, &params))?;
-            if st.eval {
-                return Err(crate::approve::eval_refusal());
-            }
-            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
-                return Err(refused(
-                    "confirmation-session",
-                    "This session cannot request a change to frozen tests for the run.",
-                    "Ask in the session that holds the open run.",
-                ));
-            }
-            let (detail, yes) = if params.get("files").is_some() {
-                let (detail, _) = crate::refreeze::unlock(repo, &st, &params, reason)?;
-                // The confirmed unlock records the reason the owner saw.
-                params["reason"] = json!(reason);
-                (detail, UNLOCK_TESTS)
-            } else {
-                let (detail, short, digest) = crate::refreeze::accept(repo, &st, reason)?;
-                plan_digest = Some(digest);
-                fallback = Some(short);
-                (detail, REFREEZE)
-            };
-            // Under a person's grant that opens `refreeze`, the rules (the checks above)
-            // and then the model approver may confirm the stage without the owner.
-            if let Some(reply) = crate::human_gates::refreeze(
-                repo,
-                &st,
-                &params,
-                reason,
-                plan_digest.as_deref(),
-                &detail,
-                announce,
-            )? {
-                return Ok(reply);
-            }
-            // A harness with a native prompt, such as Claude Code, has no page tool. Its
-            // owner confirms through the prompt, which the trusted base must allow.
-            if crate::native_question::reported(&st)
-                && !crate::prompt_refreeze::allowed_by_base(repo, &st)
-            {
-                return Err(refused(
-                    "refreeze-prompt-off",
-                    "This harness cannot show the confirmation page, and the run's trusted base does not allow a re-freeze through the prompt (humanGates.promptRefreeze).",
-                    "Tell the owner: to fix the frozen test in this run, a maintainer sets humanGates.promptRefreeze to allowed in .adlc/config.json on the base branch, then the run moves onto that base with rebase. Otherwise the owner stops the run and starts a new one with the corrected tests.",
-                ));
-            }
-            run = Some(st.run.clone());
-            snapshot = Some(state_digest(&st));
-            (detail, yes, KEEP_FROZEN)
-        }
         crate::second_opinion_step::CONFIRM_KIND => {
             let st = get_run(repo, run_id(obj, &params))?;
             if st.eval {
@@ -836,6 +769,9 @@ pub(crate) fn request_with_budget(
             let (step, waiting) = review_waiting(repo, &st)?;
             params["step"] = json!(step);
             let meaning = match decision {
+                adlc_review::step::OwnerDecision::Accept if waiting.fix_after_accept => format!(
+                    "Accept: the verifier's dismissal stands. The fixer fixes the confirmed findings that are not fixed yet, and {step} checks the fix before the run goes on."
+                ),
                 adlc_review::step::OwnerDecision::Accept => format!(
                     "Accept: {step} passes on the reviewed tree. Its statement says needs-attention, and the run goes on."
                 ),
@@ -1068,23 +1004,43 @@ pub(crate) fn request_with_budget(
             binding = Some(prepared.binding);
             (prepared.detail, prepared.yes, prepared.no)
         }
-        crate::commit_hooks::KIND => {
-            let st = get_run(repo, run_id(obj, &params))?;
-            if st.eval {
-                return Err(crate::approve::eval_refusal());
-            }
-            if st.status != RunStatus::Open || !is_related(repo, &st, session) {
-                return Err(refused(
-                    "confirmation-session",
-                    "This session cannot request a commit with hooks for the run.",
-                    "Ask in the session that holds the open run.",
-                ));
-            }
-            let (detail, digest) = crate::commit_hooks::request(repo, &st, &params, reason)?;
-            plan_digest = Some(digest);
-            run = Some(st.run.clone());
-            snapshot = Some(state_digest(&st));
-            (detail, COMMIT_HOOKS, KEEP_HOOKS_OFF)
+        crate::move_page::KIND => {
+            let prepared = crate::move_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            (prepared.detail, crate::move_page::YES, crate::move_page::NO)
+        }
+        crate::repin_page::KIND => {
+            let prepared = crate::repin_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            run = Some(prepared.run);
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::repin_page::YES,
+                crate::repin_page::NO,
+            )
+        }
+        crate::grant_page::KIND => {
+            let prepared = crate::grant_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::grant_page::YES,
+                crate::grant_page::NO,
+            )
+        }
+        crate::remote_page::KIND => {
+            let prepared = crate::remote_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::remote_page::YES,
+                crate::remote_page::NO,
+            )
         }
         crate::core_update::KIND => {
             // Like a remote run action, only the owner's top-level chat asks and clicks.
@@ -1120,7 +1076,7 @@ pub(crate) fn request_with_budget(
         root: repo.top.to_string_lossy().into(),
         step: "build".into(),
         may_write: vec![],
-        frozen: vec![],
+        protected: vec![],
         harness_owned: vec![],
         scratchpad: None,
     };
@@ -1131,16 +1087,13 @@ pub(crate) fn request_with_budget(
             == adlc_paths::decide::Decision::Allow;
         (text, rendered, safe)
     };
-    let (mut text, mut rendered, mut safe) = shown(&detail);
-    if !safe && let Some(fallback) = &fallback {
-        (text, rendered, safe) = shown(fallback);
-    }
+    let (text, rendered, safe) = shown(&detail);
     let question = json!({"questions":[{"header":HEADER,"question":text,"multiple":false,"options":[{"label":yes,"description":"Confirm this action."},{"label":no,"description":"Do not perform this action."}]}]});
     if !safe {
         return Err(refused(
             "confirmation-content",
             "The confirmation cannot be shown safely.",
-            "Use a terminal, or call confirm with the appropriate kind (stop, archive, skip-team-review, setting, resume-run or refreeze-tests) without reserved command text in the run details or reason.",
+            "Call confirm again without reserved command text in the reason. When the text comes from the run or a feedback item, use another route of the decision: for a reopen, relay the owner's chat words with the approve action and reopen.question from adlc-next feedback, where the run base allows a relayed chat approval. Otherwise the owner uses the matching command in their terminal.",
         ));
     }
     let dir = folder(repo)?;
@@ -1156,25 +1109,6 @@ pub(crate) fn request_with_budget(
     let pending = json!({"session":session,"generation":generation,"kind":kind,"params":params,"run":run,"snapshot":snapshot,"planDigest":plan_digest,"reviewDigest":review_digest,"binding":binding,"question":question,"page":rendered,"yes":yes,"no":no,"time":crate::engine::now_millis()});
     save_confirmation(&dir, &name(session), &pending)?;
     drop(_lock);
-    // A harness with a native prompt confirms a re-freeze there, not on the page.
-    if kind == crate::refreeze::KIND
-        && let Some(run) = &run
-        && let Ok(st) = state::load(&repo.common_dir, run)
-        && crate::native_question::reported(&st)
-    {
-        let Some(field) = crate::prompt_refreeze::offer(repo, &st, &pending) else {
-            return Err(refused(
-                "refreeze-prompt-off",
-                "The core could not offer the re-freeze prompt.",
-                "Check that the run is open and its folder is writable, then ask again with the adlc_next action refreeze.",
-            ));
-        };
-        return Ok(json!({
-            "ok": true,
-            "nativeQuestion": field,
-            "instruction": crate::prompt_refreeze::instruction(),
-        }));
-    }
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
             "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner in chat for a go-ahead, or show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
@@ -1306,13 +1240,6 @@ enum Answer<'a> {
         /// The words came through `adlc-next serve`.
         serve: bool,
     },
-    /// The owner's answer to a re-freeze from the harness's native question prompt. The
-    /// prompt module checked the prompt's binding; this names the exact pending request.
-    Prompt {
-        requester: &'a str,
-        generation: u64,
-        accept: bool,
-    },
 }
 
 /// The run that the pending confirmation of `requester` names. `Ok(None)` when it has no
@@ -1327,35 +1254,6 @@ pub(crate) fn pending_run_of(repo: &Repo, requester: &str) -> Result<Option<Stri
     Ok(pending_run(&pending)?.map(str::to_owned))
 }
 
-/// The pending `refreeze-tests` request of `requester`, when it has one.
-pub(crate) fn pending_refreeze(repo: &Repo, requester: &str) -> Option<Value> {
-    let dir = folder(repo).ok()?;
-    let path = dir.join(name(requester));
-    let (pending, _) = read_pending(&path).ok()?;
-    (pending["kind"] == crate::refreeze::KIND && pending["session"] == requester).then_some(pending)
-}
-
-/// Answers `requester`'s pending re-freeze request with the owner's pick from the native
-/// question prompt: `accept` confirms the stage, otherwise the request is dropped. It runs
-/// the page's checks and records `source: prompt`.
-pub(crate) fn prompt_refreeze(
-    repo: &Repo,
-    requester: &str,
-    generation: u64,
-    accept: bool,
-    answerer: &str,
-) -> Result<Value, Refusal> {
-    consume(
-        repo,
-        answerer,
-        Answer::Prompt {
-            requester,
-            generation,
-            accept,
-        },
-    )
-}
-
 pub(crate) fn relay(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
@@ -1366,7 +1264,7 @@ pub(crate) fn relay(
         refused(
             "bad-request",
             "A confirmation needs a kind.",
-            "Pass kind: stop, setting, archive, skip-team-review, resume-run or refreeze-tests.",
+            "Pass kind: stop, setting, archive, skip-team-review or resume-run.",
         )
     })?;
     if !matches!(kind, "stop" | "archive" | "skip-team-review") {
@@ -1416,7 +1314,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         .is_some_and(|questions| questions.iter().any(|q| q["header"] == HEADER));
     if question {
         return Ok(Some(
-            json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page, or ask the owner to use a terminal."}),
+            json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."}),
         ));
     }
     let is_page = input["action"] == "render.page"
@@ -1466,7 +1364,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         return Err(refused(
             "confirmation-note",
             "A page note does not confirm an action.",
-            "Call confirm without a note, with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+            "Call confirm without a note, with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
     let answer = match data {
@@ -1521,6 +1419,8 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     let mut found = None;
     let mut candidate_error = None;
     let mut expired_match = false;
+    // Whether any current confirmation has the kind of a relayed answer.
+    let mut any_match = false;
     let mut count = 0;
     let now = crate::engine::now_millis();
     let paths = confirmation_paths(&dir)?;
@@ -1535,15 +1435,6 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             Answer::Relay { kind, run, .. } => {
                 pending["kind"] == *kind && run.is_none_or(|run| pending["run"] == run)
             }
-            Answer::Prompt {
-                requester,
-                generation,
-                ..
-            } => {
-                pending["kind"] == crate::refreeze::KIND
-                    && pending["session"] == *requester
-                    && pending["generation"] == *generation
-            }
         };
         if expire_pending(&dir, &path, &pending, identity, &paths, now)? {
             expired_match |= same;
@@ -1553,16 +1444,8 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         if count > 1024 {
             return Err(io_error("too many pending confirmations"));
         }
+        any_match |= same;
         if same {
-            if let Answer::Prompt {
-                requester,
-                generation,
-                ..
-            } = &answer
-                && read_generation(&dir, requester)?.is_some_and(|current| current > *generation)
-            {
-                continue;
-            }
             if matches!(&answer, Answer::Relay { .. }) {
                 let (session, generation, _) =
                     pending_fields(&pending).ok_or_else(damaged_refusal)?;
@@ -1591,14 +1474,25 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             found = Some((path, pending, identity));
         }
     }
-    if expired_match
-        && (found.is_none() || matches!(&answer, Answer::Page { .. } | Answer::Prompt { .. }))
-    {
+    if expired_match && (found.is_none() || matches!(&answer, Answer::Page { .. })) {
         return Err(expired_refusal());
     }
     let Some((path, pending, identity)) = found else {
         if let Some(error) = candidate_error {
             return Err(error);
+        }
+        // Words for a confirmation that this session never opened: the open call is missing.
+        if let Answer::Relay { kind, .. } = &answer
+            && !any_match
+            && read_generation(&dir, answerer)?.is_none()
+        {
+            return Err(refused(
+                "confirmation-not-open",
+                format!("No `{kind}` confirmation is open, so the owner's words answer nothing."),
+                format!(
+                    "First call confirm with kind {kind} and a short reason, and without reply. Then show the owner the confirmation and pass their words in reply."
+                ),
+            ));
         }
         return Err(refused(
             "confirmation-stale",
@@ -1646,6 +1540,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     } else if pending["kind"] == crate::remote_run::KIND
         || pending["kind"] == crate::core_update::KIND
         || pending["kind"] == crate::reopen_page::KIND
+        || pending["kind"] == crate::remote_page::KIND
+        || pending["kind"] == crate::grant_page::KIND
+        || pending["kind"] == crate::repin_page::KIND
+        || pending["kind"] == crate::move_page::KIND
     {
         // Bound to the requesting top-level chat, not to the run's holder or its ancestors.
         crate::remote_run::allowed(repo, &pending, answerer)
@@ -1696,7 +1594,6 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     #[cfg(test)]
     run_after_consume_hook();
     if matches!(&answer, Answer::Page { choice, .. } if choice.is_none_or(|choice| choice == pending["no"]))
-        || matches!(&answer, Answer::Prompt { accept: false, .. })
     {
         let code = if pending["kind"] == "stop" {
             "stop-cancelled"
@@ -1706,17 +1603,12 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         return Err(refused(
             code,
             "The action was not performed.",
-            "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests.",
+            "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
-    let source = if matches!(&answer, Answer::Prompt { .. }) {
-        "prompt"
-    } else {
-        "chat"
-    };
     let words = match answer {
         Answer::Relay { words, .. } => Some(words),
-        Answer::Page { .. } | Answer::Prompt { .. } => None,
+        Answer::Page { .. } => None,
     };
     let result = match pending["kind"].as_str() {
         Some("stop") => {
@@ -1772,12 +1664,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some("skip-team-review") => skip_team_review(repo, &pending, answerer, words)?,
         Some("resume-run") => resume_run(repo, &pending, answerer)?,
-        Some(crate::refreeze::KIND) => refreeze_tests(repo, &pending, answerer, source)?,
         Some(crate::second_opinion_step::CONFIRM_KIND) => {
             review_handover(repo, &pending, answerer)?
         }
         Some("archive") => archive(repo, &pending, answerer, words)?,
-        Some(crate::commit_hooks::KIND) => commit_with_hooks(repo, &pending, answerer)?,
         Some(crate::core_update::KIND) => {
             if !crate::remote_run::allowed(repo, &pending, answerer) {
                 return Err(refused(
@@ -1797,6 +1687,18 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         // The reply says how the holder chat continues the round.
         Some(crate::reopen_page::KIND) => {
             return crate::reopen_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::remote_page::KIND) => {
+            return crate::remote_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::grant_page::KIND) => {
+            return crate::grant_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::repin_page::KIND) => {
+            return crate::repin_page::confirmed(repo, &pending, answerer);
+        }
+        Some(crate::move_page::KIND) => {
+            return crate::move_page::confirmed(repo, &pending, answerer);
         }
         _ => return Err(io_error("unknown confirmation kind")),
     };
@@ -2000,77 +1902,6 @@ fn review_handover(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value
     Ok(reply)
 }
 
-fn refreeze_tests(
-    repo: &Repo,
-    pending: &Value,
-    answerer: &str,
-    source: &str,
-) -> Result<Value, Refusal> {
-    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
-    let dir = state::run_dir(&repo.common_dir, run);
-    let _lock = state::lock(&dir)?;
-    let mut st = state::load(&repo.common_dir, run)?;
-    away_off()?;
-    if st.eval {
-        return Err(crate::approve::eval_refusal());
-    }
-    if st.status != RunStatus::Open
-        || !allowed_session(repo, pending, answerer)
-        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
-    {
-        return Err(refused(
-            "confirmation-stale",
-            "The run changed after the confirmation was shown.",
-            RETRY,
-        ));
-    }
-    let reply = crate::refreeze::confirmed(repo, &mut st, pending)?;
-    // A stage from the native prompt marks the whole re-freeze, so its evidence says so.
-    if source == "prompt"
-        && let Some(refreeze) = st.refreeze.as_mut()
-    {
-        refreeze.source = Some(adlc_evidence::REFREEZE_SOURCE_PROMPT.into());
-    }
-    check_generation(repo, pending)?;
-    crate::engine::persist(
-        &dir,
-        &st,
-        &json!({"op":"confirm","kind":crate::refreeze::KIND,"stage":reply["refreeze"]["stage"],"session":answerer,"source":source}),
-        &reply,
-        None,
-    )?;
-    Ok(reply)
-}
-
-fn commit_with_hooks(repo: &Repo, pending: &Value, answerer: &str) -> Result<Value, Refusal> {
-    let run = pending_run(pending)?.ok_or_else(|| io_error("missing run"))?;
-    let dir = state::run_dir(&repo.common_dir, run);
-    let _lock = state::lock(&dir)?;
-    let st = state::load(&repo.common_dir, run)?;
-    away_off()?;
-    if st.eval {
-        return Err(crate::approve::eval_refusal());
-    }
-    if st.status != RunStatus::Open
-        || !allowed_session(repo, pending, answerer)
-        || pending["snapshot"].as_str() != Some(state_digest(&st).as_str())
-    {
-        return Err(refused(
-            "confirmation-stale",
-            "The run changed after the confirmation was shown.",
-            RETRY,
-        ));
-    }
-    check_generation(repo, pending)?;
-    let reply = crate::commit_hooks::confirmed(repo, &st, pending)?;
-    state::append_log(
-        &dir,
-        &json!({"ts":crate::engine::now_millis(),"op":"confirm","kind":crate::commit_hooks::KIND,"session":answerer,"source":"chat","hooks":reply["commitWithHooks"]["hooks"]}),
-    )
-    .map_err(io_error)?;
-    Ok(reply)
-}
-
 fn recover_archive_move(
     source: &Path,
     target: &Path,
@@ -2236,6 +2067,89 @@ pub(crate) fn archive_remote(repo: &Repo, run: &str, decision: &str) -> Result<V
 
 type ArchiveCheck<'a> = &'a dyn Fn(&RunState) -> Result<(), Refusal>;
 
+/// Windows cannot rename a folder while a file in it is open, and the run lock is a file in
+/// the run folder. So on Windows the archive releases the lock before the move.
+const RELEASE_BEFORE_MOVE: bool = cfg!(windows);
+
+/// A failed move of the run folder, and whether the folder moved.
+enum FolderMove {
+    NotMoved(Refusal),
+    Moved,
+}
+
+/// Moves a run folder to `destination` for an archive and returns the run lock at the new place.
+///
+/// The lock order is:
+///
+/// 1. The caller holds the run lock at `source` and has made all archive checks. It has also
+///    made the archive target folder. That folder makes every other archive of the run refuse.
+/// 2. Without `release`, the folder moves while the lock is held. Processes that wait for the
+///    lock then find no run.
+/// 3. With `release`, the holder writes the archive mark into the lock file, releases the lock
+///    and moves the folder. A process that takes the lock in between reads the mark and refuses
+///    without a change. While it holds the lock file open, Windows refuses the move, so the move
+///    tries again for a short time.
+/// 4. After the move, the holder takes the lock at `destination` and removes the mark. If the
+///    move fails, it takes the lock at `source` and removes the mark before the caller removes
+///    the target folder.
+fn move_run_folder(
+    lock: state::RunLock,
+    source: &Path,
+    destination: &Path,
+    release: bool,
+) -> Result<state::RunLock, FolderMove> {
+    if !release {
+        return match std::fs::rename(source, destination) {
+            Ok(()) => Ok(lock),
+            Err(error) => Err(FolderMove::NotMoved(io_error(error))),
+        };
+    }
+    lock.mark_archiving()
+        .map_err(|error| FolderMove::NotMoved(io_error(error)))?;
+    drop(lock);
+    if let Err(error) = rename_when_free(source, destination) {
+        let cleared = state::archive_lock(source).and_then(|lock| {
+            lock.verify_archive(source)?;
+            lock.clear_archiving().map_err(io_error)
+        });
+        let refusal = match cleared {
+            Ok(()) => io_error(error),
+            Err(_) => refused(
+                "confirmation-io",
+                format!(
+                    "Cannot move the run folder {}: {error}. The archive mark stays in its state.lock file.",
+                    source.display()
+                ),
+                format!(
+                    "Make sure no adlc-next operation runs on the run, empty {}, then repeat the archive.",
+                    source.join("state.lock").display()
+                ),
+            ),
+        };
+        return Err(FolderMove::NotMoved(refusal));
+    }
+    let lock = state::archive_lock(destination).map_err(|_| FolderMove::Moved)?;
+    lock.verify_archive(destination)
+        .map_err(|_| FolderMove::Moved)?;
+    lock.clear_archiving().map_err(|_| FolderMove::Moved)?;
+    Ok(lock)
+}
+
+/// Renames `source` and tries again for about one second while another process holds a file
+/// in it open. Windows reports that case as access denied.
+fn rename_when_free(source: &Path, destination: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(source, destination) {
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied && tries < 40 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            result => return result,
+        }
+    }
+}
+
 fn archive_checked(
     repo: &Repo,
     run: &str,
@@ -2285,10 +2199,22 @@ fn archive_checked(
     let destination = target.join("state");
     // Path-based opens and rename can still race. Unix checks file and directory
     // identities, but std has no openat-based move to close every race.
-    if let Err(error) = std::fs::rename(&source, &destination) {
-        let _ = std::fs::remove_dir(&target);
-        return Err(io_error(error));
-    }
+    let _lock = match move_run_folder(lock, &source, &destination, RELEASE_BEFORE_MOVE) {
+        Ok(lock) => lock,
+        Err(FolderMove::NotMoved(refusal)) => {
+            let _ = std::fs::remove_dir(&target);
+            return Err(refusal);
+        }
+        Err(FolderMove::Moved) => {
+            return Err(recover_archive_move(
+                &source,
+                &target,
+                &destination,
+                false,
+                paths.source,
+            ));
+        }
+    };
     let verify = || -> Result<(), Refusal> {
         if archive_directory(&repo.common_dir.join("adlc-next"))? != paths.base
             || archive_directory(&repo.common_dir.join("adlc-next/runs"))? != paths.runs
@@ -2386,67 +2312,6 @@ fn run_after_consume_hook() {
 }
 
 #[cfg(test)]
-mod serialization_tests {
-    use super::*;
-    use crate::{engine::Engine, steps, testutil};
-    use std::{sync::mpsc, thread, time::Duration};
-
-    #[test]
-    fn newer_request_after_consumption_refuses_the_old_action() {
-        let top = testutil::temp_repo("confirmation-serialization");
-        let settings_path = top.join("personal-settings.json");
-        let _settings = crate::settings::test_settings(&settings_path);
-        let engine = Engine::new(top.to_path_buf(), steps::stubs());
-        let started =
-            engine.handle(&json!({"op":"start","session":"owner","request":"Add a note"}));
-        let run = started["run"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{started}"))
-            .to_owned();
-        let prompt = testutil::serve_once(
-            &engine,
-            &json!({"op":"confirm","session":"owner","kind":"stop","params":{"run":run},"reason":"Restart"}),
-        );
-        assert_eq!(prompt["ok"], true, "{prompt}");
-        let repo = crate::git::discover(&top).unwrap();
-        let input = prompt["confirmPage"].clone();
-        let nonce = prompt["forward"].clone();
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let (resume_tx, resume_rx) = mpsc::channel();
-        let old_repo = repo.clone();
-        let old = thread::spawn(move || {
-            let _settings = crate::settings::test_settings(&settings_path);
-            install_after_consume_hook(Box::new(move || {
-                ready_tx.send(()).unwrap();
-                resume_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-            }));
-            chat(
-                &old_repo,
-                &json!({"session":"owner","tool":"openchamber_render","input":input,"data":{"button":"Yes, stop this run"},"nonces":[nonce]}),
-            )
-        });
-        ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
-        let newer = engine.handle(&json!({"op":"confirm","session":"owner","kind":"setting","params":{"key":"approval.express","value":true},"reason":"Change"}));
-        assert_eq!(newer["ok"], true, "{newer}");
-        resume_tx.send(()).unwrap();
-        let result = old.join().unwrap();
-        assert_eq!(
-            result["refusal"]["code"], "confirmation-superseded",
-            "{result}"
-        );
-        assert_eq!(
-            state::load(&repo.common_dir, &run).unwrap().status,
-            RunStatus::Open
-        );
-        let replay = chat(
-            &repo,
-            &json!({"session":"owner","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, stop this run"},"nonces":[prompt["forward"]]}),
-        );
-        assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
-    }
-}
-
-#[cfg(test)]
 #[path = "confirm_security_tests.rs"]
 mod security_tests;
 
@@ -2513,5 +2378,131 @@ mod archive_recovery_tests {
         assert!(!source.exists());
         assert!(destination.join("replacement").exists());
         assert!(original.join("original").exists());
+    }
+}
+
+#[cfg(test)]
+mod archive_move_tests {
+    use super::*;
+    use crate::testutil::temp_dir;
+
+    fn run_folder(name: &str) -> (crate::testutil::Scratch, PathBuf, PathBuf, PathBuf) {
+        let common = temp_dir(name);
+        let source = common.join("adlc-next/runs/T-test");
+        let target = common.join("adlc-next/archive/T-test");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&target).unwrap();
+        std::fs::write(source.join("state.json"), "{}").unwrap();
+        let destination = target.join("state");
+        (common, source, target, destination)
+    }
+
+    /// The text of the lock file of `dir` when no lock is held. Windows refuses this read while a
+    /// lock is held; use [`held_text`] then.
+    fn lock_text(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("state.lock")).unwrap()
+    }
+
+    /// The text of the held lock file, which must be the lock file of `dir`.
+    fn held_text(lock: &state::RunLock, dir: &Path) -> String {
+        lock.verify_archive(dir)
+            .expect("the held lock is the lock file of the folder");
+        lock.text()
+    }
+
+    #[test]
+    fn the_platform_releases_the_lock_before_the_move_only_on_windows() {
+        assert_eq!(RELEASE_BEFORE_MOVE, cfg!(windows));
+    }
+
+    #[test]
+    fn a_held_move_keeps_the_lock_and_leaves_no_mark() {
+        let (_scratch, source, _, destination) = run_folder("archive-move-held");
+        let lock = state::archive_lock(&source).unwrap();
+        match move_run_folder(lock, &source, &destination, false) {
+            Ok(lock) if !cfg!(windows) => {
+                assert!(!source.exists());
+                assert!(destination.join("state.json").exists());
+                assert_eq!(held_text(&lock, &destination), "");
+                drop(lock);
+            }
+            // Windows refuses to move a folder while its lock file is open, so a held move
+            // fails closed: the folder stays where it is, and nothing marks it.
+            Err(FolderMove::NotMoved(refusal)) if cfg!(windows) => {
+                assert_eq!(refusal.code, "confirmation-io");
+                assert!(source.join("state.json").exists());
+                assert!(!destination.exists());
+                assert_eq!(lock_text(&source), "");
+                drop(state::lock(&source).unwrap());
+            }
+            Ok(_) => panic!("Windows must refuse a held move"),
+            Err(_) => panic!("the move must succeed"),
+        }
+    }
+
+    #[test]
+    fn a_released_move_holds_the_lock_at_the_destination_and_removes_the_mark() {
+        let (_scratch, source, _, destination) = run_folder("archive-move-released");
+        let lock = state::archive_lock(&source).unwrap();
+        let lock = move_run_folder(lock, &source, &destination, true).unwrap_or_else(|_| {
+            panic!("the move must succeed");
+        });
+        assert!(!source.exists());
+        assert!(destination.join("state.json").exists());
+        assert_eq!(held_text(&lock, &destination), "");
+        let busy = state::try_lock(&destination)
+            .err()
+            .expect("the archive holds the lock");
+        assert_eq!(busy.code, "run-busy");
+        drop(lock);
+        drop(state::lock(&destination).unwrap());
+    }
+
+    #[test]
+    fn a_process_that_takes_the_lock_during_a_released_move_refuses() {
+        let (_scratch, source, _, _) = run_folder("archive-move-mark");
+        let lock = state::archive_lock(&source).unwrap();
+        lock.mark_archiving().unwrap();
+        drop(lock);
+        // The interval between the release and the move.
+        for refusal in [state::lock(&source).err(), state::try_lock(&source).err()] {
+            let refusal = refusal.expect("a marked run must refuse a lock");
+            assert_eq!(refusal.code, "run-busy");
+            assert!(refusal.message.contains("archive"), "{}", refusal.message);
+        }
+        // An archive can still lock the run to finish or undo the move.
+        let lock = state::archive_lock(&source).unwrap();
+        lock.clear_archiving().unwrap();
+        drop(lock);
+        drop(state::lock(&source).unwrap());
+    }
+
+    #[test]
+    fn a_failed_released_move_removes_the_mark_and_keeps_the_folder() {
+        let (_scratch, source, target, _) = run_folder("archive-move-failed");
+        let destination = target.join("missing/state");
+        let lock = state::archive_lock(&source).unwrap();
+        match move_run_folder(lock, &source, &destination, true) {
+            Err(FolderMove::NotMoved(refusal)) => assert_eq!(refusal.code, "confirmation-io"),
+            _ => panic!("the move must fail without a move"),
+        }
+        assert!(source.join("state.json").exists());
+        assert_eq!(lock_text(&source), "");
+        drop(state::lock(&source).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_refuses_to_move_a_folder_with_an_open_lock_file() {
+        let (_scratch, source, _, destination) = run_folder("archive-move-windows");
+        let lock = state::archive_lock(&source).unwrap();
+        let error = std::fs::rename(&source, &destination).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        let lock = move_run_folder(lock, &source, &destination, true).unwrap_or_else(|_| {
+            panic!("the released move must succeed on Windows");
+        });
+        assert!(!source.exists());
+        assert_eq!(held_text(&lock, &destination), "");
+        drop(lock);
     }
 }

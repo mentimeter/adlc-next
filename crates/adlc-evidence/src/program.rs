@@ -50,46 +50,36 @@ mod tests {
     use super::{MACOS_ADMIN_GID, owner_trusted, writers_trusted};
 
     #[test]
-    fn writers_trusted_accepts_owner_only_write() {
-        assert!(writers_trusted(0o755, 20));
-        assert!(writers_trusted(0o755, MACOS_ADMIN_GID));
+    fn writers_trusted_allows_only_owner_write_or_the_macos_admin_group() {
+        let admin_ok = cfg!(target_os = "macos");
+        for (mode, gid, trusted) in [
+            (0o755, 20, true),
+            (0o755, MACOS_ADMIN_GID, true),
+            (0o775, MACOS_ADMIN_GID, admin_ok),
+            (0o775, 20, false),
+            (0o775, 0, false),
+            (0o757, 20, false),
+            (0o777, MACOS_ADMIN_GID, false),
+            (0o757, MACOS_ADMIN_GID, false),
+        ] {
+            assert_eq!(writers_trusted(mode, gid), trusted, "{mode:o} gid {gid}");
+        }
     }
 
     #[test]
-    fn writers_trusted_accepts_admin_group_write_only_on_macos() {
-        assert_eq!(
-            writers_trusted(0o775, MACOS_ADMIN_GID),
-            cfg!(target_os = "macos")
-        );
-    }
-
-    #[test]
-    fn writers_trusted_rejects_other_group_write() {
-        assert!(!writers_trusted(0o775, 20));
-        assert!(!writers_trusted(0o775, 0));
-    }
-
-    #[test]
-    fn writers_trusted_rejects_other_write() {
-        assert!(!writers_trusted(0o757, 20));
-        assert!(!writers_trusted(0o777, MACOS_ADMIN_GID));
-        assert!(!writers_trusted(0o757, MACOS_ADMIN_GID));
-    }
-
-    #[test]
-    fn owner_trusted_accepts_current_user() {
-        assert!(owner_trusted(501, 501));
-    }
-
-    #[test]
-    fn owner_trusted_accepts_root() {
-        assert!(owner_trusted(0, 501));
-    }
-
-    #[test]
-    fn owner_trusted_rejects_other_users() {
-        assert!(!owner_trusted(502, 501));
-        assert!(!owner_trusted(501, 0));
+    fn owner_trusted_allows_only_the_current_user_or_root() {
+        for (owner, user, trusted) in [
+            (501, 501, true),
+            (0, 501, true),
+            (502, 501, false),
+            (501, 0, false),
+        ] {
+            assert_eq!(
+                owner_trusted(owner, user),
+                trusted,
+                "owner {owner} user {user}"
+            );
+        }
     }
 }
 
@@ -763,6 +753,16 @@ pub struct GitReader {
     filters: Vec<(std::ffi::OsString, std::ffi::OsString)>,
 }
 
+/// The settings that [`GitReader::open_with_settings`] reads with its filter scan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckoutSettings {
+    /// The person's system or global `core.autocrlf` is true. Clone config does not count.
+    pub autocrlf: bool,
+    /// The clone's own config sets `core.worktree`. `None` when the scan fell back to the
+    /// plain scan, so the caller must read the key itself.
+    pub core_worktree: Option<bool>,
+}
+
 impl GitReader {
     pub fn open(repo: &Path) -> Result<Self, Error> {
         Self::open_config(repo, false).map(|(reader, _)| reader)
@@ -771,10 +771,20 @@ impl GitReader {
     /// Batch the filter scan with the system/global checkout preference. Only
     /// this config read sees global settings; file-reading commands stay isolated.
     pub fn open_with_checkout(repo: &Path) -> Result<(Self, bool), Error> {
+        Self::open_config(repo, true).map(|(reader, settings)| (reader, settings.autocrlf))
+    }
+
+    /// Like [`Self::open_with_checkout`], and also whether the clone sets `core.worktree`.
+    /// One git process reads all three.
+    pub fn open_with_settings(repo: &Path) -> Result<(Self, CheckoutSettings), Error> {
         Self::open_config(repo, true)
     }
 
-    fn open_config(repo: &Path, checkout: bool) -> Result<(Self, bool), Error> {
+    fn open_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
+        crate::memo::reader_scan(repo, checkout, || Self::scan_config(repo, checkout))
+    }
+
+    fn scan_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
         let trusted = trusted_program("git", repo)?;
         let mut command = base_read_command(repo, &trusted);
         if checkout {
@@ -798,7 +808,7 @@ impl GitReader {
                 "--null",
                 "--show-scope",
                 "--get-regexp",
-                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.autocrlf)$",
+                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.(autocrlf|worktree))$",
             ]);
         } else {
             command.args([
@@ -817,6 +827,7 @@ impl GitReader {
         }
         let mut drivers = std::collections::BTreeSet::new();
         let mut autocrlf = false;
+        let mut core_worktree = false;
         let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
         let mut names = Vec::new();
         if checkout {
@@ -838,7 +849,11 @@ impl GitReader {
                 if newlines > 1 || (newlines == 1 && possible_valueless_key) {
                     let reader = Self::open(repo)?;
                     let autocrlf = reader.checkout_autocrlf()?;
-                    return Ok((reader, autocrlf));
+                    let settings = CheckoutSettings {
+                        autocrlf,
+                        core_worktree: None,
+                    };
+                    return Ok((reader, settings));
                 }
                 let (name, value) = match entry[1].iter().position(|b| *b == b'\n') {
                     Some(newline) => (&entry[1][..newline], &entry[1][newline + 1..]),
@@ -851,6 +866,12 @@ impl GitReader {
                             b"true" | b"yes" | b"on" | b"1" | b""
                         );
                     }
+                    continue;
+                }
+                // Only the clone's own config counts, as for the isolated read that
+                // `git config --get core.worktree` makes.
+                if name == b"core.worktree" {
+                    core_worktree |= !matches!(entry[0], b"system" | b"global");
                     continue;
                 }
                 if matches!(entry[0], b"system" | b"global") {
@@ -893,7 +914,10 @@ impl GitReader {
                 trusted,
                 filters,
             },
-            autocrlf,
+            CheckoutSettings {
+                autocrlf,
+                core_worktree: checkout.then_some(core_worktree),
+            },
         ))
     }
 
@@ -1040,8 +1064,16 @@ fn clone_signing_program(
     (program && path).then_some((name, true))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read the identity and signing settings for a write.
+    pub(crate) static WRITER_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Writer {
     pub(crate) fn new(repo: &Path) -> Result<Self, Error> {
+        #[cfg(test)]
+        WRITER_READS.set(WRITER_READS.get() + 1);
         let trusted = trusted_program_on_path(
             "git",
             repo,
@@ -1165,8 +1197,10 @@ fn write_error(stderr: &str) -> Error {
 /// Build trusted git for local evidence writes. It runs no clone hooks and no program from the
 /// clone. A signed write refuses a signing program path from clone config. It keeps the person's
 /// identity and signing settings from every config scope.
+///
+/// Inside a request or one local write, the writes share one read of those settings.
 pub fn git_write_command(repo: &Path) -> Result<Command, Error> {
-    Ok(Writer::new(repo)?.command())
+    Ok(crate::memo::writer(repo, || Writer::new(repo))?.command())
 }
 
 /// Refuse a signed evidence write when clone-local or worktree config names a signing program
@@ -1445,11 +1479,18 @@ pub fn git_publish_command(repo: &Path) -> Result<Command, Error> {
 
 /// Like [`git_publish_command`], for a command that writes files in a checkout, such as
 /// `reset --keep`. Filter drivers from clone or worktree config are blanked, as the working-tree
-/// reader blanks them, so a checkout runs no clone program.
+/// reader blanks them, so a checkout runs no clone program. The global and system attributes
+/// files are not read, as the trusted reader reads neither: a written file is then its blob as
+/// that reader sees it, on every computer.
 pub fn git_checkout_command(repo: &Path) -> Result<Command, Error> {
-    let filters = GitReader::open(repo)?.filters;
+    let mut config = GitReader::open(repo)?.filters;
+    config.push((
+        "core.attributesFile".into(),
+        null_device(cfg!(windows)).into(),
+    ));
     let mut command = git_publish_command(repo)?;
-    append_config(&mut command, &filters);
+    command.env("GIT_ATTR_NOSYSTEM", "1");
+    append_config(&mut command, &config);
     Ok(command)
 }
 
@@ -1508,19 +1549,16 @@ impl Publisher {
     pub(crate) fn pack(&self, pack: &str, destinations: &str) -> Result<String, Error> {
         let mut hooks = self.hooks.clone();
         for destination in destinations.lines().filter(|url| local_url(url)) {
-            let output = publish_base(&self.repo, &self.trusted)
-                .0
-                .arg("-C")
-                .arg(local_path(destination)?)
-                .args([
-                    "config",
-                    "--includes",
-                    "--null",
-                    "--name-only",
-                    "--get-regexp",
-                    "^hook\\..*\\.(command|event)$",
-                ])
-                .output();
+            let mut command = publish_base(&self.repo, &self.trusted).0;
+            command.arg("-C").arg(local_path(destination)?).args([
+                "config",
+                "--includes",
+                "--null",
+                "--name-only",
+                "--get-regexp",
+                "^hook\\..*\\.(command|event)$",
+            ]);
+            let output = crate::git_output(&mut command, &[]);
             // Missing or invalid destinations still get git's normal transport error.
             let Ok(output) = output else { continue };
             if !output.status.success() {
@@ -1582,12 +1620,21 @@ impl Publisher {
         ))
     }
 
+    /// Whether the clone has a remote named `origin`, from the remote list of this read
+    /// phase ([`crate::reuse_remotes`]).
+    pub(crate) fn has_origin(&self) -> Result<bool, Error> {
+        Ok(crate::reuse_remotes(&self.repo, || self.text(&["remote"]))?
+            .iter()
+            .any(|remote| remote == "origin"))
+    }
+
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
         let mut command = self.command();
         command.args(args);
         let output = if matches!(args.first(), Some(&"remote" | &"symbolic-ref")) {
             crate::git_output(&mut command, &[])
         } else {
+            let _refs = crate::git_runs(&command);
             command.output()
         }
         .map_err(|e| {

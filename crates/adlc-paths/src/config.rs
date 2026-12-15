@@ -63,6 +63,73 @@ pub fn pull_request_feedback_rounds(config: &Value) -> Result<u8, ConfigError> {
     }
 }
 
+/// The most characters of `pullRequest.titlePattern`.
+pub const TITLE_PATTERN_MAX: usize = 200;
+
+/// `pullRequest.titlePattern`: the regular expression that a pull request title must match.
+/// This reader checks the shape only; the core compiles the pattern.
+pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, ConfigError> {
+    // The section's other keys and its shape are checked with the skip tokens.
+    pull_request_skip_tokens(config)?;
+    match config.get("pullRequest").and_then(|section| section.get("titlePattern")) {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .filter(|pattern| {
+                !pattern.trim().is_empty()
+                    && pattern.chars().count() <= TITLE_PATTERN_MAX
+                    && !pattern
+                        .chars()
+                        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+            })
+            .map(|pattern| Some(pattern.to_owned()))
+            .ok_or_else(|| {
+                error(format!(
+                    "{FILE}: set pullRequest.titlePattern to a regular expression of 1 to {TITLE_PATTERN_MAX} characters on one line, or remove it."
+                ))
+            }),
+    }
+}
+
+/// The most characters of `screenshots.comment`.
+pub const SCREENSHOTS_COMMENT_MAX: usize = 200;
+
+/// `screenshots.comment`: the pull request comment that starts the repository's own
+/// screenshot tool, or `None` when the repository declares none.
+pub fn screenshots_comment(config: &Value) -> Result<Option<String>, ConfigError> {
+    let Some(section) = config.get("screenshots") else {
+        return Ok(None);
+    };
+    let fields = section.as_object().ok_or_else(|| {
+        error(format!(
+            "{FILE}: set screenshots to an object, or remove it."
+        ))
+    })?;
+    if let Some(key) = fields.keys().find(|key| *key != "comment") {
+        return Err(error(format!(
+            "{FILE}: unknown key screenshots.{key}. Remove it; use only comment."
+        )));
+    }
+    match fields.get("comment") {
+        None => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(str::trim)
+            .filter(|comment| {
+                (1..=SCREENSHOTS_COMMENT_MAX).contains(&comment.chars().count())
+                    && !comment.chars().any(|c| {
+                        c.is_control() || matches!(c, '`' | '\u{2028}' | '\u{2029}')
+                    })
+            })
+            .map(|comment| Some(comment.to_owned()))
+            .ok_or_else(|| {
+                error(format!(
+                    "{FILE}: set screenshots.comment to one line of 1 to {SCREENSHOTS_COMMENT_MAX} characters without a backtick, or remove it."
+                ))
+            }),
+    }
+}
+
 pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigError> {
     let Some(section) = config.get("pullRequest") else {
         return Ok(Vec::new());
@@ -74,12 +141,12 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
     })?;
     let mut tokens = Vec::new();
     for (key, value) in fields {
-        if key == "feedbackRounds" {
+        if key == "feedbackRounds" || key == "titlePattern" {
             continue;
         }
         if key != "skipTokens" {
             return Err(error(format!(
-                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens and feedbackRounds."
+                "{FILE}: unknown key pullRequest.{key}. Remove it; use only skipTokens, feedbackRounds and titlePattern."
             )));
         }
         let invalid = || {

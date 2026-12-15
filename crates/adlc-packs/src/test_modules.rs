@@ -11,6 +11,13 @@ use tree_sitter::Node;
 
 /// The parse budget for one file. A slower parse counts as a file that cannot be parsed.
 const BUDGET: Duration = Duration::from_secs(5);
+/// The most module files that [`find_in`] reads for one file. More files add a line, so the
+/// digest still changes when the module tree grows past the limit.
+const MODULE_FILES: usize = 64;
+
+/// Reads another file of the same tree by its path from the repository root. `Ok(None)` is an
+/// absent file. `Err` is a file that is there but cannot be read as a regular file.
+pub type Reader<'a> = dyn Fn(&str) -> Result<Option<Vec<u8>>, String> + 'a;
 
 /// The test modules of one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +30,11 @@ pub enum Modules {
         around: Vec<Vec<u8>>,
         /// The assertion names that the file defines or imports outside the spans, sorted.
         shadows: Vec<String>,
+        /// A line for each attribute outside the spans that imports macros, sorted.
+        macros: Vec<String>,
+        /// A line for each macro import or assertion name that a declared module file brings
+        /// in, sorted. Only [`find_in`] reads module files. See [`Reach`].
+        module_macros: Vec<String>,
     },
     /// The file cannot be parsed. The reason names why.
     Unparsed(String),
@@ -36,12 +48,18 @@ impl Modules {
     /// that has lines around it come `around `, the byte length of those lines in decimal, a
     /// `:` and the lines. After the last module of a file that shadows an assertion name come
     /// `shadows `, the byte length of the names in decimal, a `:` and the names, each with a
-    /// newline. A file without such lines and names has the digest of [`digest`].
+    /// newline. After them, for a file with a span and a macro import, come `macros `, the byte
+    /// length of the lines in decimal, a `:` and the lines, each with a newline. Last, for a
+    /// file with a span and module file lines, come `module-files `, the byte length of the
+    /// lines in decimal, a `:` and the lines, each with a newline. A file without such lines and
+    /// names has the digest of [`digest`].
     pub fn digest(&self, bytes: &[u8]) -> Option<String> {
         let Modules::Parsed {
             spans,
             around,
             shadows,
+            macros,
+            module_macros,
             ..
         } = self
         else {
@@ -61,17 +79,32 @@ impl Modules {
             hash.update(format!("shadows {}:", names.len()).as_bytes());
             hash.update(names.as_bytes());
         }
+        if !spans.is_empty() && !macros.is_empty() {
+            let lines: String = macros.iter().map(|line| format!("{line}\n")).collect();
+            hash.update(format!("macros {}:", lines.len()).as_bytes());
+            hash.update(lines.as_bytes());
+        }
+        if !spans.is_empty() && !module_macros.is_empty() {
+            let lines: String = module_macros
+                .iter()
+                .map(|line| format!("{line}\n"))
+                .collect();
+            hash.update(format!("module-files {}:", lines.len()).as_bytes());
+            hash.update(lines.as_bytes());
+        }
         Some(adlc_evidence::lower_hex(&hash.finalize()))
     }
 
     /// What the digest covers besides the module texts, for a refusal: one sentence for each
-    /// module that an item encloses and one for the shadowed assertion names. Empty when the
-    /// digest covers only the module texts.
+    /// module that an item encloses, one for the shadowed assertion names and one for the macro
+    /// imports. Empty when the digest covers only the module texts.
     pub fn outside_note(&self) -> String {
         let Modules::Parsed {
             spans,
             around,
             shadows,
+            macros,
+            module_macros,
             ..
         } = self
         else {
@@ -96,6 +129,26 @@ impl Modules {
                 shadows
                     .iter()
                     .map(|name| format!("`{name}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !spans.is_empty() && !macros.is_empty() {
+            note.push_str(&format!(
+                " The file imports macros outside its test modules with these attributes: {}.",
+                macros
+                    .iter()
+                    .map(|line| format!("`{line}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if !spans.is_empty() && !module_macros.is_empty() {
+            note.push_str(&format!(
+                " The module files that the file declares can bring macros into it: {}.",
+                module_macros
+                    .iter()
+                    .map(|line| format!("`{line}`"))
                     .collect::<Vec<_>>()
                     .join(", ")
             ));
@@ -186,12 +239,29 @@ pub fn globs() -> Vec<String> {
 }
 
 /// Find the test modules of `bytes`, a file at `path`. `None` when no rule covers the path.
+///
+/// This reads only `bytes`. A frozen digest comes from [`find_in`], which also reads the module
+/// files that the file declares.
 pub fn find(path: &str, bytes: &[u8]) -> Option<Modules> {
     let (pack, rule) = rule_for(path)?;
-    Some(find_with(pack, rule, path, bytes))
+    Some(find_with(pack, rule, path, bytes, None))
 }
 
-fn find_with(pack: &Pack, rule: &TestModules, path: &str, bytes: &[u8]) -> Modules {
+/// Find the test modules of `bytes`, a file at `path`, as [`find`] does. For a file with a test
+/// module, the macro import lines also cover the module files that the file declares and that
+/// `read` returns. See [`module_macros`].
+pub fn find_in(path: &str, bytes: &[u8], read: &Reader<'_>) -> Option<Modules> {
+    let (pack, rule) = rule_for(path)?;
+    Some(find_with(pack, rule, path, bytes, Some(read)))
+}
+
+fn find_with(
+    pack: &Pack,
+    rule: &TestModules,
+    path: &str,
+    bytes: &[u8],
+    read: Option<&Reader<'_>>,
+) -> Modules {
     let Some(grammar) = pack
         .grammars
         .iter()
@@ -231,13 +301,45 @@ fn find_with(pack: &Pack, rule: &TestModules, path: &str, bytes: &[u8]) -> Modul
         shadowed(root, rule, &spans, bytes, &mut shadows);
         shadows.sort();
         shadows.dedup();
+        let mut macros = Vec::new();
+        macro_imports(root, rule, &spans, bytes, &mut macros);
+        macros.sort();
+        macros.dedup();
+        let mut module_macros = Vec::new();
+        if let Some(read) = read
+            && !spans.is_empty()
+            && !rule.module_files.is_empty()
+        {
+            let mut reach = Reach {
+                parser,
+                grammar: &grammar.files,
+                rule,
+                read,
+                seen: Vec::new(),
+                lines: &mut module_macros,
+            };
+            reach.declarations(path, root, bytes);
+        }
+        module_macros.sort();
+        module_macros.dedup();
         Modules::Parsed {
             spans,
             outside,
             around,
             shadows,
+            macros,
+            module_macros,
         }
     })
+}
+
+/// Whether `node` is an inner attribute. In Rust, the grammar reads `#! [cfg(any())]` on the
+/// first line as a `shebang` node, and the compiler reads it as an inner attribute. So a node of
+/// the `shebangItem` kind whose text, without whitespace, starts with `#![` counts too.
+fn inner_attribute(node: Node<'_>, rule: &TestModules, bytes: &[u8]) -> bool {
+    Some(node.kind()) == rule.inner_attribute_item.as_deref()
+        || (Some(node.kind()) == rule.shebang_item.as_deref()
+            && squeezed(node, bytes).starts_with(b"#!["))
 }
 
 /// The bytes of `node` without ASCII whitespace.
@@ -282,7 +384,7 @@ fn collect(
     // The condition attributes inside this node apply to everything in it.
     let mut inner = Vec::new();
     for child in &children {
-        if Some(child.kind()) == rule.inner_attribute_item.as_deref() {
+        if inner_attribute(*child, rule, bytes) {
             let text = squeezed(*child, bytes);
             if rule
                 .condition_attributes
@@ -384,6 +486,344 @@ fn shadowed(
     for child in node.children(&mut cursor) {
         shadowed(child, rule, spans, bytes, names);
     }
+}
+
+/// Collect a line for each attribute outside the spans that can import macros.
+///
+/// An attribute imports macros when its text, without whitespace, holds an entry of
+/// `macroImportAttributes`. The core reads two kinds of attribute:
+/// - an `attributeItem` node right before a node of a `macroImportItems` kind. The line is the
+///   attribute text without whitespace, a space, the item kind, a space and the text of the
+///   item's `name` field;
+/// - an `innerAttributeItem` node. The line is the attribute text without whitespace, a space,
+///   the kind of the node that holds it, a space and the text of that node's `name` field.
+///
+/// In Rust, `#[macro_use] mod helpers;` brings the macros of `helpers.rs` into the code after it.
+/// A new macro there with the name of an assertion makes the assertions of a frozen module check
+/// nothing, and the file with the module does not show the macro.
+fn macro_imports(
+    node: Node<'_>,
+    rule: &TestModules,
+    spans: &[Range<usize>],
+    bytes: &[u8],
+    lines: &mut Vec<String>,
+) {
+    if rule.macro_import_attributes.is_empty() {
+        return;
+    }
+    let inside = |range: Range<usize>| {
+        spans
+            .iter()
+            .any(|span| span.start <= range.start && range.end <= span.end)
+    };
+    if inside(node.byte_range()) {
+        return;
+    }
+    let imports = |text: &[u8]| imports_macros(rule, text);
+    let line = |attribute: Node<'_>, item: Node<'_>| {
+        let name = item
+            .child_by_field_name("name")
+            .map(|name| String::from_utf8_lossy(&bytes[name.byte_range()]).into_owned())
+            .unwrap_or_default();
+        format!(
+            "{} {} {name}",
+            String::from_utf8_lossy(&squeezed(attribute, bytes)),
+            item.kind()
+        )
+    };
+    let mut cursor = node.walk();
+    let children: Vec<_> = node.children(&mut cursor).collect();
+    for (index, child) in children.iter().enumerate() {
+        if inside(child.byte_range()) {
+            continue;
+        }
+        if rule
+            .macro_import_items
+            .iter()
+            .any(|kind| kind == child.kind())
+        {
+            for attribute in attributes_before(&children, index, rule) {
+                if imports(&squeezed(attribute, bytes)) {
+                    lines.push(line(attribute, *child));
+                }
+            }
+        }
+        if inner_attribute(*child, rule, bytes) && imports(&squeezed(*child, bytes)) {
+            lines.push(line(*child, node));
+        }
+        macro_imports(*child, rule, spans, bytes, lines);
+    }
+}
+
+/// Whether squeezed attribute text holds an entry of `macroImportAttributes`.
+fn imports_macros(rule: &TestModules, text: &[u8]) -> bool {
+    rule.macro_import_attributes.iter().any(|entry| {
+        text.windows(entry.len().max(1))
+            .any(|window| window == entry.as_bytes())
+    })
+}
+
+/// A module declaration without a body, such as `mod helpers;`.
+struct Declaration {
+    /// The `name` field, without a raw identifier prefix.
+    name: String,
+    /// The attributes right before the declaration, without whitespace.
+    attributes: Vec<Vec<u8>>,
+    /// For each inline module around the declaration, outermost first, the folder names that
+    /// it can stand for: its name, and the value of its path attribute, if any. `None` is a
+    /// path value that is not a plain string.
+    inline: Vec<Vec<Option<String>>>,
+}
+
+/// The macro import lines that come from module files.
+///
+/// In Rust, `mod helpers;` loads `helpers.rs`. An inner `#![macro_use]` at the top of that file
+/// brings its macros into the declaring file, as `#[macro_use] mod helpers;` does. So a new
+/// macro there with the name of an assertion makes a frozen assertion check nothing, and the
+/// file with the test module does not change.
+///
+/// For each module declaration of a file, `declarations` reads each file that the module can
+/// load. It adds a line for each inner attribute there that imports macros. When the module's
+/// macros reach the declaring file, through such an inner attribute or through an attribute on
+/// the declaration, it also adds a line for each assertion name that the module file defines or
+/// imports, and for each of its own macro imports. Then it reads the module declarations of that
+/// file in the same way. A module file that cannot be read or parsed adds a line, so the digest
+/// fails closed.
+struct Reach<'a, 'r> {
+    parser: &'a mut Sandboxed,
+    grammar: &'a [String],
+    rule: &'a TestModules,
+    read: &'a Reader<'r>,
+    seen: Vec<String>,
+    lines: &'a mut Vec<String>,
+}
+
+impl Reach<'_, '_> {
+    /// Read the module files that `root`, the tree of the file at `path`, declares.
+    fn declarations(&mut self, path: &str, root: Node<'_>, bytes: &[u8]) {
+        let mut found = Vec::new();
+        declared(root, self.rule, bytes, &mut Vec::new(), &mut found);
+        for declaration in found {
+            let outer = declaration
+                .attributes
+                .iter()
+                .any(|text| imports_macros(self.rule, text));
+            match candidates(self.rule, path, &declaration) {
+                Ok(files) => {
+                    for file in files {
+                        self.module(&file, outer);
+                    }
+                }
+                Err(()) => self.lines.push(format!(
+                    "{path}: mod {} has a module path that the core cannot follow",
+                    declaration.name
+                )),
+            }
+        }
+    }
+
+    /// Read the module file `file`. `outer` tells whether the declaration imports its macros.
+    fn module(&mut self, file: &str, outer: bool) {
+        // A module file that the core reached before adds a line instead of a second visit,
+        // so a cycle of module paths ends.
+        if self.seen.iter().any(|seen| seen == file) {
+            self.lines
+                .push(format!("{file}: the module file is reached more than once"));
+            return;
+        }
+        if self.seen.len() >= MODULE_FILES {
+            self.lines
+                .push(format!("more than {MODULE_FILES} module files"));
+            return;
+        }
+        self.seen.push(file.to_string());
+        let bytes = match (self.read)(file) {
+            Ok(None) => return,
+            Ok(Some(bytes)) => bytes,
+            Err(_) => {
+                self.lines
+                    .push(format!("{file}: the module file cannot be read"));
+                return;
+            }
+        };
+        let tree = adlc_paths::glob::any_match(self.grammar, file)
+            .then(|| self.parser.parse(&bytes, BUDGET))
+            .flatten()
+            .filter(|tree| !tree.root_node().has_error());
+        let Some(tree) = tree else {
+            self.lines
+                .push(format!("{file}: the module file cannot be parsed"));
+            return;
+        };
+        let root = tree.root_node();
+        let mut inner = false;
+        let mut cursor = root.walk();
+        for child in root.children(&mut cursor) {
+            if inner_attribute(child, self.rule, &bytes) {
+                let text = squeezed(child, &bytes);
+                if imports_macros(self.rule, &text) {
+                    inner = true;
+                    self.lines
+                        .push(format!("{file}: {}", String::from_utf8_lossy(&text)));
+                }
+            }
+        }
+        if !(outer || inner) {
+            return;
+        }
+        let mut names = Vec::new();
+        shadowed(root, self.rule, &[], &bytes, &mut names);
+        names.sort();
+        names.dedup();
+        for name in names {
+            self.lines.push(format!("{file}: defines {name}"));
+        }
+        let mut imports = Vec::new();
+        macro_imports(root, self.rule, &[], &bytes, &mut imports);
+        for line in imports {
+            self.lines.push(format!("{file}: {line}"));
+        }
+        self.declarations(file, root, &bytes);
+    }
+}
+
+/// Collect each module declaration without a body below `node`, also inside test modules.
+fn declared(
+    node: Node<'_>,
+    rule: &TestModules,
+    bytes: &[u8],
+    inline: &mut Vec<Vec<Option<String>>>,
+    found: &mut Vec<Declaration>,
+) {
+    let mut cursor = node.walk();
+    let children: Vec<_> = node.children(&mut cursor).collect();
+    for (index, child) in children.iter().enumerate() {
+        if child.kind() == rule.item {
+            let attributes: Vec<Vec<u8>> = attributes_before(&children, index, rule)
+                .into_iter()
+                .rev()
+                .map(|attribute| squeezed(attribute, bytes))
+                .collect();
+            let name = child
+                .child_by_field_name("name")
+                .map(|name| String::from_utf8_lossy(&bytes[name.byte_range()]).into_owned())
+                .unwrap_or_default();
+            let name = name.strip_prefix("r#").unwrap_or(&name).to_string();
+            if let Some(body) = child.child_by_field_name("body") {
+                let mut names = vec![Some(name)];
+                names.extend(attributes.iter().flat_map(|text| path_values(rule, text)));
+                inline.push(names);
+                declared(body, rule, bytes, inline, found);
+                inline.pop();
+            } else {
+                found.push(Declaration {
+                    name,
+                    attributes,
+                    inline: inline.clone(),
+                });
+            }
+            continue;
+        }
+        if child.child_count() > 0 {
+            declared(*child, rule, bytes, inline, found);
+        }
+    }
+}
+
+/// The values of each path attribute in squeezed attribute text, such as `helpers.rs` in
+/// `#[path="helpers.rs"]` or `#[cfg_attr(unix,path="helpers.rs")]`. An entry is `None` when the
+/// value is not a plain string.
+fn path_values(rule: &TestModules, text: &[u8]) -> Vec<Option<String>> {
+    let Some(key) = rule.module_path_attribute.as_deref() else {
+        return Vec::new();
+    };
+    let key = format!("{key}=");
+    let text = String::from_utf8_lossy(text);
+    let mut values = Vec::new();
+    for (at, _) in text.match_indices(&key) {
+        if !text[..at].ends_with(['[', '(', ',']) {
+            continue;
+        }
+        let rest = &text[at + key.len()..];
+        values.push(
+            rest.strip_prefix('"')
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(value, _)| value)
+                .filter(|value| !value.contains('\\'))
+                .map(String::from),
+        );
+    }
+    values
+}
+
+/// `folder` joined with a relative path, without `.` and `..` parts. `None` when the path is
+/// absolute or leaves the repository.
+fn join(folder: &str, relative: &str) -> Option<String> {
+    if relative.starts_with(['/', '\\']) || relative.contains(':') {
+        return None;
+    }
+    let mut parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    for part in relative.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// The files that `declaration` in the file at `path` can load. The core cannot tell a crate
+/// root or a `mod.rs` file from another file, so it reads the module beside the file and in the
+/// folder of the file's name. A path attribute adds its target from each of these folders.
+/// `Err` when a path attribute is not a plain string, is absolute or leaves the repository.
+fn candidates(
+    rule: &TestModules,
+    path: &str,
+    declaration: &Declaration,
+) -> Result<Vec<String>, ()> {
+    let (folder, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    let mut prefixes = vec![folder.to_string(), join(folder, stem).ok_or(())?];
+    for names in &declaration.inline {
+        let mut next = Vec::new();
+        for prefix in &prefixes {
+            for name in names {
+                next.push(join(prefix, name.as_deref().ok_or(())?).ok_or(())?);
+            }
+        }
+        prefixes = next;
+        if prefixes.len() > MODULE_FILES {
+            return Err(());
+        }
+    }
+    let targets: Vec<Option<String>> = declaration
+        .attributes
+        .iter()
+        .flat_map(|text| path_values(rule, text))
+        .collect();
+    let mut files = Vec::new();
+    if targets.is_empty() {
+        for prefix in &prefixes {
+            for pattern in &rule.module_files {
+                let relative = pattern.replace("{name}", &declaration.name);
+                files.push(join(prefix, &relative).ok_or(())?);
+            }
+        }
+    } else {
+        for target in targets {
+            let target = target.ok_or(())?;
+            files.push(join(folder, &target).ok_or(())?);
+            for prefix in &prefixes {
+                files.push(join(prefix, &target).ok_or(())?);
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 /// The text of each leaf token outside the spans. Whitespace between tokens is not a token.

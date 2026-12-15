@@ -15,6 +15,28 @@ pub fn diff_between(top: &Path, base: &str, head: &str) -> io::Result<Diff> {
     diff_between_matching(top, base, head, |_| true)
 }
 
+/// One git read of committed objects for [`diff_between_matching`].
+fn read_committed(top: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
+    let out = adlc_evidence::git_output(
+        adlc_evidence::git_read_command(top)
+            .map_err(io::Error::other)?
+            // Keep this pure reader's tracing behavior: callers trace the gate
+            // and evidence commands, not every blob read used by signal rules.
+            .env_remove("GIT_TRACE2_EVENT")
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .arg("--work-tree")
+            .arg(top)
+            .args(args),
+        &[],
+    )?;
+    if !out.status.success() {
+        return Err(io::Error::other(
+            "Cannot read committed diff objects; fetch the missing objects for the base and head, then retry.",
+        ));
+    }
+    Ok(out.stdout)
+}
+
 /// Filters committed paths before opening their blobs. Renames are read as a
 /// deletion at the old path and an addition at the new path.
 pub fn diff_between_matching(
@@ -25,25 +47,10 @@ pub fn diff_between_matching(
 ) -> io::Result<Diff> {
     let top = absolute_top(top)?;
     let top = top.as_path();
+    // Each read names objects by full id once `base` and `head` are full ids,
+    // so one request reads the same committed diff once.
     let read = |args: &[&str]| -> io::Result<Vec<u8>> {
-        let out = adlc_evidence::git_output(
-            adlc_evidence::git_read_command(top)
-                .map_err(io::Error::other)?
-                // Keep this pure reader's tracing behavior: callers trace the gate
-                // and evidence commands, not every blob read used by signal rules.
-                .env_remove("GIT_TRACE2_EVENT")
-                .env("GIT_OPTIONAL_LOCKS", "0")
-                .arg("--work-tree")
-                .arg(top)
-                .args(args),
-            &[],
-        )?;
-        if !out.status.success() {
-            return Err(io::Error::other(
-                "Cannot read committed diff objects; fetch the missing objects for the base and head, then retry.",
-            ));
-        }
-        Ok(out.stdout)
+        adlc_evidence::reuse_object_output(top, args, || read_committed(top, args))
     };
     let base = String::from_utf8(read(&[
         "rev-parse",
@@ -422,6 +429,18 @@ impl Git {
     }
 
     fn run_input(&self, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
+        // One snapshot reads the base tree several times. A read of an object by
+        // full id gives the same bytes each time, so a request reads it once.
+        // A disposable reader with its own object store always reads again.
+        if input.is_none() && self.objects.is_none() {
+            return adlc_evidence::reuse_object_output(&self.top, args, || {
+                self.run_uncached(args, None)
+            });
+        }
+        self.run_uncached(args, input)
+    }
+
+    fn run_uncached(&self, args: &[&str], input: Option<&[u8]>) -> io::Result<Vec<u8>> {
         let out = self.output_input(args, input)?;
         if !out.status.success() {
             return Err(self.context(args, &String::from_utf8_lossy(&out.stderr)));
@@ -521,13 +540,44 @@ fn beyond_symlink(top: &Path, path: &[u8]) -> io::Result<bool> {
     Ok(false)
 }
 
-/// The text of one side of a file. A side that is not UTF-8 has text only when the path has a
-/// code file type. Then each invalid byte becomes the replacement character, so no byte hides
-/// code from the rules that read text. A link's side is its target, which stays exact bytes.
+/// The first bytes in which one NUL byte makes text unreadable. Git uses the same window to
+/// call a file binary.
+pub const UNREADABLE_PREFIX_BYTES: usize = 8000;
+
+/// Whether these lines are mostly unreadable: a NUL byte in their first
+/// [`UNREADABLE_PREFIX_BYTES`], or more than half of the lines that are not empty hold a NUL
+/// byte or bytes that are not UTF-8. Each line counts with one byte for its line break.
+pub fn mostly_unreadable<'a>(lines: impl IntoIterator<Item = &'a [u8]>) -> bool {
+    let (mut offset, mut counted, mut unreadable) = (0usize, 0usize, 0usize);
+    for line in lines {
+        let window = UNREADABLE_PREFIX_BYTES.saturating_sub(offset);
+        if line[..line.len().min(window)].contains(&0) {
+            return true;
+        }
+        offset = offset.saturating_add(line.len() + 1);
+        if line.is_empty() {
+            continue;
+        }
+        counted += 1;
+        if line.contains(&0) || std::str::from_utf8(line).is_err() {
+            unreadable += 1;
+        }
+    }
+    unreadable * 2 > counted
+}
+
+/// The text of one side of a file. A side that is not UTF-8 has text when the path has a code
+/// file type, or when the side is not mostly unreadable ([`mostly_unreadable`]). Then each
+/// invalid byte becomes the replacement character, so no byte hides text from the rules that
+/// read it. A link's side is its target, which stays exact bytes.
 pub(crate) fn side_text(path: &str, bytes: Vec<u8>, link: bool) -> Option<String> {
     match String::from_utf8(bytes) {
         Ok(text) => Some(text),
-        Err(error) if !link && crate::code_file(path) => {
+        Err(error)
+            if !link
+                && (crate::code_file(path)
+                    || !mostly_unreadable(error.as_bytes().split(|byte| *byte == b'\n'))) =>
+        {
             Some(String::from_utf8_lossy(error.as_bytes()).into_owned())
         }
         Err(_) => None,
@@ -826,7 +876,7 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
             flagged.join(", "),
             flagged
                 .iter()
-                .map(|p| format!("'{}'", p.replace('\'', "'\\''")))
+                .map(|p| adlc_paths::quote::shell_quote(p))
                 .collect::<Vec<_>>()
                 .join(" ")
         )));
@@ -1082,11 +1132,9 @@ fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     // Git treats gitlinks as opaque even when there is no nested repository.
     // Inspect both base and index links, since either can conceal plain files.
     let mut plain_links = HashSet::new();
-    for args in [
-        vec!["ls-tree", "-r", "-z", base],
-        vec!["ls-files", "--stage", "-z"],
-    ] {
-        let entries = git(&args)?;
+    // The index listing read above serves again: this reader never writes the index.
+    let base_entries = git(&["ls-tree", "-r", "-z", base])?;
+    for entries in [base_entries.as_slice(), staged.as_slice()] {
         for entry in entries
             .split(|b| *b == 0)
             .filter(|b| b.starts_with(b"160000 "))
@@ -1685,14 +1733,15 @@ mod tests {
     fn stat_cache_skips_settled_files_and_never_hides_a_rewrite() {
         let top = adlc_conformance::fixture::Scratch::temp("stat-cache");
         let git = |args: &[&str]| {
-            let out = adlc_conformance::test_env::git()
-                .args(["-c", "user.name=Fixture", "-c", "user.email=f@example.test"])
-                .args(["-c", "commit.gpgsign=false"])
-                .args(args)
-                .current_dir(&top)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "{out:?}");
+            let config = [
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=f@example.test",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            adlc_conformance::test_env::git_in(&top, &[&config[..], args].concat()).unwrap();
         };
         git(&["init", "--quiet"]);
         std::fs::write(top.join("a.rs"), "aaaa\n").unwrap();

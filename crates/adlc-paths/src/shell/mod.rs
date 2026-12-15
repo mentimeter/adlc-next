@@ -18,18 +18,33 @@
 //! that has a `w` or `e` command is Unknown, because it can write a file or run
 //! a command. Runner words and working folders are kept for visible path checks.
 
+mod folder;
 mod git;
+mod git_fetch;
+mod git_lone;
+mod home;
+mod inline;
 mod lexer;
+mod planning;
 mod reads;
 mod signing;
 mod transfer;
+mod worktree_add;
 
+use crate::quote::shell_quote;
 use crate::tools::Target;
+pub use folder::{code_parts, could_form, line_folders};
 use git::*;
+pub(crate) use git_fetch::{fetch_refusal, git_fetch};
+pub(crate) use git_lone::Lone;
+use git_lone::{literal_word, lone_args};
+pub(crate) use home::{UNRESOLVED, expand_home, mark_expansions};
 pub(crate) use lexer::*;
+use planning::*;
 pub(crate) use reads::*;
 pub(crate) use signing::*;
 pub(crate) use transfer::*;
+pub(crate) use worktree_add::{checked_workdir, separate_place, worktree_add};
 
 /// What a command line writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +95,12 @@ pub struct CommandWrites {
     pub(crate) bsd_subtrees: Vec<Target>,
     /// Folders and git pathspec places whose descendants may be removed.
     pub(crate) removed: Vec<Target>,
+    /// A plain `rm` or `rm -r` with literal operands and no redirect. The guard may allow
+    /// it when git proves every operand is ignored build output.
+    pub(crate) plain_removal: bool,
+    /// Folders that `mkdir` makes. Each one is in `targets` too. A write list `a/**` covers
+    /// making the folder `a` itself.
+    pub(crate) made_folders: Vec<Target>,
     /// Keep the public target list while checking files made inside a folder.
     flat_targets: Option<Vec<Target>>,
 }
@@ -162,20 +183,11 @@ impl Line {
 
 /// The write targets of `command`, run in `workdir` (the root when `None`).
 pub fn targets(command: &str, workdir: Option<&str>) -> ShellTargets {
-    targets_for_step(command, workdir, None)
+    targets_for_step(command, workdir)
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PullRequest {
-    pub number: Option<u64>,
-}
-
-pub(crate) fn targets_for_step(
-    command: &str,
-    workdir: Option<&str>,
-    pull_request: Option<PullRequest>,
-) -> ShellTargets {
-    match read_for_step(command, workdir, pull_request) {
+pub(crate) fn targets_for_step(command: &str, workdir: Option<&str>) -> ShellTargets {
+    match read_for_step(command, workdir) {
         Ok(line) => ShellTargets::Known(line.targets()),
         Err(why) => ShellTargets::Unknown { why },
     }
@@ -190,6 +202,71 @@ pub fn reserved_signing(command: &str) -> bool {
 /// The agent verbs: the `adlc-next` commands that the agent runs for itself (contract 8,
 /// "The Claude Code adapter").
 pub const AGENT_VERBS: &[&str] = &["start", "next", "done", "answer", "status", "why", "rebase"];
+
+/// The words of `command` when it is one simple command made of plain words and
+/// single-quoted text only. Each character outside single quotes is a space, a tab, an ASCII
+/// letter or digit, or one of `_./:,@%+=-`. Anything the shell could expand, redirect, chain
+/// or skip, such as a comment or a line continuation, is `None`.
+pub fn single_quoted_words(command: &str) -> Option<Vec<String>> {
+    let mut skipped = false;
+    let tokens = read_tokens(command, &mut skipped).ok()?;
+    if skipped {
+        return None;
+    }
+    tokens
+        .into_iter()
+        .map(|token| match token {
+            Token::Word(word) if word.simple => Some(word.text),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An agent verb command, as [`agent_command`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentCommand {
+    pub verb: &'static str,
+    /// The values of the `--session` flags before the verb.
+    pub sessions: Vec<String>,
+}
+
+/// The agent verb command of `command` when it is exactly
+/// `adlc-next [--session <session>] [--run <id>] <verb> <word>…` with the words of
+/// [`single_quoted_words`]. The flags may come in any order and more than once.
+pub fn agent_command(command: &str) -> Option<AgentCommand> {
+    let words = single_quoted_words(command)?;
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let (verb, sessions) = agent_words(&words)?;
+    Some(AgentCommand {
+        verb,
+        sessions: sessions.into_iter().map(str::to_string).collect(),
+    })
+}
+
+/// The agent verb and the `--session` values of the words of one command:
+/// `adlc-next`, then `--session <session>` and `--run <id>` pairs in any order, then an agent
+/// verb. This is the one reader of that form, for [`agent_command`] and
+/// [`agent_verb_pipeline`].
+fn agent_words<'a>(words: &[&'a str]) -> Option<(&'static str, Vec<&'a str>)> {
+    let (program, mut rest) = words.split_first()?;
+    if *program != "adlc-next" {
+        return None;
+    }
+    let mut sessions = Vec::new();
+    while let [flag, value, more @ ..] = rest {
+        match *flag {
+            "--session" => sessions.push(*value),
+            "--run" => {}
+            _ => break,
+        }
+        rest = more;
+    }
+    let verb = AGENT_VERBS
+        .iter()
+        .copied()
+        .find(|verb| rest.first() == Some(verb))?;
+    Some((verb, sessions))
+}
 
 /// The agent verb of `command` when it is one literal agent verb command, optionally piped
 /// into `head` or `tail` with only line or byte counts: `adlc-next [--run <id>] <verb>
@@ -225,21 +302,13 @@ pub fn agent_verb_pipeline(command: &str) -> Option<&'static str> {
         return None;
     }
     let words: Vec<&str> = first.words.iter().map(|word| word.text.as_str()).collect();
-    if words.first() != Some(&"adlc-next")
-        || words
-            .iter()
-            .any(|word| *word == "--session" || word.starts_with("--session="))
+    if words
+        .iter()
+        .any(|word| *word == "--session" || word.starts_with("--session="))
     {
         return None;
     }
-    let mut rest = &words[1..];
-    while let ["--run", _, more @ ..] = rest {
-        rest = more;
-    }
-    let verb = AGENT_VERBS
-        .iter()
-        .copied()
-        .find(|verb| rest.first() == Some(verb))?;
+    let (verb, _) = agent_words(&words)?;
     filters
         .iter()
         .all(|cmd| output_filter(&cmd.words))
@@ -380,334 +449,6 @@ pub(crate) fn leading_cd(command: &str) -> Option<(String, &str)> {
     Some((folder, after))
 }
 
-/// What the signing scan of a message finds (contract §8, "Message tools").
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum MessageSigning {
-    /// No signing action.
-    None,
-    /// A command that would sign, write certificate refs or take a reserved action if a
-    /// reader ran it.
-    Action,
-    /// A line too long to read.
-    TooLong,
-}
-
-/// The most words of one message line with reserved markers that the scan reads.
-const MESSAGE_LINE_WORDS: usize = 512;
-
-/// The most readings that the message scan starts across the strings of one call.
-pub(crate) const MESSAGE_STARTS: usize = 2048;
-
-/// The most lines that the message scan reads together after a line with markers.
-const MESSAGE_LINE_WINDOW: usize = 8;
-
-/// The signing scan of message text. It looks for signing *actions*: commands that would
-/// run if the person or session that receives the message ran them (contract §8, "Signing
-/// actions in messages"). Words that only name a signing step, such as "approved", a ref
-/// name or a folder named `adlc-next`, pass.
-///
-/// The text is read without invisible format characters, and with line continuations
-/// joined. A backtick marks a code span, not a substitution. The reader reads:
-///
-/// - the whole text, each line and each code block, with backticks removed;
-/// - each code span alone;
-/// - from each line with reserved markers, `$(` or `<<`, that line with up to 7 lines
-///   after it, joined by line breaks and by spaces;
-/// - in a line with reserved markers, the words of each sentence from every word to the
-///   sentence's end, as written, with backslashes as `/`, and joined as the shell joins
-///   words. So prose, quotes and code around a command do not hide it.
-///
-/// A parse error alone is not an action, since prose is often not shell. A command that
-/// writes a file under `refs/adlc` or `packed-refs` is one, and so is a request to a
-/// harness reply endpoint, also percent-encoded. `starts` counts the readings across all
-/// strings of one call; past [`MESSAGE_STARTS`], the text is too long to read.
-pub(crate) fn message_signing(text: &str, starts: &mut usize) -> MessageSigning {
-    // An invisible character may join two words or split them, so read it both ways.
-    let removed: String = text.chars().filter(|c| !format_character(*c)).collect();
-    let mut texts = Vec::new();
-    for visible in [removed.clone(), text.replace(format_character, " ")] {
-        if reply_markers(&percent_decoded(&visible).to_ascii_lowercase()) {
-            return MessageSigning::Action;
-        }
-        let joined = join_continuations(&visible, &["\\\r\n", "\\\n", "^\r\n", "^\n"]);
-        // A PowerShell continuation is a backtick at the end of a line, which can also
-        // close a code span. So read the text both ways.
-        if joined.contains("`\n") || joined.contains("`\r\n") {
-            texts.push(join_continuations(&joined, &["`\r\n", "`\n"]));
-        }
-        texts.push(joined);
-        if removed == text {
-            break;
-        }
-    }
-    for text in &texts {
-        let found = message_text(text, starts);
-        if found != MessageSigning::None {
-            return found;
-        }
-    }
-    MessageSigning::None
-}
-
-fn message_text(text: &str, starts: &mut usize) -> MessageSigning {
-    if message_action(&text.replace('`', " ")) {
-        return MessageSigning::Action;
-    }
-    // A fenced code block is code: read it whole.
-    for (index, block) in text.split("```").enumerate() {
-        if index % 2 == 1 {
-            let code = block.split_once('\n').map_or("", |(_, code)| code);
-            if message_action(code) {
-                return MessageSigning::Action;
-            }
-        }
-    }
-    let lines: Vec<&str> = text.split(['\n', '\r']).collect();
-    for (index, line) in lines.iter().enumerate() {
-        let flat = line.replace('`', " ");
-        for piece in line.split('`').chain([flat.as_str()]) {
-            let piece = message_line(piece);
-            if !piece.is_empty() && message_action(piece) {
-                return MessageSigning::Action;
-            }
-        }
-        let flat = message_line(&flat);
-        let marked = signing_markers(flat)
-            || update_markers(flat)
-            || flat.to_ascii_lowercase().contains("packed-refs")
-            || message_reserved_words(flat);
-        // A command can span lines, as a substitution or a here-document does.
-        if marked || line.contains("$(") || line.contains("<<") {
-            // A line break inside a substitution reads as a separator, so read the lines
-            // joined by spaces too.
-            for end in index + 2..=(index + MESSAGE_LINE_WINDOW).min(lines.len()) {
-                let window = &lines[index..end];
-                // A long window costs as much as many short readings.
-                let words: usize = window
-                    .iter()
-                    .map(|line| line.split_whitespace().count())
-                    .sum();
-                if words > MESSAGE_LINE_WORDS {
-                    // A substitution or a here-document could hide a command past the
-                    // limit, so such a line is too long to read.
-                    if line.contains("$(") || line.contains("<<") {
-                        return MessageSigning::TooLong;
-                    }
-                    break;
-                }
-                *starts += 2 + words / 16;
-                if *starts > MESSAGE_STARTS {
-                    return MessageSigning::TooLong;
-                }
-                if [window.join("\n"), window.join(" ")]
-                    .iter()
-                    .any(|text| message_window_action(&text.replace('`', " ")))
-                {
-                    return MessageSigning::Action;
-                }
-            }
-        }
-        if !marked {
-            continue;
-        }
-        if flat.split_whitespace().count() > MESSAGE_LINE_WORDS {
-            return MessageSigning::TooLong;
-        }
-        // A word that the shell would expand is not a program name here.
-        let literal = |word: &str| !word.contains(['$', '*', '?', '[']);
-        for sentence in message_sentences(flat) {
-            for words in &sentence {
-                for start in 0..words.len() {
-                    if !literal(&words[start]) {
-                        continue;
-                    }
-                    *starts += 1;
-                    if *starts > MESSAGE_STARTS {
-                        return MessageSigning::TooLong;
-                    }
-                    if message_action(&words[start..].join(" ")) {
-                        return MessageSigning::Action;
-                    }
-                }
-            }
-        }
-    }
-    MessageSigning::None
-}
-
-/// Characters that a reader does not see, such as a zero-width space (Unicode category
-/// Cf). A model that reads the text may still type the command without them.
-fn format_character(c: char) -> bool {
-    matches!(c,
-        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
-        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
-}
-
-/// `text` with `%XX` escapes decoded, as a URL reader does.
-fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[at] == b'%'
-            && let (Some(high), Some(low)) = (
-                bytes.get(at + 1).and_then(|b| hex(*b)),
-                bytes.get(at + 2).and_then(|b| hex(*b)),
-            )
-        {
-            out.push((high * 16 + low) as u8);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// `text` with each of `continuations`, a mark and a line break, read as a space.
-fn join_continuations(text: &str, continuations: &[&str]) -> String {
-    continuations
-        .iter()
-        .fold(text.to_string(), |text, mark| text.replace(mark, " "))
-}
-
-/// Reserved `adlc-next` verbs that the shell reader marks only in shell commands. In a
-/// message, `adlc-next grant` or `adlc-next confirm` is an action too.
-const MESSAGE_RESERVED_VERBS: &[&str] = &["grant", "confirm", "reopen", "archive"];
-
-/// Whether `text` holds the program word and a verb of [`MESSAGE_RESERVED_VERBS`].
-fn message_reserved_words(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    lower.contains("adlc-next")
-        && MESSAGE_RESERVED_VERBS
-            .iter()
-            .any(|verb| lower.contains(verb))
-}
-
-/// A reading of lines together. The reader cannot parse every substitution or
-/// here-document that spans lines. So a window with `$(` or `<<` that the reader cannot
-/// parse, and that holds reserved markers, is an action.
-fn message_window_action(text: &str) -> bool {
-    message_action(text)
-        || ((text.contains("$(") || text.contains("<<"))
-            && matches!(
-                signing_denial_as(text, false),
-                Some(SigningDenial::ParseError)
-            ))
-}
-
-/// Whether the reader finds a signing action in one candidate of [`message_signing`].
-fn message_action(text: &str) -> bool {
-    signing_denial_as(text, false)
-        .is_some_and(|denial| !matches!(denial, SigningDenial::ParseError))
-        || reserved_verb_command(text)
-        || match targets(text, None) {
-            ShellTargets::Known(targets) => targets.iter().any(|target| {
-                let path = target.raw.to_ascii_lowercase().replace('\\', "/");
-                path.contains("refs/adlc") || path.ends_with("packed-refs")
-            }),
-            ShellTargets::Unknown { .. } => false,
-        }
-}
-
-/// `adlc-next [--run <id>] [--session <id>] <verb>` with a verb of
-/// [`MESSAGE_RESERVED_VERBS`] as the first words of `text`.
-fn reserved_verb_command(text: &str) -> bool {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let Some((first, mut rest)) = words.split_first() else {
-        return false;
-    };
-    let name = first
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(first)
-        .to_ascii_lowercase();
-    let name = name.strip_suffix(".exe").unwrap_or(&name);
-    if name != "adlc-next" {
-        return false;
-    }
-    while let [flag, _, more @ ..] = rest
-        && matches!(*flag, "--run" | "--session")
-    {
-        rest = more;
-    }
-    rest.first()
-        .is_some_and(|verb| MESSAGE_RESERVED_VERBS.contains(&verb.to_ascii_lowercase().as_str()))
-}
-
-/// A message line without the leading marks of a list, a quote, a heading or a prompt.
-fn message_line(line: &str) -> &str {
-    let mut line = line.trim();
-    loop {
-        let before = line.len();
-        line = line
-            .trim_start_matches(['>', '-', '*', '+', '#', '$', '%', '•'])
-            .trim_start();
-        let digits = line.trim_start_matches(|c: char| c.is_ascii_digit());
-        if digits.len() < line.len()
-            && let Some(rest) = digits.strip_prefix(['.', ')'])
-        {
-            line = rest.trim_start();
-        }
-        if line.len() == before {
-            return line;
-        }
-    }
-}
-
-/// The words of a message word as the shell would join them: without quotes,
-/// backslashes, backticks and `$`, and split at the punctuation of prose and code around a
-/// command, such as `(`, `,`, `:` and `=`.
-fn message_words(word: &str) -> impl Iterator<Item = String> + '_ {
-    word.split(|c: char| "(){}[]<>,:;=|&".contains(c))
-        .map(|part| {
-            part.chars()
-                .filter(|c| !matches!(c, '\'' | '"' | '\\' | '`' | '$'))
-                .collect::<String>()
-                .trim_start_matches(['*', '_'])
-                .trim_end_matches(['.', '!', '?', '*', '_'])
-                .to_string()
-        })
-        .filter(|part| !part.is_empty())
-}
-
-/// The sentences of a message line, each in three spellings: as written, as written with
-/// each backslash read as `/` (a Windows path), and as [`message_words`] joins them.
-///
-/// A sentence ends after a word that ends with `.`, `!` or `?`, holds a letter or a
-/// digit, and comes before a word that starts with a capital letter. A reading also ends
-/// after a word that ends with `,` or `:`, where prose goes on.
-fn message_sentences(line: &str) -> Vec<[Vec<String>; 3]> {
-    let raw: Vec<&str> = line.split_whitespace().collect();
-    let mut sentences = vec![<[Vec<String>; 3]>::default()];
-    for (index, word) in raw.iter().enumerate() {
-        let [written, slashed, joined] = sentences.last_mut().expect("never empty");
-        written.push(word.to_string());
-        slashed.push(word.replace('\\', "/"));
-        joined.extend(message_words(word));
-        let end = word.trim_end_matches(['\'', '"', ')', ']', '}', '*', '_', '`']);
-        let next_capital = raw
-            .get(index + 1)
-            .and_then(|next| {
-                next.trim_start_matches(['\'', '"', '(', '*', '_', '`'])
-                    .chars()
-                    .next()
-            })
-            .is_some_and(char::is_uppercase);
-        let sentence_end = end.ends_with(['.', '!', '?'])
-            && end.chars().any(char::is_alphanumeric)
-            && next_capital;
-        if sentence_end || end.ends_with([',', ':']) {
-            sentences.push(Default::default());
-        }
-    }
-    sentences.retain(|[written, ..]| !written.is_empty());
-    sentences
-}
-
 /// The words of a single literal command, without shell quoting or operators.
 pub fn literal_words(command: &str) -> Option<Vec<String>> {
     simple_runner(command).map(|runner| runner.words)
@@ -740,6 +481,9 @@ pub(crate) enum SigningDenial {
     LaunchPath,
     GrantVerb,
     ArchiveVerb,
+    DelegateVerb,
+    CountersignVerb,
+    RepinVerb,
     ReopenVerb,
     RemoteAnswerVerb,
     Command,
@@ -978,6 +722,7 @@ fn names_reserved_verb(args: &[Word]) -> bool {
         "grant",
         "archive",
         "reopen",
+        "repin",
         "__complete",
     ]) || has(&HOOK_EVENTS)
         || has(&["answer"])
@@ -1024,95 +769,6 @@ fn names_core_package(args: &[Word]) -> bool {
             || text.contains("adlc-next")
             || text.contains("@mentimeter/adlc")
     })
-}
-
-/// Whether a command updates the installed core, or names an update where the guard cannot read it. The
-/// core checks this for every agent shell call, with or without an open run.
-pub fn core_update_denial(command: &str) -> Option<CoreUpdateDenial> {
-    let (_, state) = signing_read(command, true);
-    let markers = update_markers(command);
-    if state.update || pty_update(command) {
-        Some(CoreUpdateDenial::Update)
-    } else if state.unknown_verb
-        || markers && (state.parse_error || state.too_deep || state.hidden_code)
-    {
-        Some(CoreUpdateDenial::Unreadable)
-    } else {
-        None
-    }
-}
-
-/// A program that gives another program a terminal, in a command that names `update`. A terminal is what
-/// `adlc-next update` asks for to prove a person, and the core may run under another name or a variable.
-fn pty_update(command: &str) -> bool {
-    let named = command
-        .split(|c: char| {
-            c.is_whitespace() || matches!(c, ';' | '|' | '&' | '(' | ')' | '\'' | '"' | '`')
-        })
-        .any(|word| word == "update");
-    // The program of each command segment, past assignments and plain wrappers.
-    let pty = command
-        .split([';', '|', '&', '\n', '(', ')', '`'])
-        .filter_map(|segment| {
-            segment
-                .split_whitespace()
-                .map(|word| word.trim_matches(|c| c == '\'' || c == '"'))
-                .find(|word| {
-                    !word.contains('=')
-                        && !word.starts_with('-')
-                        && !matches!(
-                            *word,
-                            "sudo"
-                                | "env"
-                                | "nohup"
-                                | "exec"
-                                | "command"
-                                | "nice"
-                                | "setsid"
-                                | "time"
-                        )
-                })
-        })
-        .any(|program| {
-            matches!(
-                program.rsplit('/').next().unwrap_or(program),
-                "script"
-                    | "unbuffer"
-                    | "expect"
-                    | "empty"
-                    | "socat"
-                    | "tmux"
-                    | "screen"
-                    | "dtach"
-                    | "abduco"
-                    | "ttyd"
-                    | "zpty"
-                    | "faketty"
-            )
-        });
-    // Inline code can open a terminal too, such as Python's `pty` module.
-    let inline = [
-        "import pty",
-        "pty.spawn",
-        "pty.fork",
-        "openpty",
-        "forkpty",
-        "node-pty",
-        "IO.popen",
-        "PTY.spawn",
-    ]
-    .iter()
-    .any(|marker| command.contains(marker));
-    named && (pty || inline)
-}
-
-/// Why [`core_update_denial`] denies a command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CoreUpdateDenial {
-    /// The command updates the core.
-    Update,
-    /// The command may update the core, and the guard cannot read it.
-    Unreadable,
 }
 
 pub(crate) fn signing_markers(text: &str) -> bool {
@@ -2329,36 +1985,53 @@ fn gh_list_query(args: &[Word]) -> bool {
     true
 }
 
-/// Planning may inspect files, but not use assignments or a runner.
+/// Planning may inspect files and run the read forms of [`planning_command_reads`]. It may
+/// not use a runner or an assignment other than a locale or terminal variable.
 /// Git reads and redirects still pass the normal target checks.
 pub(crate) fn read_only_programs(command: &str) -> bool {
+    read_only_programs_with(command, None, None, false)
+}
+
+/// [`read_only_programs`] for a planning step: `tee` may write the folder `scratchpad`,
+/// and with `leading_cd` the line may start with `cd FOLDER &&`. FOLDER, like the folder of
+/// `git -C`, is a literal relative folder inside the repository `root`. With a `root`, it
+/// must also be a real folder on disk, and neither it nor a folder above it may hold a
+/// repository of its own (contract section 8, "Planning steps").
+pub(crate) fn read_only_programs_with(
+    command: &str,
+    scratchpad: Option<&str>,
+    root: Option<&str>,
+    leading_cd: bool,
+) -> bool {
     let Ok(commands) = tokenise(command).and_then(split_commands) else {
         return false;
     };
-    commands.iter().all(|cmd| {
-        let words = &cmd.words;
-        if words.first().is_some_and(|w| w.assignment) {
-            return false;
-        }
-        let Some(first) = words.first() else {
-            return true;
-        };
-        let Ok(name) = program_name(first) else {
-            return false;
-        };
-        (READ_ONLY.contains(&name) && !(name == "printf" && printf_may_assign(&words[1..])))
-            || (READ_ONLY_FORMS.contains(&name)
-                && literal_texts(&words[1..]).is_some_and(|texts| reads_only(name, &texts)))
-            || (name == "git" && planning_git_read(words))
-            || (name == "adlc-next" && adlc_help_or_version(&words[1..]))
+    // After a leading `cd`, a `git -C` folder would be read from the new folder, not the root
+    // that the check uses. So the later commands get no `-C` folder.
+    let moved = leading_cd && commands.first().is_some_and(|cmd| cd_inside(cmd, root));
+    commands.iter().enumerate().all(|(index, cmd)| {
+        (moved && index == 0) || planning_command_reads(&cmd.words, scratchpad, root, moved)
     })
 }
 
-fn planning_git_read(words: &[Word]) -> bool {
+/// A `git -C` folder that stays in the repository: literal, relative, without a `..` part,
+/// a drive or a home path. With a `root`, the folder must also pass [`folder_in_repository`].
+fn inside_folder(word: &Word, root: Option<&str>) -> bool {
+    word.literal().is_ok()
+        && !word.ansi_escape
+        && !word.text.starts_with(['/', '\\', '~', '-'])
+        && !has_drive(&word.text)
+        && !word.text.split(['/', '\\']).any(|part| part == "..")
+        && root.is_none_or(|root| folder_in_repository(root, &word.text))
+}
+
+fn planning_git_read(words: &[Word], root: Option<&str>, moved: bool) -> bool {
     if words.iter().any(|word| word.literal().is_err()) {
         return false;
     }
     let mut i = 1;
+    // A second folder would be read from the first, and the check reads each from the root.
+    let mut folders = 0;
     while let Some(word) = words.get(i) {
         match word.text.as_str() {
             "-P" | "--no-pager" | "--no-optional-locks" => i += 1,
@@ -2368,10 +2041,12 @@ fn planning_git_read(words: &[Word]) -> bool {
             {
                 i += 2;
             }
-            "-C" if words
-                .get(i + 1)
-                .is_some_and(|dir| matches!(dir.text.as_str(), "" | ".")) =>
+            "-C" if words.get(i + 1).is_some_and(|dir| {
+                matches!(dir.text.as_str(), "" | ".")
+                    || (!moved && folders == 0 && inside_folder(dir, root))
+            }) =>
             {
+                folders += usize::from(!matches!(words[i + 1].text.as_str(), "" | "."));
                 i += 2;
             }
             _ => break,
@@ -2384,16 +2059,31 @@ fn planning_git_read(words: &[Word]) -> bool {
     let Some(sub) = args.first().map(|word| word.text.as_str()) else {
         return false;
     };
+    if sub == "stash" {
+        return args
+            .get(1)
+            .is_some_and(|word| matches!(word.text.as_str(), "list" | "show"))
+            && matches!(git_stash(&args[1..]), Ok(None));
+    }
     if !(GIT_READ_ONLY.contains(&sub)
-        || (sub == "branch"
-            && args.len() == 2
-            && matches!(args[1].text.as_str(), "--show-current" | "--list"))
+        || git_listing(sub, &args[1..])
         || (sub == "worktree" && args.get(1).is_some_and(|word| word.text == "list")))
     {
         return false;
     }
+    !git_read_unsafe_options(args)
+}
+
+/// Options on a Git read that can run a helper or write output.
+fn git_read_unsafe_options(args: &[Word]) -> bool {
+    let Some(sub) = args.first().map(|word| word.text.as_str()) else {
+        return false;
+    };
     for (index, word) in args[1..].iter().enumerate() {
-        let text = word.text.as_str();
+        let text = match word.literal() {
+            Ok(text) if !word.ansi_escape => text,
+            _ => return true,
+        };
         // An earlier option might consume `--` as its value. Stop only when
         // every preceding option is known not to take a value.
         if text == "--"
@@ -2405,21 +2095,77 @@ fn planning_git_read(words: &[Word]) -> bool {
         {
             break;
         }
+        if (matches!(sub, "log" | "show" | "rev-list") && git_signature_format(text, false))
+            || (sub == "for-each-ref"
+                && (git_signature_format(text, true) || git_signature_sort(text)))
+        {
+            return true;
+        }
         if let Some(option) = text.strip_prefix("--") {
             let name = option.split('=').next().unwrap_or(option);
             if !name.is_empty()
-                && (["ext-diff", "textconv", "help", "output"]
+                && (["ext-diff", "textconv", "show-signature", "help", "output"]
                     .iter()
                     .any(|full| full.starts_with(name))
                     || (sub == "grep" && "open-files-in-pager".starts_with(name)))
             {
-                return false;
+                return true;
             }
         } else if sub == "grep" && text.starts_with('-') && text.contains('O') {
-            return false;
+            return true;
         }
     }
-    true
+    false
+}
+
+/// Signature fields in Git's pretty and ref formats can run a verifier.
+/// An escaped `%%` is literal and does not start a placeholder.
+fn git_signature_format(text: &str, ref_format: bool) -> bool {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] != b'%' {
+            at += 1;
+            continue;
+        }
+        if bytes.get(at + 1) == Some(&b'%') {
+            at += 2;
+            continue;
+        }
+        let mut next = at + 1;
+        if !ref_format && matches!(bytes.get(next), Some(b'+' | b'-' | b' ')) {
+            next += 1;
+        }
+        if !ref_format && bytes.get(next) == Some(&b'G') {
+            return true;
+        }
+        if ref_format && bytes.get(next) == Some(&b'(') && git_signature_field(&text[next + 1..]) {
+            return true;
+        }
+        // An unrecognized placeholder can overlap the next `%`.
+        at += 1;
+    }
+    false
+}
+
+/// A `for-each-ref` sort key also evaluates a field, without format parentheses.
+fn git_signature_sort(text: &str) -> bool {
+    let value = text
+        .strip_prefix("--")
+        .and_then(|option| option.split_once('='))
+        .filter(|(name, _)| !name.is_empty() && "sort".starts_with(name))
+        .map_or(text, |(_, value)| value);
+    let value = value.trim_start_matches('-');
+    let value = value
+        .strip_prefix("version:")
+        .or_else(|| value.strip_prefix("v:"))
+        .unwrap_or(value);
+    git_signature_field(value)
+}
+
+fn git_signature_field(text: &str) -> bool {
+    let text = text.strip_prefix('*').unwrap_or(text);
+    text == "signature" || text.starts_with("signature:") || text.starts_with("signature)")
 }
 
 /// A `git -c` setting whose key only changes how git shows its output.
@@ -2547,6 +2293,79 @@ pub(crate) fn stages_or_commits(command: &str) -> bool {
 /// Whether a command on the line runs `git push`.
 pub(crate) fn pushes(command: &str) -> bool {
     runs_git(command, &["push"])
+}
+
+/// Whether a push on the line may force: a `--force` form, `--mirror`, a short option
+/// group with `f`, or a refspec that starts with `+`. A line that the reader cannot read
+/// may force (contract section 8, "`git push`").
+pub(crate) fn force_push(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return true;
+    };
+    commands.iter().any(|cmd| {
+        let mut words = cmd.words.iter().skip_while(|word| word.assignment);
+        if words.next().map(program_name) != Some(Ok("git")) {
+            return false;
+        }
+        let rest: Vec<&Word> = words.collect();
+        let Some(at) = rest.iter().position(|word| word.text == "push") else {
+            return false;
+        };
+        rest[at + 1..].iter().any(|word| {
+            let text = word.text.as_str();
+            word.literal().is_err()
+                || text.starts_with("--force")
+                || text == "--mirror"
+                || text.starts_with('+')
+                || (text.starts_with('-') && !text.starts_with("--") && text.contains('f'))
+        })
+    })
+}
+
+/// Whether a command on the line runs `gh pr merge`, or a `gh api` call to a merge endpoint.
+/// A line that the reader cannot read
+/// counts when its text holds `gh`, `pr` and `merge` (contract section 8, "`gh`").
+pub(crate) fn merges_pull_request(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        return ["gh", "pr", "merge"]
+            .iter()
+            .all(|word| words.iter().any(|text| text.contains(word)));
+    };
+    commands.iter().any(|cmd| {
+        let mut words = cmd.words.iter().skip_while(|word| word.assignment);
+        if words.next().map(program_name) != Some(Ok("gh")) {
+            return false;
+        }
+        let all: Vec<&str> = words.map(|word| word.text.as_str()).collect();
+        let rest: Vec<&str> = all
+            .iter()
+            .copied()
+            .filter(|text| !text.starts_with('-'))
+            .collect();
+        // `gh api` can merge too, with a write method or a field: `repos/o/r/pulls/7/merge`
+        // and `repos/o/r/merges`. A `GET` only reads whether the pull request merged.
+        let writes = all.iter().any(|word| {
+            let upper = word.to_ascii_uppercase();
+            ["PUT", "POST", "PATCH", "DELETE"].iter().any(|method| {
+                upper == *method
+                    || upper.ends_with(&format!("={method}"))
+                    || upper == format!("-X{method}")
+            }) || matches!(
+                word.split('=').next().unwrap_or_default(),
+                "-f" | "-F" | "--field" | "--raw-field" | "--input"
+            ) || (word.starts_with("-f") || word.starts_with("-F"))
+                && word.len() > 2
+                && !word.starts_with("--")
+        });
+        let api_merge = rest.first() == Some(&"api")
+            && writes
+            && rest.iter().any(|word| {
+                let path = word.split('?').next().unwrap_or(word).trim_end_matches('/');
+                matches!(path.rsplit('/').next(), Some("merge" | "merges"))
+            });
+        api_merge || rest.windows(2).any(|pair| pair == ["pr", "merge"])
+    })
 }
 
 /// Whether a command on the line runs one of the Git subcommands `subcommands`.
@@ -2715,6 +2534,39 @@ pub(crate) fn repair_reads(command: &str) -> bool {
         .iter()
         .any(|token| matches!(token, Token::Redirect(_) | Token::Sep(Sep::Background)))
         && read_only_programs(command)
+        && git_reads_from_the_root(command)
+}
+
+/// The repair guard reads from the repository root only (contract, "test config repair"). A
+/// planning step may name a folder inside the repository with `git -C`; here only `.` and `''`
+/// may follow it.
+fn git_reads_from_the_root(command: &str) -> bool {
+    let Ok(commands) = tokenise(command).and_then(split_commands) else {
+        return false;
+    };
+    commands.iter().all(|cmd| {
+        let words = &cmd.words;
+        if words.first().is_none_or(|word| word.text != "git") {
+            return true;
+        }
+        let mut i = 1;
+        while let Some(word) = words.get(i).filter(|word| word.text.starts_with('-')) {
+            match word.text.as_str() {
+                "-C" => {
+                    if !words
+                        .get(i + 1)
+                        .is_some_and(|dir| matches!(dir.text.as_str(), "" | "."))
+                    {
+                        return false;
+                    }
+                    i += 2;
+                }
+                "-c" => i += 2,
+                _ => i += 1,
+            }
+        }
+        true
+    })
 }
 
 /// Read the words of one literal command, including its leading assignments.
@@ -2813,10 +2665,6 @@ pub(crate) fn simple_command_after(command: &str, prefix_words: usize) -> Option
         }
     }
     Some(words.join(" "))
-}
-
-fn shell_quote(word: &str) -> String {
-    format!("'{}'", word.replace('\'', "'\\''"))
 }
 
 /// True when a shell line invokes Cargo directly or through a command wrapper.
@@ -2952,15 +2800,11 @@ fn union(into: &mut Directories, more: &[Option<String>]) {
 
 /// Read a line without running it. Unknown shell forms return a reason.
 pub fn read(command: &str, workdir: Option<&str>) -> Result<Line, String> {
-    read_for_step(command, workdir, None)
+    read_for_step(command, workdir)
 }
 
-fn read_for_step(
-    command: &str,
-    workdir: Option<&str>,
-    pull_request: Option<PullRequest>,
-) -> Result<Line, String> {
-    read_checked_for_step(command, workdir, None, pull_request).map_err(|error| match error {
+fn read_for_step(command: &str, workdir: Option<&str>) -> Result<Line, String> {
+    read_checked_for_step(command, workdir, None).map_err(|error| match error {
         ReadError::Unknown(why)
         | ReadError::Link(why)
         | ReadError::Directory(why)
@@ -2977,16 +2821,15 @@ pub(crate) fn read_checked(
     workdir: Option<&str>,
     root: Option<&str>,
 ) -> Result<Line, ReadError> {
-    read_checked_for_step(command, workdir, root, None)
+    read_checked_for_step(command, workdir, root)
 }
 
 pub(crate) fn read_checked_for_step(
     command: &str,
     workdir: Option<&str>,
     root: Option<&str>,
-    pull_request: Option<PullRequest>,
 ) -> Result<Line, ReadError> {
-    let result = read_checked_inner(command, workdir, root, pull_request, false, false);
+    let result = read_checked_inner(command, workdir, root, false, false);
     if matches!(result, Err(ReadError::Unknown(_))) && visible_git_c_writer(command) {
         return Err(unreadable_git_c_writer());
     }
@@ -2996,26 +2839,62 @@ pub(crate) fn read_checked_for_step(
 /// Read the known writes even if the line also runs an unknown program.
 pub(crate) fn known_writes(command: &str, workdir: Option<&str>, root: &str) -> Option<Line> {
     let visible = visible_git_c_writer(command);
-    if visible && read_checked_inner(command, workdir, Some(root), None, false, false).is_err() {
+    if visible && read_checked_inner(command, workdir, Some(root), false, false).is_err() {
         // A writer in a separate repository outside the worktree. The scan can name its
         // writes only when it can inspect that repository and prove its worktree.
-        if read_checked_inner(command, workdir, Some(root), None, false, true).is_ok()
-            && let Ok(line) = read_checked_inner(command, workdir, Some(root), None, true, true)
+        if read_checked_inner(command, workdir, Some(root), false, true).is_ok()
+            && let Ok(line) = read_checked_inner(command, workdir, Some(root), true, true)
         {
             return Some(line);
         }
         // The answer stays "unknown worktree". Keep the writes that the line names, so a
         // direct write beside the uncertain part is still seen as a direct write.
         let mut line =
-            read_checked_inner(command, workdir, Some(root), None, true, false).unwrap_or_default();
+            read_checked_inner(command, workdir, Some(root), true, false).unwrap_or_default();
         line.protected_worktree_unknown = true;
         return Some(line);
     }
-    match read_checked_inner(command, workdir, Some(root), None, true, false) {
+    match read_checked_inner(command, workdir, Some(root), true, false) {
         Ok(line) => Some(line),
         Err(_) if visible => Some(unknown_protected_worktree()),
         Err(_) => None,
     }
+}
+
+/// Whether a write of the line goes to a path that depends on an expansion the scan does not
+/// resolve, such as `$DEST` or `~user`. The scan reads the line with each such expansion
+/// replaced by a marker, then looks for the marker in the places the line writes.
+pub(crate) fn unresolved_write(command: &str, workdir: Option<&str>, root: &str) -> bool {
+    let Some(marked) = mark_expansions(command) else {
+        return false;
+    };
+    let Ok(line) = read_checked_inner(&marked, workdir, Some(root), true, false) else {
+        return false;
+    };
+    let unresolved = |target: &Target| {
+        target.raw.contains(UNRESOLVED)
+            || target
+                .cwd
+                .as_deref()
+                .is_some_and(|cwd| cwd.contains(UNRESOLVED))
+    };
+    line.commands.iter().any(|cmd| {
+        cmd.targets
+            .iter()
+            .chain(&cmd.redirects)
+            .chain(&cmd.subtrees)
+            .chain(&cmd.bsd_subtrees)
+            .chain(&cmd.removed)
+            .chain(&cmd.restored)
+            .chain(&cmd.restored_below)
+            .chain(&cmd.hard_link_sources)
+            .any(unresolved)
+            || cmd.links.iter().any(|link| {
+                link.places
+                    .iter()
+                    .any(|place| unresolved(&place.path) || unresolved(&place.target))
+            })
+    })
 }
 
 /// A line whose only unknown parts are plain calls to unlisted programs, with the
@@ -3028,7 +2907,7 @@ pub(crate) fn plain_unlisted_line(
     if visible_git_c_writer(command) {
         return None;
     }
-    let line = read_checked_inner(command, workdir, Some(root), None, true, false).ok()?;
+    let line = read_checked_inner(command, workdir, Some(root), true, false).ok()?;
     (line.unlisted > 0
         && !line.unread
         && !line.protected_worktree_unknown
@@ -3079,7 +2958,6 @@ fn read_checked_inner(
     command: &str,
     workdir: Option<&str>,
     root: Option<&str>,
-    pull_request: Option<PullRequest>,
     keep_known: bool,
     // Accept a `git -C` folder outside the worktree when it is a separate repository
     // that `separate_repository` can prove. Only the personal-settings scan sets this.
@@ -3170,6 +3048,7 @@ fn read_checked_inner(
         let mut file_transfer = None;
         let mut restored = Vec::new();
         let mut removal = Removal::default();
+        let mut made = Vec::new();
         let mut git_writer = false;
         for (kind, file) in &cmd.redirects {
             let text = match file.literal() {
@@ -3228,9 +3107,9 @@ fn read_checked_inner(
             let uses_c = original_words[1..prefix_end]
                 .iter()
                 .any(|word| word.text == "-C");
-            git_writer = parsed.get(1).is_some_and(|word| {
-                matches!(word.text.as_str(), "rm" | "mv" | "restore" | "checkout")
-            });
+            git_writer = parsed
+                .get(1)
+                .is_some_and(|word| git_worktree_writer(&word.text));
             git_c_writers[index] = uses_c && git_writer;
             found.protected_worktree_unknown = keep_known && ambiguous_folder && git_writer;
             if uses_c
@@ -3318,7 +3197,7 @@ fn read_checked_inner(
                     }
                     continue;
                 }
-                let paths = match program_targets(words, pull_request) {
+                let paths = match program_targets(words) {
                     Ok(paths) => paths,
                     Err(why) => {
                         // Keep checking later directory changes even when an
@@ -3355,11 +3234,19 @@ fn read_checked_inner(
                     });
                 }
                 removal = recursive_removal(words)?;
+                found.plain_removal = cmd.redirects.is_empty() && plain_rm(words);
+                if name == "mkdir" {
+                    made.clone_from(&paths);
+                }
                 if program_name(&words[0])? == "git"
                     && let Some(sub) = words.get(1)
-                    && matches!(sub.text.as_str(), "restore" | "checkout")
+                    && let Some(restore) = match sub.text.as_str() {
+                        "restore" | "checkout" => Some(git_restore(&sub.text, &words[2..])?),
+                        "switch" => Some(git_switch(&words[2..])?),
+                        "stash" => git_stash(&words[2..])?,
+                        _ => None,
+                    }
                 {
-                    let restore = git_restore(&sub.text, &words[2..])?;
                     restored = restore.places;
                     found.restores_worktree = restore.worktree;
                 }
@@ -3454,6 +3341,9 @@ fn read_checked_inner(
                     cwd: cwd.clone(),
                 });
             }
+            found
+                .made_folders
+                .extend(made.iter().map(|raw| target(raw, cwd)));
             if let Some(transfer) = &file_transfer {
                 for path in transfer.write_destinations(
                     root,
@@ -3509,9 +3399,7 @@ fn read_checked_inner(
                             .iter()
                             .map(|link| target(&link.places[0].target.raw, cwd)),
                     );
-                    if let Some(transfer) =
-                        transfer_operands(words, &program_targets(words, pull_request)?)?
-                    {
+                    if let Some(transfer) = transfer_operands(words, &program_targets(words)?)? {
                         let folders =
                             transfer.source_folders(root, cwd, !line.commands.is_empty())?;
                         found.subtrees.extend(
@@ -3744,155 +3632,6 @@ fn chooses_the_program(name: &str) -> bool {
         .any(|prefix| name.starts_with(prefix))
 }
 
-/// The families of variables that change the code a program loads at start-up, as
-/// "Start-up variables in steps that are not broad" in contract section 8 lists them.
-/// Each entry is a family name, its exact names and its name prefixes.
-pub const START_UP_VARIABLES: [(&str, &[&str], &[&str]); 4] = [
-    (
-        "a dynamic-loader variable",
-        &["GCONV_PATH"],
-        &["LD_", "DYLD_"],
-    ),
-    ("the program search path", &["PATH"], &[]),
-    (
-        "a shell start-up variable",
-        &[
-            "BASH_ENV",
-            "ENV",
-            "ZDOTDIR",
-            "SHELLOPTS",
-            "BASHOPTS",
-            "PROMPT_COMMAND",
-            "PS4",
-        ],
-        &["BASH_FUNC_"],
-    ),
-    (
-        "an interpreter or runner option variable",
-        &[
-            "NODE_OPTIONS",
-            "NODE_PATH",
-            "NPM_CONFIG_NODE_OPTIONS",
-            "NPM_CONFIG_SCRIPT_SHELL",
-            "PYTHONPATH",
-            "PYTHONSTARTUP",
-            "PYTHONHOME",
-            "PYTHONUSERBASE",
-            "PERLLIB",
-            "RUBYOPT",
-            "RUBYLIB",
-            "JAVA_TOOL_OPTIONS",
-            "_JAVA_OPTIONS",
-            "JDK_JAVA_OPTIONS",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_BUILD_RUSTC_WRAPPER",
-            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        ],
-        &["PERL5"],
-    ),
-];
-
-/// The family of a start-up variable, without regard to letter case, or `None` when
-/// `name` is not one.
-fn start_up_family(name: &str) -> Option<&'static str> {
-    let name = name.trim_end_matches('+').to_ascii_uppercase();
-    START_UP_VARIABLES
-        .iter()
-        .find(|(_, exact, prefixes)| {
-            exact.contains(&name.as_str()) || prefixes.iter().any(|prefix| name.starts_with(prefix))
-        })
-        .map(|(family, _, _)| *family)
-}
-
-/// The builtins that set, export or read into a variable by its name.
-fn sets_a_named_variable(program: &str) -> bool {
-    matches!(
-        program,
-        "export"
-            | "declare"
-            | "typeset"
-            | "local"
-            | "readonly"
-            | "read"
-            | "printf"
-            | "mapfile"
-            | "readarray"
-            | "getopts"
-            | "let"
-    )
-}
-
-/// The first start-up variable that a shell line sets, with its family, or `None`
-/// (contract section 8, "Start-up variables in steps that are not broad").
-///
-/// A variable counts when the line sets it in front of a command, in a command of its
-/// own, through `env`, or through a builtin such as `export`. The check reads every
-/// command of the line, whatever its program. A line that the reader cannot read, or
-/// one with a command substitution, is read as text: any `NAME=` of the list counts.
-pub fn start_up_assignment(command: &str) -> Option<(String, &'static str)> {
-    let as_text = || {
-        let upper = command.to_ascii_uppercase();
-        let bytes = upper.as_bytes();
-        let mut at = 0;
-        while at < bytes.len() {
-            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            if ident(bytes[at]) && (at == 0 || !ident(bytes[at - 1])) {
-                let end = (at..bytes.len())
-                    .find(|&i| !ident(bytes[i]))
-                    .unwrap_or(bytes.len());
-                let name = &upper[at..end];
-                let rest = &upper[end..];
-                if (rest.starts_with('=') || rest.starts_with("+="))
-                    && let Some(family) = start_up_family(name)
-                {
-                    return Some((name.to_string(), family));
-                }
-                at = end;
-            } else {
-                at += 1;
-            }
-        }
-        None
-    };
-    if ["$(", "`", "<(", ">("]
-        .iter()
-        .any(|marker| command.contains(marker))
-    {
-        return as_text();
-    }
-    let Ok(commands) = tokenise(command).and_then(split_commands) else {
-        return as_text();
-    };
-    for cmd in &commands {
-        let names_env = cmd.words.iter().any(|word| {
-            word.text
-                .rsplit(['/', '\\'])
-                .next()
-                .is_some_and(|name| name == "env")
-        });
-        let builtin = skip_assignments(&cmd.words)
-            .iter()
-            .find(|word| !matches!(word.text.as_str(), "builtin" | "command"))
-            .is_some_and(|word| sets_a_named_variable(&word.text));
-        for word in &cmd.words {
-            let name = word
-                .text
-                .split_once('=')
-                .map_or(word.text.as_str(), |(name, _)| name);
-            let counts = if word.text.contains('=') {
-                word.assignment || names_env || builtin
-            } else {
-                builtin
-            };
-            if counts && let Some(family) = start_up_family(name) {
-                return Some((name.trim_end_matches('+').to_string(), family));
-            }
-        }
-    }
-    None
-}
-
 /// Why a command changes the shell or reaches outside it in a way that the path rules
 /// do not read, or `None` when it does not (contract section 8).
 fn environment_refusal(cmd: &Command) -> Option<&'static str> {
@@ -3988,7 +3727,7 @@ fn literal_git_c_writer(words: &[Word]) -> bool {
         } else if text.starts_with('-') {
             at += 1;
         } else {
-            return directory && matches!(text, "rm" | "mv" | "restore" | "checkout");
+            return directory && git_worktree_writer(text);
         }
     }
     false
@@ -4008,7 +3747,7 @@ fn visible_git_c_writer(command: &str) -> bool {
             }) {
                 git |= word.rsplit('/').next() == Some("git");
                 directory |= word == "-C";
-                writer |= matches!(word, "rm" | "mv" | "restore" | "checkout");
+                writer |= git_worktree_writer(word);
             }
         }
         git && directory && writer
@@ -4267,7 +4006,7 @@ fn visible_git_c_writer(command: &str) -> bool {
                     .get(options.used..)
                     .unwrap_or_default()
                     .iter()
-                    .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                    .map(|word| shell_quote(&word.text))
                     .collect::<Vec<_>>()
                     .join(" ");
                 if options.code.iter().any(|word| {
@@ -5184,6 +4923,36 @@ mod cd_tests {
     }
 }
 
+/// `rm` with only the options `-r`, `-R`, `-f`, `-v` and their long names (alone or in one
+/// cluster), at least one operand, and every operand literal.
+fn plain_rm(words: &[Word]) -> bool {
+    if program_name(&words[0]) != Ok("rm") {
+        return false;
+    }
+    let mut operands = 0;
+    let mut options_end = false;
+    for word in &words[1..] {
+        if word.literal().is_err() || word.ansi_escape {
+            return false;
+        }
+        let text = word.text.as_str();
+        if !options_end && text == "--" {
+            options_end = true;
+        } else if !options_end && text.starts_with('-') {
+            let known = match text.strip_prefix("--") {
+                Some(long) => matches!(long, "recursive" | "force" | "verbose"),
+                None => text.len() > 1 && text[1..].chars().all(|c| "rRfv".contains(c)),
+            };
+            if !known {
+                return false;
+            }
+        } else {
+            operands += 1;
+        }
+    }
+    operands > 0
+}
+
 fn assignment_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with(|c: char| c.is_ascii_digit())
@@ -5254,10 +5023,7 @@ fn change_directory(
     for dir in now {
         if searches_cdpath
             && let Some(root) = disk_root
-            && !root
-                .join(dir.as_deref().unwrap_or(""))
-                .join(folder)
-                .is_dir()
+            && !disk_place(&root.join(dir.as_deref().unwrap_or("")).join(folder)).is_dir()
             && !earlier_mkdir_created(mkdirs, root, dir, folder)
         {
             return Err(ReadError::Directory(format!(
@@ -5273,6 +5039,18 @@ fn change_directory(
         union(&mut next, &[Some(moved)]);
     }
     Ok(next)
+}
+
+/// The place on disk that a joined folder names. A `cd` folder is text joined with `/`.
+/// On Windows a `\\?\` path reads `/` as part of a name, so the joined text there gets
+/// `\` separators, as every other Windows path reads it.
+fn disk_place(path: &std::path::Path) -> std::path::PathBuf {
+    if cfg!(windows)
+        && let Some(native) = path.to_str().and_then(crate::verbatim::with_backslashes)
+    {
+        return native.into();
+    }
+    path.to_path_buf()
 }
 
 fn plain_mkdir_operands(command: &Command) -> Option<&[Word]> {
@@ -5513,7 +5291,7 @@ mod runner_tests {
         };
         for command in [
             "cargo fmt",
-            "cargo fmt -- tests/frozen.rs",
+            "cargo fmt -- tests/protected.rs",
             "cargo fmt --check -- --emit files",
             "cargo fix",
             "cargo clippy --fix",
@@ -5814,267 +5592,126 @@ mod gh_tests {
         }
     }
 
-    #[test]
-    fn pull_request_commands_have_no_local_targets() {
-        for command in ["view", "list", "status", "diff", "checks"] {
-            let shell = format!("gh pr {command}");
-            assert_eq!(
-                targets(&shell, None),
-                ShellTargets::Known(vec![]),
-                "{shell}"
-            );
-        }
+    /// What `targets` gives a `gh` command line.
+    #[derive(Debug)]
+    enum Gh {
+        /// Known, with no local target.
+        Nothing,
+        /// Known, with at least one local target.
+        Local,
+        Unknown,
     }
 
     #[test]
-    fn other_gh_commands_have_unknown_writes() {
-        for shell in [
-            "gh",
-            "gh pr",
-            "gh pr merge 7",
-            "gh pr checkout 7",
-            "gh api -X PUT repos/x/y/merge",
-            "gh repo delete x",
-            "gh pr close 7",
-            "gh --repo x/y pr create",
-            "gh --hostname github.com pr view 7",
-            "gh pr --help create",
-            "gh prs create",
-            "gh pr $ACTION 7",
-            "gh $RESOURCE create",
-            "gh pr ready 7",
-            "gh pr comment 7 --body Description",
-            "gh pr create --title Title --body Description",
-            "gh pr edit 7 --body Description",
-            "gh pr reopen 7",
-            "COLOR=none gh pr status",
-            "PAGER=custom gh pr view 7",
-            "gh pr view 7 -e",
-            "gh pr view 7 --editor",
-            "gh pr view 7 -w",
-            "gh pr view 7 --web",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
-    }
-
-    #[test]
-    fn issue_reads_have_no_local_targets() {
-        for shell in [
-            "gh issue view 7 --comments",
-            "gh issue list --state open",
-            "gh issue status",
-        ] {
-            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
-        }
-        assert!(
-            matches!(targets("gh issue view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
-        );
-    }
-
-    #[test]
-    fn issue_writes_and_browser_flags_have_unknown_writes() {
-        for shell in [
-            "gh issue",
-            "gh issue create --title T",
-            "gh issue comment 7 --body x",
-            "gh issue close 7",
-            "gh issue edit 7 --body x",
-            "gh issue develop 7",
-            "gh issue view 7 --web",
-            "gh issue view 7 -w",
-            "gh issue $ACTION 7",
-            "PAGER=custom gh issue view 7",
-            "gh --repo x/y issue view 7",
-            "gh issues view 7",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
-    }
-
-    fn step_targets(shell: &str, number: Option<u64>) -> ShellTargets {
-        targets_for_step(shell, None, Some(PullRequest { number }))
-    }
-
-    #[test]
-    fn pull_request_step_accepts_only_its_create_and_reopen_options() {
-        for shell in [
-            "gh pr create --head change --title Title --body Description",
-            "gh pr create --draft --head=change --base main --title=Title --body-file notes.md",
-            "gh pr create",
-            "gh pr reopen",
-            "gh pr reopen 7",
-        ] {
-            assert_eq!(
-                step_targets(shell, None),
-                ShellTargets::Known(vec![]),
-                "{shell}"
-            );
-        }
-        assert_eq!(
-            step_targets("gh pr reopen 7", Some(7)),
-            ShellTargets::Known(vec![])
-        );
-        for shell in [
-            "gh pr create -R other/repo --head change --body Description",
-            "gh pr create --repo other/repo --head change --body Description",
-            "gh pr create --head change --body Description --reviewer someone",
-            "gh pr create --head change --body Description --fill",
-            "gh pr create --draft=false --head change --body Description",
-            "gh pr create --head change --body Description extra",
-            "gh pr create --head",
-            "gh pr reopen 7 --comment Reason",
-            "gh pr reopen --comment=Reason 7",
-            "gh pr reopen 7 8",
-            "gh pr reopen https://github.com/other/repo/pull/7",
-            "gh pr reopen change",
-            "gh pr reopen $NUMBER",
-        ] {
-            assert!(
-                matches!(step_targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
-        assert!(matches!(
-            step_targets("gh pr reopen 8", Some(7)),
-            ShellTargets::Unknown { .. }
-        ));
-    }
-
-    #[test]
-    fn gh_after_an_earlier_assignment_on_the_line_is_unknown() {
-        for shell in [
-            "PAGER=custom; gh pr view 7",
-            "PAGER=custom && gh pr view 7",
-            "export PAGER=custom; gh pr view 7",
-            "declare -x GH_REPO=other/repo; gh pr status",
-            "read GH_PAGER < /dev/null; gh issue view 7",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
-        assert!(matches!(
-            step_targets(
-                "GH_REPO=other/repo; gh pr create --head change --body Description",
-                None
+    fn gh_commands_write_nothing_only_in_their_read_forms() {
+        use Gh::*;
+        let groups: &[(&str, Gh, &[&str])] = &[
+            ("pull request reads", Nothing, &["gh pr view", "gh pr list"]),
+            (
+                "issue reads",
+                Nothing,
+                &["gh issue view 7 --comments", "gh issue list --state open"],
             ),
-            ShellTargets::Unknown { .. }
-        ));
-        assert_eq!(
-            targets("gh pr view 7; PAGER=custom; true", None),
-            ShellTargets::Known(vec![])
-        );
-    }
-
-    #[test]
-    fn pull_request_redirects_still_have_local_targets() {
-        assert!(
-            matches!(targets("gh pr view 7 > x.md", None), ShellTargets::Known(paths) if !paths.is_empty())
-        );
-        assert!(matches!(
-            targets("gh pr view 7 && gh pr merge 7", None),
-            ShellTargets::Unknown { .. }
-        ));
-    }
-
-    #[test]
-    fn gh_api_reads_of_one_issue_or_pull_request_have_no_writes() {
-        for shell in [
-            "gh api repos/o/r/issues/7",
-            "gh api repos/o/r/pulls/7",
-            "gh api repos/o/r/issues/7/comments",
-            "gh api repos/o/r/pulls/7/comments",
-            "gh api /repos/o/r/issues/7",
-            "gh api 'repos/{owner}/{repo}/issues/7'",
-            "gh api repos/my-org/my.repo_2/pulls/12",
-            "gh api -X GET repos/o/r/issues/7",
-            "gh api --method GET repos/o/r/issues/7",
-            "gh api --method=GET repos/o/r/issues/7",
-            "gh api repos/o/r/issues/7/comments --paginate",
-            "gh api repos/o/r/issues/7 --jq .title",
-            "gh api repos/o/r/issues/7 -q '.title,.body'",
-            "gh api repos/o/r/issues/7 --jq='.[].body'",
-            "gh api -H 'Accept: application/vnd.github.raw+json' repos/o/r/issues/7",
-            "gh api --header='accept: application/json' repos/o/r/pulls/7",
-        ] {
-            assert_eq!(targets(shell, None), ShellTargets::Known(vec![]), "{shell}");
+            (
+                "issue filing and changes",
+                Nothing,
+                &[
+                    "gh issue create --title T",
+                    "gh issue create --repo o/r --title t --body-file /tmp/issue1.md",
+                    "gh issue comment 7 --body x",
+                    "gh issue edit 7 --body x",
+                ],
+            ),
+            (
+                "API reads of one issue or pull request",
+                Nothing,
+                &["gh api repos/o/r/issues/7", "gh api repos/o/r/pulls/7"],
+            ),
+            (
+                "redirects still have local targets",
+                Local,
+                &[
+                    "gh pr view 7 > x.md",
+                    "gh issue view 7 > x.md",
+                    "gh api repos/o/r/issues/7 > x.json",
+                ],
+            ),
+            (
+                "GitHub changes and other groups write no local file",
+                Nothing,
+                &[
+                    "gh",
+                    "gh pr",
+                    "gh issue",
+                    "gh api",
+                    "gh search issues fee",
+                    "gh search prs --author @me",
+                    "gh label list",
+                    "gh release view v1",
+                    "gh api user",
+                    "gh api graphql -f query=q",
+                    "gh api -X PUT repos/x/y/merge",
+                    "gh api -X POST repos/o/r/issues/7/comments",
+                    "gh api repos/o/r/issues/7 --input body.json",
+                    "gh repo delete x",
+                    "gh pr close 7",
+                    "gh pr ready 7",
+                    "gh pr comment 7 --body Description",
+                    "gh pr create --title Title --body Description",
+                    "gh pr edit 7 --body Description",
+                    "gh pr reopen 7",
+                    "gh issue close 7",
+                    "gh prs create",
+                ],
+            ),
+            (
+                "local writes, editors, browsers and expanded words stay unknown",
+                Unknown,
+                &[
+                    "gh pr merge 7",
+                    "gh pr checkout 7",
+                    "gh pr view 7 && gh pr merge 7",
+                    "gh repo clone o/r",
+                    "gh repo fork o/r --clone",
+                    "gh repo sync",
+                    "gh repo set-default o/r",
+                    "gh issue develop 7",
+                    "gh run download 1",
+                    "gh release download v1",
+                    "gh gist clone 1",
+                    "gh codespace cp a b",
+                    "gh auth login",
+                    "gh config set editor vim",
+                    "gh alias set x y",
+                    "gh extension install o/r",
+                    "gh --repo x/y pr create",
+                    "gh pr $ACTION 7",
+                    "gh $RESOURCE create",
+                    "gh api repos/o/r/issues/$N",
+                    "gh pr view 7 -e",
+                    "gh pr view 7 --editor",
+                    "gh pr view 7 -w",
+                    "gh issue view 7 --web",
+                    "gh api repos/o/r/issues/7 --web",
+                ],
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (group, want, commands) in groups {
+            for shell in *commands {
+                let got = targets(shell, None);
+                let ok = match (want, &got) {
+                    (Nothing, ShellTargets::Known(paths)) => paths.is_empty(),
+                    (Local, ShellTargets::Known(paths)) => !paths.is_empty(),
+                    (Unknown, ShellTargets::Unknown { .. }) => true,
+                    _ => false,
+                };
+                if !ok {
+                    failures.push(format!("{group}: {shell}: {got:?}, want {want:?}"));
+                }
+            }
         }
-        assert!(
-            matches!(targets("gh api repos/o/r/issues/7 > x.json", None), ShellTargets::Known(paths) if !paths.is_empty())
-        );
-    }
-
-    #[test]
-    fn other_gh_api_forms_have_unknown_writes() {
-        for shell in [
-            "gh api",
-            "gh api -X POST repos/o/r/issues/7/comments",
-            "gh api -X get repos/o/r/issues/7",
-            "gh api --method PATCH repos/o/r/issues/7",
-            "gh api --method=DELETE repos/o/r/issues/7",
-            "gh api -XPOST repos/o/r/issues/7",
-            "gh api -X",
-            "gh api repos/o/r/issues/7 -f x=y",
-            "gh api repos/o/r/issues/7 -F x=y",
-            "gh api repos/o/r/issues/7 --field x=y",
-            "gh api repos/o/r/issues/7 --raw-field x=y",
-            "gh api repos/o/r/issues/7 --input body.json",
-            "gh api repos/o/r/issues/7 --input=body.json",
-            "gh api graphql -f query=q",
-            "gh api graphql",
-            "gh api --hostname example.com repos/o/r/issues/7",
-            "gh --hostname example.com api repos/o/r/issues/7",
-            "gh api -H 'X-HTTP-Method-Override: PATCH' repos/o/r/issues/7",
-            "gh api -H 'Accept' repos/o/r/issues/7",
-            "gh api --cache 1h repos/o/r/issues/7",
-            "gh api -t '{{.title}}' repos/o/r/issues/7",
-            "gh api -i repos/o/r/issues/7",
-            "gh api -p squirrel-girl repos/o/r/issues/7",
-            "gh api --verbose repos/o/r/issues/7",
-            "gh api -- repos/o/r/issues/7",
-            "gh api repos/o/r/issues/7 repos/o/r/pulls/7",
-            "gh api repos/o/r/issues",
-            "gh api repos/o/r/issues/7/labels",
-            "gh api repos/o/r/issues/7/comments/9",
-            "gh api repos/o/r/issues/comments/9",
-            "gh api repos/o/r/pulls/7/merge",
-            "gh api repos/o/r/pulls/7/reviews",
-            "gh api repos/o/r/issues/x",
-            "gh api repos/o/r/issues/",
-            "gh api repos/o/r/issues/7/",
-            "gh api repos/o/r/issues/7?state=all",
-            "gh api 'repos/o/r/issues/7#x'",
-            "gh api repos/o/r/issues/7%2Fcomments",
-            "gh api repos/o/r%2Fx/issues/7",
-            "gh api repos/../r/issues/7",
-            "gh api repos/o/./issues/7",
-            "gh api repos/o/r/issues/../pulls/7/merge",
-            "gh api repos//r/issues/7",
-            "gh api //repos/o/r/issues/7",
-            "gh api https://api.github.com/repos/o/r/issues/7",
-            "gh api user",
-            "gh api repos/o/r",
-            "gh api 'repos/{owner}/{other}/issues/7'",
-            "gh api repos/$OWNER/r/issues/7",
-            "gh api repos/o/r/issues/$N",
-            "gh api repos/o/r/issues/7 --jq $FILTER",
-            "gh api repos/o/r/issues/7 --jq",
-            "GH_HOST=example.com gh api repos/o/r/issues/7",
-            "gh api repos/o/r/issues/7 --web",
-        ] {
-            assert!(
-                matches!(targets(shell, None), ShellTargets::Unknown { .. }),
-                "{shell}"
-            );
-        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }
 
@@ -6135,6 +5772,7 @@ fn listed_program(name: &str) -> bool {
             | "sort"
             | "uniq"
             | "rg"
+            | "tree"
             | "cargo"
             | "npm"
             | "pnpm"
@@ -6142,6 +5780,7 @@ fn listed_program(name: &str) -> bool {
             | "go"
             | "pytest"
             | "adlc-next"
+            | "xargs"
     ) || READ_ONLY.contains(&name)
 }
 
@@ -6224,10 +5863,7 @@ fn plain_call(name: &str, program: &Word, args: &[Word]) -> bool {
 
 /// What the program of a simple command writes, by its arguments.
 /// Keep this list in step with [`listed_program`].
-fn program_targets(
-    words: &[Word],
-    pull_request: Option<PullRequest>,
-) -> Result<Vec<String>, String> {
+fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
     let program = normalized_program_name(program_name(&words[0])?);
     let args = &words[1..];
     match program {
@@ -6250,7 +5886,7 @@ fn program_targets(
         "sed" => in_place_editor(args, Editor::Sed),
         "perl" => in_place_editor(args, Editor::Perl),
         "git" => git(args),
-        "gh" => gh_targets(args, pull_request),
+        "gh" => gh_targets(args),
         "find" => find(args),
         "sort" => sort(args),
         "uniq" => {
@@ -6299,14 +5935,15 @@ fn program_targets(
         },
         "pytest" => Ok(Vec::new()),
         // These forms exit before eval setup or any run action.
-        "adlc-next" if adlc_help_or_version(args) => Ok(Vec::new()),
+        // The signing check denies the owner's verbs first. Every other verb runs.
+        "adlc-next" => Ok(Vec::new()),
+        "xargs" if xargs_inner(args).is_some() => Ok(Vec::new()),
         read_only if READ_ONLY.contains(&read_only) => Ok(Vec::new()),
         "date" if literal_texts(args).is_some_and(|texts| date_reads(&texts)) => Ok(Vec::new()),
         "awk" if literal_texts(args).is_some_and(|texts| awk_reads(&texts)) => Ok(Vec::new()),
         "jq" if literal_texts(args).is_some_and(|texts| jq_reads(&texts)) => Ok(Vec::new()),
-        "python3" | "python"
-            if literal_texts(args)
-                .is_some_and(|texts| json_tool(&texts) == Some(JsonTool::Isolated)) =>
+        "python3" | "python" | "node" | "tree"
+            if literal_texts(args).is_some_and(|texts| reads_only(program, &texts)) =>
         {
             Ok(Vec::new())
         }
@@ -6314,11 +5951,11 @@ fn program_targets(
     }
 }
 
-fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<String>, String> {
-    let unknown = || {
-        "gh with a command that is not a read of an issue or a pull request, or an open of a pull request"
-            .to_string()
-    };
+/// `gh` changes GitHub, not the worktree, so most commands write no local file. The forms
+/// that write a local file, run an editor or a browser, or change git state stay unknown
+/// (contract section 8, "`gh`"). `gh pr merge` has its own denial.
+fn gh_targets(args: &[Word]) -> Result<Vec<String>, String> {
+    let unknown = |what: &str| format!("gh {what}, which writes local files");
     if args.iter().any(|arg| {
         let option = arg.text.split('=').next().unwrap_or_default();
         matches!(option, "--editor" | "--web")
@@ -6326,201 +5963,36 @@ fn gh_targets(args: &[Word], pull_request: Option<PullRequest>) -> Result<Vec<St
                 && !option.starts_with("--")
                 && option[1..].contains(['e', 'w']))
     }) {
-        return Err(unknown());
+        return Err("gh with an editor or a browser".into());
     }
-    if args.first().is_some_and(|group| group.text == "api") {
-        return gh_api_read(&args[1..]).ok_or_else(unknown);
+    if args
+        .iter()
+        .any(|word| word.literal().is_err() || word.ansi_escape)
+    {
+        return Err("gh with a word that the shell expands".into());
     }
-    let [group, command, rest @ ..] = args else {
-        return Err(unknown());
-    };
-    if group.text == "issue" {
-        return match command.text.as_str() {
-            "view" | "list" | "status" => Ok(Vec::new()),
-            _ => Err(unknown()),
-        };
-    }
-    if group.text != "pr" {
-        return Err(unknown());
-    }
-    let is_run_number = |arg: &Word| {
-        pull_request.and_then(|pr| pr.number).is_some_and(|number| {
-            arg.literal().is_ok_and(|text| {
-                text.bytes().all(|b| b.is_ascii_digit()) && text.parse::<u64>() == Ok(number)
-            })
-        })
-    };
-    match command.text.as_str() {
-        "view" | "list" | "status" | "diff" | "checks" => Ok(Vec::new()),
-        // Only the options the step names: no other repository, no reviewers.
-        "create" if pull_request.is_some() => {
-            let mut args = rest.iter();
-            while let Some(arg) = args.next() {
-                let (option, inline) = arg
-                    .text
-                    .split_once('=')
-                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
-                let allowed = match option {
-                    "--draft" => !inline,
-                    "--head" | "--base" | "--title" | "--body" | "--body-file" => {
-                        inline || args.next().is_some()
-                    }
-                    _ => false,
-                };
-                if !allowed {
-                    return Err(unknown());
-                }
-            }
-            Ok(Vec::new())
-        }
-        // At most one literal number and no option, such as `--comment`.
-        "reopen" if pull_request.is_some() => match rest {
-            [] => Ok(Vec::new()),
-            [number]
-                if number.literal().is_ok_and(|text| {
-                    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
-                }) && (pull_request.and_then(|pr| pr.number).is_none()
-                    || is_run_number(number)) =>
-            {
-                Ok(Vec::new())
-            }
-            _ => Err(unknown()),
-        },
-        "ready"
-            if pull_request.is_some()
-                && (rest.is_empty() || matches!(rest, [number] if is_run_number(number))) =>
-        {
-            Ok(Vec::new())
-        }
-        // Without a team review draft, keep the pull-request step's edit rule.
-        "edit" if pull_request.is_some_and(|pr| pr.number.is_none()) => {
-            let mut args = rest.iter();
-            while let Some(arg) = args.next() {
-                if !arg.text.starts_with('-') {
-                    continue;
-                }
-                let (option, inline) = arg
-                    .text
-                    .split_once('=')
-                    .map_or((arg.text.as_str(), false), |(key, _)| (key, true));
-                if !matches!(option, "--title" | "--body" | "--body-file")
-                    || (!inline && args.next().is_none())
-                {
-                    return Err(unknown());
-                }
-            }
-            Ok(Vec::new())
-        }
-        "edit" if pull_request.is_some() => {
-            let mut args = rest.iter();
-            let mut has_number = false;
-            while let Some(arg) = args.next() {
-                let text = arg.literal().map_err(|_| unknown())?;
-                if !text.starts_with('-') {
-                    if has_number || !is_run_number(arg) {
-                        return Err(unknown());
-                    }
-                    has_number = true;
-                    continue;
-                }
-                let (option, inline) = text
-                    .split_once('=')
-                    .map_or((text, false), |(key, _)| (key, true));
-                if !matches!(option, "--title" | "--body" | "--body-file")
-                    || (!inline && args.next().is_none_or(|value| value.literal().is_err()))
-                {
-                    return Err(unknown());
-                }
-            }
-            Ok(Vec::new())
-        }
-        _ => Err(unknown()),
-    }
-}
-
-/// `gh api` arguments that only read one issue or pull request, or its
-/// comments, with a `GET`. Any other argument, a field or input option, another
-/// method, `graphql` and any other endpoint give `None`. The output options
-/// change only what is printed.
-fn gh_api_read(args: &[Word]) -> Option<Vec<String>> {
-    let mut endpoint = None;
-    let mut words = args.iter();
-    while let Some(word) = words.next() {
-        let text = word.literal().ok()?;
-        if !text.starts_with('-') {
-            if endpoint.replace(text).is_some() {
-                return None;
-            }
-            continue;
-        }
-        if text == "--paginate" {
-            continue;
-        }
-        let (option, value) = match text.split_once('=') {
-            Some((option, value)) if option.starts_with("--") => (option, value),
-            Some(_) => return None,
-            None if matches!(text, "-X" | "--method" | "-H" | "--header" | "-q" | "--jq") => {
-                (text, words.next()?.literal().ok()?)
-            }
-            None => return None,
-        };
-        let allowed = match option {
-            "-X" | "--method" => value == "GET",
-            "-H" | "--header" => accept_header(value),
-            "-q" | "--jq" => true,
-            _ => false,
-        };
-        if !allowed {
-            return None;
-        }
-    }
-    gh_api_read_endpoint(endpoint?).then(Vec::new)
-}
-
-/// An `Accept` header on one line. Other headers, such as a method override,
-/// could change what the request does.
-fn accept_header(value: &str) -> bool {
-    value.split_once(':').is_some_and(|(name, rest)| {
-        name.eq_ignore_ascii_case("accept") && !rest.contains(['\r', '\n'])
-    })
-}
-
-/// `repos/OWNER/REPO/issues/N` or `.../pulls/N`, alone or with one part that
-/// lists what belongs to it: `comments`, `events` or `timeline`, and for a pull
-/// request also `files` or `commits`. The owner and repository are
-/// plain names or the `{owner}` and `{repo}` placeholders. No query, fragment,
-/// escape or dot segment is accepted.
-fn gh_api_read_endpoint(endpoint: &str) -> bool {
-    let path = endpoint.strip_prefix('/').unwrap_or(endpoint);
-    let name = |part: &str, placeholder: &str| {
-        part == placeholder
-            || (!part.is_empty()
-                && !part.bytes().all(|b| b == b'.')
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-    };
-    let number = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    match path.split('/').collect::<Vec<_>>().as_slice() {
+    let words: Vec<&str> = args.iter().map(|word| word.text.as_str()).collect();
+    let local = match words.as_slice() {
         [
-            "repos",
-            owner,
-            repo,
-            kind @ ("issues" | "pulls"),
-            n,
-            tail @ ..,
-        ] => {
-            name(owner, "{owner}")
-                && name(repo, "{repo}")
-                && number(n)
-                && match tail {
-                    [] | ["comments" | "events" | "timeline"] => true,
-                    ["files" | "commits"] => *kind == "pulls",
-                    _ => false,
-                }
-        }
-        _ => false,
+            "repo",
+            "clone" | "fork" | "sync" | "set-default" | "create",
+            ..,
+        ] => true,
+        ["pr", "checkout" | "merge", ..] => true,
+        ["issue", "develop", ..] => true,
+        ["run" | "release" | "attestation", "download", ..] => true,
+        ["gist", "clone", ..] => true,
+        ["codespace" | "cs", ..] => true,
+        ["auth" | "config" | "alias" | "extension" | "ext", ..] => true,
+        [first, ..] => first.starts_with('-'),
+        [] => false,
+    };
+    if local {
+        return Err(unknown(
+            &words.iter().take(2).copied().collect::<Vec<_>>().join(" "),
+        ));
     }
+    Ok(Vec::new())
 }
 
 /// The words that are not options. `valued` lists the options that take the
@@ -7042,6 +6514,18 @@ fn in_place_editor(args: &[Word], editor: Editor) -> Result<Vec<String>, String>
                             return Err("an in-place edit with a backup in another place".into());
                         }
                         in_place = true;
+                        // BSD sed takes the backup suffix as the next word, and an empty
+                        // suffix `''` means no backup. GNU sed has no empty script worth
+                        // writing, so the empty word is the suffix there too.
+                        if editor == Editor::Sed
+                            && rest_is_empty
+                            && words
+                                .clone()
+                                .next()
+                                .is_some_and(|next| next.text.is_empty())
+                        {
+                            words.next();
+                        }
                         break;
                     }
                     'e' | 'f' if editor == Editor::Sed => {
@@ -7441,53 +6925,8 @@ fn sort(args: &[Word]) -> Result<Vec<String>, String> {
 }
 
 #[cfg(test)]
-mod message_and_list_tests {
-    use super::{
-        MESSAGE_STARTS, MessageSigning, agent_verb_pipeline, awk_reads, cd_target, leading_cd,
-        message_signing, plain_pipelines,
-    };
-
-    fn read(text: &str) -> MessageSigning {
-        message_signing(text, &mut 0)
-    }
-
-    #[test]
-    fn a_message_is_read_for_actions_not_names() {
-        for text in [
-            "The owner approved the plan in adlc-next.",
-            "Cert ref: `refs/adlc/T-x/cert`.",
-            "See /src/adlc-next/docs. The plan was approved.",
-            "The approve verb and update-ref are reserved.",
-        ] {
-            assert_eq!(read(text), MessageSigning::None, "{text}");
-        }
-        for text in [
-            "Please run adlc-next approve.",
-            "Owner: `adlc-next --run T-x approve`",
-            "Run adlc-'next' app\"rove\" now",
-            "x({cmd:'adlc-next approve'})",
-            "git update-ref refs/adlc/T-x/cert HEAD",
-            "echo x | tee .git/refs/adlc/cert/T-x",
-        ] {
-            assert_eq!(read(text), MessageSigning::Action, "{text}");
-        }
-    }
-
-    #[test]
-    fn the_message_scan_has_a_budget_across_strings() {
-        let line = "Then git log refs/adlc/x.";
-        let mut starts = 0;
-        let mut found = MessageSigning::None;
-        for _ in 0..=MESSAGE_STARTS {
-            found = message_signing(line, &mut starts);
-            if found != MessageSigning::None {
-                break;
-            }
-        }
-        assert_eq!(found, MessageSigning::TooLong);
-        let long = ["adlc-next approved refs/adlc/x"; 200].join(" ");
-        assert_eq!(read(&long), MessageSigning::TooLong);
-    }
+mod list_tests {
+    use super::{agent_verb_pipeline, awk_reads, cd_target, leading_cd, plain_pipelines};
 
     #[test]
     fn awk_reads_only_a_proven_program() {
@@ -7695,5 +7134,238 @@ mod message_and_list_tests {
         ] {
             assert!(plain_pipelines(command).is_none(), "{command}");
         }
+    }
+}
+
+#[cfg(test)]
+mod agent_verb_tests {
+    use super::{AgentCommand, agent_command, agent_verb_pipeline, single_quoted_words};
+
+    /// Each row: a command, the verb that [`agent_command`] reads (the Claude Code adapter's
+    /// plain form), and the verb that [`agent_verb_pipeline`] reads (the command-list form).
+    /// The rows hold every form that either reader refuses, and near misses that one or both
+    /// accept.
+    const VECTORS: &[(&str, Option<&str>, Option<&str>)] = &[
+        // Accepted by both.
+        ("adlc-next next", Some("next"), Some("next")),
+        ("  adlc-next\tnext  ", Some("next"), Some("next")),
+        (
+            "adlc-next --run T-1 status --json",
+            Some("status"),
+            Some("status"),
+        ),
+        (
+            "adlc-next --run T-1 --run T-2 done",
+            Some("done"),
+            Some("done"),
+        ),
+        ("adlc-next start 'a b'", Some("start"), Some("start")),
+        ("adlc-next start 'x=y'", Some("start"), Some("start")),
+        ("adlc-next done ''", Some("done"), Some("done")),
+        ("'adlc-next' next", Some("next"), Some("next")),
+        (
+            "adlc-next answer D1 a_./:,@%+=-b",
+            Some("answer"),
+            Some("answer"),
+        ),
+        // Accepted by the plain form only.
+        ("adlc-next --session s-1 done", Some("done"), None),
+        ("adlc-next --run T-1 --session s-1 done", Some("done"), None),
+        ("adlc-next done --session s-1", Some("done"), None),
+        ("adlc-next start x=y", Some("start"), None),
+        (
+            "adlc-next start 'Fix it; then $HOME & `x` > y'",
+            Some("start"),
+            None,
+        ),
+        ("adlc-next start 'a\rb'", Some("start"), None),
+        ("adlc-next start 'a\\b'", Some("start"), None),
+        ("adlc-next start 'two\nlines'", Some("start"), Some("start")),
+        // Accepted by the command-list form only.
+        ("adlc-next done | head", None, Some("done")),
+        ("adlc-next done | head -n 5 | tail -1", None, Some("done")),
+        ("adlc-next next | jq .step", None, Some("next")),
+        ("adlc-next done 2>&1", None, Some("done")),
+        ("adlc-next done 2>&1 | head -80", None, Some("done")),
+        ("adlc-next done |& head", None, Some("done")),
+        ("adlc-next done;", None, Some("done")),
+        ("adlc-next done\n", None, Some("done")),
+        ("adlc-next done # note", None, Some("done")),
+        ("adlc-next start \"text\"", None, Some("start")),
+        ("adlc-next \"next\"", None, Some("next")),
+        ("adlc-next start a#b", None, Some("start")),
+        ("adlc-next start a~b", None, Some("start")),
+        ("adlc-next start a]b", None, Some("start")),
+        ("adlc-next start a!b", None, Some("start")),
+        ("adlc-next start a^b", None, Some("start")),
+        ("adlc-next start \u{e9}", None, Some("start")),
+        ("adlc-next start a\u{b}b", None, Some("start")),
+        // Refused by both.
+        ("", None, None),
+        ("adlc-next", None, None),
+        ("adlc-next stop", None, None),
+        ("adlc-next approve", None, None),
+        ("adlc-next approve | head", None, None),
+        ("adlc-next update | head", None, None),
+        ("adlc-next Next", None, None),
+        ("adlc-next nexts", None, None),
+        ("adlc-next --verbose next", None, None),
+        ("adlc-next --run T-1", None, None),
+        ("adlc-next --run", None, None),
+        ("adlc-next --session=s-1 done", None, None),
+        ("adlc-next --session s-1 done | head", None, None),
+        ("adlc-next done --session=s-1 | head", None, None),
+        ("adlc-next $V done", None, None),
+        ("adlc-next done $X", None, None),
+        ("adlc-next answer D1 \"$TEXT\"", None, None),
+        ("adlc-next $'next'", None, None),
+        ("adlc-next done ${X}", None, None),
+        ("adlc-next done *", None, None),
+        ("adlc-next done a?", None, None),
+        ("adlc-next done {a,b}", None, None),
+        ("adlc-next done [ab]", None, None),
+        ("adlc-next done ~/x", None, None),
+        ("adlc-next done a\\ b", None, None),
+        ("adlc-next answer D1 it\\'s", None, None),
+        ("adlc-next \\\ndone", None, None),
+        ("adlc-next done \\", None, None),
+        ("adlc-next done a\rb", None, None),
+        ("adlc-next done\0", None, None),
+        ("adlc-next done $(cat x)", None, None),
+        ("adlc-next done `cat x`", None, None),
+        ("adlc-next done (x)", None, None),
+        ("adlc-next done 'open", None, None),
+        ("adlc-next done \"open", None, None),
+        ("adlc-next done > out.txt", None, None),
+        ("adlc-next done >> out.txt", None, None),
+        ("adlc-next done &> out.txt", None, None),
+        ("adlc-next done 2>err.txt", None, None),
+        ("adlc-next done >&out.txt", None, None),
+        ("adlc-next done < in.txt", None, None),
+        ("adlc-next done <<< x", None, None),
+        ("adlc-next done << EOF", None, None),
+        ("adlc-next done | head 2>&1", None, None),
+        ("adlc-next done | head > x", None, None),
+        ("adlc-next done | head /etc/passwd", None, None),
+        ("adlc-next done | tee x", None, None),
+        ("adlc-next done | sort", None, None),
+        ("adlc-next done && touch x", None, None),
+        ("adlc-next done || touch x", None, None),
+        ("adlc-next done; rm -rf src", None, None),
+        ("adlc-next done\ntouch x", None, None),
+        ("adlc-next done &", None, None),
+        ("adlc-next done & head", None, None),
+        ("date && adlc-next done", None, None),
+        ("ADLC_NEXT_EVAL=x adlc-next next", None, None),
+        ("adlc-next done x=y | head", None, None),
+        ("env adlc-next next", None, None),
+        ("./adlc-next next", None, None),
+        ("/usr/local/bin/adlc-next next", None, None),
+        ("adlc-next.exe next", None, None),
+        ("# adlc-next next", None, None),
+    ];
+
+    #[test]
+    fn both_agent_verb_readers_refuse_the_same_vectors() {
+        for &(command, plain, listed) in VECTORS {
+            assert_eq!(
+                agent_command(command).map(|found| found.verb),
+                plain,
+                "agent_command {command:?}"
+            );
+            assert_eq!(
+                agent_verb_pipeline(command),
+                listed,
+                "agent_verb_pipeline {command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_plain_form_keeps_each_session_before_the_verb() {
+        for (command, sessions) in [
+            ("adlc-next next", &[][..]),
+            ("adlc-next --session a next", &["a"][..]),
+            (
+                "adlc-next --run T-1 --session a --session b next",
+                &["a", "b"],
+            ),
+            ("adlc-next --session 'a b' next", &["a b"]),
+            ("adlc-next next --session a", &[]),
+        ] {
+            assert_eq!(
+                agent_command(command),
+                Some(AgentCommand {
+                    verb: "next",
+                    sessions: sessions.iter().map(|s| s.to_string()).collect(),
+                }),
+                "{command:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_quoted_words_read_only_plain_and_single_quoted_text() {
+        assert_eq!(
+            single_quoted_words("a 'b c'd '' e"),
+            Some(vec!["a".into(), "b cd".into(), "".into(), "e".into()])
+        );
+        assert_eq!(single_quoted_words(""), Some(vec![]));
+        for command in [
+            "a \"b\"", "a $b", "a\\ b", "a # b", "a \\\nb", "a;", "a\nb", "a | b", "a > b", "a~",
+            "a*", "a{", "a}", "a[", "a]", "a?", "a!", "a^", "a&", "a<b", "(a)", "`a`", "a\rb",
+            "a\u{b}", "\u{e9}", "'open",
+        ] {
+            assert_eq!(single_quoted_words(command), None, "{command:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod disk_place_tests {
+    use super::*;
+
+    /// A chained `cd` joins the folders with `/`. The disk check must still find a folder
+    /// below a `\\?\` working folder.
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_folder_joined_with_slashes_is_found_on_disk() {
+        let scratch = adlc_conformance::fixture::Scratch::under(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "disk-place-verbatim",
+        );
+        let base = scratch.path.canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("repo").join("src").join("vendor")).unwrap();
+        let text = base.to_str().unwrap();
+        assert!(text.starts_with(r"\\?\"), "{text}");
+        let joined = std::path::Path::new(&format!("{text}/repo/src")).join("vendor");
+        assert!(disk_place(&joined).is_dir(), "{}", joined.display());
+        assert!(!disk_place(&base.join("repo/src/missing")).is_dir());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn other_platforms_keep_the_joined_path() {
+        for path in [r"\\?\C:\work/src", "/work/repo/src", "src/vendor"] {
+            assert_eq!(
+                disk_place(std::path::Path::new(path)),
+                std::path::Path::new(path)
+            );
+        }
+    }
+
+    /// The chained `cd` of a nested repository reaches the same rule as on Linux.
+    #[test]
+    fn a_chained_cd_below_the_working_folder_reads_the_existing_folder() {
+        let scratch = adlc_conformance::fixture::Scratch::under(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp"),
+            "disk-place-chained-cd",
+        );
+        let root = scratch.path.canonicalize().unwrap().join("repo");
+        std::fs::create_dir_all(root.join("src").join("vendor")).unwrap();
+        let root = root.to_str().unwrap();
+        let line = read_checked("cd src && cd vendor && touch a", Some(root), Some(root))
+            .unwrap_or_else(|error| panic!("{error:?}"));
+        assert!(!line.commands.is_empty());
     }
 }

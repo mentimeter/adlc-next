@@ -36,7 +36,7 @@ In `adlc-next`, the workflow is code:
 
 - **The core holds all the logic.** It is one Rust binary. The agent asks it what to do next.
 - **The core runs the checks.** The agent cannot report "tests pass". The core runs the tests and reads the result.
-- **Tests are frozen.** After the failing tests are written, the agent cannot change them while it builds.
+- **Tests fail first.** The core proves that the new tests fail before the code changes. A later test change shows on the pull request.
 - **Every checked step leaves signed evidence** in the repository's git refs.
 - **A CI check verifies that evidence** before the pull request can merge.
 
@@ -59,8 +59,8 @@ flowchart LR
 
 1. **P1 · Plan.** The agent writes a short spec: why, what "done" means, and what is out of scope.
 2. **P2 · Approval.** For risky or unclear changes, you read the plan and sign it with your git key.
-3. **P3 · Guardrails.** The agent writes tests that fail. The core runs them and freezes them.
-4. **P4 · Build.** The agent changes the code until the frozen tests and every check pass.
+3. **P3 · Guardrails.** The agent writes tests that fail. The core runs them and proves that they fail.
+4. **P4 · Build.** The agent changes the code until the tests and every check pass.
 5. **P5 · Checks and review.** The core runs static checks and mutation tests. AI reviewers look for problems.
 6. **P6 · Certificate.** The core signs a record of every step and pushes it with the branch.
 7. **P7 · Pull request.** The agent opens the pull request. A person reviews and merges it.
@@ -80,12 +80,13 @@ does the work that each step asks for.
 | `adlc-next next` | Shows the open step again. |
 | `adlc-next done` | Reports the open step finished. The core checks it. |
 | `adlc-next answer <qid> [--reply WORDS] <text…>` | Submits the owner's answer to a question. `--reply` takes the owner's exact words only. |
-| `adlc-next approve` | Approves the plan. A person runs it in a terminal. |
+| `adlc-next approve` | Approves the plan in a person's terminal. In a chat, the person approves in their own words or in the prompt instead. |
 | `adlc-next status` | Shows where the run is and who is waiting. |
 | `adlc-next runs` | Lists every open run in this repository, as JSON. |
 
-Plan approval needs a person. `adlc-next approve` refuses when its input or output is not a terminal, so a script or
-an agent cannot approve. Without an adapter, a person must run it in a terminal.
+Plan approval needs a person. In a chat, the person approves in the prompt or in their own words, which the agent
+relays. `adlc-next approve` refuses when its input or output is not a terminal, so a script or an agent cannot run it.
+Without an adapter, a person runs it in a terminal.
 
 Without an AI key, the core cannot ask its judge whether a request is clear. It then adds the `unclear-request` signal,
 which adds a questions step and plan approval. A request with an explicit Done-when list skips this:
@@ -124,7 +125,7 @@ The other signals stay. [The contract](docs/contract.md) holds the exact rule.
 
 ## Contributing
 
-Issues and discussions are open to everyone. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
+Issues are open to everyone. Read [CONTRIBUTING.md](CONTRIBUTING.md) before you open a pull request.
 
 ## Credits and licence
 

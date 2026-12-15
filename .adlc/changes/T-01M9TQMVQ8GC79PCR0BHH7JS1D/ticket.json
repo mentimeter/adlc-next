@@ -1,0 +1,99 @@
+{
+  "decisions": [
+    {
+      "answer": "The zero-mutant skip and the pause before long runs; open follow-up issues for the wrapper config and TypeScript fail-fast",
+      "by": "owner",
+      "id": "D1",
+      "question": "The issue asks for four separate mutation changes in one pull request: skip the baseline when there are no mutants, a pause before long runs, a config for wrapper test scripts, and fail-fast for TypeScript. The last two change the config format and the TypeScript pack, and a conformance test (crates/adlc-conformance/tests/it/mutation_switched_contract.rs) pins on purpose that the TypeScript pack has no failed-test line. The project rule is one change per pull request. What should this pull request hold?",
+      "specSection": "Intent"
+    },
+    {
+      "answer": "Over two step time limits, about 50 minutes by default; `mutation.runawayMinutes` in `.adlc/config.json` can change it",
+      "by": "owner",
+      "id": "D2",
+      "question": "The pause stops a fresh mutation run before its first mutant when the estimated time is too long, and asks the owner to continue or stop. The default step time limit is 25 minutes per done call. Where should the line be, and can a repository change it?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "`mutation.testCommand` in `.adlc/config.json`, such as `pnpm exec vitest run`, with an optional `test.runner` hint",
+      "by": "owner",
+      "id": "D3",
+      "question": "Only if D1 keeps the wrapper config in this pull request: a repository whose test.command is its own script, such as `node src/test-scope.ts`, loses per-file narrowing and per-file test results. How should it name the real test runner?",
+      "specSection": "Out of scope"
+    },
+    {
+      "answer": "Keep the TypeScript pack without a failed-test line; the wrapper config already gives vitest and jest their stop-at-first-failure option",
+      "by": "owner",
+      "id": "D4",
+      "question": "Only if D1 keeps TypeScript fail-fast in this pull request: the TypeScript pack has no failed-test line on purpose, and the current line format needs an end text that vitest and jest failure lines do not have. A conformance test pins this. What should change?",
+      "specSection": "Out of scope"
+    }
+  ],
+  "id": "T-01M9TQMVQ8GC79PCR0BHH7JS1D",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/1730",
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#1730"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/1730"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-packs/src/mutation.rs",
+    "crates/adlc-packs/src/config.rs",
+    "crates/adlc-packs/tests/support/mutation_step_packs.rs",
+    "crates/adlc-packs/tests/it/config.rs",
+    "crates/adlc-core/src/engine.rs",
+    "crates/adlc-core/src/engine/done.rs",
+    "crates/adlc-core/src/timing.rs",
+    "crates/adlc-core/tests/it/mutation_step.rs",
+    "docs/contract.md",
+    "docs/configuration.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The packet provides only an issue URL and no description of the requested change, so there is not enough information to determine whether behavior changes."
+    },
+    {
+      "from": "request",
+      "id": "gate-policy-change",
+      "reason": ".adlc/config.json holds adlc-next configuration or policy"
+    },
+    {
+      "from": "request",
+      "id": "trust-root-change",
+      "reason": ".adlc/config.json is a trust-root path"
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "The planner has open questions or low confidence"
+    }
+  ],
+  "size": "deep",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review",
+    "second-opinion"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Skip the mutation baseline without mutants and pause runaway mutation runs"
+}

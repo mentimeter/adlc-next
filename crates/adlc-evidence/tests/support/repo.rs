@@ -116,7 +116,8 @@ pub fn assert_batch_trace_phases(trace: &Path, expected: &[String], phases: usiz
 
 pub struct Repo(pub PathBuf);
 impl Repo {
-    pub fn empty() -> Self {
+    /// A new, empty folder that this `Repo` removes in Drop.
+    fn folder() -> Self {
         // scratch: allow: Repo removes this folder in Drop, also on Windows.
         let path = std::env::temp_dir().join(format!(
             "adlc-evidence-{}-{}-{}",
@@ -128,23 +129,50 @@ impl Repo {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&path).unwrap();
-        let repo = Self(path);
+        Self(path)
+    }
+    pub fn empty() -> Self {
+        let repo = Self::folder();
         git(&repo.0, &["init", "--quiet", "--initial-branch=main"]);
-        for (key, value) in [
-            ("user.name", "Test Author"),
-            ("user.email", "author@example.org"),
-            ("commit.gpgsign", "false"),
-            ("core.autocrlf", "false"),
-            ("maintenance.auto", "false"),
-            ("gc.auto", "0"),
-        ] {
-            git(&repo.0, &["config", key, value]);
-        }
+        // The same settings as one `git config <key> <value>` for each key, written in one
+        // step: each git start costs a lot on Windows.
+        let config = repo.0.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str(concat!(
+            "[user]\n\tname = Test Author\n\temail = author@example.org\n",
+            "[commit]\n\tgpgsign = false\n",
+            "[core]\n\tautocrlf = false\n",
+            "[maintenance]\n\tauto = false\n",
+            "[gc]\n\tauto = 0\n",
+        ));
+        std::fs::write(&config, text).unwrap();
         repo
     }
     pub fn new() -> Self {
         let repo = Self::empty();
         repo.commit("base.txt", "base\n");
+        repo
+    }
+    /// A copy of this repository, with its work tree and `.git` folder, in a new folder. It
+    /// holds the same commits, refs and config, and it starts no git process. Only regular
+    /// files and folders are copied; a symbolic link panics.
+    pub fn copy(&self) -> Self {
+        fn copy_folder(from: &Path, to: &Path) {
+            for entry in std::fs::read_dir(from).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                let target = to.join(entry.file_name());
+                if kind.is_dir() {
+                    std::fs::create_dir(&target).unwrap();
+                    copy_folder(&entry.path(), &target);
+                } else {
+                    assert!(kind.is_file(), "cannot copy {:?}", entry.path());
+                    std::fs::copy(entry.path(), &target).unwrap();
+                }
+            }
+        }
+        let repo = Self::folder();
+        copy_folder(&self.0, &repo.0);
         repo
     }
     pub fn commit(&self, file: &str, text: &str) -> String {
@@ -154,7 +182,23 @@ impl Repo {
             &self.0,
             &["commit", "--quiet", "--no-gpg-sign", "-m", "test change"],
         );
-        git(&self.0, &["rev-parse", "HEAD"])
+        self.head()
+    }
+    /// The commit id of `HEAD`. A commit writes its branch as a loose ref, so the id is
+    /// read from the file without a git start. Any other layout asks git.
+    pub fn head(&self) -> String {
+        let git_dir = self.0.join(".git");
+        let head = std::fs::read_to_string(git_dir.join("HEAD")).unwrap_or_default();
+        let id = match head.trim_end().strip_prefix("ref: ") {
+            Some(branch) => std::fs::read_to_string(git_dir.join(branch)).unwrap_or_default(),
+            None => head,
+        };
+        let id = id.trim_end();
+        if matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            id.to_string()
+        } else {
+            git(&self.0, &["rev-parse", "HEAD"])
+        }
     }
     pub fn bare(&self) -> PathBuf {
         let remote = self.0.join(".git/remote.git");
@@ -224,6 +268,23 @@ pub fn output(repo: &Path, args: &[&str], input: &[u8]) -> std::process::Output 
     run_command(&mut command, input, COMMAND_TIMEOUT).unwrap_or_else(|error| panic!("{error}"))
 }
 
+/// The keyring folder as `GNUPGHOME` names it. Git for Windows runs its own gpg, which
+/// reads `C:\...` as a relative path and needs `/c/...`. Every gpg of a test must
+/// see the same folder, or a gpg finds no keyring and starts a second agent.
+fn gnupg_home(keyring: &Path) -> std::ffi::OsString {
+    #[cfg(windows)]
+    {
+        let text = keyring.to_str().expect("a UTF-8 temporary folder");
+        if let Some((drive, rest)) = text.split_once(':') {
+            return format!("/{}{}", drive.to_ascii_lowercase(), rest.replace('\\', "/")).into();
+        }
+    }
+    keyring.as_os_str().to_owned()
+}
+
+/// The isolated child's keyring folder as a path of this system.
+pub const KEYRING_FOLDER: &str = "ADLC_TEST_KEYRING";
+
 /// Re-exec a signing test with an isolated environment for library-spawned git
 /// children too. Never mutate process-wide environment in parallel Rust tests.
 pub fn isolated(name: &str) -> bool {
@@ -255,7 +316,8 @@ pub fn isolated(name: &str) -> bool {
         .env("ADLC_SIGNING_TEST", name)
         .env("ADLC_NEXT_SETTINGS", &settings)
         .env("HOME", &home.0)
-        .env("GNUPGHOME", &keyring)
+        .env("GNUPGHOME", gnupg_home(&keyring))
+        .env(KEYRING_FOLDER, &keyring)
         .env("GIT_CONFIG_GLOBAL", home.0.join("no-global"))
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env_remove("SSH_AUTH_SOCK")
@@ -265,7 +327,7 @@ pub fn isolated(name: &str) -> bool {
     let cleanup = run_command(
         Command::new("gpgconf")
             .env("HOME", &home.0)
-            .env("GNUPGHOME", &keyring)
+            .env("GNUPGHOME", gnupg_home(&keyring))
             .args(["--kill", "gpg-agent"]),
         &[],
         COMMAND_TIMEOUT,
@@ -345,6 +407,7 @@ pub fn trace_publication(name: &str) -> bool {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     true
 }
 

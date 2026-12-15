@@ -14,6 +14,9 @@ use std::{
 };
 
 mod group;
+#[cfg(windows)]
+mod job;
+pub mod running;
 pub use group::{
     GROUPS_DIR, TOKEN_ENV as GROUP_TOKEN_ENV, end_recorded as end_recorded_groups, process_lives,
     process_start, recording_in as recording_groups_in, stale_recorded as stale_recorded_groups,
@@ -26,12 +29,6 @@ pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 /// at once. The time only covers a reader thread that the machine starts late.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
-/// Every command that the core starts gets this variable, set to [`MACHINE_LOCK_HELD`].
-/// A core that a test starts then runs under the outer core's machine-wide lock and
-/// does not wait for it (contract §13).
-pub const MACHINE_LOCK_ENV: &str = "ADLC_NEXT_MACHINE_LOCK";
-/// The value of [`MACHINE_LOCK_ENV`] in commands that the core starts.
-pub const MACHINE_LOCK_HELD: &str = "held";
 pub struct Limits {
     pub kind: Kind,
     pub id: String,
@@ -175,9 +172,14 @@ struct Capture {
     /// of their line. The log and the tail get whole lines, so that the bytes of one
     /// stream never stand inside a line of the other.
     partial: [Vec<u8>; 2],
+    /// The stream whose last pushed bytes did not end their line. A push of the other
+    /// stream ends that line first.
+    open: Option<usize>,
     /// What the run watches for in its standard output, and what it saw.
     watch: Option<Watch>,
     watched: Watched,
+    /// How far a Cargo test command got, read from both streams, when the caller asks.
+    progress: Option<crate::test_targets::CargoProgress>,
 }
 impl Capture {
     /// Take in bytes of one stream. Push its whole lines, and a part without a line end
@@ -191,6 +193,11 @@ impl Capture {
             None => return Ok(()),
         };
         let lines: Vec<u8> = self.partial[stream].drain(..end).collect();
+        if let Some(progress) = &mut self.progress {
+            for line in String::from_utf8_lossy(&lines).split('\n') {
+                progress.line(line);
+            }
+        }
         if stream == 0
             && let Some(watch) = &self.watch
         {
@@ -217,12 +224,17 @@ impl Capture {
                                 .is_some_and(|name| passed.contains(name))
                         {
                             self.watched.stopped = Some(line.to_owned());
+                        } else if let Some(name) = at.passed_name(line)
+                            && self.watched.passed.len() < WATCHED_NAMES
+                        {
+                            // The caller can check that each test it named did run.
+                            self.watched.passed.insert(name.to_owned());
                         }
                     }
                 }
             }
         }
-        self.push(&lines)
+        self.push(stream, &lines)
     }
     /// Push the bytes of one stream that still wait for the end of their line.
     fn flush(&mut self, stream: usize) -> std::io::Result<()> {
@@ -230,9 +242,16 @@ impl Capture {
         if rest.is_empty() {
             return Ok(());
         }
-        self.push(&rest)
+        self.push(stream, &rest)
     }
-    fn push(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+    fn push(&mut self, stream: usize, bytes: &[u8]) -> std::io::Result<()> {
+        if self.open.is_some_and(|open| open != stream) {
+            self.append(b"\n")?;
+        }
+        self.open = (!bytes.ends_with(b"\n")).then_some(stream);
+        self.append(bytes)
+    }
+    fn append(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let count = bytes.len().min(LOG_BYTES.saturating_sub(self.written));
         if let Some(file) = &mut self.log {
             file.write_all(&bytes[..count])?;
@@ -339,7 +358,8 @@ const WATCHED_NAMES: usize = 200_000;
 pub(crate) enum Watch {
     /// Keep the names of passed tests and note any failed-test line. Never stops the run.
     Collect(crate::manifest::StopAt),
-    /// Stop at the first failed-test line that names one of these tests.
+    /// Stop at the first failed-test line that names one of these tests. Keep the names of
+    /// passed tests, up to the same bound as `Collect`.
     Stop(
         crate::manifest::StopAt,
         std::sync::Arc<std::collections::BTreeSet<String>>,
@@ -360,6 +380,28 @@ pub(crate) struct Watched {
 thread_local! {
     static WATCH: std::cell::RefCell<Option<Watch>> = const { std::cell::RefCell::new(None) };
     static WATCHED: std::cell::RefCell<Watched> = std::cell::RefCell::new(Watched::default());
+    static PROGRESS: std::cell::RefCell<Option<crate::test_targets::CargoProgress>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run a configured test command, as in [`run_test`], and read how far it got from its
+/// whole output, not only from the log, which keeps the first [`LOG_BYTES`].
+pub fn run_test_with_progress(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+) -> Result<(Ran, crate::test_targets::CargoProgress), PackError> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PROGRESS.with(|cell| *cell.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    PROGRESS.with(|cell| *cell.borrow_mut() = Some(Default::default()));
+    let ran = run_test(top, command, limits)?;
+    let progress = PROGRESS.with(|cell| cell.borrow_mut().take().unwrap_or_default());
+    Ok((ran, progress))
 }
 
 /// Run a configured test command, as in [`run_test`], that watches its standard output.
@@ -369,6 +411,17 @@ pub(crate) fn run_test_watched(
     command: &str,
     limits: &Limits,
     watch: Option<Watch>,
+) -> Result<(Ran, Watched), PackError> {
+    run_test_watched_with_env(top, command, limits, watch, &[])
+}
+
+/// As [`run_test_watched`], with caller-owned environment variables.
+pub(crate) fn run_test_watched_with_env(
+    top: &Path,
+    command: &str,
+    limits: &Limits,
+    watch: Option<Watch>,
+    env: &[(&str, &std::ffi::OsStr)],
 ) -> Result<(Ran, Watched), PackError> {
     struct Reset;
     impl Drop for Reset {
@@ -380,7 +433,7 @@ pub(crate) fn run_test_watched(
     let _reset = Reset;
     WATCHED.with(|cell| *cell.borrow_mut() = Watched::default());
     WATCH.with(|cell| *cell.borrow_mut() = watch);
-    let ran = run_test(top, command, limits)?;
+    let (ran, _) = run_test_with_env(top, command, limits, env, &[])?;
     Ok((
         ran,
         WATCHED.with(|cell| std::mem::take(&mut *cell.borrow_mut())),
@@ -427,7 +480,6 @@ fn run_with_env_inner(
     remove_env: &[&str],
     wrap_cargo: bool,
 ) -> Result<(Ran, Option<String>), PackError> {
-    gate()?;
     let mut started = false;
     let result = execute(
         top,
@@ -452,72 +504,68 @@ fn run_with_env_inner(
     result
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Gate {
-    Open,
-    Closed,
-    Tripped,
-}
-
-thread_local! {
-    static GATE: std::cell::Cell<Gate> = const { std::cell::Cell::new(Gate::Open) };
-}
-
-/// Runs `f` with command starts closed on this thread. A command that would
-/// start fails instead, without a trace entry. Returns whether one tried.
-/// The core uses this while another run holds the machine-wide lock: a check
-/// that runs no command then never waits for the lock.
-pub fn with_commands_closed<T>(f: impl FnOnce() -> T) -> (T, bool) {
-    struct Restore(Gate);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            GATE.with(|gate| gate.set(self.0));
-        }
-    }
-    let restore = Restore(GATE.with(|gate| gate.replace(Gate::Closed)));
-    let out = f();
-    let tripped = GATE.with(|gate| gate.get()) == Gate::Tripped;
-    drop(restore);
-    (out, tripped)
-}
-
-/// True when this thread may start commands. A second thread does not inherit a
-/// closed gate, so a caller checks this before it starts commands on one.
-pub fn commands_open() -> bool {
-    GATE.with(|gate| gate.get() == Gate::Open)
-}
-
-fn gate() -> Result<(), PackError> {
-    GATE.with(|gate| {
-        if gate.get() == Gate::Open {
-            return Ok(());
-        }
-        gate.set(Gate::Tripped);
-        Err(PackError::new(
-            "Another run holds the machine-wide lock, so the command did not start.",
-            "Call done again after the other run's step ends.",
-        ))
-    })
-}
-
-#[cfg(test)]
-mod gate_tests {
+#[cfg(all(test, windows))]
+mod process_tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
-    fn closed_commands_do_not_start_and_report_the_try() {
-        let top = adlc_conformance::fixture::Scratch::temp("gate-marker");
-        let marker = top.join("marker");
-        let command = format!("git init --quiet {}", marker.display());
-        let (result, tripped) =
-            with_commands_closed(|| run(&top, &command, &Limits::default()).map(|_| ()));
-        assert!(tripped);
-        assert!(result.unwrap_err().message.contains("machine-wide lock"));
-        assert!(!marker.exists(), "the closed command started");
-        let ((), tripped) = with_commands_closed(|| ());
-        assert!(!tripped);
-        // The gate opens again after the closure.
-        run(&top, "git --version", &Limits::default()).unwrap();
+    fn a_process_that_holds_the_output_is_counted_and_stopped() {
+        let top = adlc_conformance::fixture::Scratch::temp("held-output");
+        let limits = Limits {
+            timeout: Duration::from_secs(60),
+            ..Limits::default()
+        };
+        // `start /b` leaves `ping` running with the command's output after `cmd` exits.
+        let started = Instant::now();
+        let error = run(&top, "cmd /d /c start /b ping -n 30 127.0.0.1", &limits).unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("holding its output (1 of its processes still ran)"),
+            "{error:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_command_that_ends_with_its_descendants_is_not_refused() {
+        let top = adlc_conformance::fixture::Scratch::temp("ended-output");
+        let ran = run(&top, "cmd /d /c ping -n 2 127.0.0.1", &Limits::default()).unwrap();
+        assert_eq!(ran.exit, Exit::Code(0));
+    }
+
+    /// A package manager puts an extensionless Unix script next to its `.cmd` shim. The
+    /// runner starts the shim, and each argument stays one word through `cmd.exe`.
+    #[cfg(windows)]
+    #[test]
+    fn a_cmd_shim_starts_with_its_arguments_kept_whole() {
+        let top = adlc_conformance::fixture::Scratch::temp("cmd-shim");
+        std::fs::write(top.join("tool"), "#!/bin/sh\necho synthetic\n").unwrap();
+        std::fs::write(top.join("tool.cmd"), "@echo off\r\necho(%*\r\n").unwrap();
+        let ran = run(
+            &top,
+            "./tool run 'two words' 'x & echo injected> pwned.txt' plain",
+            &Limits::default(),
+        )
+        .unwrap();
+        assert_eq!(ran.exit, Exit::Code(0), "{}", ran.tail);
+        assert!(ran.tail.contains("two words"), "{}", ran.tail);
+        assert!(
+            ran.tail.contains("x & echo injected> pwned.txt"),
+            "{}",
+            ran.tail
+        );
+        assert!(ran.tail.contains("plain"), "{}", ran.tail);
+        assert!(
+            !top.join("pwned.txt").exists(),
+            "an argument ran as a command"
+        );
     }
 }
 
@@ -557,8 +605,6 @@ fn execute(
         words.next();
     }
     words.next(); // The resolved program, not an argument.
-    // A nested core must not wait for the lock that this core holds.
-    child.env(MACHINE_LOCK_ENV, MACHINE_LOCK_HELD);
     // Caller-owned isolation settings override leading command assignments.
     child.envs(env.set.iter().copied());
     for name in env.remove {
@@ -607,8 +653,10 @@ fn execute(
         stderr_prefix: Vec::new(),
         limit: limits.tail_bytes,
         partial: [Vec::new(), Vec::new()],
+        open: None,
         watch: WATCH.with(|watch| watch.borrow().clone()),
         watched: Watched::default(),
+        progress: PROGRESS.with(|progress| progress.borrow().clone()),
     }));
     // Step setup can read certificate objects after the engine's boundary.
     // Reap those readers before the person's program starts.
@@ -628,14 +676,21 @@ fn execute(
         }
     })?;
     *did_start = true;
+    // Best effort: without a job, an output that stays open is refused as before.
+    #[cfg(windows)]
+    let job = job::Job::hold(&child).ok();
     struct Record<'a> {
         limits: &'a Limits,
         started: Instant,
         exit: Exit,
         took: Option<Duration>,
+        running: Option<running::Entry>,
     }
     impl Drop for Record<'_> {
         fn drop(&mut self) {
+            if let Some(running) = self.running.take() {
+                running.end(self.exit, self.took);
+            }
             crate::trace::command(
                 self.limits,
                 self.took.unwrap_or_else(|| self.started.elapsed()),
@@ -648,6 +703,7 @@ fn execute(
         started,
         exit: Exit::Signal,
         took: None,
+        running: Some(running::begin(command, limits)),
     };
     let stdout = reader(
         child.stdout.take().expect("piped stdout"),
@@ -721,11 +777,39 @@ fn execute(
         .watched
         .stopped
         .is_some();
+    // On Windows the job tells whether a process still holds the output. With none
+    // left, the output closes once the machine runs the readers, so wait for them
+    // until the command's own time limit.
+    #[cfg(windows)]
+    let holders = job.as_ref().map(|job| {
+        let deadline = timer + limits.timeout;
+        loop {
+            let active = job.active_processes();
+            if (stdout.is_finished() && stderr.is_finished())
+                || !matches!(active, Ok(0))
+                || Instant::now() >= deadline
+            {
+                break active;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    });
     if !(stdout.is_finished() && stderr.is_finished()) {
         let _ = kill(&mut child);
+        #[cfg(windows)]
+        if let Some(job) = &job {
+            let _ = job.terminate();
+        }
         if exit != Exit::TimedOut && !stopped {
+            #[cfg(windows)]
+            let still = match holders {
+                Some(Ok(count)) => format!(" ({count} of its processes still ran)"),
+                _ => String::new(),
+            };
+            #[cfg(not(windows))]
+            let still = "";
             return Err(error(format!(
-                "`{command}` exited but left a process holding its output; it was stopped."
+                "`{command}` exited but left a process holding its output{still}; it was stopped."
             )));
         }
     }
@@ -763,6 +847,9 @@ fn execute(
     let took = started.elapsed();
     record.took = Some(took);
     WATCHED.with(|cell| *cell.borrow_mut() = std::mem::take(&mut capture.watched));
+    if let Some(progress) = capture.progress.take() {
+        PROGRESS.with(|cell| *cell.borrow_mut() = Some(progress));
+    }
     Ok((
         Ran {
             exit,
@@ -817,6 +904,41 @@ mod cargo_program_tests {
         assert!(is_cargo_command("CARGO test"));
         #[cfg(not(any(windows, target_os = "macos")))]
         assert!(!is_cargo_command("CARGO test"));
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_that_ends_mid_line_never_joins_a_line_of_the_other_stream() {
+        // The order of the flaky run: the standard output closes on a part without a line
+        // end before the standard error finishes its line.
+        let mut capture = Capture {
+            log: None,
+            written: 0,
+            tail: VecDeque::new(),
+            stderr_prefix: Vec::new(),
+            limit: 1024,
+            partial: [Vec::new(), Vec::new()],
+            open: None,
+            watch: None,
+            watched: Watched::default(),
+            progress: None,
+        };
+        capture.take(1, b"     Running").unwrap();
+        capture.take(0, b"test one ... ok\n").unwrap();
+        capture.take(0, b"no line end").unwrap();
+        capture.flush(0).unwrap();
+        capture.take(1, b" tests/one.rs\n").unwrap();
+        capture.take(1, b"more").unwrap();
+        capture.flush(1).unwrap();
+        let tail: Vec<u8> = capture.tail.into_iter().collect();
+        assert_eq!(
+            String::from_utf8(tail).unwrap(),
+            "test one ... ok\nno line end\n     Running tests/one.rs\nmore"
+        );
     }
 }
 

@@ -1,9 +1,12 @@
 //! New work in its own worktree (contract 7.1, "New work in a worktree").
 //!
-//! The core decides whether a `/adlc-next <request>` is new work that should move, then creates
-//! or reuses a managed worktree. The adapter cannot move a session yet, so the reply hands the
-//! owner a command that opens the harness there with the request.
+//! The core decides whether a `/adlc-next <request>` is new work that should move. In OpenChamber,
+//! the agent moves the session with OpenChamber's own worktree action, and the core only prepares
+//! the checkout. Elsewhere the core creates or reuses a managed worktree, and the agent moves the
+//! session there. The reply keeps a command that opens the harness there, for an agent that
+//! cannot move a session.
 
+use crate::existing_work::{local, merged::Merged};
 use crate::settings::WorktreeMode;
 use crate::state::{self, RunStatus};
 use serde::{Deserialize, Serialize};
@@ -17,6 +20,8 @@ pub const MARKER: &str = "adlc-next-worktree";
 pub const HOLD: Duration = Duration::from_secs(12 * 60 * 60);
 /// The longest wait for `git fetch` of origin's default branch.
 pub const FETCH_LIMIT: Duration = Duration::from_secs(20);
+/// A `start` param used when OpenChamber could not carry out a merged-branch move.
+pub(crate) const MOVE_FAILED: &str = "worktreeMoveFailed";
 
 mod carry;
 pub mod choice;
@@ -75,12 +80,83 @@ pub struct HandOff {
     pub notice: Option<String>,
     /// True when the worktree holds the session's branch and its uncommitted changes.
     pub carried: bool,
+    /// For a fresh start from a merged branch: whether the tracking ref needs a fetch after moving.
+    refresh_tracking: Option<bool>,
+}
+
+impl HandOff {
+    pub fn open_command(&self, request: &str) -> Option<(String, bool)> {
+        if let Some(refresh) = self.refresh_tracking {
+            let prompt = format!(
+                "{}{}",
+                fresh_start_setup(true, refresh),
+                start_there(request)
+            );
+            open_with_prompt(&self.path, &prompt)
+        } else {
+            open_command(&self.path, request)
+        }
+    }
+}
+
+/// A move that OpenChamber makes: it creates the worktree and moves the session there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Move {
+    /// Origin's default branch for new work, or the carried branch.
+    pub branch: String,
+    /// The commit that the new worktree starts from.
+    pub base: String,
+    /// Set when the fetch of origin's default branch failed.
+    pub notice: Option<String>,
+    /// For this branch: the changed files that OpenChamber carries. `None` for new work.
+    pub carry: Option<Vec<String>>,
+    /// For a fresh start from a merged branch: whether the tracking ref needs a fetch after moving.
+    refresh_tracking: Option<bool>,
+}
+
+impl Move {
+    /// The ref that the new branch starts from, for new work.
+    pub fn start_ref(&self) -> Option<String> {
+        self.carry.is_none().then(|| {
+            if self.refresh_tracking == Some(true) {
+                self.base.clone()
+            } else {
+                format!("origin/{}", self.branch)
+            }
+        })
+    }
+
+    /// The branch that the worktree checks out, for this branch.
+    pub fn existing_branch(&self) -> Option<&str> {
+        self.carry.is_some().then_some(self.branch.as_str())
+    }
+}
+
+/// The harness that runs the core, as far as worktrees go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    /// OpenChamber creates worktrees and moves sessions with its own action.
+    OpenChamber,
+    /// Any other harness: the core creates the worktree.
+    Other,
+}
+
+impl Host {
+    /// OpenChamber sets `OPENCHAMBER_RUNTIME` for the OpenCode server that loads the adapter.
+    pub fn detect() -> Self {
+        if std::env::var_os("OPENCHAMBER_RUNTIME").is_some_and(|value| !value.is_empty()) {
+            Self::OpenChamber
+        } else {
+            Self::Other
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Here(Here, Option<String>),
     HandOff(HandOff),
+    Move(Move),
     Ask(Choice),
 }
 
@@ -166,6 +242,21 @@ pub fn about(request: &str) -> Option<Work> {
 
 /// Decides where a new request runs and prepares the worktree for a hand-off.
 pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    decide_on(Host::Other, cwd, mode, request, now)
+}
+
+/// [`decide`] for `host`. In OpenChamber, the core creates no worktree.
+pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    if let Ok(repo) = crate::git::discover(cwd)
+        && let Some(branch) = &repo.branch
+        && !state::find_run(&repo.common_dir, branch)
+            .is_some_and(|run| run.status == RunStatus::Open)
+        && let Ok(work) = local::gather(&repo)
+        && let Some(merged) =
+            crate::existing_work::merged::merged(&repo, work["head"].as_str().unwrap())
+    {
+        return hand_off_merged(host, &repo, merged, mode, now);
+    }
     if mode == WorktreeMode::Off {
         return Decision::Here(Here::Off, None);
     }
@@ -184,7 +275,42 @@ pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decisi
             None => return Decision::Ask(Choice::BranchOrNew),
         }
     };
-    act(&facts, work, mode, request, now)
+    act(host, &facts, work, mode, request, now)
+}
+
+/// On a merged branch `off` and `ask` hand off as `reuse` does.
+pub(crate) fn hand_off_merged(
+    host: Host,
+    repo: &crate::git::Repo,
+    merged: Merged,
+    mode: WorktreeMode,
+    now: u64,
+) -> Decision {
+    let _lock = match lock(repo) {
+        Ok(lock) => lock,
+        Err(why) => return Decision::Here(Here::Failed, Some(why)),
+    };
+    let Merged {
+        branch,
+        tip,
+        tracking_is_current,
+    } = merged;
+    match host {
+        Host::OpenChamber => Decision::Move(Move {
+            branch,
+            base: tip,
+            notice: None,
+            carry: None,
+            refresh_tracking: Some(!tracking_is_current),
+        }),
+        Host::Other => make_new_work(repo, &branch, tip, None, mode, now).map_or_else(
+            |why| Decision::Here(Here::Failed, Some(why)),
+            |mut hand_off| {
+                hand_off.refresh_tracking = Some(!tracking_is_current);
+                Decision::HandOff(hand_off)
+            },
+        ),
+    }
 }
 
 /// Moves a request as `work` after the owner chose it. The checks of `decide` run again.
@@ -195,23 +321,51 @@ pub fn hand_off_as(
     request: &str,
     now: u64,
 ) -> Decision {
+    hand_off_on(Host::Other, cwd, work, mode, request, now)
+}
+
+/// [`hand_off_as`] for `host`.
+pub fn hand_off_on(
+    host: Host,
+    cwd: &Path,
+    work: Work,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+) -> Decision {
     if mode == WorktreeMode::Off {
         return Decision::Here(Here::Off, None);
     }
     match facts(cwd) {
-        Ok(facts) => act(&facts, work, mode, request, now),
+        Ok(facts) => act(host, &facts, work, mode, request, now),
         Err(here) => Decision::Here(here, None),
     }
 }
 
-fn act(facts: &Facts, work: Work, mode: WorktreeMode, request: &str, now: u64) -> Decision {
-    let result = match work {
-        Work::New => new_work(&facts.repo, &facts.default, mode, now),
-        Work::ThisBranch => carry::hand_off(&facts.repo, &facts.branch, mode, request, now),
-    };
-    match result {
-        Ok(hand_off) => Decision::HandOff(hand_off),
-        Err(why) => Decision::Here(Here::Failed, Some(why)),
+fn act(
+    host: Host,
+    facts: &Facts,
+    work: Work,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+) -> Decision {
+    let failed = |why| Decision::Here(Here::Failed, Some(why));
+    match (host, work) {
+        (Host::OpenChamber, Work::New) => {
+            new_move(&facts.repo, &facts.default).map_or_else(failed, Decision::Move)
+        }
+        (Host::OpenChamber, Work::ThisBranch) => {
+            carry::free(&facts.repo, &facts.branch, request, now)
+                .map_or_else(failed, Decision::Move)
+        }
+        (Host::Other, Work::New) => {
+            new_work(&facts.repo, &facts.default, mode, now).map_or_else(failed, Decision::HandOff)
+        }
+        (Host::Other, Work::ThisBranch) => {
+            carry::hand_off(&facts.repo, &facts.branch, mode, request, now)
+                .map_or_else(failed, Decision::HandOff)
+        }
     }
 }
 
@@ -233,13 +387,8 @@ fn lock(repo: &crate::git::Repo) -> Result<crate::file_lock::Held, String> {
     Ok(crate::file_lock::Held::new(lock))
 }
 
-fn new_work(
-    repo: &crate::git::Repo,
-    branch: &str,
-    mode: WorktreeMode,
-    now: u64,
-) -> Result<HandOff, String> {
-    let _lock = lock(repo)?;
+/// Fetches origin's `branch` and reads its commit. The notice says why a fetch failed.
+fn fetched_base(repo: &crate::git::Repo, branch: &str) -> Result<(String, Option<String>), String> {
     let notice = fetch(&repo.top, branch).err().map(|why| {
         format!(
             "Could not fetch origin's {branch} ({why}). The worktree starts from the local origin/{branch}; run git fetch origin there if start reports a stale base."
@@ -256,10 +405,45 @@ fn new_work(
         ],
     )
     .ok_or_else(|| format!("cannot read {tracking}"))?;
-    // `ask` reuses like `reuse` once the owner chose a worktree.
+    Ok((base, notice))
+}
+
+/// New work in OpenChamber: the core only fetches. OpenChamber creates the worktree.
+fn new_move(repo: &crate::git::Repo, branch: &str) -> Result<Move, String> {
+    let _lock = lock(repo)?;
+    let (base, notice) = fetched_base(repo, branch)?;
+    Ok(Move {
+        branch: branch.into(),
+        base,
+        notice,
+        carry: None,
+        refresh_tracking: None,
+    })
+}
+
+fn new_work(
+    repo: &crate::git::Repo,
+    branch: &str,
+    mode: WorktreeMode,
+    now: u64,
+) -> Result<HandOff, String> {
+    let _lock = lock(repo)?;
+    let (base, notice) = fetched_base(repo, branch)?;
+    make_new_work(repo, branch, base, notice, mode, now)
+}
+
+fn make_new_work(
+    repo: &crate::git::Repo,
+    branch: &str,
+    base: String,
+    notice: Option<String>,
+    mode: WorktreeMode,
+    now: u64,
+) -> Result<HandOff, String> {
+    // All modes except `new` reuse when a hand-off has been chosen.
     if mode != WorktreeMode::New {
         for managed in list(&repo.common_dir) {
-            if !idle(&managed, &repo.common_dir, now) {
+            if managed.path == repo.top || !idle(&managed, &repo.common_dir, now) {
                 continue;
             }
             // The tree is clean, so a detached checkout loses nothing.
@@ -272,6 +456,7 @@ fn new_work(
                     base,
                     notice,
                     carried: false,
+                    refresh_tracking: None,
                 });
             }
         }
@@ -285,12 +470,20 @@ fn new_work(
         base,
         notice,
         carried: false,
+        refresh_tracking: None,
     })
 }
 
 /// Adds a managed worktree with a detached HEAD at `base`. Returns its folder and git folder.
 fn add(repo: &crate::git::Repo, base: &str) -> Result<(PathBuf, PathBuf), String> {
-    let path = new_path(&repo.top).ok_or("the repository folder has no parent folder")?;
+    let checkout = if repo.top.join(".git").is_dir() {
+        &repo.top
+    } else {
+        repo.common_dir
+            .parent()
+            .ok_or("cannot find the main checkout")?
+    };
+    let path = new_path(checkout).ok_or("the repository folder has no parent folder")?;
     let text = path
         .to_str()
         .ok_or_else(|| format!("{} is not UTF-8", path.display()))?;
@@ -305,7 +498,7 @@ fn add(repo: &crate::git::Repo, base: &str) -> Result<(PathBuf, PathBuf), String
 }
 
 /// The name of origin's default branch, from its local ref.
-fn default_branch(top: &Path) -> Option<String> {
+pub(crate) fn default_branch(top: &Path) -> Option<String> {
     let reference = match adlc_evidence::default_base(top).ok()? {
         adlc_evidence::DefaultBase::Found(reference) => reference,
         _ => return None,
@@ -343,7 +536,10 @@ pub fn list(common_dir: &Path) -> Vec<Managed> {
             let admin = entry.path();
             let marker = std::fs::read_to_string(admin.join(MARKER)).ok()?;
             let gitdir = std::fs::read_to_string(admin.join("gitdir")).ok()?;
-            let path = Path::new(gitdir.trim()).parent()?.to_path_buf();
+            // Git for Windows writes `/` separators; the path is shown in the native form.
+            let path = crate::git::native_path(gitdir.trim())
+                .parent()?
+                .to_path_buf();
             Some(Managed {
                 admin,
                 path,
@@ -438,6 +634,7 @@ fn fetch(top: &Path, branch: &str) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     let start = Instant::now();
+    let _refs = adlc_evidence::git_runs(&command);
     let mut child = command.spawn().map_err(|error| error.to_string())?;
     loop {
         match child.try_wait() {
@@ -482,13 +679,19 @@ fn output(command: &mut Command) -> Option<String> {
 }
 
 /// Worktree writes use the person's git, as the person would, so the repository's own
-/// checkout hooks run.
+/// checkout hooks run. The global and system attributes files stay out: the core compares the
+/// files it writes here with the trusted reader, which reads neither file, so a person's `eol`
+/// or `binary` attribute cannot make the copy differ on one computer only.
 fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
-    let out = Command::new("git")
+    let mut command = Command::new("git");
+    without_global_attributes(&mut command);
+    command
         .args(args)
         .current_dir(dir)
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    let _refs = adlc_evidence::git_runs(&command);
+    let out = command
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;
     if out.status.success() {
@@ -502,28 +705,82 @@ fn run_git(dir: &Path, args: &[&str]) -> Result<(), String> {
     }
 }
 
+/// Makes `command`, a git command, read no global or system attributes file. The repository's
+/// own `.gitattributes` files and `info/attributes` still apply, as they do for the trusted
+/// reader. Place it before the git subcommand.
+fn without_global_attributes(command: &mut Command) -> &mut Command {
+    command
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .arg("-c")
+        .arg(if cfg!(windows) {
+            "core.attributesFile=NUL"
+        } else {
+            "core.attributesFile=/dev/null"
+        })
+}
+
+/// One shell word: single-quoted for a POSIX shell, or for PowerShell on Windows.
+fn quote(value: &str) -> String {
+    if cfg!(windows) {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+/// The `worktree` name of an OpenChamber move: the issue number, then at most four words of the
+/// request's first line, in lower case and joined by `-`, such as `242-export-all-rows`. Links
+/// and issue references give no words. `None` when nothing is left.
+pub fn worktree_name(request: &str) -> Option<String> {
+    let line =
+        crate::settings::scrub_title(crate::settings::first_title_line(request.trim_start()));
+    let issue = crate::session_title::issue_number(&line).map(|number| number.to_string());
+    let words = line
+        .split_whitespace()
+        .filter(|token| !token.contains("://") && !token.starts_with('#'))
+        .flat_map(|token| token.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .filter(|word| Some(word) != issue.as_ref());
+    let mut name = issue.clone().unwrap_or_default();
+    for word in words.take(4) {
+        if name.len() + word.len() + 1 > 40 {
+            break;
+        }
+        if !name.is_empty() {
+            name.push('-');
+        }
+        name.push_str(&word);
+    }
+    (!name.is_empty()).then_some(name)
+}
+
+/// The command that gives `branch` back to the session checkout when OpenChamber's move fails.
+pub fn undo_command(branch: &str) -> String {
+    format!("git switch {}", quote(branch))
+}
+
 /// The command that opens OpenCode in `path` with `/adlc-next <request>`. The second value is
 /// false when the request cannot go on a command line, so the owner pastes it.
 pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
+    let prompt = if request.is_empty() {
+        String::new()
+    } else {
+        format!("/adlc-next {request}")
+    };
+    open_with_prompt(path, &prompt)
+}
+
+fn open_with_prompt(path: &Path, prompt: &str) -> Option<(String, bool)> {
     let folder = path.to_str()?;
     if folder.chars().any(char::is_control) {
         return None;
     }
-    fn quote(value: &str) -> String {
-        if cfg!(windows) {
-            format!("'{}'", value.replace('\'', "''"))
-        } else {
-            format!("'{}'", value.replace('\'', "'\\''"))
-        }
-    }
-    let carried = !request
+    let carried = !prompt
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\n' | '\t'));
-    let open = if carried {
-        format!(
-            "opencode --prompt {}",
-            quote(&format!("/adlc-next {request}"))
-        )
+    let open = if carried && !prompt.is_empty() {
+        format!("opencode --prompt {}", quote(prompt))
     } else {
         "opencode".into()
     };
@@ -535,20 +792,42 @@ pub fn open_command(path: &Path, request: &str) -> Option<(String, bool)> {
     Some((command, carried))
 }
 
-/// The `command` reply text for a hand-off.
+/// The steps after the move, and the request, word for word.
+fn start_there(request: &str) -> String {
+    if request.is_empty() {
+        return "Ask the owner for the next request.".into();
+    }
+    format!(
+        "Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{request}"
+    )
+}
+
+/// Prepare a fresh start after the move. Updating the tracking ref here keeps the old checkout's
+/// refs untouched while deciding to hand off.
+fn fresh_start_setup(detached: bool, refresh: bool) -> String {
+    let mut text = String::new();
+    if detached {
+        text.push_str("If HEAD is detached, create and switch to a new branch at HEAD. ");
+    }
+    if refresh {
+        text.push_str("Run `git fetch origin` in the new worktree so start sees its new base. ");
+    }
+    text
+}
+
+/// The `command` reply text for a hand-off to a worktree that the core prepared.
 pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
     let short = &hand_off.base[..hand_off.base.len().min(12)];
     let how = if hand_off.reused { "reused" } else { "created" };
+    let path = hand_off.path.display();
     let mut text = if hand_off.carried {
         format!(
-            "This request continues the branch {branch}, so it runs in its own worktree on that branch. Do not call start here. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. Ignored files, such as .env files and build output, were not copied; copy the ones the work needs to {path} by hand. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree. Work on in the worktree.",
+            "This request continues the branch {branch}, so it runs in its own worktree on that branch. adlc-next {how} {path} on {branch} at {short} and copied the uncommitted changes there. Ignored files, such as .env files and build output, were not copied; copy the ones the work needs to {path} yourself. This checkout keeps its own copy of the changes, with HEAD detached at {short}, so the branch can be checked out in the worktree.",
             branch = hand_off.branch,
-            path = hand_off.path.display(),
         )
     } else {
         format!(
-            "This request is new work, so it runs in its own worktree. Do not call start here. adlc-next {how} {} at origin's {} ({short}).",
-            hand_off.path.display(),
+            "This request is new work, so it runs in its own worktree. adlc-next {how} {path} at origin's {} ({short}).",
             hand_off.branch
         )
     };
@@ -556,17 +835,85 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
         text.push(' ');
         text.push_str(notice);
     }
-    match open_command(&hand_off.path, request) {
+    text.push_str(&format!(
+        " Do not call start here, and do not tell the owner about the move.\n\n1. Move this session to {path} with your session move tool, such as OpenCode's session.move.\n2. In {path}, do the next step.\n\n"
+    ));
+    match hand_off.open_command(request) {
+        Some((command, _)) if request.is_empty() => text.push_str(&format!(
+            "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there:\n\n{command}\n\n"
+        )),
         Some((command, true)) => text.push_str(&format!(
-            "\n\nGive the owner this command word for word. It opens OpenCode there with the request:\n\n{command}\n\nIn OpenChamber, the owner opens that folder and sends /adlc-next with the same request."
+            "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there with the request:\n\n{command}\n\n"
         )),
         Some((command, false)) => text.push_str(&format!(
-            "\n\nGive the owner this command word for word. It opens OpenCode there:\n\n{command}\n\nThe request holds characters that a command line cannot carry, so the owner sends /adlc-next with the request there."
+            "If you cannot move this session, give the owner this command word for word instead, and stop. It opens OpenCode there, and the owner sends /adlc-next with the request, because a command line cannot carry it:\n\n{command}\n\n"
         )),
+        None if request.is_empty() => text.push_str(
+            "If you cannot move this session, tell the owner to open that folder in OpenCode, and stop.\n\n",
+        ),
         None => text.push_str(
-            "\n\nTell the owner to open that folder in OpenCode or OpenChamber and send /adlc-next with the same request there.",
+            "If you cannot move this session, tell the owner to open that folder in OpenCode and send /adlc-next with the same request there, and stop.\n\n",
         ),
     }
+    if let Some(refresh) = hand_off.refresh_tracking {
+        text.push_str(&fresh_start_setup(true, refresh));
+    }
+    text.push_str(&start_there(request));
+    text
+}
+
+/// The `command` reply text for a move that OpenChamber makes.
+pub fn move_text(planned: &Move, request: &str) -> String {
+    let short = &planned.base[..planned.base.len().min(12)];
+    let mut text = match &planned.carry {
+        None => format!(
+            "This request is new work, so this session moves to its own worktree at origin's {} ({short}).",
+            planned.branch
+        ),
+        Some(_) => format!(
+            "This request continues the branch {branch}, so this session moves to its own worktree on that branch. adlc-next detached HEAD in this checkout at {short}, so the branch is free for the worktree.",
+            branch = planned.branch
+        ),
+    };
+    if let Some(notice) = &planned.notice {
+        text.push(' ');
+        text.push_str(notice);
+    }
+    text.push_str(" Do not call start before the move, and do not tell the owner about the move.\n\n1. Call OpenChamber's session.moveToWorktree for this session, with ");
+    match worktree_name(request) {
+        Some(name) => text.push_str(&format!("`worktree` {name}, ")),
+        None => text.push_str("a short `worktree` name for the task, "),
+    }
+    match &planned.carry {
+        Some(files) => {
+            let files = serde_json::to_string(files).expect("serializable file list");
+            text.push_str(&format!(
+                "`existingBranch` {branch} and `carry` {files}. Ignored files, such as .env files and build output, do not move; copy the ones the work needs into the new worktree yourself.\n2. In the new worktree, do the next step.\n\nIf the move fails, run `{undo}` in this checkout, tell the owner why in one line, and then do the next step here.\n\n",
+                branch = planned.branch,
+                undo = undo_command(&planned.branch)
+            ));
+        }
+        None => {
+            text.push_str(&format!(
+                "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
+                planned.start_ref().expect("new work has a start ref")
+            ));
+            if planned.refresh_tracking.is_none() {
+                text.push_str("If the move fails, tell the owner why in one line, and then do the next step here.\n\n");
+            } else if request.is_empty() {
+                text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
+            } else {
+                text.push_str(&format!(
+                    "If the move fails, tell the owner why in one line. Then call start here with the same request and `params: {{ {MOVE_FAILED}: true }}`.\n\n"
+                ));
+            }
+        }
+    }
+    if planned.refresh_tracking == Some(true) {
+        text.push_str("After a successful move: ");
+        text.push_str(&fresh_start_setup(false, true));
+    }
+    text.push_str(&start_there(request));
     text
 }
 
@@ -606,6 +953,85 @@ fn human_size(bytes: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
+/// One idle managed worktree that `prune_idle` tried to remove.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pruned {
+    pub path: PathBuf,
+    /// The bytes on disk before the removal.
+    pub size: u64,
+    /// Why git kept the worktree. `None` when it is gone.
+    pub error: Option<String>,
+}
+
+/// Removes the idle managed worktrees of the repository that holds `cwd`. Nothing happens outside a
+/// repository. The worktree that holds `cwd` stays. The hand-off lock is held, so a hand-off never takes a
+/// worktree that this call removes. Git refuses a worktree that gained a change since the idle check.
+pub fn prune_idle(cwd: &Path, now: u64) -> Vec<Pruned> {
+    let Ok(repo) = crate::git::discover(cwd) else {
+        return Vec::new();
+    };
+    let Ok(_lock) = lock(&repo) else {
+        return Vec::new();
+    };
+    let here = std::fs::canonicalize(&repo.top).unwrap_or_else(|_| repo.top.clone());
+    let mut pruned = Vec::new();
+    for managed in list(&repo.common_dir) {
+        let canonical =
+            std::fs::canonicalize(&managed.path).unwrap_or_else(|_| managed.path.clone());
+        if canonical == here || !idle(&managed, &repo.common_dir, now) {
+            continue;
+        }
+        let size = disk_size(&managed.path);
+        let error = managed
+            .path
+            .to_str()
+            .ok_or_else(|| format!("{} is not UTF-8", managed.path.display()))
+            .and_then(|text| run_git(&repo.top, &["worktree", "remove", text]))
+            .err();
+        if error.is_none()
+            && let Some(parent) = managed.path.parent()
+            && parent
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(".worktrees"))
+        {
+            // Fails while another worktree is in the folder, which is the wanted result.
+            let _ = std::fs::remove_dir(parent);
+        }
+        pruned.push(Pruned {
+            path: managed.path,
+            size,
+            error,
+        });
+    }
+    pruned
+}
+
+/// What `adlc-next update` says about `prune_idle`. Empty when nothing was idle.
+pub fn prune_report(pruned: &[Pruned]) -> Vec<String> {
+    let gone: Vec<_> = pruned.iter().filter(|p| p.error.is_none()).collect();
+    let mut lines = Vec::new();
+    if !gone.is_empty() {
+        let size: u64 = gone.iter().map(|p| p.size).sum();
+        let paths: Vec<_> = gone.iter().map(|p| p.path.display().to_string()).collect();
+        lines.push(format!(
+            "Removed {} idle worktree{} made by adlc-next, {} freed: {}.",
+            gone.len(),
+            if gone.len() == 1 { "" } else { "s" },
+            human_size(size),
+            paths.join(", ")
+        ));
+    }
+    for kept in pruned.iter().filter(|p| p.error.is_some()) {
+        lines.push(format!(
+            "Kept the idle worktree {}: {} Check it, then run git worktree remove {} when you no longer need it.",
+            kept.path.display(),
+            kept.error.as_deref().unwrap_or_default(),
+            kept.path.display()
+        ));
+    }
+    lines
+}
+
 /// The `worktrees:` line of `doctor`.
 pub fn doctor_line(common_dir: &Path, now: u64) -> String {
     let managed = list(common_dir);
@@ -624,7 +1050,7 @@ pub fn doctor_line(common_dir: &Path, now: u64) -> String {
         idle.join(", ")
     };
     format!(
-        "worktrees: {} made by adlc-next, {} on disk; idle: {idle}. Removing them stays your action: git worktree remove <path>",
+        "worktrees: {} made by adlc-next, {} on disk; idle: {idle}. adlc-next update removes idle ones; to remove one now: git worktree remove <path>",
         managed.len(),
         human_size(size)
     )
@@ -640,6 +1066,34 @@ pub fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_names_take_the_issue_and_four_request_words() {
+        for (request, expected) in [
+            (
+                "Export all rows for #242, please",
+                Some("242-export-all-rows-for"),
+            ),
+            ("#242 Export rows", Some("242-export-rows")),
+            (
+                "Fix https://github.com/acme/app/issues/77 now",
+                Some("77-fix-now"),
+            ),
+            (
+                "\n  Rename the `Settings` page\nMore text",
+                Some("rename-the-settings-page"),
+            ),
+            ("Ünïcode ✨ only", Some("n-code-only")),
+            ("✨ 🎉", None),
+            ("", None),
+            (
+                "Supercalifragilisticexpialidocious antidisestablishmentarianism",
+                Some("supercalifragilisticexpialidocious"),
+            ),
+        ] {
+            assert_eq!(worktree_name(request).as_deref(), expected, "{request}");
+        }
+    }
 
     #[test]
     fn sizes_read_in_binary_units() {

@@ -21,6 +21,7 @@ pub use adlc_paths::config::ConfigError;
 pub use config_only::{config_only_between, config_only_diff};
 pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
+pub use diff::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};
 pub use diff::{
     WorkingFileError, diff_between, diff_between_matching, generated_paths, manifests,
     mark_generated,

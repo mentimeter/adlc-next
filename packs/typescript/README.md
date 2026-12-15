@@ -30,7 +30,7 @@ The security lint needs no Node and no lint tool. It runs inside the core.
 |---|---|
 | `test-first` | The type check and the security lint on changed tests |
 | `static-checks` | The type check and the security lint |
-| `mutation` | The syntax check on the unmutated code, and on each mutant that fails the tests |
+| `mutation` | The type check on the switched copy, the syntax check on the unmutated code, and on each mutant that fails the tests the classic way |
 
 - The default type check is `tsc --noEmit` on the whole project. So it can check relations across files.
 - The syntax check adds `--noCheck`. So a type-only failure in a mutant still counts as killed.
@@ -68,7 +68,8 @@ Set your test command and, if needed, replace either static check:
 
 - An override takes precedence over a package script.
 - The core refuses unknown override keys.
-- The settings freeze after `test-first`. Choose the commands before that step.
+- The run reads these settings from `.adlc/config.json` at the run base, or at `HEAD` when the base has no test
+  command. Choose the commands before the run starts.
 
 ## Security lint
 
@@ -87,8 +88,8 @@ This lint is not a security audit. The lint guide names the syntactic limits of 
 
 ## Write tests during mutation
 
-- Add stronger tests to a test file that this run created at `test-first`, or in new test files. Keep every line
-  that `test-first` froze. See [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- Add or change tests in a test file that this run created at `test-first`, or in new test files. See
+  [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
 - Test files that were on the base stay unchanged.
 - Or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
 
@@ -112,6 +113,24 @@ Rule facts that the data cannot show:
 - The `??` rule skips a target that holds more than one `??`, also across lines.
 - A subexpression with one `??` inside a chain can still mutate. The parentheses keep the other `??` valid.
 - Every shipped query compiles on both grammars. A grammar-specific query must list `grammars`.
+
+### Mutation with switches
+
+For a `vitest run` or `jest` command, the pack writes every mutant of a change once into a private copy of the source.
+Each mutant is behind a switch, and each test file is a unit. [`rules.json`](rules.json) holds the text of the switch.
+
+- The copy is in the run's state folder. Its `node_modules` folders are links to yours, so your source files stay as
+  they are.
+- `tsc --noEmit` checks the copy before a test runs on it. A mutant that does not type-check behind its switch runs
+  the classic way: the core writes it into your source, runs the tests and restores the source.
+- A run of the whole command lists the test files. Then each test file runs alone once, to find the mutants that it
+  reaches.
+- A mutant then runs only the test files that reach it. A mutant that no test file reaches survives without a run.
+- A kill needs a whole Vitest or Jest report that names the failed test file. That file must also fail alone with the
+  switch on and pass alone with the switch off.
+- The switch reads `node:fs` through `process.getBuiltinModule`, so a test that runs in a browser cannot use it. Then
+  each mutant runs the classic way.
+- [Switched build](../../docs/contract.md#mutation-switched-build) in the contract gives the rules.
 
 ### The grammars
 
@@ -197,17 +216,17 @@ options to the command itself, so the repository sets nothing:
 
 - The command can run the runner directly, such as `npx vitest run`, or through a package script whose text is the
   runner command, such as `npm test` with `"test": "vitest run"`.
-- `build` refuses when a frozen `.test.` or `.spec.` file has no entry in the results, or when one of its tests was
-  skipped, filtered out or failed. A test that is skipped, pending or todo is allowed only when the frozen test file
+- `build` refuses when a `.test.` or `.spec.` file of `test-first` has no entry in the results, or when one of its
+  tests was skipped, filtered out or failed. A test that is skipped, pending or todo is allowed only when that test file
   itself holds a skip or focus marker, such as `.skip`, `.only` or `.todo`.
 - A command that sets `--reporter`, `--outputFile` or `--json` itself, and any other command form, keeps the exit code.
-  The run then records the frozen test files that it did not prove. The `tests` reviewer and the gate comment name them.
+  The run then records the test files of `test-first` that it did not prove. The `tests` reviewer and the gate comment name them.
 
 [The contract](../../docs/contract.md#runner-results-at-build) has the exact rule and its limits.
 
 A repository can also opt in to per-test results with
-`"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen test did
-not run, or was skipped or filtered out.
+`"test": { "results": { "typescript": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a test of `test-first`
+did not run, or was skipped or filtered out.
 
 The core runs `test.command` without a shell, so write the reporter setting in a package script. The core sets
 `ADLC_NEXT_TEST_RESULTS` to the file that the script must write. For example, with vitest:

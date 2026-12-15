@@ -35,33 +35,37 @@ Some vectors run through a library or the core, not through a binary area. This 
 | Vectors | Command |
 |---|---|
 | Lint | `cargo test -p adlc-lint --test engine` |
-| Reviewer choice | `cargo test -p adlc-review --test choice reviewer_choice_vectors_pass` |
-| Team rules | `cargo test -p adlc-review --test team_rules team_rule_vectors_pass` |
-| Rule controls | `cargo test -p adlc-review --test team_rules rule_control_vectors_pass` |
-| Team lint rules | `cargo test -p adlc-packs --test steps team_lint_vectors_pass` |
-| Dispatch, in process | `cargo test -p adlc-core --test adapter_ops dispatch_vectors` |
-| Dispatch, over Serve | `cargo test -p adlc-core --test dispatch_vectors` |
-| Existing work | `cargo test -p adlc-core --test existing_work_vectors` |
-| Pull request feedback | `cargo test -p adlc-core --test feedback feedback_vectors_pass` |
-| Feedback round item choice | `cargo test -p adlc-core --test feedback reopen_vectors_pass` |
-| Feedback round page request | `cargo test -p adlc-core --test feedback reopen_page_vectors_pass` |
-| Stacked pull requests | `cargo test -p adlc-gate --test stack stack_vectors_pass` |
-| Certificate ref or branch mirror | `cargo test -p adlc-gate --test publication publication_source_vectors_pass` |
-| Check lines | `cargo test -p adlc-core --test run_hygiene_vectors check_line_vectors` |
-| Step table | `cargo test -p adlc-core --test step_table_vectors` |
-| Spend lines | `cargo test -p adlc-core --test premortem spend_line_vectors_pass` |
-| `stats` rows and refusals | `cargo test -p adlc-core --test learn stats_vectors_pass` |
-| Signals that an approval covers | `cargo test -p adlc-signals --test vectors approval_vectors_pass` |
-| Config-only classifier | `cargo test -p adlc-signals --test config_only_vectors config_only_vectors_pass` |
-| Base proof | `cargo test -p adlc-packs --test base_proof base_proof_vectors_run_in_process` |
-| Fixture marker | `cargo test -p adlc-packs --test steps fixture_marker_vectors_pass` |
-| Finding fingerprints, their checks and `learn report` clusters | `cargo test -p adlc-core --test learn findings_vectors_pass` |
-| `learn propose` fields, sanitizer and candidates | `cargo test -p adlc-core --test learn_propose propose_vectors_pass` |
-| The learn workflow's safety check | `cargo test -p adlc-core --test learn_ci ci_vectors_pass` |
-| `learn propose --retire` settings, decay, ledger and targets | `cargo test -p adlc-core --test learn_retire retire_vectors_pass` |
-| Re-freeze evidence and digest | `cargo test -p adlc-evidence --test evidence refreeze_vectors_match_the_evidence_rules` |
-| Visual-check compare | `cargo test -p adlc-evidence --test visual compare_vectors_pass` |
-| Visual-check ladder | `cargo test -p adlc-packs --test visual_check_vectors ladder_vectors_pass` |
+| Reviewer choice | `cargo test -p adlc-review --test it choice::reviewer_choice_vectors_pass` |
+| Team rules | `cargo test -p adlc-review --test it team_rules::team_rule_vectors_pass` |
+| Rule controls | `cargo test -p adlc-review --test it team_rules::rule_control_vectors_pass` |
+| Team lint rules | `cargo test -p adlc-packs --test it steps::team_lint_vectors_pass` |
+| Dispatch, in process | `cargo test -p adlc-core --test it adapter_ops::dispatch_vectors` |
+| Dispatch, over Serve | `cargo test -p adlc-core --test it dispatch_vectors::` |
+| Existing work | `cargo test -p adlc-core --test it existing_work_vectors::` |
+| Pull request feedback | `cargo test -p adlc-core --test it feedback::feedback_vectors_pass` |
+| Feedback round item choice | `cargo test -p adlc-core --test it feedback::reopen_vectors_pass` |
+| Feedback round page request | `cargo test -p adlc-core --test it feedback::reopen_page_vectors_pass` |
+| Feedback round recovery | `cargo test -p adlc-core --test it run_passes_gate::reopen_recover_vectors_pass` |
+| Stacked pull requests | `cargo test -p adlc-gate --test it stack::stack_vectors_pass` |
+| Certificate ref or branch mirror | `cargo test -p adlc-gate --test it publication::publication_source_vectors_pass` |
+| Feedback round certificate at the gate | `cargo test -p adlc-gate --test it gate::feedback_round_vectors_pass` |
+| Review eval of a team rule change | `cargo test -p adlc-gate --test it gate::review_eval_vectors_pass` |
+| Check lines | `cargo test -p adlc-core --test it run_hygiene_vectors::check_line_vectors` |
+| Step table | `cargo test -p adlc-core --test it step_table_vectors::` |
+| Spend lines | `cargo test -p adlc-core --test it premortem::spend_line_vectors_pass` |
+| Approval record | `cargo test -p adlc-ticket --test it approval::approval_record_vectors_pass` |
+| `stats` rows and refusals | `cargo test -p adlc-core --test it learn::stats_vectors_pass` |
+| Signals that an approval covers | `cargo test -p adlc-signals --test it vectors::approval_vectors_pass` |
+| Config-only classifier | `cargo test -p adlc-signals --test it config_only_vectors::config_only_vectors_pass` |
+| Base proof | `cargo test -p adlc-packs --test it base_proof::base_proof_vectors_run_in_process` |
+| Switched-build verdict | `cargo test -p adlc-packs --test it mutation_switched::switch_verdict_vectors_pass` |
+| Fixture marker | `cargo test -p adlc-packs --test it steps::fixture_marker_vectors_pass` |
+| Finding fingerprints, their checks and `learn report` clusters | `cargo test -p adlc-core --test it learn::findings_vectors_pass` |
+| `learn propose` fields, sanitizer and candidates | `cargo test -p adlc-core --test it learn_propose::propose_vectors_pass` |
+| The learn workflow's safety check | `cargo test -p adlc-core --test it learn_ci::ci_vectors_pass` |
+| `learn propose --retire` settings, decay, ledger and targets | `cargo test -p adlc-core --test it learn_retire::retire_vectors_pass` |
+| Visual-check compare | `cargo test -p adlc-evidence --test it visual::compare_vectors_pass` |
+| Visual-check ladder | `cargo test -p adlc-packs --test it visual_check_vectors::ladder_vectors_pass` |
 | TypeScript pack scenarios | `cargo test -p adlc-packs` |
 
 - Dispatch vectors need no model call.
@@ -96,14 +100,15 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/review/`](vectors/review) | Reviewer choice by path and size, base settings and validation | 5, 12 |
 | [`vectors/signals/`](vectors/signals) | Signal rules, their steps, `why` replies, optional pull-request tail order | 5, 6, 7.2 |
 | [`vectors/existing-work/`](vectors/existing-work) | Entry, owner, intent, config-only and base-proof decisions | 6, 7.2 |
-| [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts | 6 |
-| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, frozen approval, owner waits, eval stop replies, decision links | 3, 4, 7.2, 7.5 |
+| [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts, and feedback round recovery | 6 |
+| [`vectors/gate/`](vectors/gate) | Stacked pull requests, the certificate ref, test growth, feedback round certificates and review evals | 10 |
+| [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, locked-ticket approval, owner waits, eval stop replies, decision links | 3, 4, 7.2, 7.5 |
 | [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding, spend lines, `stats` rows and the decision record | 7.1, 7.4, 13 |
-| [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and frozen paths, and `tool-before` decisions | 8 |
+| [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and protected paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary, Claude Code hooks | 7.3, 8 |
 | [`vectors/signing/`](vectors/signing) | Host verification, allowed domains, person approval, local signature shape, delegated run signers | 9.3, 10, 12 |
-| [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub, re-freeze evidence | 6, 9.2, 9.4 |
+| [`vectors/evidence/`](vectors/evidence) | Statement shape and chains, run-data patch ids, secret scrub | 6, 9.2, 9.4 |
 | [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |
@@ -119,18 +124,18 @@ Many contract checks are scenarios in the crates, not vectors. Start here:
 
 | Area | Contract | Tests |
 |---|---|---|
-| Existing work | 3, 6, 7.2, 10 | [`adlc-core/tests/existing_work.rs`](../crates/adlc-core/tests/existing_work.rs), [`adlc-packs/tests/base_proof.rs`](../crates/adlc-packs/tests/base_proof.rs), [`adlc-gate/tests/existing_work.rs`](../crates/adlc-gate/tests/existing_work.rs), [`adlc-ticket/tests/existing_work.rs`](../crates/adlc-ticket/tests/existing_work.rs) |
-| Publication namespace | 7.1, 9.1, 9.3, 10 | [`adlc-evidence/tests/publication_probe.rs`](../crates/adlc-evidence/tests/publication_probe.rs), [`adlc-core/tests/publication.rs`](../crates/adlc-core/tests/publication.rs), [`adlc-gate/tests/publication.rs`](../crates/adlc-gate/tests/publication.rs) |
-| Stacked pull requests | 3, 10 | [`adlc-gate/tests/stack.rs`](../crates/adlc-gate/tests/stack.rs), [`adlc-ticket/tests/run_fields.rs`](../crates/adlc-ticket/tests/run_fields.rs) |
-| Spec and approval | 3, 4 | [`adlc-ticket/tests/spec.rs`](../crates/adlc-ticket/tests/spec.rs), [`adlc-ticket/tests/approval.rs`](../crates/adlc-ticket/tests/approval.rs), [`adlc-core/tests/approval_signing.rs`](../crates/adlc-core/tests/approval_signing.rs) |
-| Planning | 4, 6, 7.2 | [`adlc-core/tests/planning.rs`](../crates/adlc-core/tests/planning.rs), [`adlc-core/tests/run_hygiene_vectors.rs`](../crates/adlc-core/tests/run_hygiene_vectors.rs), [`adlc-core/tests/plan_hygiene_stages.rs`](../crates/adlc-core/tests/plan_hygiene_stages.rs), [`adlc-ticket/tests/decision_links.rs`](../crates/adlc-ticket/tests/decision_links.rs) |
-| Review rounds | 6 | [`adlc-review/tests/round.rs`](../crates/adlc-review/tests/round.rs), [`adlc-review/tests/harness.rs`](../crates/adlc-review/tests/harness.rs), [`adlc-core/tests/review.rs`](../crates/adlc-core/tests/review.rs) |
-| Certificate and run branch | 6, 9.3 | [`adlc-core/tests/certificate.rs`](../crates/adlc-core/tests/certificate.rs), [`adlc-core/tests/full_lifecycle.rs`](../crates/adlc-core/tests/full_lifecycle.rs), [`adlc-evidence/tests/publication.rs`](../crates/adlc-evidence/tests/publication.rs) |
-| Patch id | 9.2 | [`adlc-evidence/tests/patch_id.rs`](../crates/adlc-evidence/tests/patch_id.rs), [`adlc-gate/tests/gate.rs`](../crates/adlc-gate/tests/gate.rs), [`adlc-core/tests/review_statements.rs`](../crates/adlc-core/tests/review_statements.rs) |
-| Commands for people | 7.1, 12, 13 | [`adlc-core/tests/init.rs`](../crates/adlc-core/tests/init.rs), [`adlc-core/tests/doctor.rs`](../crates/adlc-core/tests/doctor.rs), [`adlc-core/tests/opencode_lifecycle.rs`](../crates/adlc-core/tests/opencode_lifecycle.rs), [`adlc-core/tests/dashboard.rs`](../crates/adlc-core/tests/dashboard.rs), [`adlc-signals/tests/phases.rs`](../crates/adlc-signals/tests/phases.rs), [`adlc-core/tests/stop.rs`](../crates/adlc-core/tests/stop.rs), [`adlc-core/tests/cli.rs`](../crates/adlc-core/tests/cli.rs) |
-| Pull request feedback | 6 | [`adlc-core/tests/feedback.rs`](../crates/adlc-core/tests/feedback.rs) |
-| Adapter | 7.3, 8 | [`adlc-core/tests/opencode_adapter.rs`](../crates/adlc-core/tests/opencode_adapter.rs), [`adlc-core/tests/adapter_ops.rs`](../crates/adlc-core/tests/adapter_ops.rs) |
-| Packs | 6, 11.1 | [`adlc-packs/tests`](../crates/adlc-packs/tests), [`adlc-core/tests/typescript_lifecycle.rs`](../crates/adlc-core/tests/typescript_lifecycle.rs) |
+| Existing work | 3, 6, 7.2, 10 | [`adlc-core/tests/it/existing_work.rs`](../crates/adlc-core/tests/it/existing_work.rs), [`adlc-packs/tests/it/base_proof.rs`](../crates/adlc-packs/tests/it/base_proof.rs), [`adlc-gate/tests/it/existing_work.rs`](../crates/adlc-gate/tests/it/existing_work.rs), [`adlc-ticket/tests/it/existing_work.rs`](../crates/adlc-ticket/tests/it/existing_work.rs) |
+| Publication namespace | 7.1, 9.1, 9.3, 10 | [`adlc-evidence/tests/it/publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs), [`adlc-core/tests/it/publication.rs`](../crates/adlc-core/tests/it/publication.rs), [`adlc-gate/tests/it/publication.rs`](../crates/adlc-gate/tests/it/publication.rs) |
+| Stacked pull requests | 3, 10 | [`adlc-gate/tests/it/stack.rs`](../crates/adlc-gate/tests/it/stack.rs), [`adlc-ticket/tests/it/run_fields.rs`](../crates/adlc-ticket/tests/it/run_fields.rs) |
+| Spec and approval | 3, 4 | [`adlc-ticket/tests/it/spec.rs`](../crates/adlc-ticket/tests/it/spec.rs), [`adlc-ticket/tests/it/approval.rs`](../crates/adlc-ticket/tests/it/approval.rs), [`adlc-core/tests/it/approval_signing.rs`](../crates/adlc-core/tests/it/approval_signing.rs) |
+| Planning | 4, 6, 7.2 | [`adlc-core/tests/it/planning.rs`](../crates/adlc-core/tests/it/planning.rs), [`adlc-core/tests/it/run_hygiene_vectors.rs`](../crates/adlc-core/tests/it/run_hygiene_vectors.rs), [`adlc-core/tests/it/plan_hygiene_stages.rs`](../crates/adlc-core/tests/it/plan_hygiene_stages.rs), [`adlc-ticket/tests/it/decision_links.rs`](../crates/adlc-ticket/tests/it/decision_links.rs) |
+| Review rounds | 6 | [`adlc-review/tests/it/round.rs`](../crates/adlc-review/tests/it/round.rs), [`adlc-review/tests/it/harness.rs`](../crates/adlc-review/tests/it/harness.rs), [`adlc-core/tests/it/review.rs`](../crates/adlc-core/tests/it/review.rs) |
+| Certificate and run branch | 6, 9.3 | [`adlc-core/tests/it/certificate.rs`](../crates/adlc-core/tests/it/certificate.rs), [`adlc-core/tests/it/full_lifecycle.rs`](../crates/adlc-core/tests/it/full_lifecycle.rs), [`adlc-evidence/tests/it/publication.rs`](../crates/adlc-evidence/tests/it/publication.rs) |
+| Patch id | 9.2 | [`adlc-evidence/tests/it/patch_id.rs`](../crates/adlc-evidence/tests/it/patch_id.rs), [`adlc-gate/tests/it/gate.rs`](../crates/adlc-gate/tests/it/gate.rs), [`adlc-core/tests/it/review_statements.rs`](../crates/adlc-core/tests/it/review_statements.rs) |
+| Commands for people | 7.1, 12, 13 | [`adlc-core/tests/it/init.rs`](../crates/adlc-core/tests/it/init.rs), [`adlc-core/tests/it/doctor.rs`](../crates/adlc-core/tests/it/doctor.rs), [`adlc-core/tests/it/opencode_lifecycle.rs`](../crates/adlc-core/tests/it/opencode_lifecycle.rs), [`adlc-core/tests/it/dashboard.rs`](../crates/adlc-core/tests/it/dashboard.rs), [`adlc-signals/tests/it/phases.rs`](../crates/adlc-signals/tests/it/phases.rs), [`adlc-core/tests/it/stop.rs`](../crates/adlc-core/tests/it/stop.rs), [`adlc-core/tests/it/cli.rs`](../crates/adlc-core/tests/it/cli.rs) |
+| Pull request feedback | 6 | [`adlc-core/tests/it/feedback.rs`](../crates/adlc-core/tests/it/feedback.rs) |
+| Adapter | 7.3, 8 | [`adlc-core/tests/it/opencode_adapter.rs`](../crates/adlc-core/tests/it/opencode_adapter.rs), [`adlc-core/tests/it/adapter_ops.rs`](../crates/adlc-core/tests/it/adapter_ops.rs) |
+| Packs | 6, 11.1 | [`adlc-packs/tests`](../crates/adlc-packs/tests), [`adlc-core/tests/it/typescript_lifecycle.rs`](../crates/adlc-core/tests/it/typescript_lifecycle.rs) |
 | Lint size limits | 11.3 | [`size_limits.rs`](../crates/adlc-lint/tests/engine/size_limits.rs), [real-Git lint-step tests](../crates/adlc-packs/tests/support/lint_step.rs) |
 
 Lint vectors do not accept size limits. The size-limit tests build their large inputs at run time.
@@ -142,17 +147,17 @@ Each new adapter must add its own scripted run to the Adapter row.
 
 | Section | Tests |
 |---|---|
-| Signals, path rules, secret scrub, statement checks | [`adlc-conformance/tests/core.rs::signals_rules_and_steps`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::path_rules_glob`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::path_rules_tool_before`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::scrub_vectors`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::statements_vectors`](../crates/adlc-conformance/tests/core.rs); [`adlc-signals/tests/vectors.rs::rule_vectors_pass`](../crates/adlc-signals/tests/vectors.rs), [`adlc-signals/tests/vectors.rs::step_vectors_pass`](../crates/adlc-signals/tests/vectors.rs); [`adlc-paths/tests/vectors.rs::glob_vectors_pass`](../crates/adlc-paths/tests/vectors.rs), [`adlc-paths/tests/vectors.rs::tool_before_vectors_pass`](../crates/adlc-paths/tests/vectors.rs); [`adlc-evidence/tests/evidence.rs::scrub_vectors_match_the_pure_function`](../crates/adlc-evidence/tests/evidence.rs), [`adlc-evidence/tests/chain.rs::vectors_match_check_statements`](../crates/adlc-evidence/tests/chain.rs) |
-| Steps, refusals, `done` rules, resume | [`adlc-core/tests/lifecycle.rs::done_before_write_is_not_ready_then_accepted`](../crates/adlc-core/tests/lifecycle.rs), [`adlc-core/tests/lifecycle.rs::kill_mid_step_resumes_with_new_session`](../crates/adlc-core/tests/lifecycle.rs), [`adlc-core/tests/full_lifecycle.rs::rust_fixture_runs_every_step_to_a_pull_request`](../crates/adlc-core/tests/full_lifecycle.rs), [`adlc-core/tests/mutation_step.rs::survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun`](../crates/adlc-core/tests/mutation_step.rs), [`adlc-core/tests/adapter_ops.rs::command_text_without_arguments_resumes`](../crates/adlc-core/tests/adapter_ops.rs), [`adlc-core/tests/tool_before.rs::a_step_decides_what_the_session_and_its_subagents_may_write`](../crates/adlc-core/tests/tool_before.rs) |
-| Existing work | [`adlc-core/tests/existing_work_vectors.rs::entry_vectors_pass`](../crates/adlc-core/tests/existing_work_vectors.rs), [`adlc-core/tests/existing_work_vectors.rs::owner_vectors_pass`](../crates/adlc-core/tests/existing_work_vectors.rs), [`adlc-core/tests/existing_work_vectors.rs::intent_vectors_pass`](../crates/adlc-core/tests/existing_work_vectors.rs), [`adlc-signals/tests/config_only_vectors.rs::config_only_vectors_pass`](../crates/adlc-signals/tests/config_only_vectors.rs), [`adlc-packs/tests/base_proof.rs::base_proof_vectors_run_in_process`](../crates/adlc-packs/tests/base_proof.rs), [`adlc-core/tests/existing_work.rs::first_done_reads_owner_and_intent_once`](../crates/adlc-core/tests/existing_work.rs), [`adlc-core/tests/existing_work_steps.rs::base_proof_statement_has_base_proof_evidence_and_existing_work_evidence`](../crates/adlc-core/tests/existing_work_steps.rs), [`adlc-gate/tests/existing_work.rs::existing_work_chain_passes`](../crates/adlc-gate/tests/existing_work.rs), [`adlc-core/tests/run_passes_gate.rs::existing_work_run_passes_gate`](../crates/adlc-core/tests/run_passes_gate.rs) |
-| Packs | [`adlc-conformance/tests/rust_test_repo.rs::run_tests_vectors_hold_on_the_test_repo`](../crates/adlc-conformance/tests/rust_test_repo.rs), [`adlc-conformance/tests/core.rs::mutator_test_repos`](../crates/adlc-conformance/tests/core.rs), [`adlc-packs/tests/typescript_test_repo.rs::typescript_fixture_tests_have_their_declared_outcomes`](../crates/adlc-packs/tests/typescript_test_repo.rs), [`adlc-packs/tests/typescript_mutation.rs::fixture_hollow_and_strong_mutation_vectors`](../crates/adlc-packs/tests/typescript_mutation.rs) |
-| Lint rules | [`adlc-lint/tests/engine/rust_rules.rs::rust_rules_compile_match_exactly_and_cover_the_table`](../crates/adlc-lint/tests/engine/rust_rules.rs), [`adlc-lint/tests/engine/typescript_rules.rs::typescript_cases_match_exactly_on_both_grammars`](../crates/adlc-lint/tests/engine/typescript_rules.rs), [`adlc-lint/tests/engine/rule_cases.rs::ignore_vectors_match_engine_behavior`](../crates/adlc-lint/tests/engine/rule_cases.rs), [`adlc-packs/tests/lint_core_vectors.rs::lint_core_vectors_pass`](../crates/adlc-packs/tests/lint_core_vectors.rs) |
-| Adapter | [`adlc-conformance/tests/core.rs::adapter_serve`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_claude_code`](../crates/adlc-conformance/tests/core.rs), [`adlc-conformance/tests/core.rs::adapter_claude_code_binary_missing`](../crates/adlc-conformance/tests/core.rs), [`adlc-core/tests/opencode_adapter.rs::opencode_shim_drives_a_run`](../crates/adlc-core/tests/opencode_adapter.rs) |
+| Signals, path rules, secret scrub, statement checks | [`adlc-conformance/tests/it/core.rs::signals_rules_and_steps`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::path_rules_glob`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::path_rules_tool_before`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::scrub_vectors`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::statements_vectors`](../crates/adlc-conformance/tests/it/core.rs); [`adlc-signals/tests/it/vectors.rs::rule_vectors_pass`](../crates/adlc-signals/tests/it/vectors.rs), [`adlc-signals/tests/it/vectors.rs::step_vectors_pass`](../crates/adlc-signals/tests/it/vectors.rs); [`adlc-paths/tests/it/vectors.rs::glob_vectors_pass`](../crates/adlc-paths/tests/it/vectors.rs), [`adlc-paths/tests/it/vectors.rs::tool_before_vectors_pass`](../crates/adlc-paths/tests/it/vectors.rs); [`adlc-evidence/tests/it/evidence.rs::scrub_vectors_match_the_pure_function`](../crates/adlc-evidence/tests/it/evidence.rs), [`adlc-evidence/tests/it/chain.rs::vectors_match_check_statements`](../crates/adlc-evidence/tests/it/chain.rs) |
+| Steps, refusals, `done` rules, resume | [`adlc-core/tests/it/lifecycle.rs::done_before_write_is_not_ready_then_accepted`](../crates/adlc-core/tests/it/lifecycle.rs), [`adlc-core/tests/it/lifecycle.rs::kill_mid_step_resumes_with_new_session`](../crates/adlc-core/tests/it/lifecycle.rs), [`adlc-core/tests/it/full_lifecycle.rs::rust_fixture_runs_every_step_to_a_pull_request`](../crates/adlc-core/tests/it/full_lifecycle.rs), [`adlc-core/tests/it/mutation_step.rs::survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun`](../crates/adlc-core/tests/it/mutation_step.rs), [`adlc-core/tests/it/adapter_ops.rs::command_text_without_arguments_resumes`](../crates/adlc-core/tests/it/adapter_ops.rs), [`adlc-core/tests/it/tool_before.rs::a_step_decides_what_the_session_and_its_subagents_may_write`](../crates/adlc-core/tests/it/tool_before.rs) |
+| Existing work | [`adlc-core/tests/it/existing_work_vectors.rs::entry_vectors_pass`](../crates/adlc-core/tests/it/existing_work_vectors.rs), [`adlc-core/tests/it/existing_work_vectors.rs::owner_vectors_pass`](../crates/adlc-core/tests/it/existing_work_vectors.rs), [`adlc-core/tests/it/existing_work_vectors.rs::intent_vectors_pass`](../crates/adlc-core/tests/it/existing_work_vectors.rs), [`adlc-signals/tests/it/config_only_vectors.rs::config_only_vectors_pass`](../crates/adlc-signals/tests/it/config_only_vectors.rs), [`adlc-packs/tests/it/base_proof.rs::base_proof_vectors_run_in_process`](../crates/adlc-packs/tests/it/base_proof.rs), [`adlc-core/tests/it/existing_work.rs::first_done_reads_owner_and_intent_once`](../crates/adlc-core/tests/it/existing_work.rs), [`adlc-core/tests/it/existing_work_steps.rs::base_proof_statement_has_base_proof_evidence_and_existing_work_evidence`](../crates/adlc-core/tests/it/existing_work_steps.rs), [`adlc-gate/tests/it/existing_work.rs::existing_work_chain_passes`](../crates/adlc-gate/tests/it/existing_work.rs), [`adlc-core/tests/it/run_passes_gate.rs::existing_work_run_passes_gate`](../crates/adlc-core/tests/it/run_passes_gate.rs) |
+| Packs | [`adlc-conformance/tests/it/rust_test_repo.rs::run_tests_vectors_hold_on_the_test_repo`](../crates/adlc-conformance/tests/it/rust_test_repo.rs), [`adlc-conformance/tests/it/core.rs::mutator_test_repos`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-packs/tests/it/typescript_test_repo.rs::typescript_fixture_tests_have_their_declared_outcomes`](../crates/adlc-packs/tests/it/typescript_test_repo.rs), [`adlc-packs/tests/it/typescript_mutation.rs::fixture_hollow_and_strong_mutation_vectors`](../crates/adlc-packs/tests/it/typescript_mutation.rs) |
+| Lint rules | [`adlc-lint/tests/engine/rust_rules.rs::rust_rules_compile_match_exactly_and_cover_the_table`](../crates/adlc-lint/tests/engine/rust_rules.rs), [`adlc-lint/tests/engine/typescript_rules.rs::typescript_cases_match_exactly_on_both_grammars`](../crates/adlc-lint/tests/engine/typescript_rules.rs), [`adlc-lint/tests/engine/rule_cases.rs::ignore_vectors_match_engine_behavior`](../crates/adlc-lint/tests/engine/rule_cases.rs), [`adlc-packs/tests/it/lint_core_vectors.rs::lint_core_vectors_pass`](../crates/adlc-packs/tests/it/lint_core_vectors.rs) |
+| Adapter | [`adlc-conformance/tests/it/core.rs::adapter_serve`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::adapter_binary_missing`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::adapter_claude_code`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-conformance/tests/it/core.rs::adapter_claude_code_binary_missing`](../crates/adlc-conformance/tests/it/core.rs), [`adlc-core/tests/it/opencode_adapter.rs::opencode_shim_drives_a_run`](../crates/adlc-core/tests/it/opencode_adapter.rs) |
 | The whole run | [Live run with real models](live-run.md) |
 
 ## How the runner calls the binary
 
-The runner drives the binary in two ways. The checks in [`tests/core.rs`](../crates/adlc-conformance/tests/core.rs)
+The runner drives the binary in two ways. The checks in [`tests/it/core.rs`](../crates/adlc-conformance/tests/it/core.rs)
 hold the expected reply fields.
 
 - **`adlc-next conformance <area>`.** The areas are `glob`, `tool-before`, `signing`, `local-signature`, `signals`,
@@ -162,6 +167,8 @@ hold the expected reply fields.
   - An input is the vector without `section`, `issue`, `note` and its expected answer.
   - For `run-tests` and `mutate`, `repo` is an absolute path to a fresh copy of the test repository.
   - `mutate` also gets `"pack": "rust"` or `"pack": "typescript"`.
+  - The `mutate` reply has `stages`: the wall time of each stage of the call, in milliseconds.
+    [`StageTimes`](../crates/adlc-packs/src/mutation.rs) names the stages.
 - **`adlc-next serve`** ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). It runs in a new Git repository
   with no run. The runner sends one request and reads one reply at a time. Requests are
   `{ "id", "session", "op", … }`.
@@ -199,11 +206,10 @@ and the empty output. Unit tests in `crates/adlc-core/src/signals.rs` cover the 
 | Field | Meaning |
 |---|---|
 | `expect.reasonContains`, `expect.nextContains` | Optional strings. Both runners check them against the reply fields. |
+| `expect.windows` | Optional. On Windows, both runners check it in place of `expect`. It holds `decision`, `reasonContains`, `nextContains` and a required `because` that says why Windows differs. It can only be equal or stricter: when `expect.decision` is `deny`, it is `deny` too. |
 | `context.eval` | `true` models an open eval run. |
 | `context.testConfigRepair` | `true` uses the writable test-command repair guard. Omitted: the normal step guard. |
 | `context.restore` | A pending review restore: `source`, `paths`, `add` and `commit`. Omitted: no restore is pending. See [contract 8](../docs/contract.md#restores-that-a-review-refusal-asks-for). |
-| `context.existingTests` | Optional `{ "files", "reason", "next", "base" }`. Each file is `{ "path", "markers", "text", "head", "current" }`. `text` is the file at the run's base, `head` the file at `HEAD` and `current` the file on disk. `base` is the run's base commit. `plainRestore` says whether git writes a restore's committed bytes unchanged. Each of these is optional and stands for what the guard reads from git or from disk. `{paths}` in `reason` and `next` stands for the denied file. |
-| `context.ownAgents` | Optional list of agent ids. Each names a subagent of the caller that the open step's packet dispatches now. Omitted: none. See [contract 8](../docs/contract.md#resuming-the-runs-subagent). |
 | `fixture` | Optional scratch folder: `dirs` and `files` (lists of names) and `symlinks` (`{ "path", "target" }`). |
 
 The [claude-code-cwd vectors](vectors/adapter/claude-code-cwd.jsonl) use the `tool-before` area. Each holds a Claude
@@ -250,6 +256,20 @@ The rules are in [contract 6](../docs/contract.md#6-steps). These fields are spe
 - In the [reopen page vectors](vectors/feedback/reopen-page.jsonl), `params` is the `params` of a `confirm` request of
   kind `reopen`. `expect.run` and `expect.items` are the accepted run and item ids, and `expect.error` is the refusal
   code instead.
+- In the [reopen recovery vectors](vectors/feedback/reopen-recover.jsonl), a reopen signs its round and then fails a
+  local write. `call` is the one call that follows. `expect.opened` says whether the run opened for the round, once.
+  `expect.refusal` is the call's refusal code, and `expect.nextIncludes` is text that its next action holds.
+
+### Gate verdicts
+
+The rules are in [contract 10](../docs/contract.md#10-the-pull-request-gate). In these vectors, `expect.verdict` is
+`pass` or `fail`, and `expect.finding` is text that a failing report holds.
+
+- In the [review eval vectors](vectors/gate/review-eval.jsonl), a pull request changes team rules. `review` and
+  `secondOpinion` are the eval outcomes on those two statements, in chain order, or `none` for no eval.
+- In the [feedback round vectors](vectors/gate/feedback-round.jsonl), `rounds` is the number of feedback rounds.
+  `lastRound` is how far the last round got: `certified`, `checked` (its steps but no certificate) or `signed` (only
+  its `feedback-round` statement).
 
 ### Patch id
 
@@ -271,8 +291,8 @@ text, which the rule still selects. The rule's blind spots are in [contract 9.2]
 - `chainTip` is `closed` when the last statement is `certificate` or `minimal`, and `incomplete` otherwise
   ([contract 7.3](../docs/contract.md#73-modes-of-the-binary)). The `statements` reply always carries it.
 - The vector for a `replaced:` entry checks the stored shape only. It does not run a replacement.
-- [`run_passes_gate`](../crates/adlc-core/tests/run_passes_gate.rs) checks a real replacement in a statement.
-- [`adlc-packs/tests/config.rs`](../crates/adlc-packs/tests/config.rs) checks replacement records with the portable
+- [`run_passes_gate`](../crates/adlc-core/tests/it/run_passes_gate.rs) checks a real replacement in a statement.
+- [`adlc-packs/tests/it/config.rs`](../crates/adlc-packs/tests/it/config.rs) checks replacement records with the portable
   `git --version` no-op.
 
 ## The rule

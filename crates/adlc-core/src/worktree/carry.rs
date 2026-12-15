@@ -4,9 +4,13 @@
 //! same commit, checks the copy, and only then moves the branch to that worktree. Every step
 //! fails closed: when a step fails, the session checkout keeps its branch and its changes.
 
-use super::{Carried, HandOff, MARKER, Marker, add, claim, idle, list, read, read_text, run_git};
+use super::{
+    Carried, HOLD, HandOff, MARKER, Marker, Move, add, claim, idle, list, read, read_text, run_git,
+    without_global_attributes,
+};
 use crate::git::Repo;
 use crate::settings::WorktreeMode;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -115,6 +119,7 @@ pub(super) fn hand_off(
         return Err(undo(give_back(top, &path, branch, &before.head, why)));
     }
     Ok(HandOff {
+        refresh_tracking: None,
         path,
         reused,
         branch: branch.into(),
@@ -122,6 +127,102 @@ pub(super) fn hand_off(
         notice: None,
         carried: true,
     })
+}
+
+/// The file in the shared git folder that records the branches freed for OpenChamber's move.
+const MOVES: &str = "moves.json";
+
+/// A branch that the core freed so that OpenChamber can check it out in a new worktree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Freed {
+    branch: String,
+    request: String,
+    base: String,
+    claimed: u64,
+}
+
+/// Frees `branch` for OpenChamber's move: the copy checks of [`hand_off`] run, then the session
+/// checkout detaches HEAD at the same commit. No file and not the index change. OpenChamber then
+/// checks the branch out in its new worktree and carries the changed files there.
+pub(super) fn free(repo: &Repo, branch: &str, request: &str, now: u64) -> Result<Move, String> {
+    let _lock = super::lock(repo)?;
+    let scratch = repo.common_dir.join("adlc-next");
+    let top = &repo.top;
+    let before = snapshot(top, branch, &scratch)?;
+    let carry = changed_files(top)?;
+    let path = scratch.join(MOVES);
+    let mut freed: Vec<Freed> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    freed.retain(|f| f.branch != branch && now.saturating_sub(f.claimed) < HOLD.as_secs());
+    freed.push(Freed {
+        branch: branch.into(),
+        request: request.into(),
+        base: before.head.clone(),
+        claimed: now,
+    });
+    let text = serde_json::to_string(&freed).expect("serializable moves");
+    adlc_evidence::write_atomic(&path, text.as_bytes())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    let message = format!("adlc-next: free {branch} for a worktree");
+    run_git(
+        top,
+        &[
+            "update-ref",
+            "--no-deref",
+            "-m",
+            &message,
+            "HEAD",
+            &before.head,
+        ],
+    )?;
+    Ok(Move {
+        refresh_tracking: None,
+        branch: branch.into(),
+        base: before.head,
+        notice: None,
+        carry: Some(carry),
+    })
+}
+
+/// The files with uncommitted changes, untracked files that are not ignored among them.
+fn changed_files(top: &Path) -> Result<Vec<String>, String> {
+    let status = read_text(
+        top,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+        ],
+    )
+    .ok_or("cannot read git status")?;
+    Ok(status
+        .split('\0')
+        .filter_map(|entry| entry.get(3..))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect())
+}
+
+/// True when the session checkout freed `branch` for OpenChamber's move with this request,
+/// less than [`HOLD`] ago.
+fn freed(repo: &Repo, branch: &str, request: &str) -> bool {
+    let path = repo.common_dir.join("adlc-next").join(MOVES);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let now = super::now_secs();
+    serde_json::from_str::<Vec<Freed>>(&text)
+        .unwrap_or_default()
+        .iter()
+        .any(|f| {
+            f.branch == branch
+                && f.request.trim() == request.trim()
+                && now.saturating_sub(f.claimed) < HOLD.as_secs()
+        })
 }
 
 /// Attaches `branch` to the session checkout again after a failed move, but only while the
@@ -155,11 +256,16 @@ fn give_back(top: &Path, worktree: &Path, branch: &str, head: &str, why: String)
 }
 
 /// True when this checkout is a managed worktree that a hand-off gave the same request on the
-/// same branch. The owner then already chose this branch, so `start` does not ask again.
+/// same branch, or a linked worktree on a branch that the core freed for OpenChamber's move with
+/// the same request. The owner then already chose this branch, so `start` does not ask again.
 pub fn carried(repo: &Repo, request: &str) -> bool {
     let Some(branch) = &repo.branch else {
         return false;
     };
+    // A linked worktree has a `.git` file instead of a folder.
+    if repo.top.join(".git").is_file() && freed(repo, branch, request) {
+        return true;
+    }
     let Some(admin) = read(&repo.top, &["rev-parse", "--absolute-git-dir"]) else {
         return false;
     };
@@ -225,8 +331,18 @@ fn snapshot(top: &Path, branch: &str, scratch: &Path) -> Result<Snapshot, String
                 .into(),
         );
     }
-    let (index, files) = trees(top, scratch)?;
+    // The session checkout is the person's own: read it as their git would.
+    let (index, files) = trees(top, scratch, Attributes::Person)?;
     Ok(Snapshot { head, index, files })
+}
+
+/// Which attributes files git reads when it turns working files into blobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attributes {
+    /// The person's global and system attributes files apply, as in their own checkout.
+    Person,
+    /// Only the repository's attributes apply, as when `run_git` wrote the files.
+    Repository,
 }
 
 /// The tree of the index and the tree of the working files. Both come from a private copy of
@@ -234,7 +350,7 @@ fn snapshot(top: &Path, branch: &str, scratch: &Path) -> Result<Snapshot, String
 /// untracked files that are not ignored, and leaves out deleted files. The copy is removed on
 /// every path. The objects that git writes are unreachable, and git's own garbage collection
 /// removes them.
-fn trees(dir: &Path, scratch: &Path) -> Result<(String, String), String> {
+fn trees(dir: &Path, scratch: &Path, attributes: Attributes) -> Result<(String, String), String> {
     std::fs::create_dir_all(scratch)
         .map_err(|error| format!("cannot create {}: {error}", scratch.display()))?;
     let temp = scratch.join(format!("carry-{}.index", std::process::id()));
@@ -249,9 +365,9 @@ fn trees(dir: &Path, scratch: &Path) -> Result<(String, String), String> {
             std::fs::copy(&index, &temp)
                 .map_err(|error| format!("cannot copy the index: {error}"))?;
         }
-        let staged = output(dir, &["write-tree"], Some(&temp))?;
-        output(dir, &["add", "--all", "--", "."], Some(&temp))?;
-        let files = output(dir, &["write-tree"], Some(&temp))?;
+        let staged = output(dir, &["write-tree"], Some(&temp), attributes)?;
+        output(dir, &["add", "--all", "--", "."], Some(&temp), attributes)?;
+        let files = output(dir, &["write-tree"], Some(&temp), attributes)?;
         Ok((staged, files))
     })();
     let _ = std::fs::remove_file(&temp);
@@ -297,7 +413,8 @@ fn apply(path: &Path, snapshot: &Snapshot, scratch: &Path) -> Result<(), String>
         .map_err(|why| format!("the changes do not apply cleanly in the worktree: {why}"))?;
     run_git(path, &["read-tree", &snapshot.index])?;
     let _ = run_git(path, &["update-index", "-q", "--refresh"]);
-    let (index, files) = trees(path, scratch)?;
+    // `run_git` wrote these files without the person's attributes files; read them the same way.
+    let (index, files) = trees(path, scratch, Attributes::Repository)?;
     if index != snapshot.index || files != snapshot.files {
         return Err("the copy in the worktree does not match this checkout; nothing moved".into());
     }
@@ -369,8 +486,16 @@ fn clean(path: &Path) -> bool {
 }
 
 /// Runs the person's git and returns its trimmed output. `index` sets a private index file.
-fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, String> {
+fn output(
+    dir: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    attributes: Attributes,
+) -> Result<String, String> {
     let mut command = Command::new("git");
+    if attributes == Attributes::Repository {
+        without_global_attributes(&mut command);
+    }
     command
         .args(args)
         .current_dir(dir)
@@ -379,6 +504,7 @@ fn output(dir: &Path, args: &[&str], index: Option<&Path>) -> Result<String, Str
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
+    let _refs = adlc_evidence::git_runs(&command);
     let out = command
         .output()
         .map_err(|error| format!("cannot run git: {error}"))?;

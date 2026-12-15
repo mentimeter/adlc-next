@@ -55,10 +55,18 @@ pub(crate) fn compare_current(top: &Path) -> Order {
 /// - A build commit that is a strict ancestor of `HEAD`: older.
 /// - Otherwise, when the checkout is the adlc-next source tree: its workspace version decides.
 pub(crate) fn compare(top: &Path, version: &str, commit: Option<&str>) -> Order {
-    let head = crate::git::git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .ok()
-        .map(|out| out.trim().to_ascii_lowercase())
-        .filter(|head| !head.is_empty());
+    // Inside a request, a found commit is kept for the rest of the read phase. No answer is
+    // read again.
+    let head = adlc_evidence::reuse_ref(top, "HEAD^{commit}", || {
+        crate::git::git(top, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+            .ok()
+            .map(|out| out.trim().to_ascii_lowercase())
+            .filter(|head| !head.is_empty())
+            .map(Some)
+            .ok_or(())
+    })
+    .ok()
+    .flatten();
     if let (Some(commit), Some(head)) = (commit, head.as_deref()) {
         if commit.eq_ignore_ascii_case(head) {
             return Order::NotOlder;
@@ -188,13 +196,12 @@ pub(crate) fn unknown_key(message: &str) -> Option<&str> {
     .then_some(key)
 }
 
-/// The owner's routes to a newer core. Claude Code's tool has no `confirm` action, so under
-/// Claude Code the core's page is not a route.
+/// The routes to a newer core. The agent updates the core itself.
 pub(crate) fn update_routes(claude_code: bool) -> &'static str {
     if claude_code {
-        "Update the core. In a local session, the owner runs adlc-next update in their own terminal. For a release build in a run, the owner runs the adlc-next update --remote command from the updateElsewhere field of adlc-next status on their own machine. Otherwise, start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
+        "Update the core. Run adlc-next update in the shell, with a release tag such as v1.2.3 or a branch such as main. It needs no terminal and has no time limit. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
     } else {
-        "Update the core. The owner runs adlc-next update in their terminal, or confirms kind update-core on the core's page. For a release build in a run, the updateElsewhere field of adlc-next status gives the owner's adlc-next update --remote command."
+        "Update the core. Run adlc-next update in the shell, with a release tag such as v1.2.3 or a branch such as main. It needs no terminal and has no time limit."
     }
 }
 
@@ -272,6 +279,58 @@ pub(crate) fn start_notice(
         .then(|| format!("{} {}", refusal.message, refusal.next))
 }
 
+/// The `start` notice when this core's build commit differs from the run's base. A run then checks
+/// its change with a core built from another commit. Only a checkout that holds the build commit,
+/// such as the adlc-next source tree, gets the notice: elsewhere the two commits are unrelated.
+/// `claude_code` only picks the route text.
+pub(crate) fn build_base_notice(
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    claude_code: bool,
+) -> Option<String> {
+    if st.eval {
+        return None;
+    }
+    let base = crate::signals::trusted_run_base(repo, st).ok()??;
+    build_base_notice_with(&repo.top, build_commit().as_deref(), &base, claude_code)
+}
+
+pub(crate) fn build_base_notice_with(
+    top: &Path,
+    commit: Option<&str>,
+    base: &str,
+    claude_code: bool,
+) -> Option<String> {
+    let commit = commit?;
+    if commit.eq_ignore_ascii_case(base) || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    crate::git::git(top, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).ok()?;
+    let order = if ancestor(top, commit, base) {
+        "is behind"
+    } else if ancestor(top, base, commit) {
+        "is ahead of"
+    } else {
+        "has diverged from"
+    };
+    Some(format!(
+        "This core's build commit {} {order} the run's base {}, so the run checks its change with a core built from another commit. The run still starts. {}",
+        short(commit),
+        short(base),
+        base_route(claude_code)
+    ))
+}
+
+/// The supported way to get a core built for a run's base. `start` bases a run on the newest main,
+/// so the owner updates the core from main just before `start`. The run itself never rebuilds or
+/// replaces its own core.
+pub(crate) fn base_route(claude_code: bool) -> String {
+    format!(
+        "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main. {}",
+        update_routes(claude_code)
+    )
+}
+
 /// Doctor's `core` line when the checkout proves that this core is older.
 pub(crate) fn doctor_line(top: &Path, claude_code: bool) -> Option<String> {
     match compare_current(top) {
@@ -287,10 +346,6 @@ pub(crate) fn doctor_line(top: &Path, claude_code: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn config(message: &str) -> Refusal {
-        Refusal::new("config", message, "Fix humanGates, then retry.")
-    }
 
     #[test]
     fn unknown_key_reads_each_message_form() {
@@ -330,72 +385,70 @@ mod tests {
         assert_eq!(compare_versions("1.0.0-", "1.0.0"), None);
     }
 
-    #[test]
-    fn an_unknown_key_says_the_core_is_older_and_names_the_routes() {
-        let original = ".adlc/config.json or the policy file: unknown key humanGates.promptApproval. Remove it; use only level.";
-        let unknown = explain_with(config(original), Order::Unknown, "0.1.0", None, true);
-        assert_eq!(unknown.code, "config");
-        assert_eq!(
-            unknown.message,
-            format!(
-                "{original} This core may be older than the repository: adlc-next 0.1.0 (no build commit) does not know humanGates.promptApproval, and a newer adlc-next may. If so, do not remove the key."
-            ),
-            "{unknown:?}"
-        );
-        assert!(
-            unknown
-                .next
-                .starts_with("Fix humanGates, then retry. Update the core.")
-                && unknown.next.contains("adlc-next update --remote")
-                && unknown
-                    .next
-                    .contains("start a new session in an environment that builds from main")
-                && !unknown.next.contains("confirm"),
-            "{unknown:?}"
-        );
-
-        let older = explain_with(
-            config(original),
-            Order::Older(
-                "its build commit 01234567 is behind HEAD 89abcdef of this checkout".into(),
-            ),
-            "0.1.0",
-            Some("0123456789012345678901234567890123456789"),
-            false,
-        );
-        assert!(
-            older
-                .message
-                .contains("(build commit 01234567), its build commit 01234567 is behind")
-                && older.next.starts_with("Do not remove the key. ")
-                && older.next.contains("kind update-core"),
-            "{older:?}"
-        );
-
-        // A core that is not older keeps the typo fix.
-        let typo = explain_with(config(original), Order::NotOlder, "0.1.0", None, true);
-        assert_eq!(typo.message, original);
-        // Other refusals pass through.
-        let other = Refusal::new(
-            "config",
-            "pullRequest.feedbackRounds is not valid.",
-            "Fix it.",
-        );
-        assert_eq!(
-            explain_with(other.clone(), Order::Unknown, "0.1.0", None, true).message,
-            other.message
-        );
-        let state = Refusal::new("state", original, "Fix it.");
-        assert_eq!(
-            explain_with(state, Order::Unknown, "0.1.0", None, true).message,
-            original
-        );
-    }
-
     fn commit(dir: &Path, message: &str) -> String {
         let git = |args: &[&str]| crate::testutil::git(dir, args).unwrap();
         git(&["commit", "--allow-empty", "-q", "-m", message]);
         git(&["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    #[test]
+    fn start_reports_a_build_commit_that_differs_from_the_run_base() {
+        let scratch = crate::testutil::temp_repo("stale-core-build-base");
+        let dir: &Path = &scratch;
+        let first = commit(dir, "first");
+        let second = commit(dir, "second");
+        // The same commit, in any case: no notice.
+        assert_eq!(
+            build_base_notice_with(dir, Some(&second), &second, false),
+            None
+        );
+        assert_eq!(
+            build_base_notice_with(dir, Some(&second.to_ascii_uppercase()), &second, false),
+            None
+        );
+        // A core without a build commit, or one that the checkout does not hold: no notice.
+        assert_eq!(build_base_notice_with(dir, None, &second, false), None);
+        let unknown = "f".repeat(40);
+        assert_eq!(
+            build_base_notice_with(dir, Some(&unknown), &second, false),
+            None
+        );
+
+        let behind = build_base_notice_with(dir, Some(&first), &second, false).unwrap();
+        assert!(
+            behind.starts_with(&format!(
+                "This core's build commit {} is behind the run's base {}, so the run checks its change with a core built from another commit. The run still starts. ",
+                &first[..8],
+                &second[..8]
+            )),
+            "{behind}"
+        );
+        // The notice names the supported way to a core built for the base.
+        assert!(behind.contains(
+            "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main."
+        ));
+        assert!(
+            behind.contains("Run adlc-next update in the shell"),
+            "{behind}"
+        );
+
+        let ahead = build_base_notice_with(dir, Some(&second), &first, true).unwrap();
+        assert!(ahead.contains(&format!(
+            "build commit {} is ahead of the run's base {}",
+            &second[..8],
+            &first[..8]
+        )));
+        // Under Claude Code, only routes that exist there.
+        assert!(ahead.contains("start a new session in an environment that builds from main"));
+        assert!(!ahead.contains("update-core"), "{ahead}");
+
+        crate::testutil::git(dir, &["checkout", "-q", "-b", "side", &first]).unwrap();
+        let side = commit(dir, "side");
+        let diverged = build_base_notice_with(dir, Some(&side), &second, false).unwrap();
+        assert!(
+            diverged.contains("has diverged from the run's base"),
+            "{diverged}"
+        );
     }
 
     #[test]

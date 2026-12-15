@@ -12,9 +12,20 @@ if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
   console.log(JSON.stringify({ ok: true, text: header === "Plan approval" ? `chat ${r.session} ${JSON.stringify(r.answers)}` : r.tool?.endsWith("openchamber_render") ? `page ${r.session} ${JSON.stringify(r.input)} ${JSON.stringify(r.data)}` : header === "Owner confirmation" ? `confirmation ${r.session} ${JSON.stringify(r.answers)}` : null }));
   process.exit(0);
 }
+// A core that refuses at its launch check: one refusal line with no request id, then exit code 2.
+if (mode === "refuse-start") {
+  const refusal = { code: "launch-environment", message: "Synthetic launch refusal.", next: "Start OpenCode from a clean shell.", audience: "owner" };
+  console.log(JSON.stringify({ ok: false, refusal }));
+  // The shim driver waits for "ready" or for this exit before its first call. The plugin can stop this process
+  // when it reads the refusal, before "ready" arrives.
+  if (process.send) process.send("ready", () => process.exit(2));
+  else process.exit(2);
+}
 const latency = Number(process.argv[3] ?? 0);
 const firstReplyLatency = Number(process.argv[4] ?? 0);
-let first = true, firstReply = true;
+// `[n, ms]`: the reply at 0-based position n waits ms more, so a test can make a later reply late.
+const [slowIndex, slowLatency] = JSON.parse(process.argv[5] || "[]");
+let first = true, firstReply = true, replies = 0;
 let awayAsked = false;
 let heldDone;
 // Late and overlapping starts: the first start is held or answered late; replies echo the request they carried.
@@ -33,6 +44,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (mode === "exit" || (mode === "exit-on-bash" && r.tool === "bash")) process.exit(0);
+  if (mode === "crash") process.exit(101);
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
   if (mode === "phase-without-budget" && r.op === "start") sendBudget(r.id, undefined, "publication");
@@ -127,7 +139,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
     reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";
   }
-  const delay = latency + (firstReply ? firstReplyLatency : 0);
+  const delay = latency + (firstReply ? firstReplyLatency : 0) + (replies++ === slowIndex ? slowLatency : 0);
   firstReply = false;
   if (delay) await new Promise(resolve => setTimeout(resolve, delay));
   console.log(JSON.stringify(reply));

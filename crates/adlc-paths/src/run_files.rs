@@ -1,4 +1,4 @@
-//! The files that a check command runs, for the freeze of Appendix checks.
+//! The files that a check command runs, for the review of changed Appendix checks.
 //!
 //! The scan is lexical, like the eval-folder scan. In each simple command it
 //! reads:

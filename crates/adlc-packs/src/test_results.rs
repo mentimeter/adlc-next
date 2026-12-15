@@ -5,7 +5,7 @@
 //! results there, and the core reads them with this module. The core reads JUnit
 //! XML, TAP and libtest JSON. It refuses any other format. A repository turns
 //! a format on for a shipped pack with `test.results` in `.adlc/config.json`.
-use crate::{PackError, freeze::FrozenFile, manifest::Pack};
+use crate::{PackError, manifest::Pack, test_record::FrozenFile};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -120,12 +120,12 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
         return Ok(());
     };
     let next = format!(
-        "Make the test command run every frozen test, with no filter or skip, and write {format} results to the file that {RESULTS_ENV} names. Then call done."
+        "Make the test command run every test of test-first, with no filter or skip, and write {format} results to the file that {RESULTS_ENV} names. Then call done."
     );
     let refuse = |problems: Vec<String>| {
         PackError::new(
             format!(
-                "The test results do not prove that every frozen test ran and passed:\n- {}",
+                "The test results do not prove that every test of test-first ran and passed:\n- {}",
                 problems.join("\n- ")
             ),
             next.clone(),
@@ -137,7 +137,7 @@ pub fn prove(top: &Path, needed: &[(String, String)], files: &[PathBuf]) -> Resu
         .filter(|(_, own)| !readable(own) || own != format)
         .map(|(path, own)| {
             if readable(own) {
-                format!("`{path}`: its pack names `{own}` results, but another frozen test names `{format}`. Each results file holds one format.")
+                format!("`{path}`: its pack names `{own}` results, but another test of test-first names `{format}`. Each results file holds one format.")
             } else {
                 format!("`{path}`: its pack names `{own}` results, which the core cannot read.")
             }
@@ -195,6 +195,10 @@ pub struct FrozenTest {
     /// Whether the file itself, as frozen, holds a focus or skip marker. Only then can one
     /// of its tests have the status `skipped`, `pending` or `todo`.
     pub skip_marker: bool,
+    /// For a file with a marker: `Ok` when its frozen bytes skip each of its tests
+    /// ([`crate::whole_skip::skips_each_test`]), or else the reason why they do not. Only
+    /// then can the file pass with no test that passed.
+    pub skips_each_test: Result<(), String>,
 }
 
 /// The statuses of a test that did not run and did not fail. A frozen test file that holds
@@ -272,7 +276,8 @@ fn runner_files(
 /// that holds only test files inside the repository. Each frozen file needs an entry with
 /// at least one test in the results of a covering run, and each of its tests passed. One
 /// case differs: in a file that holds a skip marker itself, a test can also be `skipped`,
-/// `pending` or `todo`.
+/// `pending` or `todo`. Such a file still needs a test that passed, unless each of its tests
+/// did not run and its frozen bytes skip each of its tests.
 pub fn prove_runner(
     top: &Path,
     frozen: &[FrozenTest],
@@ -306,6 +311,7 @@ pub fn prove_runner(
         path,
         runs: covering,
         skip_marker,
+        skips_each_test,
     } in frozen
     {
         let results: Vec<&Vec<(String, FileResult)>> = covering
@@ -331,6 +337,22 @@ pub fn prove_runner(
         if own.iter().all(|file| file.cases.is_empty()) {
             problems.push(format!(
                 "`{path}`: the runner results hold no test of this file, so none of its tests ran."
+            ));
+        }
+        // A filter from outside can leave every test of a marked file out. So a marked file
+        // with no test that passed must skip each of its tests itself. Another status, or
+        // no test at all, refuses below or above.
+        let statuses: Vec<&str> = own
+            .iter()
+            .flat_map(|file| file.statuses.iter().map(String::as_str))
+            .collect();
+        if *skip_marker
+            && !statuses.is_empty()
+            && statuses.iter().all(|status| NOT_RUN.contains(status))
+            && let Err(why) = skips_each_test
+        {
+            problems.push(format!(
+                "`{path}`: no test of this file passed, and the file at test-first does not skip each of its tests: {why}. A skip or focus marker allows tests that did not run only beside a test that passed."
             ));
         }
         for file in own {
@@ -361,11 +383,11 @@ pub fn prove_runner(
     args.dedup();
     Err(PackError::new(
         format!(
-            "The runner results do not prove that every frozen test ran and passed:\n- {}",
+            "The runner results do not prove that every test of test-first ran and passed:\n- {}",
             problems.join("\n- ")
         ),
         format!(
-            "Make the test command run every frozen test again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
+            "Make the test command run every test of test-first again, then call done. Look at what the change does to the runner config (the patterns that include or exclude test files, a test name filter, the projects), to the setup files and to the files that load the tests. Do not change or skip a frozen test. The core adds `{}` to the test command itself and reads the file that the runner writes there, so the change must not send that output to another file. A test can be skipped, pending or todo only when the frozen test file itself holds a skip or focus marker, such as `.skip` or `.todo`. Such a file still needs a test that passed, unless the frozen file skips each of its tests. When the runner of the test command never runs a frozen file, tell the owner: the builder cannot change a frozen test or the test command.",
             args.join("` or `")
         ),
     )
@@ -404,6 +426,7 @@ impl Folder {
             "adlc-next-test-results-{}-{nanos}-{count}",
             std::process::id()
         ));
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

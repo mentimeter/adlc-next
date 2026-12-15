@@ -21,11 +21,12 @@ fn scoped_related_falls_back_on_windows() {
     assert!(
         planned(
             &scratch.path,
+            None,
             packs,
             "pnpm --dir packages/web exec vitest run",
             &mutants
         )
         .is_empty()
     );
-    assert!(!planned(&scratch.path, packs, "vitest run", &mutants).is_empty());
+    assert!(!planned(&scratch.path, None, packs, "vitest run", &mutants).is_empty());
 }

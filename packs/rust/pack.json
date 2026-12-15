@@ -10,6 +10,7 @@
     "attribute": "#[cfg(test)]",
     "excludeAttributes": ["#[path"],
     "innerAttributeItem": "inner_attribute_item",
+    "shebangItem": "shebang",
     "conditionAttributes": ["#![cfg"],
     "assertionNames": [
       "assert",
@@ -25,7 +26,11 @@
     ],
     "definitionItems": ["macro_definition"],
     "importItem": "use_declaration",
-    "pathSeparator": "::"
+    "pathSeparator": "::",
+    "macroImportItems": ["mod_item", "extern_crate_declaration"],
+    "macroImportAttributes": ["macro_use"],
+    "moduleFiles": ["{name}.rs", "{name}/mod.rs"],
+    "modulePathAttribute": "path"
   },
   "testFocusSkipMarkers": ["#[ignore"],
   "mutation": {
@@ -50,6 +55,37 @@
           "roots": ["tree", "-q", "--depth", "0", "--prefix", "none", "-f", "{p}"],
           "args": ["tree", "-q", "-i", "{package}", "-e", "normal,build,dev", "--prefix", "none", "-f", "{p}"],
           "each": ["-p", "{package}"]
+        },
+        "coverage": {
+          "env": [
+            { "name": "RUSTFLAGS", "value": "-C instrument-coverage" },
+            { "name": "CARGO_TARGET_DIR", "value": "{dir}/build" },
+            { "name": "LLVM_PROFILE_FILE", "value": "{dir}/raw/%m.profraw" }
+          ],
+          "list": ["--no-run", "--message-format=json"],
+          "units": [
+            { "kind": "lib", "select": ["--lib"] },
+            { "kind": "test", "select": ["--test", "{name}"] },
+            { "kind": "bin", "select": ["--bin", "{name}"] }
+          ],
+          "objects": ["bin"],
+          "object": ["-object", "{object}"],
+          "tools": { "dir": ["rustc", "--print", "target-libdir"], "relative": "../bin" },
+          "merge": ["llvm-profdata", "merge", "-sparse", "-o", "{profile}", "{raw}"],
+          "report": ["llvm-cov", "export", "-format=lcov", "-instr-profile", "{profile}", "{objects}", "-sources", "{sources}"],
+          "fix": "Run `rustup component add llvm-tools`."
+        },
+        "switch": {
+          "env": [{ "name": "CARGO_TARGET_DIR", "value": "{dir}/build" }],
+          "list": ["--no-run", "--message-format=json"],
+          "units": [
+            { "kind": "lib", "select": ["--lib"] },
+            { "kind": "test", "select": ["--test", "{name}"] },
+            { "kind": "bin", "select": ["--bin", "{name}"] }
+          ],
+          "rest": ["--doc"],
+          "check": { "args": ["--message-format=short"], "error": ": error" },
+          "workers": { "threads": "RUST_TEST_THREADS" }
         },
         "sameBuild": [
           {
@@ -92,6 +128,18 @@
       }
     },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
+  ],
+  "versionChecks": [
+    {
+      "program": "rustfmt",
+      "missing": "the rustfmt component",
+      "fix": "Run rustup component add rustfmt."
+    },
+    {
+      "program": "cargo-clippy",
+      "missing": "the clippy component",
+      "fix": "Run rustup component add clippy."
+    }
   ],
   "checkOutputs": ["Cargo.lock"],
   "syntaxCheck": "cargo check --offline --all-targets --quiet",

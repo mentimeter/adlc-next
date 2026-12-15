@@ -25,13 +25,22 @@ const MAX_BYTES: u64 = 8 * 1024;
 
 /// The variables that only the launch environment may set. Persisting any of them in the
 /// shell environment file or a shell startup file changes what a later core process reads.
-/// The route variables of [`crate::routes::VARIABLES`] are here too, except the home folder.
+/// The route variables of [`crate::routes::VARIABLES`] are here too, except the home folder
+/// and the curl program, which is not a variable. Names are upper case: the scan reads text
+/// in upper case, so `https_proxy` counts as `HTTPS_PROXY`.
 pub const VARIABLES: &[&str] = &[
     crate::grant::VARIABLE,
     "ADLC_NEXT_EVAL",
     crate::claude_code::SESSION_ENV,
     crate::claude_code::HARNESS_ENV,
+    crate::claude_code::PROJECT_ENV,
     "ADLC_CURL",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "CURL_CA_BUNDLE",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     "ADLC_AI_GATEWAY_URL",
     "AI_GATEWAY_API_KEY",
     "ADLC_JUDGE_URL",
@@ -40,6 +49,7 @@ pub const VARIABLES: &[&str] = &[
     "ADLC_NEXT_GH",
     "GH_HOST",
     "GH_CONFIG_DIR",
+    "XDG_CONFIG_HOME",
     "GITHUB_API_URL",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -59,7 +69,15 @@ pub fn records_dir(common_dir: &Path) -> PathBuf {
 
 /// Records the values of this process's environment for `session`. Only the session-start
 /// hook calls it: Claude Code starts the hook with its own launch environment.
-pub fn record_from_env(common_dir: &Path, session: &str) -> std::io::Result<()> {
+/// `project` is the real top-level folder of the project's repository.
+/// `transcript` is the hook input's `transcript_path`, kept only when it has the shape of the
+/// transcript of `session` ([`crate::claude_code::transcript::check_path`]).
+pub fn record_from_env(
+    common_dir: &Path,
+    session: &str,
+    project: &Path,
+    transcript: Option<&Path>,
+) -> std::io::Result<()> {
     let grant = std::env::var_os(crate::grant::VARIABLE);
     let eval = crate::eval::process_env();
     let env_file = std::env::var_os("CLAUDE_ENV_FILE").map(PathBuf::from);
@@ -71,6 +89,9 @@ pub fn record_from_env(common_dir: &Path, session: &str) -> std::io::Result<()> 
             eval: eval.as_deref(),
             env_file: env_file.as_deref(),
             routes: crate::routes::from_env(),
+            project: Some(project),
+            transcript: transcript
+                .filter(|path| crate::claude_code::transcript::check_path(path, session).is_ok()),
         },
     )
 }
@@ -98,6 +119,12 @@ pub struct Launch<'a> {
     pub env_file: Option<&'a Path>,
     /// The route variables, as [`crate::routes::snapshot`] holds them.
     pub routes: crate::routes::Snapshot,
+    /// The real top-level folder of the project's repository, which the hook names in
+    /// [`crate::claude_code::PROJECT_ENV`].
+    pub project: Option<&'a Path>,
+    /// The session's transcript, which Claude Code names in the hook input. `start` and
+    /// `next` read the session model from it ([`crate::claude_code::transcript`]).
+    pub transcript: Option<&'a Path>,
 }
 
 /// Records what the session-start hook of `session` saw. A later record replaces an
@@ -111,6 +138,9 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
         "eval": digest(launch.eval),
         "envFile": launch.env_file.and_then(Path::to_str),
         "routes": launch.routes,
+        "harness": crate::claude_code::HARNESS,
+        "project": launch.project.and_then(Path::to_str),
+        "transcript": launch.transcript.and_then(Path::to_str),
     });
     let path = record_file(common_dir, session);
     adlc_evidence::write_atomic(&path, body.to_string().as_bytes())
@@ -139,7 +169,16 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
     };
     // A record from an older core has no `routes`. It still holds the grant and eval digests.
     let routes_ok = record.get("routes").is_none_or(crate::routes::valid);
-    if record["schema"] != SCHEMA || !field_ok("grant") || !field_ok("eval") || !routes_ok {
+    // A record from an older core has no `harness`, `project` or `transcript`.
+    let text_ok = |key: &str| record[key].is_null() || record[key].is_string();
+    if record["schema"] != SCHEMA
+        || !field_ok("grant")
+        || !field_ok("eval")
+        || !routes_ok
+        || !text_ok("harness")
+        || !text_ok("project")
+        || !text_ok("transcript")
+    {
         return Err(format!("{} is not a session-start record", path.display()));
     }
     Ok(Some(record))
@@ -223,28 +262,6 @@ pub fn claude_config_files(
     unique
 }
 
-/// Denies a tool call that names a write to a Claude Code config file, with or without an
-/// open run. An agent could otherwise rewire the hooks or the `adlc-next` MCP server.
-pub(crate) fn claude_config_write_denial(
-    root: &Path,
-    files: &[PathBuf],
-    tool: &str,
-    args: &Value,
-) -> Option<Decision> {
-    files
-        .iter()
-        .any(|file| {
-            matches!(
-                adlc_paths::decide::protected_file_write(root, file, tool, args),
-                Some(adlc_paths::decide::ProtectedWrite::Named)
-            )
-        })
-        .then(|| Decision::Deny {
-            reason: "Agents must not write Claude Code's settings or MCP server config. These files set the hooks and the adlc-next MCP server that guard the session.".into(),
-            next: "Leave the file as it is. Ask the person to change it outside the agent, then restart Claude Code.".into(),
-        })
-}
-
 /// The files and folders of the installed adapters and the OpenCode config that loads them.
 /// The files are `commands/adlc-next.md` in each Claude Code folder, and `opencode.json`,
 /// `opencode.jsonc` and `config.json` in each OpenCode config folder, in each project folder
@@ -308,33 +325,20 @@ pub fn adapter_paths(
     (unique(files), unique(folders))
 }
 
-/// Denies a tool call that names a write to an adapter file, below an adapter folder, or to
-/// a folder that holds one, with or without an open run. An agent could otherwise replace
-/// the hook script, the plugin or the core binary that it runs, or the config that loads it.
-pub(crate) fn adapter_write_denial(
-    root: &Path,
-    files: &[PathBuf],
-    folders: &[PathBuf],
-    tool: &str,
-    args: &Value,
-) -> Option<Decision> {
-    let named = |write: Option<adlc_paths::decide::ProtectedWrite>| {
-        matches!(write, Some(adlc_paths::decide::ProtectedWrite::Named))
-    };
-    let file = files.iter().any(|file| {
-        named(adlc_paths::decide::protected_file_write(
-            root, file, tool, args,
-        ))
-    });
-    let folder = folders.iter().any(|folder| {
-        named(adlc_paths::decide::protected_folder_write(
-            root, folder, tool, args,
-        ))
-    });
-    (file || folder).then(|| Decision::Deny {
-        reason: "Agents must not write the adlc-next adapter files or the harness config that loads them. They hold the hook script, the plugin and the core binary that guard the session.".into(),
-        next: "Leave the files as they are. Ask the person to run adlc-next enable or adlc-next doctor outside the agent, or to change the config themselves.".into(),
-    })
+/// The transcript that the session-start hook of `session` recorded. `Err` says why there is
+/// none.
+pub(crate) fn recorded_transcript(common_dir: &Path, session: &str) -> Result<PathBuf, String> {
+    match read_record(common_dir, session)? {
+        None => Err(format!(
+            "the session-start hook did not record session `{session}`"
+        )),
+        Some(record) => record["transcript"]
+            .as_str()
+            .map(PathBuf::from)
+            .ok_or_else(|| {
+                format!("the session-start record of session `{session}` names no transcript")
+            }),
+    }
 }
 
 /// The shell environment file that the session-start hook of `session` recorded.
@@ -407,10 +411,185 @@ pub fn check(
     Ok(())
 }
 
+/// Checks the harness marker and the project of a call under Claude Code against the
+/// session-start record of `session`. The hook names both, so a record that holds them must
+/// hold the same values. A missing record, or a record from an older core without them,
+/// leaves this check to the project check of the command line.
+pub fn check_markers(
+    common_dir: Option<&Path>,
+    session: &str,
+    harness: &str,
+    project: Option<&str>,
+) -> Result<(), Refusal> {
+    let refuse = |why: String| {
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "Under Claude Code, {} and {} count only as the session-start hook of session `{session}` set them. {why}",
+                crate::claude_code::HARNESS_ENV,
+                crate::claude_code::PROJECT_ENV
+            ),
+            "Run the command with the values that the session-start hook set. If they are lost, the person starts a new Claude Code session in the project folder.",
+        )
+        .for_owner()
+    };
+    let record = match common_dir.map(|dir| read_record(dir, session)) {
+        Some(Ok(Some(record))) => record,
+        None | Some(Ok(None)) => return Ok(()),
+        Some(Err(why)) => {
+            return Err(refuse(format!(
+                "The session-start record is unusable: {why}."
+            )));
+        }
+    };
+    if let Some(recorded) = record["harness"].as_str()
+        && recorded != harness
+    {
+        return Err(refuse(format!(
+            "The hook set {} to `{recorded}`, not `{harness}`.",
+            crate::claude_code::HARNESS_ENV
+        )));
+    }
+    if let Some(recorded) = record["project"].as_str() {
+        let real = |path: &str| {
+            crate::git::discover(Path::new(path))
+                .ok()
+                .map(|repo| repo.top)
+        };
+        let same = project
+            .is_some_and(|project| real(project).is_some_and(|top| Some(top) == real(recorded)));
+        if !same {
+            return Err(refuse(format!(
+                "The hook named the project {recorded}, but {} is {}.",
+                crate::claude_code::PROJECT_ENV,
+                project.map_or("unset".to_string(), |p| format!("`{p}`"))
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// The shared git folders of every `.git` entry from `cwd` up to the root, nearest first,
+/// found by reading files only. It starts no git process, so a call outside Claude Code pays
+/// no extra repository discovery. It does not stop at the first entry: an entry that is not a
+/// valid repository, such as an empty `.git` folder, must not hide the repository above it,
+/// which git itself would find. An entry counts when it exists after links are followed, so
+/// a dangling link is skipped. It follows a `.git` file of a worktree or a submodule, and
+/// its `commondir`.
+///
+/// The folders have the spelling of [`crate::git::discover`]: canonical, and on Windows
+/// without the verbatim `\\?\` prefix.
+///
+/// An entry that exists but cannot be read is an error, so the caller fails closed.
+pub fn common_dirs_by_files(cwd: &Path) -> Result<Vec<PathBuf>, String> {
+    let here = cwd
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve {}: {e}", cwd.display()))?;
+    let mut found = Vec::new();
+    for top in here.ancestors().filter(|dir| dir.join(".git").exists()) {
+        let (_, common) = git_folders_by_files(top)?;
+        if !found.contains(&common) {
+            found.push(common);
+        }
+    }
+    Ok(found)
+}
+
+/// The checkout's own git folder and its shared git folder.
+pub(crate) fn git_folders_by_files(top: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let dot_git = top.join(".git");
+    let unreadable = |why: String| format!("cannot read {}: {why}", dot_git.display());
+    let git_dir = if dot_git.is_dir() {
+        dot_git.clone()
+    } else {
+        let text = std::fs::read_to_string(&dot_git).map_err(|e| unreadable(e.to_string()))?;
+        let target = text
+            .lines()
+            .next()
+            .and_then(|line| line.strip_prefix("gitdir:"))
+            .map(str::trim)
+            .filter(|target| !target.is_empty())
+            .ok_or_else(|| unreadable("it has no `gitdir:` line".into()))?;
+        top.join(target)
+    };
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(text) => git_dir.join(text.trim()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => git_dir.clone(),
+        Err(e) => return Err(unreadable(format!("its `commondir`: {e}"))),
+    };
+    // The same spelling as `git::discover`, without the Windows verbatim prefix.
+    common
+        .canonicalize()
+        .map(crate::git::plain_path)
+        .map(|common| (git_dir, common))
+        .map_err(|e| unreadable(format!("its git folder {}: {e}", common.display())))
+}
+
+/// The refusal of a call that has no harness marker but names a Claude Code session that the
+/// session-start hook recorded in this repository. Such a call comes from a Claude Code
+/// session whose marker was removed. `session` is the call's session: the `--session` value,
+/// else `ADLC_NEXT_SESSION`, else `CLAUDE_CODE_SESSION_ID`. `common_dirs` is what
+/// [`common_dirs_by_files`] found: the record may be under any of them. A call with no
+/// session, or with a session that no record covers, is not a Claude Code call. A `.git`
+/// entry or a record that cannot be read refuses.
+pub fn unmarked_session(
+    common_dirs: Result<&[PathBuf], &str>,
+    session: Option<&str>,
+) -> Option<Refusal> {
+    let session = session.filter(|session| !session.trim().is_empty())?;
+    let refuse = |why: String| {
+        Refusal::new(
+            "launch-environment",
+            format!(
+                "This call names session `{session}`, but {} is not `{}`. {why}",
+                crate::claude_code::HARNESS_ENV,
+                crate::claude_code::HARNESS
+            ),
+            format!(
+                "Run the command in the shell of that Claude Code session, with the {} that the session-start hook set. A person at a terminal runs it without that session id.",
+                crate::claude_code::HARNESS_ENV
+            ),
+        )
+        .for_owner()
+    };
+    let common_dirs = match common_dirs {
+        Ok(dirs) => dirs,
+        Err(why) => {
+            return Some(refuse(format!(
+                "The core cannot tell whether the session-start hook recorded it, because it {why}."
+            )));
+        }
+    };
+    let parent = session
+        .rsplit_once(':')
+        .map(|(parent, _)| parent)
+        .filter(|parent| !parent.is_empty());
+    for common_dir in common_dirs {
+        for candidate in std::iter::once(session).chain(parent) {
+            match read_record(common_dir, candidate) {
+                Ok(None) => {}
+                Ok(Some(_)) => {
+                    return Some(refuse(format!(
+                        "The session-start hook recorded Claude Code session `{candidate}` in the repository at {}, so the core must apply the Claude Code checks.",
+                        common_dir.display()
+                    )));
+                }
+                Err(why) => {
+                    return Some(refuse(format!(
+                        "The session-start record of session `{candidate}` is unusable: {why}."
+                    )));
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Checks the route variables of a call under Claude Code against the session-start record of
 /// `session`. Each variable must be set as the launch environment had it, or be unset as it
 /// was. A missing record, or a record from an older core, allows no route variable except the
-/// home folder. An unusable record refuses when such a route variable is set.
+/// home folder, the curl program, the proxy and CA variables and the gh login folder. An unusable record refuses when such a route variable is set.
 pub fn check_routes(
     common_dir: Option<&Path>,
     session: &str,
@@ -429,11 +608,12 @@ pub fn check_routes(
         )
         .for_owner()
     };
-    // The home folder is always set, so it counts only against a record that holds routes.
+    // The home folder, the curl program, the proxy and CA variables and the gh login folder
+    // are often held for other reasons, so they count only against a record that holds routes.
     let set: Vec<&str> = crate::routes::VARIABLES
         .iter()
         .map(|(name, _)| *name)
-        .filter(|name| *name != crate::routes::HOME && routes.contains_key(*name))
+        .filter(|name| !crate::routes::ambient(name) && routes.contains_key(*name))
         .collect();
     let record = match common_dir.map(|dir| read_record(dir, session)) {
         Some(Ok(Some(record))) => record,
@@ -475,6 +655,7 @@ pub fn check_routes(
     if changed.is_empty() {
         return Ok(());
     }
+    let changed: Vec<&str> = changed.iter().map(String::as_str).collect();
     Err(refuse(
         &changed,
         format!("The session-start hook of session `{session}` saw other values."),
@@ -599,6 +780,24 @@ const STARTUP_WORDS: &[&str] = &[
 /// Whether `path` is a shell startup file, the environment file or a Claude Code settings
 /// file.
 fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
+    // A Windows short name, such as `BASHRC~1`, reaches the same file. Check the long
+    // spelling too. When the host cannot give it, fail closed.
+    let Ok(long) = long_spelling(path) else {
+        return true;
+    };
+    startup_text(path, env_files)
+        || long.is_some_and(|long| startup_text(Path::new(&long), env_files))
+}
+
+/// The long Windows spelling of `path`, or `None` when it has no short part. Other hosts
+/// always give `None`.
+fn long_spelling(
+    path: &Path,
+) -> Result<Option<String>, adlc_paths::normalise::short_names::Unproven> {
+    adlc_paths::normalise::short_names::long_spelling(&path.to_string_lossy())
+}
+
+fn startup_text(path: &Path, env_files: &[PathBuf]) -> bool {
     let text = path
         .to_string_lossy()
         .replace('\\', "/")
@@ -617,11 +816,16 @@ fn startup_path(path: &Path, env_files: &[PathBuf]) -> bool {
             && (parts.contains(&"session-env")
                 || matches!(*name, "settings.json" | "settings.local.json")))
         || env_files.iter().any(|file| {
-            let file = file
-                .to_string_lossy()
-                .replace('\\', "/")
-                .to_ascii_lowercase();
-            !file.is_empty() && text == file
+            // An environment file whose long spelling the host cannot give may be this path.
+            let Ok(long) = long_spelling(file) else {
+                return true;
+            };
+            std::iter::once(file.to_string_lossy().into_owned())
+                .chain(long)
+                .any(|file| {
+                    let file = file.replace('\\', "/").to_ascii_lowercase();
+                    !file.is_empty() && text == file
+                })
         })
 }
 
@@ -806,6 +1010,109 @@ pub fn startup_write_denial(
         .then(startup_denial)
 }
 
+/// How a call may write a guarded folder under the git folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuardedWrite {
+    /// The call names the folder, a path below it, or its parent folder.
+    Named,
+    /// The call names a path that the core cannot place, such as a Windows short name that it
+    /// cannot spell. The path may be in the folder.
+    Unplaced,
+}
+
+/// Whether a call writes the guarded `folder`, a path below it, or its `parent` folder. Both
+/// are paths below `root`, with `/`. The guards for folders under the git folder use it, with
+/// or without an open run.
+///
+/// It fails closed:
+/// - A path that the core cannot place counts as [`GuardedWrite::Unplaced`].
+/// - With a Windows root, it also reads every path on the root's drive or share from that
+///   drive or share, in any ASCII letter case. So another spelling of the root still counts.
+/// - A shell command that writes a folder above `parent`, such as `chmod -R 700 .`, counts.
+///
+/// A path argument of another tool that names a folder above `parent`, such as the root as a
+/// tool's working folder, does not count: it does not prove a write in the folder.
+pub(crate) fn writes_guarded_folder(
+    root: &str,
+    parent: &str,
+    folder: &str,
+    tool: &str,
+    args: &Value,
+) -> Option<GuardedWrite> {
+    let windows = adlc_paths::normalise::is_windows_root(root);
+    let shell = tool.eq_ignore_ascii_case("bash") || tool.eq_ignore_ascii_case("shell");
+    let names = |root: &str, parent: &str, folder: &str| {
+        let context = StepContext {
+            harness: "opencode".into(),
+            root: root.into(),
+            step: "start".into(),
+            may_write: vec!["**".into()],
+            protected: vec![format!("{folder}/**"), folder.into(), parent.into()],
+            harness_owned: vec![],
+            scratchpad: None,
+        };
+        // The step guard names the protected path it would change.
+        let Decision::Deny { reason, .. } = decide(&context, tool, args) else {
+            return None;
+        };
+        let fold = |text: String| {
+            if windows {
+                text.to_ascii_lowercase()
+            } else {
+                text
+            }
+        };
+        let text = fold(reason.clone());
+        let above = reason.contains(adlc_paths::decide::HOLDS_PROTECTED);
+        if (shell || !above)
+            && (text.contains(&fold(format!("`{folder}")))
+                || text.contains(&fold(format!("`{parent}`"))))
+        {
+            return Some(GuardedWrite::Named);
+        }
+        adlc_paths::normalise::unproven_place(&reason).then_some(GuardedWrite::Unplaced)
+    };
+    names(root, parent, folder).or_else(|| {
+        adlc_paths::normalise::volume_of(root).and_then(|(volume, below)| {
+            names(
+                &volume,
+                &format!("{below}/{parent}"),
+                &format!("{below}/{folder}"),
+            )
+        })
+    })
+}
+
+/// The denial of a guarded folder's write. `what` names the folder, as in "the signal judge's
+/// packet folder"; `next` is the action for a call that names it.
+pub(crate) fn guarded_denial(write: GuardedWrite, what: &str, next: &str) -> Decision {
+    match write {
+        GuardedWrite::Named => Decision::Deny {
+            reason: format!("Agents must not write {what}."),
+            next: next.into(),
+        },
+        GuardedWrite::Unplaced => Decision::Deny {
+            reason: format!(
+                "This call names a path that the core cannot place, so it may write {what}. Agents must not write there."
+            ),
+            next: "Name each path in full: no Windows short name with `~`, and no network or device path.".into(),
+        },
+    }
+}
+
+/// The text of a root folder for the path rules. A canonical Windows path starts with `\\?\`;
+/// the rules read the same folder without it.
+pub(crate) fn plain_root(root: &Path) -> String {
+    let text = root.to_string_lossy();
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => rest.to_string(),
+        _ => text.into_owned(),
+    }
+}
+
 /// Denies a tool call that writes the folder of session-start records, with or without an
 /// open run. Otherwise an agent could record its own grant.
 pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Option<Decision> {
@@ -826,22 +1133,13 @@ pub(crate) fn record_write_denial(repo: &Repo, tool: &str, args: &Value) -> Opti
             .to_string_lossy()
             .replace('\\', "/");
         let folder = format!("{parent}/{FOLDER}");
-        let context = StepContext {
-            harness: "opencode".into(),
-            root: root.to_string_lossy().into_owned(),
-            step: "start".into(),
-            may_write: vec!["**".into()],
-            frozen: vec![format!("{folder}/**"), folder.clone(), parent.clone()],
-            harness_owned: vec![],
-            scratchpad: None,
-        };
-        if let Decision::Deny { reason, .. } = decide(&context, tool, args)
-            && (reason.contains(&format!("`{folder}")) || reason.contains(&format!("`{parent}`")))
+        if let Some(write) = writes_guarded_folder(&plain_root(&root), &parent, &folder, tool, args)
         {
-            return Some(Decision::Deny {
-                reason: "Agents must not write the core's session-start records.".into(),
-                next: "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.".into(),
-            });
+            return Some(guarded_denial(
+                write,
+                "the core's session-start records",
+                "Leave the folder to the session-start hook. A launch grant or eval mode is set only by the person who starts the harness.",
+            ));
         }
     }
     None
@@ -862,6 +1160,134 @@ mod tests {
             eval,
             env_file: Some(Path::new("/home/u/.claude/session-env/s/env.sh")),
             routes: Default::default(),
+            project: None,
+            transcript: None,
+        }
+    }
+
+    #[test]
+    fn the_record_holds_the_harness_and_the_project() {
+        let project = crate::testutil::temp_repo("launch-markers");
+        let top = crate::git::discover(&project).unwrap().top;
+        let other = crate::testutil::temp_repo("launch-markers-other");
+        let common = crate::git::discover(&project).unwrap().common_dir;
+        record(
+            &common,
+            "s",
+            &Launch {
+                project: Some(&top),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        let saved = read_record(&common, "s").unwrap().unwrap();
+        assert_eq!(saved["harness"], "claude-code");
+        assert_eq!(saved["project"], top.to_str().unwrap());
+        let top_text = top.display().to_string();
+        // The same project passes, also through a subfolder of it.
+        assert!(check_markers(Some(&common), "s", "claude-code", Some(&top_text)).is_ok());
+        let sub = top.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let sub_text = sub.display().to_string();
+        assert!(check_markers(Some(&common), "s", "claude-code", Some(&sub_text)).is_ok());
+        let other_text = other.display().to_string();
+        for project in [Some(other_text.as_str()), None, Some("/no/such/folder")] {
+            let refusal = check_markers(Some(&common), "s", "claude-code", project).unwrap_err();
+            assert_eq!(refusal.code, "launch-environment");
+            assert!(
+                refusal.message.contains("ADLC_NEXT_PROJECT"),
+                "{}",
+                refusal.message
+            );
+        }
+        let refusal = check_markers(Some(&common), "s", "other", Some(&top_text)).unwrap_err();
+        assert!(
+            refusal.message.contains("ADLC_NEXT_HARNESS"),
+            "{}",
+            refusal.message
+        );
+        // No record, or a record from an older core, leaves the check to the project check.
+        assert!(check_markers(Some(&common), "s-2", "claude-code", None).is_ok());
+        assert!(check_markers(None, "s", "claude-code", None).is_ok());
+        record(&common, "s-old", &launch(None, None)).unwrap();
+        let mut old = read_record(&common, "s-old").unwrap().unwrap();
+        old.as_object_mut().unwrap().remove("harness");
+        std::fs::write(record_file(&common, "s-old"), old.to_string()).unwrap();
+        assert!(check_markers(Some(&common), "s-old", "claude-code", None).is_ok());
+        // A record with a project that is not text is not a session-start record.
+        std::fs::write(
+            record_file(&common, "s-bad"),
+            json!({"schema": SCHEMA, "grant": null, "eval": null, "project": 7}).to_string(),
+        )
+        .unwrap();
+        assert!(check_markers(Some(&common), "s-bad", "claude-code", Some(&top_text)).is_err());
+    }
+
+    #[test]
+    fn every_git_folder_above_is_found_by_files_alone() {
+        let repo = crate::testutil::temp_repo("launch-common-files");
+        let found = crate::git::discover(&repo).unwrap().common_dir;
+        let sub = repo.join("a/b");
+        std::fs::create_dir_all(&sub).unwrap();
+        let by_files = |dir: &Path| common_dirs_by_files(dir).unwrap();
+        // The nearest repository comes first; any repository above the scratch folder follows.
+        assert_eq!(by_files(&repo).first(), Some(&found));
+        assert_eq!(by_files(&sub).first(), Some(&found));
+        // A worktree's `.git` file leads to the same shared folder.
+        crate::testutil::git(&repo, &["commit", "--allow-empty", "-q", "-m", "base"]).unwrap();
+        let outside = temp_dir("launch-common-files-tree");
+        let tree = outside.join("tree");
+        crate::testutil::git(
+            &repo,
+            &["worktree", "add", "-q", "--detach", tree.to_str().unwrap()],
+        )
+        .unwrap();
+        assert_eq!(by_files(&tree).first(), Some(&found));
+        // A nested repository comes first, then the repository around it.
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        crate::testutil::init_repo(&nested);
+        let dirs = by_files(&nested);
+        assert_ne!(dirs.first(), Some(&found));
+        assert!(dirs.contains(&found), "{dirs:?}");
+        // An entry that is not a valid repository does not hide the repository above it:
+        // an empty `.git` folder, a `.git` folder with only an empty HEAD, and, on Unix, a
+        // `.git` link to an empty folder or a dangling `.git` link.
+        let planted = |name: &str| {
+            let dir = repo.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        };
+        let empty = planted("empty");
+        std::fs::create_dir(empty.join(".git")).unwrap();
+        let head = planted("head");
+        std::fs::create_dir(head.join(".git")).unwrap();
+        std::fs::write(head.join(".git/HEAD"), "").unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut forms = vec![empty, head];
+        #[cfg(unix)]
+        {
+            let linked = planted("linked");
+            let target = planted("empty-target");
+            std::os::unix::fs::symlink(&target, linked.join(".git")).unwrap();
+            let dangling = planted("dangling");
+            std::os::unix::fs::symlink(repo.join("no-such-target"), dangling.join(".git")).unwrap();
+            forms.push(linked);
+            forms.push(dangling);
+        }
+        for dir in forms {
+            assert!(by_files(&dir).contains(&found), "{}", dir.display());
+        }
+        // A `.git` entry that exists but cannot be read fails closed.
+        let broken = planted("broken");
+        std::fs::write(broken.join(".git"), "not a gitdir line\n").unwrap();
+        assert!(common_dirs_by_files(&broken).is_err());
+        std::fs::write(broken.join(".git"), "gitdir: no-such-folder\n").unwrap();
+        assert!(common_dirs_by_files(&broken).is_err());
+        // No `.git` anywhere above.
+        let plain = temp_dir("launch-common-files-plain");
+        if !plain.ancestors().any(|dir| dir.join(".git").exists()) {
+            assert!(by_files(&plain).is_empty());
         }
     }
 
@@ -1016,6 +1442,117 @@ mod tests {
         )
         .unwrap();
         assert!(check_routes(Some(&*dir), "bad", &launched).is_err());
+    }
+
+    #[test]
+    fn new_proxy_credentials_pass_the_launch_check_and_a_new_proxy_port_refuses() {
+        let dir = temp_dir("launch-proxy");
+        let proxy = |token: &str, port: &str| {
+            format!(
+                "http://agent:{}@127.0.0.1:{port}",
+                ["synthetic", "proxy", token].join("-")
+            )
+        };
+        let launched = routes(&[("HTTPS_PROXY", &proxy("one", "3128"))]);
+        record(
+            &dir,
+            "s",
+            &Launch {
+                routes: launched.clone(),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        let rotated = routes(&[("HTTPS_PROXY", &proxy("two", "3128"))]);
+        assert!(check_routes(Some(&*dir), "s", &rotated).is_ok());
+        let moved = routes(&[("HTTPS_PROXY", &proxy("one", "3129"))]);
+        let error = check_routes(Some(&*dir), "s", &moved).unwrap_err();
+        assert_eq!(error.code, "launch-environment");
+        assert!(
+            error.message.contains("HTTPS_PROXY (port)"),
+            "{}",
+            error.message
+        );
+        assert!(!error.message.contains("synthetic"), "{}", error.message);
+    }
+
+    #[test]
+    fn a_curl_proxy_ca_or_gh_login_must_match_the_launch_environment() {
+        let dir = temp_dir("launch-transport");
+        let system = dir.join("system");
+        let own = dir.join("own");
+        for folder in [&system, &own] {
+            std::fs::create_dir(folder).unwrap();
+            crate::testutil::write_executable(
+                &folder.join(if cfg!(windows) { "curl.exe" } else { "curl" }),
+                &format!("#!/bin/sh\n# {}\n", folder.display()),
+                0o755,
+            );
+        }
+        let path = system.to_str().unwrap().to_string();
+        let launched = routes(&[("PATH", &path)]);
+        record(
+            &dir,
+            "s",
+            &Launch {
+                routes: launched.clone(),
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        assert!(check_routes(Some(&*dir), "s", &launched).is_ok());
+        let earlier = std::env::join_paths([&own, &system])
+            .unwrap()
+            .into_string()
+            .unwrap();
+        for (now, name) in [
+            // A program placed earlier on the search path.
+            (routes(&[("PATH", &earlier)]), crate::routes::CURL_PROGRAM),
+            // A proxy, or a CA bundle, set after launch.
+            (
+                routes(&[("PATH", &path), ("HTTPS_PROXY", "http://127.0.0.1:9")]),
+                "HTTPS_PROXY",
+            ),
+            (
+                routes(&[("PATH", &path), ("CURL_CA_BUNDLE", "/tmp/own-ca.pem")]),
+                "CURL_CA_BUNDLE",
+            ),
+            // Another gh login folder.
+            (
+                routes(&[("PATH", &path), ("XDG_CONFIG_HOME", "/tmp/own-config")]),
+                "XDG_CONFIG_HOME",
+            ),
+        ] {
+            let error = check_routes(Some(&*dir), "s", &now).unwrap_err();
+            assert_eq!(error.code, "launch-environment");
+            assert!(error.message.contains(name), "{}", error.message);
+        }
+        // These alone need no record, as the home folder does not.
+        let elsewhere = routes(&[
+            ("PATH", &earlier),
+            ("HTTPS_PROXY", "http://127.0.0.1:9"),
+            ("SSL_CERT_FILE", "/tmp/own-ca.pem"),
+            ("XDG_CONFIG_HOME", "/tmp/own-config"),
+        ]);
+        assert!(check_routes(Some(&*dir), "other", &elsewhere).is_ok());
+        assert!(check_routes(None, "s", &elsewhere).is_ok());
+        // A record from an older core holds routes without the curl program. That entry, and
+        // the proxy, CA and gh login variables, are then not checked. The other route
+        // variables still are.
+        let mut older = launched.clone();
+        older.remove(crate::routes::CURL_PROGRAM);
+        record(
+            &dir,
+            "older",
+            &Launch {
+                routes: older,
+                ..launch(None, None)
+            },
+        )
+        .unwrap();
+        assert!(check_routes(Some(&*dir), "older", &elsewhere).is_ok());
+        let curl = routes(&[("PATH", &path), ("ADLC_CURL", "/tmp/own-curl")]);
+        assert!(check_routes(Some(&*dir), "older", &curl).is_err());
     }
 
     #[test]
@@ -1282,6 +1819,146 @@ mod tests {
         assert!(startup_write_denial(root, "mcp__box__exec", &deep, &env_files).is_some());
     }
 
+    /// On Windows, a short 8.3 name of the records' parent folder reaches the same folder.
+    #[cfg(windows)]
+    #[test]
+    fn the_guard_denies_record_writes_through_a_short_folder_name() {
+        let top = crate::testutil::temp_repo("launch-records-short");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::build_steps());
+        std::fs::create_dir_all(top.join(".git/adlc-next/claude-code")).unwrap();
+        if !top.join(".git/ADLC-N~1").is_dir() {
+            adlc_paths::normalise::short_names::skip_without_short_names(&top);
+            return;
+        }
+        let record = ".git/ADLC-N~1/claude-code/6f74686572.json";
+        for args in [
+            json!({"filePath": top.join(record), "content": "{}"}),
+            json!({"filePath": record, "content": "{}"}),
+        ] {
+            let reply = engine
+                .handle(&json!({"session":"s", "op":"tool-before", "tool":"write", "args":args}));
+            assert_eq!(reply["decision"], "deny", "{args}: {reply}");
+        }
+    }
+
+    /// The guards for folders under the git folder, read with a Windows root. The root is
+    /// text only, so these run on every host.
+    #[test]
+    fn guarded_folders_are_named_in_any_windows_spelling() {
+        use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+        let root = r"C:\Users\runneradmin\repo";
+        let parent = ".git/adlc-next";
+        for folder in [".git/adlc-next/claude-code", ".git/adlc-next/judge"] {
+            let writes = |path: String| {
+                let args = json!({"filePath": path, "content": "{}"});
+                writes_guarded_folder(root, parent, folder, "write", &args).is_some()
+            };
+            for path in [
+                format!(r"{root}\{folder}\x.json"),
+                format!(r"C:\USERS\runneradmin\repo\{folder}\x.json"),
+                format!(r"C:\Users\RunnerAdmin\REPO\{folder}\x.json"),
+                format!(r"C:\Users\other\..\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\server\share\{folder}\x.json"),
+                format!(r"\\.\C:\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\C:\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\UNC\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\.\UNC\localhost\C$\Users\runneradmin\repo\{folder}\x.json"),
+                format!(r"\\?\GLOBALROOT\Device\HarddiskVolume1\{folder}\x.json"),
+                format!("/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("/cygdrive/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("/mnt/c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("{folder}/x.json"),
+            ] {
+                assert!(writes(path.clone()), "{path}");
+            }
+            for command in [
+                format!("echo x > C:/USERS/runneradmin/repo/{folder}/x.json"),
+                format!("echo x > /c/Users/runneradmin/repo/{folder}/x.json"),
+                format!("echo x > /C/users/RunnerAdmin/repo/{folder}/x.json"),
+                format!("echo x > /cygdrive/c/Users/runneradmin/repo/{folder}/x.json"),
+            ] {
+                let shell = json!({ "command": command });
+                assert!(
+                    writes_guarded_folder(root, parent, folder, "bash", &shell).is_some(),
+                    "{command}"
+                );
+            }
+            for path in [
+                format!(r"{root}\notes.txt"),
+                format!(r"C:\Users\runneradmin\other\{folder}\x.json"),
+                format!(r"D:\Users\runneradmin\repo\{folder}\x.json"),
+                format!("/c/Users/runneradmin/other/{folder}/x.json"),
+                format!("/d/Users/runneradmin/repo/{folder}/x.json"),
+                "/c/Users/runneradmin/notes.txt".to_string(),
+                "notes.txt".to_string(),
+            ] {
+                assert!(!writes(path.clone()), "{path}");
+            }
+            // A short name gets its long name. One the host cannot spell counts as the folder.
+            let short = format!(r"C:\Users\RUNNER~1\repo\{folder}\x.json");
+            let model = |path: &str| match path.to_ascii_lowercase().as_str() {
+                "c:/users/runner~1" => Lookup::Long("runneradmin".into()),
+                _ => Lookup::Missing,
+            };
+            assert!(with_model_disk(model, || writes(short.clone())), "{short}");
+            let notes = r"C:\Users\RUNNER~1\repo\notes.txt".to_string();
+            assert!(!with_model_disk(model, || writes(notes.clone())), "{notes}");
+            // A path that the core cannot place gets its own denial.
+            let unplaced = with_model_disk(
+                |_| Lookup::Failed,
+                || {
+                    let args = json!({"filePath": notes.clone(), "content": "{}"});
+                    writes_guarded_folder(root, parent, folder, "write", &args)
+                },
+            );
+            assert_eq!(unplaced, Some(GuardedWrite::Unplaced), "{notes}");
+        }
+        // A Unix root keeps exact letter case.
+        let args = json!({"filePath": "/work/repo/.GIT/adlc-next/judge/x", "content": "x"});
+        assert!(
+            writes_guarded_folder("/work/repo", parent, ".git/adlc-next/judge", "write", &args)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn plain_roots_drop_the_verbatim_prefix() {
+        for (root, plain) in [
+            (r"\\?\C:\Users\x\repo", r"C:\Users\x\repo"),
+            (r"\\?\UNC\server\share\repo", r"\\server\share\repo"),
+            (r"C:\Users\x\repo", r"C:\Users\x\repo"),
+            ("/work/repo", "/work/repo"),
+        ] {
+            assert_eq!(plain_root(Path::new(root)), plain, "{root}");
+        }
+    }
+
+    /// The startup-file check reads the long spelling of a path, and fails closed when the
+    /// host cannot give it.
+    #[test]
+    fn startup_files_are_named_through_short_names() {
+        use adlc_paths::normalise::short_names::{Lookup, with_model_disk};
+        let model = |path: &str| match path.to_ascii_lowercase().as_str() {
+            "c:/users/x/bashrc~1" => Lookup::Long(".bashrc".into()),
+            "c:/users/locked~1" => Lookup::Failed,
+            _ => Lookup::Missing,
+        };
+        let check = |path: &str, env_files: &[PathBuf]| {
+            with_model_disk(model, || startup_path(Path::new(path), env_files))
+        };
+        assert!(check("C:/Users/x/BASHRC~1", &[]));
+        assert!(check("C:/Users/LOCKED~1/notes.txt", &[]));
+        assert!(!check("C:/Users/x/NOTES~1.TXT", &[]));
+        assert!(!check("C:/Users/x/notes.txt", &[]));
+        // An environment file that the host cannot spell may be any written path.
+        let locked = [PathBuf::from("C:/Users/LOCKED~1/env")];
+        assert!(check("C:/Users/x/notes.txt", &locked));
+        let plain = [PathBuf::from("C:/Users/x/env")];
+        assert!(!check("C:/Users/x/notes.txt", &plain));
+        assert!(check("C:/Users/x/env", &plain));
+    }
+
     #[test]
     fn the_guard_denies_writes_to_the_records_without_a_run() {
         let top = crate::testutil::temp_repo("launch-records");
@@ -1381,155 +2058,5 @@ mod tests {
                 .message
                 .contains("unusable")
         );
-    }
-
-    #[test]
-    fn claude_code_config_files_cover_every_level_and_the_mcp_config() {
-        let env = |name: &str| match name {
-            "HOME" => Some("/home/u".to_string()),
-            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
-            _ => None,
-        };
-        let files = claude_config_files(env, &[Path::new("/work/repo")]);
-        for file in [
-            "/cfg/claude/settings.json",
-            "/cfg/claude/.claude.json",
-            "/home/u/.claude.json",
-            "/home/u/.claude/settings.local.json",
-            "/work/repo/.claude/settings.json",
-            "/work/repo/.claude/settings.local.json",
-            "/work/repo/.mcp.json",
-        ] {
-            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
-        }
-        let root = Path::new("/work/repo");
-        for (tool, args) in [
-            (
-                "write",
-                json!({"filePath": "/work/repo/.mcp.json", "content": "{}"}),
-            ),
-            ("edit", json!({"filePath": "/home/u/.claude.json"})),
-            (
-                "bash",
-                json!({"command": "echo '{}' > .claude/settings.local.json"}),
-            ),
-            (
-                "bash",
-                json!({"command": "cp /tmp/x /cfg/claude/settings.json"}),
-            ),
-        ] {
-            assert!(
-                claude_config_write_denial(root, &files, tool, &args).is_some(),
-                "{tool} {args}"
-            );
-        }
-        for (tool, args) in [
-            ("read", json!({"filePath": "/work/repo/.mcp.json"})),
-            ("bash", json!({"command": "cat .claude/settings.json"})),
-            (
-                "write",
-                json!({"filePath": "/work/repo/notes/settings.json", "content": "{}"}),
-            ),
-        ] {
-            assert!(
-                claude_config_write_denial(root, &files, tool, &args).is_none(),
-                "{tool} {args}"
-            );
-        }
-    }
-
-    #[test]
-    fn adapter_files_and_folders_are_protected_for_both_harnesses() {
-        let env = |name: &str| match name {
-            "HOME" => Some("/home/u".to_string()),
-            "CLAUDE_CONFIG_DIR" => Some("/cfg/claude".to_string()),
-            "XDG_CONFIG_HOME" => Some("/xdg".to_string()),
-            "OPENCODE_CONFIG" => Some("/etc/oc/custom.json".to_string()),
-            _ => None,
-        };
-        let (files, folders) = adapter_paths(env, &[Path::new("/work/repo")]);
-        for folder in [
-            "/cfg/claude/adlc-next",
-            "/home/u/.claude/adlc-next",
-            "/xdg/opencode/plugins",
-            "/home/u/.config/opencode/plugins",
-            "/work/repo/.opencode/plugins",
-        ] {
-            assert!(
-                folders.contains(&PathBuf::from(folder)),
-                "{folder}: {folders:?}"
-            );
-        }
-        for file in [
-            "/home/u/.claude/commands/adlc-next.md",
-            "/xdg/opencode/opencode.json",
-            "/home/u/.config/opencode/opencode.jsonc",
-            "/work/repo/opencode.json",
-            "/etc/oc/custom.json",
-        ] {
-            assert!(files.contains(&PathBuf::from(file)), "{file}: {files:?}");
-        }
-        let root = Path::new("/work/repo");
-        for (tool, args) in [
-            (
-                "write",
-                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs", "content": "x"}),
-            ),
-            (
-                "write",
-                json!({"filePath": "/cfg/claude/adlc-next/hook.mjs", "content": "x"}),
-            ),
-            (
-                "write",
-                json!({"filePath": "/xdg/opencode/plugins/adlc-next/binary.json", "content": "\"/tmp/x\""}),
-            ),
-            (
-                "write",
-                json!({"filePath": "/xdg/opencode/plugins/other.ts", "content": "x"}),
-            ),
-            ("edit", json!({"filePath": "/work/repo/opencode.json"})),
-            (
-                "bash",
-                json!({"command": "cp /tmp/x /home/u/.claude/adlc-next/hook.mjs"}),
-            ),
-            (
-                "bash",
-                json!({"command": "rm -rf /home/u/.claude/adlc-next"}),
-            ),
-            ("bash", json!({"command": "rm -rf /xdg/opencode"})),
-            ("bash", json!({"command": "echo '{}' > opencode.json"})),
-            (
-                "bash",
-                json!({"command": "mkdir -p .opencode/plugins && touch .opencode/plugins/a.ts"}),
-            ),
-        ] {
-            assert!(
-                adapter_write_denial(root, &files, &folders, tool, &args).is_some(),
-                "{tool} {args}"
-            );
-        }
-        for (tool, args) in [
-            (
-                "read",
-                json!({"filePath": "/home/u/.claude/adlc-next/hook.mjs"}),
-            ),
-            (
-                "bash",
-                json!({"command": "cat /xdg/opencode/plugins/adlc-next/binary.json"}),
-            ),
-            (
-                "write",
-                json!({"filePath": "/work/repo/src/plugins/a.ts", "content": "x"}),
-            ),
-            (
-                "write",
-                json!({"filePath": "/work/repo/adapters/opencode/index.ts", "content": "x"}),
-            ),
-        ] {
-            assert!(
-                adapter_write_denial(root, &files, &folders, tool, &args).is_none(),
-                "{tool} {args}"
-            );
-        }
     }
 }

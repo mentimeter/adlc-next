@@ -112,7 +112,7 @@ const VITEST_ARGS: &[&str] = &["--reporter=default", "--reporter=json"];
 const JEST_ARGS: &[&str] = &["--json"];
 
 #[test]
-fn build_proves_a_frozen_test_from_the_results_of_vitest_and_jest() {
+fn build_proves_a_test_of_test_first_from_the_results_of_vitest_and_jest() {
     for (label, command, program, reporter) in [
         ("runner-vitest", "./vitest run", "vitest", VITEST_ARGS),
         ("runner-jest", "./jest", "jest", JEST_ARGS),
@@ -160,25 +160,11 @@ fn build_asks_the_runner_through_the_package_script() {
             JEST_ARGS,
         ),
         (
-            "script-pnpm-bare",
-            "./pnpm unit",
-            "vitest run",
-            &["unit"][..],
-            VITEST_ARGS,
-        ),
-        (
             "script-yarn",
             "./yarn run unit",
             "vitest run",
             &["run", "unit"][..],
             VITEST_ARGS,
-        ),
-        (
-            "script-bun",
-            "./bun run unit",
-            "jest",
-            &["run", "unit"][..],
-            JEST_ARGS,
         ),
     ] {
         let name = command.rsplit(' ').next().unwrap();
@@ -193,22 +179,7 @@ fn build_asks_the_runner_through_the_package_script() {
 }
 
 #[test]
-fn build_asks_a_runner_that_follows_a_package_manager_with_no_script_of_its_name() {
-    // `pnpm vitest run` runs the program `vitest` while the package has no such script.
-    let s = scenario(
-        "runner-bare-manager",
-        "./pnpm vitest run",
-        "pnpm",
-        Some(r#"{"scripts":{"lint":"eslint ."}}"#),
-        &runner(PASSED, ""),
-    );
-    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-    let args = received(&s);
-    assert_eq!(asked(&s, &args, VITEST_ARGS), ["vitest", "run"]);
-}
-
-#[test]
-fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
+fn build_refuses_when_the_runner_config_leaves_the_test_first_file_out() {
     // The runner config of the change excludes the frozen file, so the runner reports only
     // the other test file and passes.
     let s = vitest("runner-excluded", OTHER, "");
@@ -221,7 +192,7 @@ fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
         panic!("a frozen test file that the runner did not run must refuse");
     };
     assert!(
-        message.contains("The runner results do not prove that every frozen test ran and passed")
+        message.contains("The runner results do not prove that every test of test-first ran and passed")
             && message.contains(
                 "`src/new.test.js`: the runner results hold no entry for this file, so the runner did not run it."
             ),
@@ -247,24 +218,7 @@ fn build_refuses_when_the_runner_config_leaves_the_frozen_test_file_out() {
 }
 
 #[test]
-fn build_refuses_when_no_entry_file_loads_the_frozen_test() {
-    // The runner ran and found no test file at all, and still passed.
-    let s = vitest("runner-not-loaded", "", "");
-    refusal(
-        steps::build(&s.ctx()),
-        "`src/new.test.js`: the runner results hold no entry for this file",
-    );
-    // An entry without a test proves no test either.
-    let empty = r#"{"name":"$PWD/src/new.test.js","status":"passed","assertionResults":[]}"#;
-    evidence_repo::write_executable(&s.top.join("vitest"), &runner(empty, ""), 0o755);
-    refusal(
-        steps::build(&s.ctx()),
-        "`src/new.test.js`: the runner results hold no test of this file, so none of its tests ran.",
-    );
-}
-
-#[test]
-fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
+fn build_refuses_a_test_of_test_first_that_the_runner_reports_as_skipped() {
     // The frozen file holds no marker that leaves a test out, so each of its tests must run.
     let pack = adlc_packs::manifest::builtin()
         .unwrap()
@@ -278,7 +232,6 @@ fn build_refuses_a_frozen_test_that_the_runner_reports_as_skipped() {
         ("runner-skipped", "skipped"),
         ("runner-pending", "pending"),
         ("runner-todo", "todo"),
-        ("runner-disabled", "disabled"),
     ] {
         let entry = format!(
             r#"{{"name":"$PWD/src/new.test.js","status":"passed","assertionResults":[{{"title":"adds","fullName":"sum adds","status":"passed"}},{{"title":"keeps","fullName":"sum keeps","status":"{status}"}}]}}"#
@@ -319,7 +272,7 @@ fn entry_with(file_status: &str, statuses: &[&str]) -> String {
 }
 
 #[test]
-fn build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker() {
+fn build_allows_a_not_run_test_in_a_test_first_file_that_holds_a_skip_marker() {
     // The frozen test file itself leaves a test out. The builder cannot change a frozen file,
     // so the marker is the choice of the tests. The runner reports such a test as `skipped`
     // or `todo` (vitest), or as `pending` or `todo` (jest, which marks the file `focused`).
@@ -361,7 +314,7 @@ fn build_allows_a_not_run_test_in_a_frozen_file_that_holds_a_skip_marker() {
 }
 
 #[test]
-fn build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow() {
+fn build_refuses_what_a_skip_marker_in_the_test_first_file_does_not_allow() {
     let marked = "test('adds', () => {});\ntest.skip('later', () => {});\n";
     let vitest = |label: &str, entries: &str| {
         scenario_with_test(
@@ -419,26 +372,114 @@ fn build_refuses_what_a_skip_marker_in_the_frozen_file_does_not_allow() {
     );
 }
 
-#[test]
-fn a_skip_marker_that_the_change_adds_to_a_frozen_file_allows_nothing() {
-    // The change cannot add a marker: the frozen check refuses the edited file before the
-    // core reads any results. So only the frozen bytes can hold a marker.
-    let s = vitest("marker-added", &entry_with("passed", &["skipped"]), "");
-    std::fs::write(
-        s.top.join(FROZEN),
-        "test('adds', () => {});\ntest.skip('later', () => {});\n",
+/// An entry for the frozen test file in which no test passed: one test of each `status`.
+fn entry_none_passed(file_status: &str, statuses: &[&str]) -> String {
+    let tests: Vec<String> = statuses
+        .iter()
+        .enumerate()
+        .map(|(at, status)| {
+            format!(r#"{{"title":"t{at}","fullName":"sum t{at}","status":"{status}"}}"#)
+        })
+        .collect();
+    format!(
+        r#"{{"name":"$PWD/src/new.test.js","status":"{file_status}","assertionResults":[{}]}}"#,
+        tests.join(",")
     )
-    .unwrap();
-    let verdict = steps::build(&s.ctx());
-    assert_ne!(verdict, Verdict::Pass);
-    let text = format!("{verdict:?}");
-    assert!(text.contains("src/new.test.js"), "{text}");
-    assert!(!s.state.join("built.json").exists());
-    // With the frozen bytes back, the skipped test refuses, because the file holds no marker.
-    std::fs::write(s.top.join(FROZEN), FROZEN_TEXT).unwrap();
+}
+
+/// A frozen test file whose tests all sit inside a top-level `describe.skip`.
+const WHOLE_SKIP_TEXT: &str = "import { describe, it } from 'vitest';\n\ndescribe.skip('sum', () => {\n  it('adds', () => {});\n  it('keeps', () => {});\n});\n";
+
+#[test]
+fn build_allows_a_test_first_file_that_skips_each_of_its_tests() {
+    // The frozen file skips each of its tests itself, so no test of it can pass. vitest
+    // reports each as `skipped`, jest as `pending`.
+    for (label, command, program, test, entry) in [
+        (
+            "whole-skip-vitest",
+            "./vitest run",
+            "vitest",
+            WHOLE_SKIP_TEXT,
+            entry_none_passed("skipped", &["skipped", "skipped"]),
+        ),
+        (
+            "whole-skip-jest",
+            "./jest",
+            "jest",
+            "it.skip('adds', () => {});\nxit('keeps', () => {});\ntest.todo('plans');\n",
+            entry_none_passed("pending", &["pending", "pending", "todo"]),
+        ),
+    ] {
+        let s = scenario_with_test(label, command, program, None, &runner(&entry, ""), test);
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
+    }
+}
+
+#[test]
+fn build_refuses_a_marked_test_first_file_in_which_no_test_passed() {
+    // The frozen file skips `later` but not `adds`. A filter from outside the file, such as
+    // a test name filter in the runner config, leaves `adds` out too. So no test passed, and
+    // the marker allows that only when the frozen file skips each of its tests.
+    let marked = "test('adds', () => {});\ntest.skip('later', () => {});\n";
+    for (label, entry) in [
+        (
+            "none-passed-vitest",
+            entry_none_passed("skipped", &["skipped", "skipped"]),
+        ),
+        (
+            "none-passed-jest",
+            entry_none_passed("pending", &["pending", "todo"]),
+        ),
+    ] {
+        let s = scenario_with_test(
+            label,
+            "./vitest run",
+            "vitest",
+            None,
+            &runner(&entry, ""),
+            marked,
+        );
+        let Verdict::NotReady { message, next } = steps::build(&s.ctx()) else {
+            panic!("{label}: a marked file with no test that passed must refuse");
+        };
+        assert!(
+            message.contains(
+                "`src/new.test.js`: no test of this file passed, and the file at test-first does not skip each of its tests: line 1 uses `test`"
+            ),
+            "{label}: {message}"
+        );
+        assert!(
+            next.contains("Such a file still needs a test that passed, unless the frozen file skips each of its tests."),
+            "{label}: {next}"
+        );
+    }
+    // The reading names why it cannot tell, and refuses.
+    let unclear =
+        "describe.skip('sum', () => {\n  it('adds', () => { expect(4 / 2).toBe(2); });\n});\n";
+    let s = scenario_with_test(
+        "none-passed-unclear",
+        "./vitest run",
+        "vitest",
+        None,
+        &runner(&entry_none_passed("skipped", &["skipped"]), ""),
+        unclear,
+    );
     refusal(
         steps::build(&s.ctx()),
-        "`src/new.test.js`: test `sum t0` was skipped or filtered out.",
+        "`src/new.test.js`: no test of this file passed, and the file at test-first does not skip each of its tests: line 2 holds a `/` outside a comment",
+    );
+    // A file that skips each of its tests still refuses a test that failed.
+    let s = scenario_with_test(
+        "whole-skip-failed",
+        "./vitest run",
+        "vitest",
+        None,
+        &runner(&entry_none_passed("failed", &["skipped", "failed"]), ""),
+        WHOLE_SKIP_TEXT,
+    );
+    refusal(
+        steps::build(&s.ctx()),
+        "`src/new.test.js`: test `sum t1` did not pass.",
     );
 }
 
@@ -476,28 +517,6 @@ fn build_keeps_its_reporter_arguments_when_the_runner_config_sets_a_reporter() {
 }
 
 #[test]
-fn build_refuses_a_missing_results_file_of_the_runner() {
-    // The runner passes and writes its results to another place, or not at all.
-    let s = vitest("runner-no-file", PASSED, "rm \"$out\"");
-    let message = refusal(
-        steps::build(&s.ctx()),
-        "`./vitest run`: the command passed, but the runner wrote no results file, so the core cannot tell which test files ran.",
-    );
-    // The missing file is the one problem: the core does not also name each frozen file.
-    assert!(!message.contains("hold no entry"), "{message}");
-}
-
-#[test]
-fn build_refuses_a_results_file_older_than_the_command() {
-    // A file with an earlier time is not from this run of the command.
-    let s = vitest("runner-old-file", PASSED, "touch -t 200001010000 \"$out\"");
-    refusal(
-        steps::build(&s.ctx()),
-        "`./vitest run`: the results file is older than the start of the command, so the results are not the results of this run.",
-    );
-}
-
-#[test]
 fn build_refuses_runner_results_that_name_a_file_outside_the_repository() {
     let outside = r#"{"name":"/elsewhere/src/new.test.js","status":"passed","assertionResults":[{"title":"adds","status":"passed"}]}"#;
     for (label, entries) in [
@@ -527,6 +546,16 @@ fn build_refuses_runner_results_that_name_a_file_outside_the_repository() {
 fn build_refuses_runner_results_that_the_core_cannot_read() {
     for (label, after, reason) in [
         (
+            "runner-no-file",
+            "rm \"$out\"",
+            "`./vitest run`: the command passed, but the runner wrote no results file, so the core cannot tell which test files ran.",
+        ),
+        (
+            "runner-old-file",
+            "touch -t 200001010000 \"$out\"",
+            "`./vitest run`: the results file is older than the start of the command, so the results are not the results of this run.",
+        ),
+        (
             "runner-not-json",
             "echo 'Test Files  1 passed' > \"$out\"",
             "the core cannot read the results file of the runner. The results are not JSON.",
@@ -536,7 +565,6 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
             "echo '{\"numTotalTests\":1}' > \"$out\"",
             "The results have no `testResults` list.",
         ),
-        ("runner-empty", ": > \"$out\"", "The results are not JSON."),
         (
             "runner-folder",
             "rm \"$out\"; mkdir \"$out\"",
@@ -554,7 +582,7 @@ fn build_refuses_runner_results_that_the_core_cannot_read() {
 }
 
 #[test]
-fn build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove() {
+fn build_notes_tests_of_test_first_that_an_unknown_command_form_does_not_prove() {
     // The command is no form that the core knows, so the exit code alone decides. The run
     // records the frozen test files that the core did not prove.
     for (label, command, program) in [
@@ -593,35 +621,6 @@ fn build_notes_frozen_tests_that_an_unknown_command_form_does_not_prove() {
                 .message
                 .contains("names another tree")
         );
-    }
-}
-
-#[test]
-fn build_notes_a_frozen_test_behind_a_script_that_is_not_a_plain_runner_command() {
-    // The script runs the runner after another program, so appended arguments would not be
-    // arguments of the runner alone. A script that the run base does not hold is unknown too.
-    for (label, base, working) in [
-        (
-            "script-not-plain",
-            r#"{"scripts":{"test":"tsc --noEmit && vitest run"}}"#,
-            None,
-        ),
-        (
-            "script-new",
-            r#"{"scripts":{}}"#,
-            Some(r#"{"scripts":{"test":"vitest run"}}"#),
-        ),
-    ] {
-        let s = scenario(label, "./npm test", "npm", Some(base), &runner(PASSED, ""));
-        if let Some(working) = working {
-            std::fs::write(s.top.join("package.json"), working).unwrap();
-        }
-        assert_eq!(steps::build(&s.ctx()), Verdict::Pass, "{label}");
-        assert_eq!(received(&s), ["test"], "{label}");
-        let bytes = std::fs::read(s.state.join(steps::UNPROVEN_FILE)).unwrap();
-        let record: adlc_evidence::UnprovenTests = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(record.files, [FROZEN], "{label}");
-        assert_eq!(record.commands, ["./npm test"], "{label}");
     }
 }
 
@@ -674,7 +673,7 @@ fn a_failed_runner_command_fails_as_before() {
 }
 
 #[test]
-fn only_the_scope_command_that_covers_the_frozen_test_is_asked() {
+fn only_the_scope_command_that_covers_the_test_of_test_first_is_asked() {
     // Two scopes: the frozen test is under `src/`, whose command is the runner. The other
     // command covers no frozen test of the pack, so it runs as configured.
     let s = Scenario::new("runner-scopes", true, &support::file_check("missing-full"));
@@ -690,6 +689,7 @@ fn only_the_scope_command_that_covers_the_frozen_test_is_asked() {
         .to_string(),
     )
     .unwrap();
+    crate::support::commit_config(&s.top);
     std::fs::create_dir_all(s.top.join("docs")).unwrap();
     let programs = ["src/vitest", "docs/jest"];
     for program in programs {

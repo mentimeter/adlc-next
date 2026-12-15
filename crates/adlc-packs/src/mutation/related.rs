@@ -1,4 +1,6 @@
+use super::workspace::Workspace;
 use super::*;
+use crate::{static_commands, test_proof, test_runner};
 use adlc_ticket::program::{Word, words};
 use std::collections::BTreeSet;
 
@@ -47,20 +49,38 @@ pub(crate) fn matches_words(actual: &[Word], expected: &[String]) -> bool {
 }
 
 pub(crate) fn match_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<&'a str>> {
+    match bind_prefix(actual, expected)? {
+        Some(Bound::Workspace(_)) => None,
+        Some(Bound::Dir(dir)) => Some(Some(dir)),
+        None => Some(None),
+    }
+}
+
+/// The word that a related prefix binds: a folder for `{dir}`, a workspace name for
+/// `{workspace}`.
+#[derive(Debug, Clone, Copy)]
+enum Bound<'a> {
+    Dir(&'a str),
+    Workspace(&'a str),
+}
+
+fn bind_prefix<'a>(actual: &'a [Word], expected: &[String]) -> Option<Option<Bound<'a>>> {
     let (first, tail) = actual.split_first()?;
     let (name, args) = expected.split_first()?;
     if program_name(&first.text) != name || tail.len() != args.len() {
         return None;
     }
-    let mut dir = None;
+    let mut bound = None;
     for (word, expected) in tail.iter().zip(args) {
         if expected == "{dir}" {
-            dir = Some(word.text.as_str());
+            bound = Some(Bound::Dir(word.text.as_str()));
+        } else if expected == "{workspace}" {
+            bound = Some(Bound::Workspace(word.text.as_str()));
         } else if word.text != *expected {
             return None;
         }
     }
-    Some(dir)
+    Some(bound)
 }
 
 /// The words after the runner in the selected command, checked against the form's options.
@@ -102,7 +122,12 @@ fn trailing(rule: &manifest::RelatedForm, tail: &[Word]) -> Option<Trailing> {
 fn form<'a, 'b>(
     pack: &'a Pack,
     args: &'b [Word],
-) -> Option<(usize, &'a manifest::RelatedForm, Option<&'b str>, Trailing)> {
+) -> Option<(
+    usize,
+    &'a manifest::RelatedForm,
+    Option<Bound<'b>>,
+    Trailing,
+)> {
     pack.mutation.related.iter().find_map(|rule| {
         let last = args.len().checked_sub(rule.ends_with.len())?;
         // Prefer the runner at the end, as a form without options requires.
@@ -113,15 +138,15 @@ fn form<'a, 'b>(
                 return None;
             }
             let trailing = trailing(rule, tail)?;
-            let dir = if prefix.is_empty() {
+            let bound = if prefix.is_empty() {
                 None
             } else {
                 pack.mutation
                     .related_prefixes
                     .iter()
-                    .find_map(|allowed| match_prefix(prefix, allowed))?
+                    .find_map(|allowed| bind_prefix(prefix, allowed))?
             };
-            Some((start, rule, dir, trailing))
+            Some((start, rule, bound, trailing))
         })
     })
 }
@@ -240,6 +265,15 @@ pub(crate) struct Planned {
     pub recheck: Option<(Vec<String>, manifest::RecheckForm)>,
     /// The commands that find the tested packages that depend on this file's package.
     pub dependents: Option<DependentsPlan>,
+    /// The kept options at the end of the related command, which stay last.
+    pub keep: Vec<String>,
+    /// How to measure which test units run a line, when the form says how.
+    pub coverage: Option<manifest::Coverage>,
+    /// How to build the mutants behind switches, when the form says how.
+    pub switch: Option<manifest::Switch>,
+    /// The rendered words before the form's arguments. A switch form with `files` puts its
+    /// words after them.
+    pub prefix: Vec<String>,
 }
 
 /// The commands that list the tested packages and the dependents of one package, and the
@@ -272,6 +306,8 @@ impl Planned {
                 command.push(literal(if word == "{project}" { project } else { word })?);
             }
         }
+        // The kept options stay last, as on the related command.
+        command.extend(self.keep.iter().cloned());
         Some(command.join(" "))
     }
 }
@@ -284,96 +320,419 @@ pub(crate) struct SameBuild {
     pub ignore: Option<String>,
 }
 
+/// The related plan of `file` when the selected `words` run a runner themselves. `script` is
+/// the form that a package script's text matched, with the script's options. The plan then
+/// must come from that form, and the related command keeps the options at its end.
+fn plan_file(
+    top: &Path,
+    pack: &Pack,
+    file: &str,
+    words: &[Word],
+    program: usize,
+    script: Option<(&manifest::RelatedForm, &[String])>,
+) -> Result<Planned, Why> {
+    let (start, rule, bound, mut trailing) = form(pack, &words[program..]).ok_or(NO_FORM)?;
+    let manager = program_name(&words[program].text);
+    let dir = match bound {
+        // `npm -w <dir> exec` runs in `<dir>` only when `<dir>` is one listed workspace.
+        Some(Bound::Dir(dir)) if manager == "npm" => {
+            super::workspace::npm_folder(top, dir)?;
+            Some(dir.to_owned())
+        }
+        Some(Bound::Dir(dir)) => Some(dir.to_owned()),
+        // `yarn workspace <name> exec` runs in the folder of the one workspace `<name>`, with
+        // the `exec` words of the project's Yarn major version.
+        Some(Bound::Workspace(name)) if manager == "yarn" => {
+            let [command, _, exec @ ..] = &words[program + 1..program + start] else {
+                return Err(NO_FORM);
+            };
+            if command.text != "workspace" {
+                return Err(NO_FORM);
+            }
+            let exec = exec
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>();
+            Some(super::workspace::yarn_exec_folder(top, name, &exec)?)
+        }
+        Some(Bound::Workspace(_)) => return Err(NO_FORM),
+        None => None,
+    };
+    let dir = dir.as_deref();
+    if let Some((expected, options)) = script {
+        if !std::ptr::eq(rule, expected) {
+            return Err(NO_FORM);
+        }
+        trailing.keep.extend(options.iter().cloned());
+        trailing.all.extend(options.iter().cloned());
+    }
+    let prefix = render_prefix(&words[..=program + start], program).ok_or(UNSAFE_WORD)?;
+    let literals = |words: &[String]| -> Result<Vec<String>, Why> {
+        words
+            .iter()
+            .map(|word| literal(word).ok_or(UNSAFE_WORD))
+            .collect()
+    };
+    let keep = literals(&trailing.keep)?;
+    let all = literals(&trailing.all)?;
+    let (placeholder, value) = if let Some(package) = &rule.package {
+        (
+            "{package}",
+            package_name(top, file, package)
+                .ok_or("the core cannot read the package name of the file")?,
+        )
+    } else {
+        let relative = if let Some(dir) = dir {
+            scoped_file(top, dir, file).ok_or(OUTSIDE_FOLDER)?
+        } else {
+            file
+        };
+        ("{file}", file_arg(relative))
+    };
+    // Keep the matched executable and replace only its trailing arguments. The selected
+    // command's own trailing words follow: all of them for a command that stands for the
+    // selected command, and the kept ones for a related command.
+    let render = |args: &[String], tail: &[String]| -> Option<String> {
+        let mut command = prefix.clone();
+        for word in args {
+            command.push(literal(if word == placeholder { &value } else { word })?);
+        }
+        command.extend(tail.iter().cloned());
+        Some(command.join(" "))
+    };
+    let same_build = rule
+        .same_build
+        .iter()
+        .map(|same| {
+            Some(SameBuild {
+                selected: render(&same.selected, &all)?,
+                related: render(&same.related, &keep)?,
+                ignore: same.ignore_lines_ending_with.clone(),
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(UNSAFE_WORD)?;
+    let dependents = rule
+        .dependents
+        .as_ref()
+        .filter(|_| rule.package.is_some())
+        .map(|dependents| {
+            Some(DependentsPlan {
+                package: value.clone(),
+                roots: render(&dependents.roots, &all)?,
+                dependents: render(&dependents.args, &all)?,
+                each: dependents.each.clone(),
+                keep: keep.clone(),
+            })
+        })
+        .map_or(Some(None), |plan| plan.map(Some))
+        .ok_or(UNSAFE_WORD)?;
+    Ok(Planned {
+        command: render(&rule.args, &keep).ok_or(UNSAFE_WORD)?,
+        require_test: rule.require_test,
+        same_build,
+        recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),
+        dependents,
+        keep,
+        coverage: rule.coverage.clone(),
+        switch: rule.switch.clone(),
+        prefix,
+    })
+}
+
+/// A file path as one runner argument. A path that could read as an option starts with `./`.
+fn file_arg(relative: &str) -> String {
+    if relative.starts_with('-') {
+        format!("./{relative}")
+    } else {
+        relative.into()
+    }
+}
+
+/// The package script that the selected command runs, when its text is a plain runner call
+/// that the core can reach (contract, "Mutation: related tests").
+#[derive(Debug)]
+struct ScriptRun {
+    script: test_proof::Script,
+    /// The words between the selected command and arguments for the script.
+    separator: &'static [&'static str],
+    /// The words of the script's text. The first word is the program.
+    words: Vec<Word>,
+    /// The folder of the script's `package.json`, from the repository top. Empty at the top.
+    folder: String,
+    /// Whether the `package.json` has a `pre` or `post` script for this script. The package
+    /// manager runs them around the script, so a run without the script would leave them out.
+    hooks: bool,
+    /// How the `exec` of the related command selects the same workspace folder.
+    workspace: Option<super::workspace::Workspace>,
+}
+
+/// The script run of `selected`, or `None` when the core cannot prove its text plain. The
+/// rule is the one of runner results at `build`: the manager passes arguments through to
+/// the script, the text is the same at the run base and in the working tree, and it holds
+/// only plain words. The text must also set no variables.
+fn script_run(top: &Path, base: &str, selected: &str) -> Result<ScriptRun, Why> {
+    let (script, workspace) = match super::workspace::script(top, selected) {
+        Some(selected) => selected.map(|selected| (selected.script, selected.workspace))?,
+        None => (test_proof::script_of(selected).ok_or(NO_FORM)?, None),
+    };
+    let separator = script
+        .pass_through()
+        .ok_or("the package manager does not pass arguments through to the script")?;
+    let changed = "the package script is not the same at the run base and in the working tree";
+    let texts =
+        static_commands::script_texts(top, base, &script.file, &script.name).ok_or(changed)?;
+    let text = match (texts.base, texts.working) {
+        (Some(before), Some(after)) if texts.in_base && before == after => after,
+        _ => return Err(changed),
+    };
+    let plain = "the package script is not plain words";
+    if !test_runner::plain_script(&text) {
+        return Err(plain);
+    }
+    let words = words(&text).map_err(|_| plain)?;
+    if words.first().is_none_or(|word| word.assignment_ok) {
+        return Err(plain);
+    }
+    let hooks = ["pre", "post"].iter().any(|when| {
+        static_commands::script_texts(top, base, &script.file, &format!("{when}{}", script.name))
+            .is_none_or(|texts| texts.base.is_some() || texts.working.is_some())
+    });
+    let folder = script
+        .file
+        .strip_suffix("package.json")
+        .ok_or(NO_FORM)?
+        .trim_end_matches('/')
+        .to_owned();
+    Ok(ScriptRun {
+        script,
+        separator,
+        words,
+        folder,
+        hooks,
+        workspace,
+    })
+}
+
+/// The related plan of `file` through the package script that the selected command runs.
+///
+/// - When the form's arguments only add words after the runner, the related command is the
+///   selected command, the manager's words that pass arguments through, and those words.
+/// - Otherwise the related command runs the runner through the manager's `exec`, in the
+///   script's folder, with the form's arguments and the script's options. The `exec` never
+///   fetches a runner that the project lacks. The form's prefixes
+///   must allow that `exec`, and the script must have no `pre` or `post` script.
+fn script_plan(
+    top: &Path,
+    pack: &Pack,
+    file: &str,
+    run: &ScriptRun,
+    selected: &str,
+    words: &[Word],
+    program: usize,
+) -> Result<Planned, Why> {
+    let no_runner = "the package script does not start with a runner that the pack knows";
+    let rule = pack
+        .mutation
+        .related
+        .iter()
+        .find(|rule| {
+            let ends = rule.ends_with.len();
+            run.words.len() >= ends
+                && run.words[0].text == rule.ends_with[0]
+                && matches_words(&run.words[..ends], &rule.ends_with)
+        })
+        .ok_or(no_runner)?;
+    if rule.package.is_some()
+        || !rule.same_build.is_empty()
+        || rule.dependents.is_some()
+        || rule.coverage.is_some()
+    {
+        return Err(no_runner);
+    }
+    let (runner, options) = run.words.split_at(rule.ends_with.len());
+    let options: Vec<String> = options.iter().map(|word| word.text.clone()).collect();
+    if !options
+        .iter()
+        .all(|word| rule.script_options.contains(word))
+    {
+        return Err("the package script has an option that the pack does not allow");
+    }
+    if let Some(added) = rule.args.strip_prefix(&rule.ends_with[1..]) {
+        let relative = if run.folder.is_empty() {
+            file
+        } else {
+            scoped_file(top, &run.folder, file).ok_or(OUTSIDE_FOLDER)?
+        };
+        let value = file_arg(relative);
+        let mut command = selected.trim_end().to_owned();
+        for word in run
+            .separator
+            .iter()
+            .copied()
+            .chain(added.iter().map(|word| {
+                if word == "{file}" {
+                    value.as_str()
+                } else {
+                    word.as_str()
+                }
+            }))
+        {
+            command.push(' ');
+            command.push_str(&literal(word).ok_or(UNSAFE_WORD)?);
+        }
+        return Ok(Planned {
+            command,
+            require_test: rule.require_test,
+            same_build: Vec::new(),
+            recheck: None,
+            dependents: None,
+            keep: Vec::new(),
+            coverage: None,
+            // Only a form that names its test files can switch here: the words of a test
+            // file follow the script's own words, as the form's arguments do.
+            switch: rule.switch.clone().filter(|form| form.files.is_some()),
+            prefix: render_prefix(words, program)
+                .ok_or(UNSAFE_WORD)?
+                .into_iter()
+                .chain(run.separator.iter().map(|word| (*word).to_owned()))
+                .collect(),
+        });
+    }
+    if run.hooks {
+        return Err("the package script has a pre or post script, which `exec` leaves out");
+    }
+    let manager = &words[program].text;
+    let exec: Vec<&str> = match (
+        run.script.manager.as_str(),
+        run.folder.as_str(),
+        &run.workspace,
+    ) {
+        ("yarn", _, Some(Workspace::Yarn { major, name })) => [manager.as_str(), "workspace", name]
+            .into_iter()
+            .chain(major.exec().iter().copied())
+            .collect(),
+        // `--no` and `--no-install` refuse to fetch a runner that the project lacks.
+        ("npm", "", _) => vec![manager, "exec", "--no", "--"],
+        ("pnpm", "", _) => vec![manager, "exec"],
+        ("pnpm", folder, _) => vec![manager, "--dir", folder, "exec"],
+        ("npm", folder, Some(Workspace::Npm)) => {
+            vec![manager, "-w", folder, "exec", "--no", "--"]
+        }
+        ("yarn", "", _) => vec![manager, "exec", "--"],
+        ("bun", "", _) if manager == "bun" => vec!["bunx", "--no-install"],
+        _ => return Err("the package manager has no `exec` form that runs in the script's folder"),
+    };
+    let mut direct = render_prefix(&words[..program], program).ok_or(UNSAFE_WORD)?;
+    for word in exec
+        .into_iter()
+        .chain(runner.iter().map(|word| word.text.as_str()))
+    {
+        direct.push(literal(word).ok_or(UNSAFE_WORD)?);
+    }
+    let direct = adlc_ticket::program::words(&direct.join(" ")).map_err(|_| UNSAFE_WORD)?;
+    plan_file(top, pack, file, &direct, program, Some((rule, &options))).map_err(|why| {
+        if why == NO_FORM {
+            "the pack does not allow the `exec` form of the package manager"
+        } else {
+            why
+        }
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn planned(
     top: &Path,
+    base: Option<&str>,
     packs: &[Pack],
     selected: &str,
     mutants: &[Mutant],
 ) -> BTreeMap<String, Planned> {
-    let Ok(words) = words(selected) else {
-        return BTreeMap::new();
-    };
-    let Some(program) = words.iter().position(|word| !word.assignment_ok) else {
-        return BTreeMap::new();
-    };
-    mutants
+    plans(top, base, packs, selected, mutants).0
+}
+
+/// Why the mutants of a file run the selected command, in plain words.
+pub(crate) type Why = &'static str;
+
+const NO_FORM: Why = "the test command does not end in a runner form that the pack knows";
+const UNSAFE_WORD: Why = "a word of the test command cannot be passed on as one plain word";
+const OUTSIDE_FOLDER: Why = "the file is not inside the folder that the test command names";
+
+/// The related plan of each pending file, and why the first file without a plan has none.
+pub(crate) fn plans(
+    top: &Path,
+    base: Option<&str>,
+    packs: &[Pack],
+    selected: &str,
+    mutants: &[Mutant],
+) -> (BTreeMap<String, Planned>, Option<Why>) {
+    let files = mutants
         .iter()
         .filter(|m| m.outcome == "pending")
         .map(|m| m.file.as_str())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .filter_map(|file| {
-            let pack = packs.iter().find(|pack| pack.owns(file))?;
-            let (start, rule, dir, trailing) = form(pack, &words[program..])?;
-            let prefix = render_prefix(&words[..=program + start], program)?;
-            let literals = |words: &[String]| -> Option<Vec<String>> {
-                words.iter().map(|word| literal(word)).collect()
-            };
-            let keep = literals(&trailing.keep)?;
-            let all = literals(&trailing.all)?;
-            let (placeholder, value) = if let Some(package) = &rule.package {
-                ("{package}", package_name(top, file, package)?)
-            } else {
-                let relative = if let Some(dir) = dir {
-                    scoped_file(top, dir, file)?
-                } else {
-                    file
-                };
-                let file_arg = if relative.starts_with('-') {
-                    format!("./{relative}")
-                } else {
-                    relative.into()
-                };
-                ("{file}", file_arg)
-            };
-            // Keep the matched executable and replace only its trailing arguments. The selected
-            // command's own trailing words follow: all of them for a command that stands for the
-            // selected command, and the kept ones for a related command.
-            let render = |args: &[String], tail: &[String]| -> Option<String> {
-                let mut command = prefix.clone();
-                for word in args {
-                    command.push(literal(if word == placeholder { &value } else { word })?);
+        .collect::<BTreeSet<_>>();
+    if files.is_empty() {
+        return (BTreeMap::new(), None);
+    }
+    let Ok(words) = words(selected) else {
+        return (BTreeMap::new(), Some(UNSAFE_WORD));
+    };
+    let Some(program) = words.iter().position(|word| !word.assignment_ok) else {
+        return (BTreeMap::new(), Some(NO_FORM));
+    };
+    // The script is the same for every file, so the core reads it once.
+    let mut script: Option<Result<ScriptRun, Why>> = None;
+    let mut why = None;
+    let mut plans = BTreeMap::new();
+    for file in files {
+        let Some(pack) = packs.iter().find(|pack| pack.owns(file)) else {
+            why.get_or_insert("no pack owns the file");
+            continue;
+        };
+        if pack.mutation.related.is_empty() {
+            why.get_or_insert("the pack names no related tests");
+            continue;
+        }
+        let direct = match plan_file(top, pack, file, &words, program, None) {
+            Ok(plan) => {
+                plans.insert(file.to_owned(), plan);
+                continue;
+            }
+            Err(why) => why,
+        };
+        let through_script = script
+            .get_or_insert_with(|| match base {
+                Some(base) => script_run(top, base, selected),
+                None if test_proof::script_of(selected).is_some()
+                    || super::workspace::selects(selected) =>
+                {
+                    Err("the one-off reply has no run base to check the package script")
                 }
-                command.extend(tail.iter().cloned());
-                Some(command.join(" "))
-            };
-            let same_build = rule
-                .same_build
-                .iter()
-                .map(|same| {
-                    Some(SameBuild {
-                        selected: render(&same.selected, &all)?,
-                        related: render(&same.related, &keep)?,
-                        ignore: same.ignore_lines_ending_with.clone(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let dependents = rule
-                .dependents
-                .as_ref()
-                .filter(|_| rule.package.is_some())
-                .map(|dependents| {
-                    Some(DependentsPlan {
-                        package: value.clone(),
-                        roots: render(&dependents.roots, &all)?,
-                        dependents: render(&dependents.args, &all)?,
-                        each: dependents.each.clone(),
-                        keep: keep.clone(),
-                    })
-                })
-                .map_or(Some(None), |plan| plan.map(Some))?;
-            Some((
-                file.into(),
-                Planned {
-                    command: render(&rule.args, &keep)?,
-                    require_test: rule.require_test,
-                    same_build,
-                    recheck: rule.recheck.clone().map(|form| (prefix.clone(), form)),
-                    dependents,
-                },
-            ))
-        })
-        .collect()
+                None => Err(NO_FORM),
+            })
+            .as_ref()
+            .map_err(|why| *why)
+            .and_then(|run| script_plan(top, pack, file, run, selected, &words, program));
+        match through_script {
+            Ok(plan) => {
+                plans.insert(file.to_owned(), plan);
+            }
+            // A direct form that matched says more than a command that runs no script.
+            Err(script) => {
+                why.get_or_insert(if direct == NO_FORM { script } else { direct });
+            }
+        }
+    }
+    (plans, why)
+}
+
+/// The line of the step summary that says why no file used a related command. Empty when
+/// one did.
+pub(crate) fn summary(result: &Value) -> String {
+    result["relatedUnavailable"]
+        .as_str()
+        .map(|why| format!("\nrelated unavailable: {why}"))
+        .unwrap_or_default()
 }
 
 pub(crate) struct Baselines<'a> {
@@ -389,8 +748,25 @@ pub(crate) fn passed(record: &Value, key: &str, command: &str) -> bool {
 }
 
 pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
+    // A classic verdict that removes a mutant from the survivors needs the classic baseline
+    // of this key. A carried outcome had the baseline of its own key.
+    let switched = mutant["path"] == "switch" || mutant["path"] == "switch-whole";
+    let decisive = ["killed", "timeout", "unviable"]
+        .iter()
+        .any(|outcome| mutant["outcome"] == *outcome);
+    if !switched && decisive && mutant["carried"] != true && !result["baselineMs"].is_u64() {
+        return false;
+    }
     if mutant["tests"] == "recheck" && mutant["outcome"] == "killed" && mutant["carried"] != true {
         return super::incremental::verified_recheck(result, mutant);
+    }
+    if mutant["tests"] == "covering" && mutant["outcome"] == "killed" && mutant["carried"] != true {
+        return super::coverage::verified(result, mutant);
+    }
+    // An outcome of the switched build needs that build under this key.
+    if (mutant["path"] == "switch" || mutant["path"] == "switch-whole") && mutant["carried"] != true
+    {
+        return super::switched::verified(result, mutant);
     }
     // A carried kill was established under its source key, not this one.
     mutant["outcome"] != "killed"
@@ -524,8 +900,12 @@ fn with_dependents(
 }
 
 /// The related command for each file whose related baseline passed.
+#[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare(
     top: &Path,
+    base: Option<&str>,
     packs: &[Pack],
     selected: &str,
     mutants: &[Mutant],
@@ -533,25 +913,47 @@ pub(crate) fn prepare(
     baselines: Baselines<'_>,
     verify: impl FnMut() -> Result<(), PackError>,
 ) -> Result<BTreeMap<String, String>, PackError> {
-    prepare_plans(top, packs, selected, mutants, deadline, baselines, verify)
-        .map(|prepared| prepared.related)
+    prepare_plans(
+        top, base, packs, selected, mutants, deadline, baselines, verify,
+    )
+    .map(|(prepared, _)| prepared.related)
 }
 
-/// As `prepare`, and also the plan of every candidate file.
+/// As `prepare`, and also the plan of every candidate file. When no pending file has a related
+/// command, it also says why (contract, "Mutation: related tests").
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn prepare_plans(
     top: &Path,
+    base: Option<&str>,
     packs: &[Pack],
     selected: &str,
     mutants: &[Mutant],
     deadline: Instant,
     baselines: Baselines<'_>,
     mut verify: impl FnMut() -> Result<(), PackError>,
-) -> Result<Prepared, PackError> {
+) -> Result<(Prepared, Option<Why>), PackError> {
     let mut outputs = BTreeMap::new();
-    let candidates: BTreeMap<_, _> = planned(top, packs, selected, mutants)
+    let (planned, mut why) = plans(top, base, packs, selected, mutants);
+    // A file keeps its coverage form also when its mutants run the selected command.
+    let coverage = planned
+        .iter()
+        .filter_map(|(file, plan)| Some((file.clone(), plan.coverage.clone()?)))
+        .collect();
+    // The same holds for its switch form.
+    let switch = planned
+        .iter()
+        .filter_map(|(file, plan)| Some((file.clone(), plan.switch.clone()?)))
+        .collect();
+    let candidates: BTreeMap<_, _> = planned
         .into_iter()
         .filter_map(|(file, plan)| {
-            with_dependents(top, &plan, deadline, &mut outputs).map(|plan| (file, plan))
+            let plan = with_dependents(top, &plan, deadline, &mut outputs);
+            if plan.is_none() {
+                why.get_or_insert(
+                    "the package listings name no smaller set of tests than the selected command",
+                );
+            }
+            plan.map(|plan| (file, plan))
         })
         .collect();
     // Commands that serve more than one file need the strongest requirement.
@@ -566,6 +968,7 @@ pub(crate) fn prepare_plans(
         if !baselines.records.contains_key(command) {
             let left = super::time_left(deadline);
             if left.is_zero() {
+                why.get_or_insert("no time was left for the related baseline");
                 break;
             }
             let started = Instant::now();
@@ -616,22 +1019,37 @@ pub(crate) fn prepare_plans(
             }
             baselines.records.insert(command.clone(), record);
         }
-        if baselines
-            .records
-            .get(command)
-            .is_some_and(|record| passed(record, baselines.key, command))
-        {
-            related.insert(file.clone(), command.clone());
+        match baselines.records.get(command) {
+            Some(record) if passed(record, baselines.key, command) => {
+                related.insert(file.clone(), command.clone());
+            }
+            Some(record) if record["sameBuild"] == false => {
+                why.get_or_insert(
+                    "the related command builds other features than the selected command",
+                );
+            }
+            _ => {
+                why.get_or_insert("the related baseline did not pass or found no test");
+            }
         }
     }
-    Ok(Prepared {
+    // Only a run in which no file has a related command says why.
+    let why = if related.is_empty() { why } else { None };
+    let prepared = Prepared {
         related,
         plans: candidates,
-    })
+        coverage,
+        switch,
+    };
+    Ok((prepared, why))
 }
 
 /// The related command for each file whose baseline passed, and the plan of every candidate file.
 pub(crate) struct Prepared {
     pub related: BTreeMap<String, String>,
     pub plans: BTreeMap<String, Planned>,
+    /// The coverage form of each file whose pack has one for the selected command.
+    pub coverage: BTreeMap<String, manifest::Coverage>,
+    /// The switch form of each file whose pack has one for the selected command.
+    pub switch: BTreeMap<String, manifest::Switch>,
 }

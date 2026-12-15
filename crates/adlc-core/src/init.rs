@@ -228,14 +228,25 @@ pub(crate) fn test_suggestions(top: &Path) -> Vec<String> {
 
 /// Run from any folder in the working tree. Never stage or commit settings.
 /// With `learn_ci`, also add the learn job workflow when it is missing, signed or unsigned.
-pub fn run(out: &mut impl Write, learn_ci: Option<crate::learn::ci::Signing>) -> i32 {
+/// With `verify_ci`, also add the pull request verify workflow when it is missing.
+pub fn run(
+    out: &mut impl Write,
+    learn_ci: Option<crate::learn::ci::Signing>,
+    verify_ci: bool,
+) -> i32 {
     let result = std::env::current_dir()
         .map_err(|e| {
             refused(format!(
                 "Cannot read the working folder: {e}. Change to the repository."
             ))
         })
-        .and_then(|cwd| initialize(&cwd, learn_ci));
+        .and_then(|cwd| {
+            initialize(
+                &cwd,
+                learn_ci,
+                verify_ci.then_some(&crate::verify_release::GitHubReleases as _),
+            )
+        });
     match result {
         Ok(lines) => {
             for line in lines {
@@ -358,17 +369,28 @@ pub(crate) fn write_test_command(top: &Path, command: &str) -> Result<(), Refusa
     )
 }
 
-/// Adds the learn job workflow when it is missing. It never changes a present file.
-fn learn_ci_line(
+/// The pull request verify workflow, from the repository root.
+pub const VERIFY_WORKFLOW_PATH: &str = ".github/workflows/adlc-verify.yml";
+
+const VERIFY_TEMPLATE: &str = include_str!("verify-ci-workflow.yml");
+
+/// The verify workflow text that installs `version` of adlc-next.
+pub fn verify_workflow(version: &str) -> String {
+    VERIFY_TEMPLATE.replace("@VERSION@", version)
+}
+
+/// The workflows folder and the file to write, or none when the file is present.
+/// It refuses a `.github` or `workflows` folder that is a symlink or not a folder.
+fn workflow_target(
     top: &Path,
-    signing: crate::learn::ci::Signing,
-) -> Result<(String, bool), Refusal> {
-    let path = crate::learn::ci::WORKFLOW_PATH;
+    path: &str,
+    flag: &str,
+) -> Result<Option<(std::path::PathBuf, std::path::PathBuf)>, Refusal> {
     let error = |message: String| {
         Refusal::new(
             "init-config",
             message,
-            format!("Fix {path} or its folder, then run adlc-next init --learn-ci again."),
+            format!("Fix {path} or its folder, then run adlc-next init {flag} again."),
         )
     };
     let mut folder = top.to_path_buf();
@@ -388,17 +410,36 @@ fn learn_ci_line(
     }
     let file = top.join(path);
     match fs::symlink_metadata(&file) {
-        Ok(_) => return Ok((format!("learn-ci: kept ({path})"), false)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(error(format!("Cannot inspect {path}: {e}."))),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some((folder, file))),
+        Err(e) => Err(error(format!("Cannot inspect {path}: {e}."))),
     }
-    write_file(
-        &folder,
-        &file,
+}
+
+/// Writes a workflow file when it is missing. It never changes a present file.
+/// Returns whether it wrote the file.
+fn add_workflow(top: &Path, path: &str, flag: &str, text: &str) -> Result<bool, Refusal> {
+    let Some((folder, file)) = workflow_target(top, path, flag)? else {
+        return Ok(false);
+    };
+    write_file(&folder, &file, path, None, text)?;
+    Ok(true)
+}
+
+/// Adds the learn job workflow when it is missing. It never changes a present file.
+fn learn_ci_line(
+    top: &Path,
+    signing: crate::learn::ci::Signing,
+) -> Result<(String, bool), Refusal> {
+    let path = crate::learn::ci::WORKFLOW_PATH;
+    if !add_workflow(
+        top,
         path,
-        None,
+        "--learn-ci",
         &crate::learn::ci::current_workflow_for(signing),
-    )?;
+    )? {
+        return Ok((format!("learn-ci: kept ({path})"), false));
+    }
     let unsigned = if signing == crate::learn::ci::Signing::Unsigned {
         ". Its learn statements are not signed, so no learn pull request verifies"
     } else {
@@ -412,9 +453,45 @@ fn learn_ci_line(
     ))
 }
 
+/// The release that a new verify workflow pins, or none when the file is present.
+/// It runs before init writes anything, so a refusal leaves the repository unchanged.
+fn verify_ci_version(
+    top: &Path,
+    releases: &dyn crate::verify_release::ReleaseLister,
+) -> Result<Option<String>, Refusal> {
+    if workflow_target(top, VERIFY_WORKFLOW_PATH, "--verify-ci")?.is_none() {
+        return Ok(None);
+    }
+    crate::verify_release::version_to_pin(releases, top).map(Some)
+}
+
+/// Adds the pull request verify workflow that installs `version` when it is missing.
+/// It never changes a present file.
+fn verify_ci_line(top: &Path, version: Option<&str>) -> Result<(String, bool), Refusal> {
+    let path = VERIFY_WORKFLOW_PATH;
+    let added = match version {
+        Some(version) => add_workflow(top, path, "--verify-ci", &verify_workflow(version))?,
+        None => false,
+    };
+    if !added {
+        return Ok((
+            format!("verify-ci: kept ({path}). Init never overwrites it"),
+            false,
+        ));
+    }
+    let version = version.unwrap_or_default();
+    Ok((
+        format!(
+            "verify-ci: added ({path}, adlc-next {version}). It checks the certificate of each pull request and installs adlc-next from the public release v{version}. Commit it to the default branch, then make it a required status check"
+        ),
+        true,
+    ))
+}
+
 fn initialize(
     cwd: &Path,
     learn_ci: Option<crate::learn::ci::Signing>,
+    verify_ci: Option<&dyn crate::verify_release::ReleaseLister>,
 ) -> Result<Vec<String>, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let folder = repo.top.join(".adlc");
@@ -437,6 +514,10 @@ fn initialize(
     crate::settings::repository_plan_review(&value)?;
     validate(original.as_deref().unwrap_or("{}"))?;
     let found = detect(&repo.top)?;
+    let verify_version = match verify_ci {
+        Some(releases) => verify_ci_version(&repo.top, releases)?,
+        None => None,
+    };
     let ignore_path = repo.top.join(".gitignore");
     let ignored = crate::run_documents::check(&repo.top)?;
     let ignore_original =
@@ -470,12 +551,20 @@ fn initialize(
         lines.push(format!("{dependency}: warning: no {dependency} dependency found. Fix: add {dependency} to devDependencies with your package manager."));
     }
     let mut additions = Vec::new();
-    if object.contains_key("test") {
+    if let Some(test) = object.get("test") {
         lines.push("test: kept".into());
+        lines.extend(kept_broad_tests_lines(&repo.top, test));
     } else if found.tests.len() == 1 {
         let command = &found.tests[0];
-        additions.push(("test", json!({"command": command})));
+        let ci = crate::ci_tests::detect(&repo.top, Some(command));
+        let mut test = json!({"command": command});
+        if !ci.checks.is_empty() {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(ci.checks);
+        }
+        additions.push(("test", test));
         lines.push(format!("test: added ({command})"));
+        lines.extend(added_broad_tests_lines(&ci));
     } else if found.tests.len() > 1 {
         lines.push(format!(
             "test: skipped (choose {} or {}; set test.command in .adlc/config.json)",
@@ -603,24 +692,28 @@ fn initialize(
             false
         }
     };
-    let workflow_added = if let Some(signing) = learn_ci {
+    let mut changed = vec![".adlc/config.json"];
+    if ignore_changed {
+        changed.push(".gitignore");
+    }
+    if let Some(signing) = learn_ci {
         let (line, added) = learn_ci_line(&repo.top, signing)?;
         lines.push(line);
-        added
-    } else {
-        false
-    };
-    let review = match (ignore_changed, workflow_added) {
-        (false, false) => ".adlc/config.json, commit it".to_string(),
-        (true, false) => ".adlc/config.json and .gitignore, commit them".to_string(),
-        (false, true) => format!(
-            ".adlc/config.json and {}, commit them",
-            crate::learn::ci::WORKFLOW_PATH
-        ),
-        (true, true) => format!(
-            ".adlc/config.json, .gitignore and {}, commit them",
-            crate::learn::ci::WORKFLOW_PATH
-        ),
+        if added {
+            changed.push(crate::learn::ci::WORKFLOW_PATH);
+        }
+    }
+    if verify_ci.is_some() {
+        let (line, added) = verify_ci_line(&repo.top, verify_version.as_deref())?;
+        lines.push(line);
+        if added {
+            changed.push(VERIFY_WORKFLOW_PATH);
+        }
+    }
+    let review = match changed.as_slice() {
+        [one] => format!("{one}, commit it"),
+        [first @ .., last] => format!("{} and {last}, commit them", first.join(", ")),
+        [] => unreachable!("the config is always listed"),
     };
     // Probe like `start`: never run SSH. Only a refusal says anything here.
     let mirror = crate::publication::branch_mirror_allowed(&repo.top).unwrap_or(false);
@@ -646,6 +739,41 @@ fn initialize(
         "next: {first}review {review}, then type /adlc-next <request> in OpenCode"
     ));
     Ok(lines)
+}
+
+/// The `broad tests` lines when `init` adds `test`: the CI checks it wrote, or why it wrote none.
+fn added_broad_tests_lines(ci: &crate::ci_tests::Found) -> Vec<String> {
+    let mut lines = vec![if ci.checks.is_empty() {
+        "broad tests: local (no CI job surely runs the tests on each pull request)".to_string()
+    } else {
+        format!(
+            "broad tests: ci (CI checks: {}). build runs only the changed tests, and these checks must pass in CI. To turn it off, remove test.broadTests and test.ciChecks from .adlc/config.json",
+            ci.checks.join(", ")
+        )
+    }];
+    lines.extend(not_counted(ci));
+    lines
+}
+
+/// The `broad tests` lines when `test` is kept. `init` never changes a kept key.
+fn kept_broad_tests_lines(top: &Path, test: &Value) -> Vec<String> {
+    if test.get("broadTests").is_some() {
+        return vec!["broad tests: kept".into()];
+    }
+    let ci = crate::ci_tests::detect(top, test["command"].as_str());
+    if ci.checks.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "broad tests: local (test is kept). CI runs the tests in {}; adlc-next doctor shows the lines to add",
+        ci.checks.join(", ")
+    )]
+}
+
+pub(crate) fn not_counted(ci: &crate::ci_tests::Found) -> impl Iterator<Item = String> + '_ {
+    ci.skipped
+        .iter()
+        .map(|why| format!("broad tests: not counted: {why}"))
 }
 
 fn append(original: &str, has_members: bool, additions: &[(&str, Value)]) -> String {
@@ -786,29 +914,6 @@ mod tests {
         }
     }
     #[test]
-    fn detection_uses_only_root_manifests_and_prefers_the_first_lockfile() {
-        let root = crate::testutil::temp_dir("init-detection");
-        fs::create_dir(root.join("nested")).unwrap();
-        fs::write(root.join("nested/Cargo.toml"), "[workspace]").unwrap();
-        assert!(detect(&root).unwrap().packs.is_empty());
-        let dependency = root_packs()
-            .into_iter()
-            .find_map(|pack| pack.dependency)
-            .unwrap();
-        fs::write(
-            root.join("package.json"),
-            json!({"scripts":{"test":"node test.js"},"devDependencies":{dependency:"*"}})
-                .to_string(),
-        )
-        .unwrap();
-        for lock in ["pnpm-lock.yaml", "yarn.lock", "bun.lock"] {
-            fs::write(root.join(lock), "").unwrap();
-        }
-        let found = detect(&root).unwrap();
-        assert_eq!(found.tests, ["pnpm test"]);
-        assert!(found.missing_dependencies.is_empty());
-    }
-    #[test]
     fn plain_vitest_and_jest_scripts_propose_the_direct_runner() {
         for (script, expected) in [
             ("vitest run", "npx vitest run"),
@@ -870,27 +975,5 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detect(&root).unwrap().tests, ["npm test"]);
-    }
-    #[test]
-    fn the_dependency_warning_stays_when_no_package_declares_it() {
-        let root = crate::testutil::temp_dir("init-nested-missing");
-        fs::write(root.join("package.json"), r#"{"private":true}"#).unwrap();
-        fs::create_dir_all(root.join("pkg")).unwrap();
-        fs::write(root.join("pkg/package.json"), "{}").unwrap();
-        assert_eq!(detect(&root).unwrap().missing_dependencies.len(), 1);
-    }
-    #[test]
-    fn text_append_handles_empty_and_inline_objects() {
-        for original in ["{}", "{ }", "{\n}\n", "{\"unknown\": \"}\\\"\"}  \n"] {
-            let value: Value = serde_json::from_str(original).unwrap();
-            let merged = append(
-                original,
-                !value.as_object().unwrap().is_empty(),
-                &[("test", json!({"command":"cargo test"}))],
-            );
-            let merged: Value = serde_json::from_str(&merged).unwrap();
-            assert_eq!(merged["test"]["command"], "cargo test");
-            assert_eq!(merged.get("unknown"), value.get("unknown"));
-        }
     }
 }

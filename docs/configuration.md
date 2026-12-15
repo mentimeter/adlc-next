@@ -50,19 +50,32 @@ Commit the file before you start a run.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
   `"results": { "typescript": "junit" }`. The value is `"junit"`, `"tap"` or `"libtest-json"`. The test command then
   writes results in that format to the file that
-  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a frozen test has no passing case there. Each pack README
+  `ADLC_NEXT_TEST_RESULTS` names, and `build` refuses when a test of `test-first` has no passing case there. Each pack README
   shows a reporter setup, and [the contract](contract.md#per-test-results-at-build) has the exact rule.
 - Without `test.results`, `build` asks a plain `vitest run` or `jest` command for its own results. It adds the
-  reporter options itself and refuses when a frozen test file did not run. For any other command, `build` trusts the
-  exit code and records the frozen tests that it did not prove.
+  reporter options itself and refuses when a test file of `test-first` did not run. For any other command, `build` trusts the
+  exit code and records the tests of `test-first` that it did not prove.
   [The contract](contract.md#runner-results-at-build) has the exact rule.
 
 - `test.dataFiles` is optional. It lists globs of data files that tests read, such as
-  `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they freeze with the tests.
+  `"dataFiles": ["conformance/vectors/**/*.jsonl"]`. `test-first` may write them, and they count as tests.
   A glob starts with a named folder and ends with a data file extension. It cannot cover code, scripts, build config
   or trust roots. A schema or a protected file that a test needs is not test data: the builder adds it at `build`.
   The run reads the list from the base branch only.
   [The contract](contract.md#test-data-files) has the exact rule.
+- `test.budgetSeconds` is optional. It is the time limit, in seconds, that the commands of one step check share,
+  such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
+  The run reads it from the base branch only, so a change cannot raise its own limit.
+  [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
+- `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
+  done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
+  the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate
+  reads the names from the base branch and requires each check to pass on the certified commit. The default,
+  `"local"`, runs the test commands as configured.
+  When `adlc-next init` adds `test` and finds a CI job that runs the tests on each pull request, it sets both keys.
+  `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
+  [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have
+  the exact rules.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 
@@ -152,10 +165,20 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 - `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
-- The core runs the command for the run base and for the change. It sets `ADLC_VISUAL_OUT`, the folder for the
-  `<shot>.png` files, and `ADLC_VISUAL_TARGETS`, the file with the stories or pages.
+- The core runs the command for the run base and for the change, once for each retake. It sets the variables in the
+  table below.
 - The pull request description links the images of each changed shot.
 - [Contract §11.2, "Visual-check pack"](contract.md#visual-check-pack) has the exact rules.
+
+The core sets these variables for each capture command. You do not set them.
+
+| Variable | Value | Default |
+|---|---|---|
+| `ADLC_VISUAL_SIDE` | `base` for the run base, `head` for the change. | Always set. |
+| `ADLC_VISUAL_RETAKE` | The retake number, from 1 to `retakes`. | Always set. |
+| `ADLC_VISUAL_URL` | The `preview.url` setting. | Not set for a `stories` capture, or when `preview.url` is not set. |
+| `ADLC_VISUAL_OUT` | An empty folder outside the checkout, for the `<shot>.png` files. | Always set. |
+| `ADLC_VISUAL_TARGETS` | A file with one story file or page on each line. | Always set. |
 
 ### Signals
 
@@ -206,14 +229,19 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | Key | What it does |
 |---|---|
 | `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. |
+| `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
+| `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a fresh mutation run [pauses for the owner](contract.md#mutation-runaway-pause). The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants. The core reads this setting from the run base. |
 | `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 5. See [a feedback round](contract.md#pull-request-a-feedback-round). |
+| `pullRequest.titlePattern` | A regular expression of at most 200 characters that each pull request title must match. The core reads it from the run base. See [the title and commit subjects](contract.md#pull-request-the-title-and-commit-subjects). |
+| `screenshots.comment` | The pull request comment that starts the repository's own screenshot tool, such as `"[agent screenshots]"`. When the request or the spec asks for a screenshot, the core posts it once after the `pull-request` check passes. The core reads it from the run base. See [screenshots](contract.md#pull-request-screenshots). |
 | `publication.branchMirror` | `false` stops a run from publishing to the [branch mirror](contract.md#the-branch-mirror) when origin refuses `refs/adlc/*`. Then such a remote refuses `start`. The default allows the mirror. It steers only the core; the gate accepts either name. |
 | `publication.pushRunBranch` | When the core pushes the run branch after each `done`, so commits survive a lost container: `"cloud"` (the default) only in a Claude Code cloud session, `true` always, `false` never. The push is fast-forward only and never forced. See [the run branch at done](contract.md#the-run-branch-at-done). |
 | `planReview.team` | `true` opens each plan for team review before approval. |
 | `gate.mode` | `off`, `warn` or `enforce` for the pull request gate. It takes precedence over the `--mode` flag. |
+| `gate.allowExpress` | `true` lets the gate accept a plan that the express lane approved (`approval.express`), as an owner approval. The default is `false`. The gate reads it only from the run base or the organisation policy, so a pull request cannot turn it on. See [express approvals](contract.md#express-approvals). |
 | `gate.botAccounts` | Host logins, such as `dependabot[bot]`. The gate passes their dependency-only pull requests without a run. See [contract §10](contract.md#10-the-pull-request-gate). |
 | `policy` | The path of the organisation policy file, in this repository. |
 | `harnessOwned` | Path patterns that every step may write, such as `[".harness/notes/**"]`. Use it for a harness's own files and for agent notes. Add the folders to `.gitignore` too. See [agent notes](contract.md#agent-notes). |
@@ -239,15 +267,19 @@ each change.
 
 | Key | Values | Default | What it does |
 |---|---|---|---|
+| `worktree.mode` | `reuse`, `new`, `ask`, `off` | `reuse` | Where new work runs. `reuse` takes an idle worktree that `adlc-next` made, or makes one. `new` makes a new worktree for each run. `ask` asks each time. `off` works in the current folder. See [new work in a worktree](contract.md#new-work-in-a-worktree). |
 | `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes a planning question's recommended answer after this wait. It never approves a plan. |
 | `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
 | `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
-| `pullRequest.titleRule` | text | empty | A rule for commit subjects and pull request titles, for example "Use conventional commits". |
-| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The session title. An empty value turns title updates off. |
+| `pullRequest.issueComment` | `true`, `false` | `false` | After the pull request opens, comments on the named GitHub or Linear issue where the build differs from what the issue states. See [the issue comment](contract.md#pull-request-the-issue-comment). |
+| `pullRequest.titleRule` | text | empty | A rule for pull request titles, for example "Start the summary with a verb". Commit subjects keep the form `type(scope): summary`. |
+| `pullRequest.descriptionRule` | text | empty | A rule for pull request descriptions, for example "Lead with the user". It never removes a heading of the repository's template. |
+| `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The label in the session title. The title also shows the phase, such as `#242 · P4 Build · Export rows`. An empty value turns title updates off. See [session titles](contract.md#session-titles-1). |
+| `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` | The OpenChamber worktree task name, such as `#242 · Export rows · PR #470`. An empty value turns task names off. See [task names](contract.md#task-names). |
 | `questions.level` | `default`, `close-calls`, `every-choice` | `default` | How many choices the planner asks you about. |
 | `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
-| `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository allows it. |
+| `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository sets `gate.allowExpress`. |
 | `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
 
 Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
@@ -273,6 +305,11 @@ This table lists the common variables.
 | `GITHUB_API_URL` | The API URL for GitHub Enterprise. |
 | `GH_CONFIG_DIR` | The folder of your `gh` login, when a custom `XDG_CONFIG_HOME` hides it. |
 | `ADLC_NEXT_SETTINGS` | Another path for the personal settings file. |
+| `ADLC_NEXT_REPOS` | Another path for the repository list of the dashboard. An empty value turns the list off. The default is `$XDG_STATE_HOME/adlc/repos.json`, else `~/.local/state/adlc/repos.json`, and `%LOCALAPPDATA%\adlc\repos.json` on Windows. See [the dashboard repository list](contract.md#dashboard-repository-list). |
+| `ADLC_NEXT_NOTIFIER` | Optional. A program that shows your notifications, such as those of `notify.waiting`. The core runs it with the title and the text as two arguments, without a shell, and gives it five seconds. When the harness shows notifications itself, the core does not run it. The default is `osascript` on macOS, and no notification elsewhere. See [notifications](contract.md#notifications). |
+| `ADLC_NEXT_GRANT` | Optional. The absolute path of a signed [run grant](glossary.md) file, with its signature beside it as `<file>.sig`. `start` binds a valid grant to the new run. The default is no grant. See [run grants](contract.md#run-grants). |
+| `ADLC_NEXT_EVAL` | Optional. The absolute path of an eval config. It turns on eval mode: an unattended test run, in which the config answers the questions, the plan approval and the handovers. Unset or empty means off, the default. Only the process that starts the core can set it. See [eval mode](contract.md#turning-eval-mode-on). |
+| `ADLC_NEXT_HOOK_TIMEOUT_MS` | Optional. A shorter deadline, in milliseconds, for the core to answer a Claude Code hook. The default and the maximum is 45000. A larger value has no effect. See [hook.mjs](../adapters/claude-code/hook.mjs). |
 
 The pull request gate reads only `GITHUB_TOKEN`, not `GH_TOKEN`.
 

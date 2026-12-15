@@ -21,10 +21,10 @@ fn embed(folder: &str, name: &str, source: &mut String) {
     source.push_str(&format!("pub const {name}: &[(&str, &str)] = &[\n"));
     for path in files {
         let name = path.file_name().unwrap().to_str().unwrap();
-        source.push_str(&format!(
-            "({name:?}, include_str!({:?})),\n",
-            path.to_str().unwrap()
-        ));
+        // A checkout with CRLF line ends must embed the same text as any other checkout:
+        // the reviewer checks match whole sentences and paragraphs.
+        let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+        source.push_str(&format!("({name:?}, {text:?}),\n"));
     }
     source.push_str("];\n");
 }

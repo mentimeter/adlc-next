@@ -1,0 +1,258 @@
+use adlc_models::*;
+
+#[test]
+fn effort_rejects_model_variant_delimiters_and_whitespace() {
+    for effort in [
+        "high low",
+        " high",
+        "high ",
+        "high\tlow",
+        "high\nlow",
+        "high\u{a0}low",
+        "high#other",
+        "high/other",
+    ] {
+        for (models, path) in [
+            (
+                serde_json::json!({"roles":{"builder":{"model":"acme/builder","effort":effort}}}),
+                "models.roles.builder.effort",
+            ),
+            (
+                serde_json::json!({"effort":{"mid":effort}}),
+                "models.effort.mid",
+            ),
+        ] {
+            let text = serde_json::json!({"models":models}).to_string();
+            let error = ModelsConfig::from_config_json(Some(&text))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(path), "{error}");
+            assert!(
+                error.contains("use a single word such as low, medium or high"),
+                "{error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn builtin_equals_default_models() {
+    let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
+    let initialized =
+        ModelsConfig::from_config_json(Some(&serde_json::json!({"models":defaults}).to_string()))
+            .unwrap();
+    let builtin = ModelsConfig::builtin();
+    for role in [
+        Role::Planner,
+        Role::Builder,
+        Role::Verifier,
+        Role::Fixer,
+        Role::Judge,
+        Role::SecondOpinion,
+        Role::Reviewer("tests".into()),
+    ] {
+        let actual = resolve(&builtin, &role);
+        let expected = resolve(&initialized, &role);
+        assert_eq!(actual.model, expected.model);
+        assert_eq!(actual.strength, expected.strength);
+        assert_eq!(actual.effort, expected.effort);
+        assert_eq!(actual.timeout, expected.timeout);
+    }
+    let role = Role::Reviewer("tests".into());
+    let actual = resolve_reviewer(&builtin, &role, &resolve(&builtin, &Role::Builder));
+    let expected = resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder));
+    assert_eq!(actual.model, expected.model);
+    assert_eq!(builtin.families(), initialized.families());
+}
+
+#[test]
+fn defaults_exist_in_saved_catalogue() {
+    let catalogue: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/catalogue.json")).unwrap();
+    let ids: std::collections::BTreeSet<_> = catalogue["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    let defaults: serde_json::Value = serde_json::from_str(DEFAULT_MODELS).unwrap();
+    let mut models = Vec::new();
+    for value in defaults["strengths"].as_object().unwrap().values() {
+        match value {
+            serde_json::Value::String(id) => models.push(id.as_str()),
+            serde_json::Value::Array(list) => {
+                models.extend(list.iter().map(|id| id.as_str().unwrap()))
+            }
+            _ => panic!("defaults must contain model ids"),
+        }
+    }
+    models.push(JEV);
+    assert_eq!(models.len(), 5);
+    assert_eq!(ids.len(), 5);
+    for model in models {
+        assert!(
+            ids.contains(model),
+            "{model} is missing from the saved catalogue"
+        );
+    }
+}
+
+#[test]
+fn invalid_config_errors_name_the_exact_path() {
+    for (text, path) in [
+        ("[", "$"),
+        ("[]", "$"),
+        (r#"{"models":null}"#, "models"),
+        (r#"{"models":{"strengths":[]}}"#, "models.strengths"),
+        (
+            r#"{"models":{"strengths":{"huge":"acme/a"}}}"#,
+            "models.strengths.huge",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":[]}}}"#,
+            "models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":null}}}"#,
+            "models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":"missing-family"}}}"#,
+            "models.strengths.mid",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":["acme/a",3]}}}"#,
+            "models.strengths.mid[1]",
+        ),
+        (r#"{"models":{"roles":[]}}"#, "models.roles"),
+        (
+            r#"{"models":{"roles":{"advisor":"mid"}}}"#,
+            "models.roles.advisor",
+        ),
+        (
+            r#"{"models":{"roles":{"reviewer.":"mid"}}}"#,
+            "models.roles.reviewer.",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":"unknown"}}}"#,
+            "models.roles.judge",
+        ),
+        (r#"{"models":{"roles":{"judge":3}}}"#, "models.roles.judge"),
+        (
+            r#"{"models":{"roles":{"judge":{"strength":"huge"}}}}"#,
+            "models.roles.judge.strength",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"strength":3}}}}"#,
+            "models.roles.judge.strength",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"missing-family"}}}}"#,
+            "models.roles.judge.model",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"acme/a","strength":"mid"}}}}"#,
+            "models.roles.judge",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"acme/a","effort":false}}}}"#,
+            "models.roles.judge.effort",
+        ),
+        (r#"{"models":{"effort":[]}}"#, "models.effort"),
+        (
+            r#"{"models":{"effort":{"huge":"high"}}}"#,
+            "models.effort.huge",
+        ),
+        (r#"{"models":{"effort":{"mid":3}}}"#, "models.effort.mid"),
+        (r#"{"models":{"effort":{"mid":" "}}}"#, "models.effort.mid"),
+    ] {
+        let error = ModelsConfig::from_config_json(Some(text))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!(".adlc/config.json: {path}:")),
+            "expected path {path:?} in {error:?}"
+        );
+    }
+}
+
+#[test]
+fn strength_role_and_effort_overrides_apply() {
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"otherSetting":true,"models":{"strengths":{"mid":["acme/m","globex/m"],"frontier":"acme/f"},"roles":{"planner":"mid","reviewer":"frontier","reviewer.security":{"model":"globex/f","effort":"low"},"judge":{"strength":"frontier"}},"effort":{"mid":"medium","frontier":"high"}}}"#)).unwrap();
+    assert_eq!(resolve(&cfg, &Role::Planner).model.as_str(), "acme/m");
+    assert_eq!(
+        resolve(&cfg, &Role::Planner).effort.as_deref(),
+        Some("medium")
+    );
+    assert_eq!(resolve(&cfg, &Role::Judge).effort.as_deref(), Some("high"));
+    assert_eq!(
+        resolve(&cfg, &Role::Reviewer("tests".into()))
+            .model
+            .as_str(),
+        "acme/f"
+    );
+    let pinned = resolve(&cfg, &Role::Reviewer("security".into()));
+    assert_eq!(pinned.model.as_str(), "globex/f");
+    assert_eq!(pinned.effort.as_deref(), Some("low"));
+    assert_eq!(pinned.strength, None);
+}
+
+#[test]
+fn invalid_models_name_the_file_and_fix() {
+    for (text, fix) in [
+        ("[", "use valid JSON"),
+        ("[]", "use JSON objects"),
+        (r#"{"models":null}"#, "use JSON objects"),
+        (
+            r#"{"models":{"rolez":{}}}"#,
+            "remove unknown key models.rolez",
+        ),
+        (
+            r#"{"models":{"baseUrl":"http://example.test"}}"#,
+            "remove unknown key models.baseUrl",
+        ),
+        (
+            r#"{"models":{"strengths":{"huge":"acme/a"}}}"#,
+            "strengths must be cheap, mid or frontier",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":[]}}}"#,
+            "nonempty list of model ids",
+        ),
+        (
+            r#"{"models":{"strengths":{"mid":"missing-family"}}}"#,
+            "use family/name model ids",
+        ),
+        (
+            r#"{"models":{"roles":{"advisor":"mid"}}}"#,
+            "Remove advisor",
+        ),
+        (
+            r#"{"models":{"roles":{"reviewer.":"mid"}}}"#,
+            "reviewers need reviewer.<id>",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"model":"acme/a","strength":"mid"}}}}"#,
+            "exactly one of strength or model",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":{"strength":"mid","extra":true}}}}"#,
+            "remove unknown key models.roles.judge.extra",
+        ),
+        (
+            r#"{"models":{"effort":{"mid":3}}}"#,
+            "use a nonempty string",
+        ),
+        (
+            r#"{"models":{"roles":{"judge":"unknown"}}}"#,
+            "choose cheap, mid, frontier or a family/name model id",
+        ),
+        (r#"{"models":{"roles":[]}}"#, "use JSON objects"),
+    ] {
+        let error = ModelsConfig::from_config_json(Some(text))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(".adlc/config.json"), "{error}");
+        assert!(error.contains(fix), "expected {fix:?} in {error:?}");
+    }
+}

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 const read = (path: string) => readFileSync(new URL(`../workflows/${path}`, import.meta.url), "utf8");
@@ -102,16 +105,32 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   // The steps, without the blank lines and comments before the next job.
   const steps = (text: string) => text.slice(text.indexOf("    steps:")).replace(/(?:\n(?: {2}#.*)?)+$/, "");
   const mac = steps(job(platforms, "macos"));
-  const nextest = "      - name: cargo nextest\n        run: cargo nextest run --locked --workspace --profile ci\n\n";
+  const nextest = "      - name: cargo nextest\n" +
+    "        # The guard test fails, not skips, when the git-isolation setup script did not run.\n" +
+    "        env:\n          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1\n" +
+    "        run: cargo nextest run --locked --workspace --profile ci\n\n";
   assert.ok(mac.includes(nextest));
   assert.equal(mac.replace(nextest, ""), steps(job(ci, "rust-checks")));
+  const build = job(ci, "rust-build");
   const shards = job(ci, "rust-tests");
   const setup = mac.slice(0, mac.indexOf("      - name: cargo fmt"));
-  const ownCache = "      # The shards build the test binaries, which the checks job does not, so they keep\n" +
-    "      # their own cache; otherwise the checks job, finishing first, saves a cache without them.\n" +
+  const plain = "      - uses: ./.github/actions/rust-setup\n";
+  const ownCache = "      # This job builds the test binaries, which the checks job does not, so it keeps its own\n" +
+    "      # cache; otherwise the checks job, finishing first, saves a cache without them.\n" +
     "      - uses: ./.github/actions/rust-setup\n        with:\n          cache-key: rust-tests\n";
-  assert.ok(steps(shards).includes(ownCache));
-  assert.ok(steps(shards).replace(ownCache, "      - uses: ./.github/actions/rust-setup\n").startsWith(setup));
+  assert.ok(steps(build).includes(ownCache));
+  assert.ok(steps(build).replace(ownCache, plain).startsWith(setup));
+  const noCache = "      # The tests still run cargo, rustc and node in their fixtures, but the shards compile\n" +
+    "      # nothing of the workspace, so they restore no cargo cache.\n" +
+    "      - uses: ./.github/actions/rust-setup\n        with:\n          cache: 'false'\n";
+  assert.ok(steps(shards).includes(noCache));
+  assert.ok(steps(shards).replace(noCache, plain).startsWith(setup));
+  // The build job archives the tests once, and every shard runs its slice of that archive.
+  assert.match(build, /^ {4}timeout-minutes: 30$/m);
+  assert.match(build, /^ {8}run: cargo nextest archive --locked --workspace --profile ci --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst"$/m);
+  assert.match(build, /^ {10}name: nextest-archive\n {10}path: \$\{\{ runner\.temp \}\}\/nextest-archive\.tar\.zst$/m);
+  assert.match(build, /if-no-files-found: error/);
+  assert.match(shards, /^ {10}name: nextest-archive\n {10}path: \$\{\{ runner\.temp \}\}$/m);
   assert.match(shards, /^ {4}timeout-minutes: 30$/m);
   const matrix = shards.match(/^ {8}shard: \[([\d, ]+)\]$/m);
   assert.ok(matrix);
@@ -119,8 +138,8 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.ok(numbers.length > 0);
   assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_, index) => index + 1));
   assert.match(shards, /^ {6}fail-fast: false$/m);
-  assert.match(shards, /run: cargo nextest run --locked --workspace --profile ci --partition slice:\$\{\{ matrix\.shard \}\}\/\$\{\{ strategy\.job-total \}\}/);
-  assert.match(shards, /run: cargo nextest list --locked --workspace --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
+  assert.match(shards, /run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" --workspace-remap \. --extract-to \. --extract-overwrite --profile ci --partition "\$SHARD_PARTITION" -E "\$SHARD_FILTER"$/m);
+  assert.match(shards, /run: cargo nextest list --binaries-metadata target\/nextest\/binaries-metadata\.json --cargo-metadata target\/nextest\/cargo-metadata\.json --workspace-remap \. --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
   assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
   assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
   assert.match(shards, /if-no-files-found: error/);
@@ -131,12 +150,91 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
 });
 
+// The last shard runs the heavy test group of .config/nextest.toml. Every other shard runs one
+// slice of the remaining tests, so together the shards run each test once.
+test("the last shard runs the heavy tests and the others slice the rest", () => {
+  const shards = job(ci, "rust-tests");
+  const start = shards.indexOf("      - name: Pick the shard's tests\n");
+  assert.notEqual(start, -1, "missing step Pick the shard's tests");
+  const step = shards.slice(start, shards.indexOf("\n      - ", start + 1));
+  assert.match(step, /^ {10}SHARD: \$\{\{ matrix\.shard \}\}\n {10}SHARDS: \$\{\{ strategy\.job-total \}\}$/m);
+  const script = step.slice(step.indexOf("        run: |\n") + "        run: |\n".length)
+    .split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const dir = mkdtempSync(join(tmpdir(), "shard-pick-"));
+  try {
+    const pick = (shard: number, total: number) => {
+      const env = join(dir, `env-${shard}-${total}`);
+      execFileSync("bash", ["-e", "-c", script], { env: { ...process.env, SHARD: `${shard}`, SHARDS: `${total}`, GITHUB_ENV: env } });
+      return readFileSync(env, "utf8");
+    };
+    for (const [shard, total, expected] of [
+      [1, 8, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:1/7\n"],
+      [7, 8, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:7/7\n"],
+      [8, 8, "SHARD_FILTER=group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
+      [1, 2, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
+      [2, 2, "SHARD_FILTER=group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
+    ] as const) {
+      assert.equal(pick(shard, total), expected, `shard ${shard} of ${total}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const config = readFileSync(new URL("../../.config/nextest.toml", import.meta.url), "utf8");
+  assert.match(config, /^\[test-groups\]\nheavy = /m, "nextest.toml must define the heavy test group");
+});
+
+test("the Linux tests run in 8 shards", () => {
+  const matrix = job(ci, "rust-tests").match(/^ {8}shard: \[([\d, ]+)\]$/m);
+  assert.ok(matrix);
+  assert.deepEqual(matrix[1].split(",").map((value) => Number(value.trim())), [1, 2, 3, 4, 5, 6, 7, 8]);
+});
+
+// A shard compiles nothing, so it frees no disk and its tests start as soon as the archive is
+// in place. A background watcher records the free disk, and the step after the tests prints the
+// lowest value, so a log shows how close a shard came to full.
+test("the test shards watch the free disk and start the tests without a cleanup", () => {
+  const shards = job(ci, "rust-tests");
+  const names = [...shards.matchAll(/^ {6}- (?:name|uses): (.+)$/gm)].map((match) => match[1]);
+  const at = (name: string) => {
+    const index = names.indexOf(name);
+    assert.notEqual(index, -1, `missing step ${name}`);
+    return index;
+  };
+  const order = ["Watch the free disk", "Hostile global git config", "Download the test archive", "Make the scratch folder", "cargo nextest", "Disk use after the tests"];
+  for (let index = 1; index < order.length; index++) {
+    assert.equal(at(order[index]), at(order[index - 1]) + 1, `${order[index]} must follow ${order[index - 1]}`);
+  }
+  const step = (name: string) => {
+    const start = shards.indexOf(`      - name: ${name}\n`);
+    const end = shards.indexOf("\n      - ", start + 1);
+    return shards.slice(start, end === -1 ? undefined : end);
+  };
+  // A shard compiles nothing: it runs the archive of the build job.
+  assert.doesNotMatch(shards, /cargo (?:build|test|nextest run --no-run)|--locked|--workspace /);
+  assert.doesNotMatch(shards, /sudo rm/);
+  assert.match(step("Make the scratch folder"), /^ {8}run: mkdir -p target\/tmp$/m);
+  assert.match(step("Watch the free disk"), /^ {10}nohup bash -c '[^'\n]*df [^'\n]*' > "\$RUNNER_TEMP\/free-disk\.log" 2>&1 &$/m);
+  const after = step("Disk use after the tests");
+  assert.match(after, /^ {8}if: always\(\)$/m);
+  assert.match(after, /sort -n "\$RUNNER_TEMP\/free-disk\.log" \| head -n 1/);
+});
+
 // The macOS job runs every step in one job. Nextest took 23 to 26 minutes there, and
-// conformance and doc tests take about 5 more, so 30 minutes cut it off before them (#634).
-test("the macOS job has time for conformance and doc tests after nextest", () => {
+// conformance takes a few more, so 30 minutes cut it off before it (#634).
+test("the macOS job has time for conformance after nextest", () => {
   const limit = job(platforms, "macos").match(/^ {4}timeout-minutes: (\d+)$/m);
   assert.ok(limit, "the macos job has no timeout-minutes");
   assert.ok(Number(limit[1]) >= 45, `macOS timeout is ${limit[1]} minutes; it needs at least 45`);
+});
+
+// A cold Windows runner compiles for about 20 minutes before the first test starts. Whole
+// test slices took 33 to 68 minutes and conformance took 18 to 28, so 20 minutes cut them off.
+test("the Windows test and conformance jobs have time to compile and run", () => {
+  for (const [name, minimum] of [["windows-tests", 90], ["windows-conformance", 45]] as const) {
+    const limit = job(platforms, name).match(/^ {4}timeout-minutes: (\d+)$/m);
+    assert.ok(limit, `the ${name} job has no timeout-minutes`);
+    assert.ok(Number(limit[1]) >= minimum, `${name} timeout is ${limit[1]} minutes; it needs at least ${minimum}`);
+  }
 });
 
 // A skipped job still reports its check, and GitHub counts a skipped required check as
@@ -160,7 +258,7 @@ test("CI requires every Linux Rust job and runs no macOS or Windows job", () => 
   assert.match(result, /pattern: nextest-shard-\*/);
   assert.match(result, /SHARDS: \$\{\{ needs\.rust-tests\.outputs\.shards \}\}/);
   assert.match(result, /node \.github\/scripts\/shard-coverage\.ts shard-artifacts "\$SHARDS"/);
-  for (const name of ["changes", "rust", "rust-checks", "rust-tests", "scripts", "secret-scan"]) {
+  for (const name of ["changes", "rust", "rust-checks", "rust-build", "rust-tests", "scripts", "secret-scan"]) {
     assert.match(job(ci, name), /runs-on: ubuntu-latest/);
   }
   assert.doesNotMatch(ci, /macos|windows/);
@@ -169,11 +267,11 @@ test("CI requires every Linux Rust job and runs no macOS or Windows job", () => 
 
 test("only the Linux result job has the required Rust check name", () => {
   const jobs = [...ci.matchAll(/^ {2}(rust(?:-[\w-]+)?):$/gm)].map((match) => match[1]);
-  assert.deepEqual(jobs, ["rust-checks", "rust-tests", "rust"]);
+  assert.deepEqual(jobs, ["rust-checks", "rust-build", "rust-tests", "rust"]);
   const names = jobs.map((name) => job(ci, name).match(/^ {4}name: (.+)$/m)?.[1]);
   for (const name of names) assert.ok(name?.startsWith("rust (ubuntu-latest"), name);
   assert.equal(names.filter((name) => name === "rust (ubuntu-latest)").length, 1);
-  assert.equal(names[2], "rust (ubuntu-latest)");
+  assert.equal(names[3], "rust (ubuntu-latest)");
 });
 
 // A required check must always report. GitHub leaves a required check pending forever when its
@@ -190,9 +288,9 @@ test("every required check runs on every event and reports", () => {
 });
 
 test("the Rust jobs skip only on the plan, and the result job passes a skip only when the plan allows it", () => {
-  for (const name of ["rust-checks", "rust-tests"]) {
+  for (const [name, needs] of [["rust-checks", "changes"], ["rust-build", "changes"], ["rust-tests", "[changes, rust-build]"]]) {
     const text = job(ci, name);
-    assert.match(text, /^ {4}needs: changes$/m);
+    assert.ok(text.includes(`\n    needs: ${needs}\n`), `${name} must need ${needs}`);
     assert.match(text, /^ {4}if: needs\.changes\.outputs\.rust == 'true'$/m);
   }
   const result = job(ci, "rust");

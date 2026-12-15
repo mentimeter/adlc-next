@@ -26,8 +26,8 @@ pub(crate) fn write_command(top: &Path) -> Result<Command> {
 /// Trusted git for the working-tree read. Clone filters and config-defined hooks are
 /// blank, and the stat, line-ending and exclude settings do not come from clone config.
 fn tree_command(top: &Path) -> Result<impl Fn() -> Command> {
-    let reader = adlc_evidence::GitReader::open(top).map_err(trusted_error)?;
-    let autocrlf = reader.checkout_autocrlf().map_err(trusted_error)?;
+    let (reader, autocrlf) =
+        adlc_evidence::GitReader::open_with_checkout(top).map_err(trusted_error)?;
     Ok(move || {
         let mut command = reader.command();
         command.stdin(Stdio::null()).args([
@@ -58,6 +58,7 @@ fn tree_command(top: &Path) -> Result<impl Fn() -> Command> {
     })
 }
 pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
+    let _refs = adlc_evidence::git_runs(command);
     let output = command
         .output()
         .map_err(|e| format!("Cannot run git for review: {e}. Fix the cause, then retry done."))?;
@@ -66,8 +67,13 @@ pub(crate) fn output(command: &mut Command) -> Result<Vec<u8>> {
     }
     Ok(output.stdout)
 }
+/// An object read with [`command`]. A read whose output depends only on objects that it
+/// names by full id runs once per request.
+pub(crate) fn read(top: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    adlc_evidence::reuse_object_output(top, args, || output(command(top)?.args(args)))
+}
 pub(crate) fn text(top: &Path, args: &[&str]) -> Result<String> {
-    String::from_utf8(output(command(top)?.args(args))?)
+    String::from_utf8(read(top, args)?)
         .map_err(|_| "Review input is not UTF-8. Use UTF-8 paths and text and retry done.".into())
 }
 pub(crate) fn object(id: &str) -> Result<()> {

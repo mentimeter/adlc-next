@@ -16,8 +16,8 @@ test("undoing the initiating message stops the run and restores the session titl
     const start = await fake.drive({ judge: "add", args: { action: "start", request: "Synthetic change" } });
     assert.equal(start.result.ok, true, JSON.stringify(start));
     await new Promise(setImmediate);
-    assert.match(await fake.drive({ kind: "current-title" }), /plan/);
-    const command = { tool: "bash", args: { command: "git fetch" } };
+    assert.match(await fake.drive({ kind: "current-title" }), /P1 Plan/);
+    const command = { tool: "bash", args: { command: "touch synthetic.txt" } };
     await assert.rejects(fake.drive(command), /plan|write|allowed/i);
     await fake.drive({ kind: "event", event: { type: "session.revert.staged", created: Date.now() + 1,
       data: { sessionID: "s-1", revert: { messageID: "start-message" } } } });
@@ -50,7 +50,7 @@ test("a revert during start waits for the run before reaching the guard", { time
     release();
     const started = await starting;
     assert.equal(started.result.ok, true, JSON.stringify(started));
-    const write = await fake.drive({ tool: "bash", args: { command: "git fetch" } });
+    const write = await fake.drive({ tool: "bash", args: { command: "touch synthetic.txt" } });
     assert.equal(write.decision, "allow");
     const path = join(process.cwd(), ".git", "adlc-next", "runs", started.result.run, "state.json");
     assert.equal(JSON.parse(await readFile(path, "utf8")).status, "stopped");

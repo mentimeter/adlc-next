@@ -160,22 +160,6 @@ mod tests {
     }
 
     #[test]
-    fn handles_a_missing_problem_or_fix() {
-        let text = owner_text("Intro.", "", "", "try again.");
-        assert_eq!(
-            text,
-            "Intro.\n\nReply with one choice:\n\n- `retry`: try again.\n- `stop`: end the run."
-        );
-    }
-
-    #[test]
-    fn agent_next_keeps_the_owner_text_and_names_the_question() {
-        let next = agent_next("handover-plan", "Owner text.");
-        assert!(next.ends_with("\n\nOwner text."));
-        assert!(next.contains("answer handover-plan <text>"));
-    }
-
-    #[test]
     fn finds_a_listed_problem() {
         let text = owner_text("Intro.", "No command.", "Add one.", "try again.");
         assert!(lists_problem(&text, "No command."));

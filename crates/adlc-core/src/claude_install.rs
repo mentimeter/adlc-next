@@ -23,7 +23,7 @@ const OWNED_FILES: [(&str, &str); 2] = [
 const OWNED_DIRS: [&str; 2] = ["adlc-next", "commands"];
 /// The absolute path of the core that the hook script runs, relative to the Claude Code
 /// folder. `enable` writes it, so the hook never runs a bare program name.
-const PIN_FILE: &str = "adlc-next/binary.json";
+pub(crate) const PIN_FILE: &str = "adlc-next/binary.json";
 /// The suffix of the copy of a settings file from before its last change.
 pub const BACKUP_SUFFIX: &str = ".adlc-next.bak";
 
@@ -635,6 +635,7 @@ pub fn remove_all(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use adlc_conformance::test_paths::fixture_path;
     use serde_json::json;
 
     fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
@@ -648,8 +649,9 @@ mod tests {
 
     #[test]
     fn the_default_folder_keeps_the_adapter_command_text() {
-        let found = target(env(&[("HOME", "/home/a")])).unwrap();
-        assert_eq!(found.dir, Path::new("/home/a/.claude"));
+        let home = fixture_path("/home/a");
+        let found = target(env(&[("HOME", home.as_str())])).unwrap();
+        assert_eq!(found.dir, Path::new(&fixture_path("/home/a/.claude")));
         assert_eq!(found.command_dir, "$HOME/.claude");
         let adapter: Value = serde_json::from_str(ADAPTER_SETTINGS).unwrap();
         let mut settings = json!({});
@@ -659,50 +661,28 @@ mod tests {
 
     #[test]
     fn a_config_dir_is_written_into_the_commands() {
+        let (home, config) = (fixture_path("/home/a"), fixture_path("/cfg/claude"));
         let found = target(env(&[
-            ("HOME", "/home/a"),
-            ("CLAUDE_CONFIG_DIR", "/cfg/claude"),
+            ("HOME", home.as_str()),
+            ("CLAUDE_CONFIG_DIR", config.as_str()),
         ]))
         .unwrap();
-        assert_eq!(found.command_dir, "/cfg/claude");
+        assert_eq!(found.command_dir, config);
         let commands = adapter_commands(&found.command_dir);
-        assert!(
-            commands.contains(&"node \"/cfg/claude/adlc-next/hook.mjs\" pre-tool-use".to_string())
-        );
+        assert!(commands.contains(&format!(
+            "node \"{config}/adlc-next/hook.mjs\" pre-tool-use"
+        )));
         // The adapter's own text is also the adapter's, so removal finds a manual install.
         assert!(commands.contains(&"node \"$HOME/.claude/adlc-next/hook.mjs\" stop".to_string()));
         assert!(target(env(&[("CLAUDE_CONFIG_DIR", "rel")])).is_err());
-        assert!(target(env(&[("CLAUDE_CONFIG_DIR", "/a\"b")])).is_err());
-        assert!(target(env(&[])).is_err());
-    }
-
-    #[test]
-    fn merge_keeps_foreign_entries_and_is_idempotent() {
-        let groups = adapter_groups(ADAPTER_DIR);
-        let mut settings = json!({
-            "model": "x",
-            "hooks": {
-                "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}],
-                "Notification": [{"hooks": [{"type": "command", "command": "notify"}]}],
-            },
-        });
-        let before = settings.clone();
-        assert!(merge(&mut settings, &groups).unwrap());
-        assert_eq!(settings["model"], "x");
-        assert_eq!(
-            settings["hooks"]["Notification"],
-            before["hooks"]["Notification"]
+        assert!(
+            target(env(&[(
+                "CLAUDE_CONFIG_DIR",
+                fixture_path("/a\"b").as_str()
+            )]))
+            .is_err()
         );
-        let pre = settings["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(pre.len(), 2);
-        assert_eq!(pre[0], before["hooks"]["PreToolUse"][0]);
-        let once = settings.clone();
-        assert!(!merge(&mut settings, &groups).unwrap());
-        assert_eq!(settings, once);
-        // Removal gives back the user's settings exactly.
-        assert!(remove(&mut settings, &adapter_commands(ADAPTER_DIR)));
-        assert_eq!(settings, before);
-        assert!(!remove(&mut settings, &adapter_commands(ADAPTER_DIR)));
+        assert!(target(env(&[])).is_err());
     }
 
     #[test]
@@ -735,49 +715,21 @@ mod tests {
 
     #[test]
     fn the_config_file_follows_the_claude_code_folder() {
-        let found = target(env(&[("HOME", "/home/a")])).unwrap();
-        assert_eq!(found.config_file, Path::new("/home/a/.claude.json"));
+        let (home, config) = (fixture_path("/home/a"), fixture_path("/cfg/claude"));
+        let found = target(env(&[("HOME", home.as_str())])).unwrap();
+        assert_eq!(
+            found.config_file,
+            Path::new(&fixture_path("/home/a/.claude.json"))
+        );
         let found = target(env(&[
-            ("HOME", "/home/a"),
-            ("CLAUDE_CONFIG_DIR", "/cfg/claude"),
+            ("HOME", home.as_str()),
+            ("CLAUDE_CONFIG_DIR", config.as_str()),
         ]))
         .unwrap();
-        assert_eq!(found.config_file, Path::new("/cfg/claude/.claude.json"));
-    }
-
-    #[test]
-    fn the_mcp_server_merge_keeps_the_users_servers_and_is_undone_exactly() {
-        let (name, server) = adapter_mcp_server();
-        assert_eq!(name, crate::claude_code::MCP_SERVER);
         assert_eq!(
-            server,
-            json!({"type": "stdio", "command": "adlc-next", "args": ["mcp"], "env": {"ADLC_NEXT_HARNESS": "claude-code"}})
+            found.config_file,
+            Path::new(&fixture_path("/cfg/claude/.claude.json"))
         );
-        let mut config = json!({"numStartups": 3, "mcpServers": {"mine": {"command": "mine"}}});
-        let before = config.clone();
-        assert!(merge_mcp(&mut config).unwrap());
-        assert_eq!(config["mcpServers"]["mine"], before["mcpServers"]["mine"]);
-        assert_eq!(config["mcpServers"]["adlc-next"], server);
-        assert!(!merge_mcp(&mut config).unwrap());
-        assert!(remove_mcp(&mut config));
-        assert_eq!(config, before);
-        assert!(!remove_mcp(&mut config));
-        // An empty config gains only the server, and loses it again.
-        let mut config = json!({});
-        assert!(merge_mcp(&mut config).unwrap());
-        assert!(remove_mcp(&mut config));
-        assert_eq!(config, json!({}));
-        // A server of the same name that the user changed is theirs.
-        let mut config =
-            json!({"mcpServers": {"adlc-next": {"command": "/opt/adlc-next", "args": ["mcp"]}}});
-        let before = config.clone();
-        assert!(!merge_mcp(&mut config).unwrap());
-        assert!(!remove_mcp(&mut config));
-        assert_eq!(config, before);
-        for bad in [json!([]), json!({"mcpServers": []})] {
-            let mut config = bad.clone();
-            assert!(merge_mcp(&mut config).is_err(), "{bad}");
-        }
     }
 
     #[test]

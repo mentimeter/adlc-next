@@ -1,0 +1,34 @@
+[
+  {
+    "id": "D2",
+    "text": "How should the OpenCode plugin keep quick tool checks and status calls from waiting behind a long done?",
+    "options": [
+      "Start a second serve process only while the first one runs a request that announced a long limit, and send tool checks, status calls and the guard's undo check there",
+      "Run two serve processes from the start, one for long requests and one for tool checks, status, usage and turn ends, as the issue proposes",
+      "Keep one serve process and only add the timeout details"
+    ],
+    "recommended": "Start a second serve process only while the first one runs a request that announced a long limit, and send tool checks, status calls and the guard's undo check there",
+    "reason": "It fixes the stall the issue shows, keeps today's reply order and process count otherwise, and leaves existing tests unchanged."
+  },
+  {
+    "id": "D3",
+    "text": "The core makes usage reports and turn ends wait for the run lock that a running done holds, so they stall in any serve process. Where should the plugin send them?",
+    "options": [
+      "Keep usage reports and turn ends on the first serve process, in the order the plugin sends them",
+      "Send them to the quick serve process too, as the issue lists them",
+      "Give them a third serve process of their own"
+    ],
+    "recommended": "Keep usage reports and turn ends on the first serve process, in the order the plugin sends them",
+    "reason": "On the quick process they would block tool checks behind the lock; one process also keeps usage ahead of the turn end."
+  },
+  {
+    "id": "D4",
+    "text": "Section 7.3 of docs/contract.md describes one serve process per plugin. Should this change update it?",
+    "options": [
+      "Keep the change inside adapters/opencode/ and update only the plugin README",
+      "Also add a short paragraph on the second serve process to section 7.3 of docs/contract.md"
+    ],
+    "recommended": "Keep the change inside adapters/opencode/ and update only the plugin README",
+    "reason": "The request limits the change to adapters/opencode/, and the contract's message prefixes stay true."
+  }
+]

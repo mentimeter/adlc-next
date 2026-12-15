@@ -41,6 +41,7 @@ impl Scratch {
                 .unwrap_or_default()
                 .as_nanos();
             let path = temp.join(format!("adlc-ssh-{}-{stamp}-{attempt}", std::process::id()));
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -199,6 +200,9 @@ pub fn sign_remote_decision(repo: &Path, key: &Path, decision: &[u8]) -> Result<
         .args(["-Y", "sign", "-n", REMOTE_NAMESPACE, "-f"])
         .arg(&key)
         .arg(&file)
+        // A page click has no person at stdin, and serve's stdin carries requests. A key
+        // passphrase is read from the terminal, not from stdin.
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .status()
         .map_err(|_| {
@@ -234,7 +238,8 @@ pub const STANDING_GRANT_REF: &str = "refs/adlc/grants/standing";
 const GRANT_FILE: &str = "grant.json";
 
 /// Writes a terminal grant: a commit whose tree holds `grant` as `grant.json`, signed by
-/// `signer` with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. It sets
+/// `signer` with `Adlc-Actor: person` and `Adlc-Approval-Source: <source>`: `terminal`, or
+/// `chat` for a grant from the core's page. It sets
 /// `refs/adlc/grants/<id>`, and `refs/adlc/grants/standing` when `standing`, then pushes
 /// the grant ref to origin when the clone has one. Returns the commit.
 pub fn write_grant(
@@ -243,6 +248,7 @@ pub fn write_grant(
     grant: &[u8],
     signer: &crate::Signer,
     standing: bool,
+    source: crate::ApprovalSource,
 ) -> Result<String, Error> {
     let reference = grant_ref(id)?;
     let blob = crate::git::blob(repo, grant)?;
@@ -257,13 +263,13 @@ pub fn write_grant(
         &format!("Grant {id}"),
         signer,
         "person",
-        Some(crate::ApprovalSource::Terminal),
+        Some(source),
         None,
     )?;
     if matches!(signer, crate::Signer::Git) && !crate::sign::signature_shaped(repo, &commit)? {
         return Err(Error::new(
             "The grant does not carry one OpenPGP or SSH signature header.",
-            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then run adlc-next grant again.",
+            "Use an OpenPGP or SSH signing key (gpg.format openpgp or ssh), then sign the grant again on the core's page in an OpenCode chat (confirm kind grant) or with adlc-next grant.",
         ));
     }
     crate::git::update(repo, &reference, &commit, None)?;
@@ -271,11 +277,7 @@ pub fn write_grant(
         crate::git::run(repo, &["update-ref", STANDING_GRANT_REF, &commit], &[])?;
     }
     let publisher = crate::program::Publisher::new(repo)?;
-    if publisher
-        .text(&["remote"])?
-        .lines()
-        .any(|remote| remote == "origin")
-    {
+    if publisher.has_origin()? {
         crate::evidence::push_grant(&publisher, &reference)?;
     }
     Ok(commit)
@@ -303,7 +305,7 @@ pub fn read_grant(repo: &Path, reference: &str) -> Result<Option<StoredGrant>, E
     if checked != commit {
         return Err(Error::new(
             "The grant commit does not hash to its ref.",
-            "Run adlc-next grant again in a terminal.",
+            "Sign the grant again on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal.",
         ));
     }
     Ok(Some(StoredGrant { commit, raw, grant }))
@@ -316,7 +318,7 @@ pub fn grant_commit(repo: &Path, raw: &[u8], grant: &[u8]) -> Result<String, Err
     let invalid = |what: &str| {
         Error::new(
             format!("The terminal grant's commit {what}."),
-            "Run adlc-next grant again in a terminal, then start a new run with it.",
+            "Sign the grant again on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal, then start a new run with it.",
         )
     };
     let blob = crate::git::text(repo, &["hash-object", "--stdin"], grant)?;

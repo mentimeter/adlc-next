@@ -22,7 +22,8 @@ export function fakeContext(directory, options = {}) {
   const gates = new Map();
   const ctx = {
     location: { directory },
-    options: options.config ?? {},
+    // Tests never open the spec in an editor.
+    options: { openSpec: false, ...options.config },
     tool: {
       list: async () => [...availableTools, ...tools.keys()].map(id => ({ id })),
       hook: async (name, callback) => { if (!hooks.has(name)) hooks.set(name, []); hooks.get(name).push(callback); return registration; },
@@ -215,6 +216,17 @@ export function fakeContext(directory, options = {}) {
         const elapsed = Date.now() - start;
         return { done, elapsed, order, write: await slow };
       } finally { release(); await slow; gates.delete("slow"); }
+    }
+    if (action.kind === "while-open") {
+      // `open` waits after its before hooks while `during` runs, then completes.
+      let started, release;
+      const admitted = new Promise(resolve => { started = resolve; });
+      const released = new Promise(resolve => { release = resolve; });
+      gates.set("open", { started, released });
+      const open = call({ ...action.open, hold: "open" });
+      try { await admitted; await call(action.during); }
+      finally { release(); gates.delete("open"); }
+      return open;
     }
     if (action.kind === "nested") return call({ tool: "execute", nested: { args: { action: "done" } } });
     return action.judge ? judged(action, await call(action)) : call(action);

@@ -1,0 +1,1368 @@
+use crate::support;
+
+use serde_json::Value;
+use std::fs;
+use std::path::Path;
+use std::process::{Command, Output};
+
+const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
+
+struct Repo(adlc_conformance::fixture::Scratch);
+impl Repo {
+    fn new() -> Self {
+        // Outside every checkout on Unix, as before.
+        #[cfg(unix)]
+        let dir = adlc_conformance::fixture::outside_git_scratch("init-test");
+        #[cfg(not(unix))]
+        let dir = adlc_conformance::target_scratch!("init");
+        let repo = Self(dir);
+        repo.git(&["init", "--quiet", "--initial-branch=master"]);
+        repo.git(&["config", "user.email", "fixture@example.test"]);
+        repo
+    }
+    fn command(&self, program: &str) -> Command {
+        let mut c = adlc_conformance::core::isolated_command(program);
+        c.current_dir(&self.0)
+            .env("HOME", &self.0)
+            .env("GIT_CONFIG_GLOBAL", self.0.join("absent-global"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CEILING_DIRECTORIES", self.0.parent().unwrap())
+            .env_remove("GIT_CONFIG_COUNT")
+            .env_remove("GIT_CONFIG_PARAMETERS")
+            .env_remove("GIT_CONFIG")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE");
+        c
+    }
+    fn git(&self, args: &[&str]) {
+        let o = self.command("git").args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    fn put(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    fn init(&self) -> (i32, String) {
+        let o = self.command(BIN).arg("init").output().unwrap();
+        (
+            o.status.code().unwrap(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&o.stdout),
+                String::from_utf8_lossy(&o.stderr)
+            ),
+        )
+    }
+    fn config(&self) -> String {
+        fs::read_to_string(self.0.join(".adlc/config.json")).unwrap()
+    }
+    fn success(&self) -> String {
+        let (code, text) = self.init();
+        assert_eq!(code, 0, "{text}");
+        let config = self.config();
+        adlc_evidence::signing_settings(&config).unwrap();
+        adlc_models::ModelsConfig::from_config_json(Some(&config)).unwrap();
+        adlc_packs::config::check_test_settings(&config).unwrap();
+        text
+    }
+}
+impl Drop for Repo {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+fn ignored_probe(r: &Repo, path: &str) -> bool {
+    let output = r
+        .command("git")
+        .args([
+            "-c",
+            "core.fsmonitor=false",
+            "check-ignore",
+            "--no-index",
+            path,
+        ])
+        .output()
+        .unwrap();
+    assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
+    output.status.success()
+}
+
+#[test]
+fn ignored_adlc_star_gets_unignore_and_keeps_config_unignored() {
+    let r = Repo::new();
+    let original = ".adlc/*\n!.adlc/config.json\n";
+    r.put(".gitignore", original);
+    let text = r.success();
+    let expected = format!("{original}!/.adlc/changes/\n!/.adlc/changes/**\n");
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+    assert!(
+        text.contains(".gitignore: added !/.adlc/changes/, !/.adlc/changes/** (run documents were ignored by .gitignore:1:.adlc/*)"),
+        "{text}"
+    );
+    assert!(text.contains("review .adlc/config.json and .gitignore, commit them"));
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/ticket.json"));
+    assert!(!ignored_probe(&r, ".adlc/config.json"));
+    assert!(r.success().contains(".gitignore: unchanged"));
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+    let staged = r
+        .command("git")
+        .args(["diff", "--cached", "--name-only"])
+        .output()
+        .unwrap();
+    assert!(staged.status.success());
+    assert!(staged.stdout.is_empty());
+}
+
+#[test]
+fn unignored_repository_is_left_alone() {
+    let r = Repo::new();
+    assert!(
+        r.success()
+            .contains(".gitignore: unchanged (.adlc/changes/ is not ignored)")
+    );
+    assert!(!r.0.join(".gitignore").exists());
+    let original = ".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n";
+    r.put(".gitignore", original);
+    assert!(r.success().contains(".gitignore: unchanged"));
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn info_exclude_rule_is_overridden_from_gitignore() {
+    let r = Repo::new();
+    r.put(".git/info/exclude", ".adlc/*\n");
+    assert!(r.success().contains(".git/info/exclude:1:.adlc/*"));
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        "!/.adlc/changes/\n!/.adlc/changes/**\n"
+    );
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+}
+
+#[test]
+fn nested_ignore_file_is_a_warning_without_a_write() {
+    for name in [".adlc/.gitignore", ".adlc/changes/.gitignore"] {
+        let r = Repo::new();
+        r.put(".gitignore", "# keep this file\n");
+        r.put(name, "*\n");
+        let text = r.success();
+        assert!(
+            text.contains(&format!(".gitignore: warning: {name}:1:*")),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("Remove line 1 (`*`) of {name}")),
+            "{text}"
+        );
+        assert_eq!(
+            fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+            "# keep this file\n"
+        );
+        assert_eq!(fs::read_to_string(r.0.join(name)).unwrap(), "*\n");
+        assert!(ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+    }
+}
+
+#[test]
+fn crlf_gitignore_keeps_line_endings() {
+    let r = Repo::new();
+    r.put(".gitignore", "# keep\r\n.adlc/*\r\n");
+    r.success();
+    assert_eq!(
+        fs::read(r.0.join(".gitignore")).unwrap(),
+        b"# keep\r\n.adlc/*\r\n!/.adlc/changes/\r\n!/.adlc/changes/**\r\n"
+    );
+}
+
+#[test]
+fn global_excludes_rule_is_overridden_from_gitignore() {
+    let r = Repo::new();
+    r.put("global-ignore", ".adlc/*\n");
+    r.git(&[
+        "config",
+        "core.excludesFile",
+        r.0.join("global-ignore").to_str().unwrap(),
+    ]);
+    assert!(r.success().contains("global-ignore:1:.adlc/*"));
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+}
+
+#[test]
+fn gitignore_wrong_type_is_refused_before_config_is_written() {
+    let r = Repo::new();
+    r.put(".git/info/exclude", ".adlc/*\n");
+    fs::create_dir(r.0.join(".gitignore")).unwrap();
+    let (code, text) = r.init();
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(".gitignore") && text.contains("wrong file type"),
+        "{text}"
+    );
+    assert!(!r.0.join(".adlc").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_gitignore_is_refused_before_config_is_written() {
+    let r = Repo::new();
+    r.put(".git/info/exclude", ".adlc/*\n");
+    r.put("ignore-target", ".adlc/*\n");
+    std::os::unix::fs::symlink("ignore-target", r.0.join(".gitignore")).unwrap();
+    let (code, text) = r.init();
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(".gitignore") && text.contains("symlink"),
+        "{text}"
+    );
+    assert!(!r.0.join(".adlc").exists());
+    assert_eq!(
+        fs::read_to_string(r.0.join("ignore-target")).unwrap(),
+        ".adlc/*\n"
+    );
+}
+
+#[test]
+fn linked_worktree_simulates_ignore_rules_without_changing_the_main_tree() {
+    let r = Repo::new();
+    r.git(&[
+        "-c",
+        "user.name=Fixture",
+        "commit",
+        "--allow-empty",
+        "--no-gpg-sign",
+        "-m",
+        "base",
+    ]);
+    let linked = r.0.join("linked");
+    r.git(&["worktree", "add", "-b", "linked", linked.to_str().unwrap()]);
+    fs::write(linked.join(".gitignore"), ".adlc/\n").unwrap();
+    let output = r
+        .command(BIN)
+        .current_dir(&linked)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(linked.join(".gitignore")).unwrap(),
+        ".adlc/\n!/.adlc/\n/.adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n"
+    );
+    assert!(!r.0.join(".gitignore").exists());
+    assert!(!r.0.join(".adlc").exists());
+}
+
+#[test]
+fn nested_rule_hidden_by_an_ignored_parent_names_the_nested_file() {
+    let r = Repo::new();
+    r.put(".gitignore", ".adlc/\n");
+    r.put(".adlc/.gitignore", "*\n");
+    let text = r.success();
+    assert!(
+        text.contains(".gitignore: warning: .adlc/.gitignore:1:*"),
+        "{text}"
+    );
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        ".adlc/\n"
+    );
+}
+
+#[test]
+fn ignore_probe_reads_the_persons_global_git_configuration() {
+    let r = Repo::new();
+    r.put("person-ignore", ".adlc/*\n");
+    let config = r.0.join("person-config");
+    r.git(&[
+        "config",
+        "--file",
+        config.to_str().unwrap(),
+        "core.excludesFile",
+        r.0.join("person-ignore").to_str().unwrap(),
+    ]);
+    let output = r
+        .command(BIN)
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .arg("init")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("person-ignore:1:.adlc/*"));
+    let probe = r
+        .command("git")
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .args(["check-ignore", "--no-index", ".adlc/changes/T-0/spec.md"])
+        .output()
+        .unwrap();
+    assert_eq!(probe.status.code(), Some(1), "{probe:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn simulation_does_not_follow_a_nested_ignore_symlink() {
+    let r = Repo::new();
+    r.put(".gitignore", ".adlc/*\n");
+    r.put("nested-ignore-target", "*\n");
+    fs::create_dir(r.0.join(".adlc")).unwrap();
+    std::os::unix::fs::symlink("../nested-ignore-target", r.0.join(".adlc/.gitignore")).unwrap();
+    let text = r.success();
+    assert!(
+        text.contains(".gitignore: added !/.adlc/changes/, !/.adlc/changes/**"),
+        "{text}"
+    );
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+    assert!(
+        fs::symlink_metadata(r.0.join(".adlc/.gitignore"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn healthy_repo_with_symlinked_gitignore_still_inits() {
+    let r = Repo::new();
+    r.put("ignore-target", ".adlc/*\n");
+    std::os::unix::fs::symlink("ignore-target", r.0.join(".gitignore")).unwrap();
+    let text = r.success();
+    assert!(text.contains(".gitignore: unchanged"), "{text}");
+    assert!(
+        fs::symlink_metadata(r.0.join(".gitignore"))
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(r.0.join("ignore-target")).unwrap(), b".adlc/*\n");
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+}
+
+#[test]
+fn extending_an_existing_short_block_does_not_duplicate_lines() {
+    let r = Repo::new();
+    r.put("relative-ignore", ".adlc/\n");
+    r.git(&["config", "core.excludesFile", "relative-ignore"]);
+    r.put(
+        ".gitignore",
+        "# keep\r\n!/.adlc/changes/\r\n!/.adlc/changes/**\r\n",
+    );
+    let text = r.success();
+    let expected = "# keep\r\n!/.adlc/\r\n/.adlc/*\r\n!/.adlc/changes/\r\n!/.adlc/changes/**\r\n";
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+    assert!(
+        text.contains(".gitignore: added !/.adlc/, /.adlc/* (run documents"),
+        "{text}"
+    );
+    assert!(!ignored_probe(&r, ".adlc/changes/T-0/spec.md"));
+    assert!(r.success().contains(".gitignore: unchanged"));
+    assert_eq!(
+        fs::read_to_string(r.0.join(".gitignore")).unwrap(),
+        expected
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn adding_sections_preserves_existing_config_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Repo::new();
+    r.put(".adlc/config.json", "{\"custom\":true}\n");
+    let path = r.0.join(".adlc/config.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    r.success();
+    assert_eq!(
+        fs::metadata(path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn invalid_owned_sections_have_only_the_init_next_step() {
+    for original in [
+        r#"{"test":{"command":42}}"#,
+        r#"{"signing":false}"#,
+        r#"{"models":false}"#,
+        r#"{"models":{"strengths":{"mid":42}}}"#,
+    ] {
+        let r = Repo::new();
+        r.put(".adlc/config.json", original);
+        let (code, text) = r.init();
+        assert_eq!(code, 1, "{text}");
+        assert_eq!(text.matches("then ").count(), 1, "{text}");
+        assert_eq!(text.matches("Fix").count(), 1, "{text}");
+        assert!(
+            !text.contains("call done")
+                && !text.contains("then retry")
+                && !text.contains("Fix the file:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Fix .adlc/config.json or its folder, then run adlc-next init again."),
+            "{text}"
+        );
+        assert_eq!(r.config(), original);
+    }
+}
+
+#[test]
+fn invalid_signing_names_the_file_and_expected_shape() {
+    let r = Repo::new();
+    let original = r#"{"signing":false}"#;
+    r.put(".adlc/config.json", original);
+    let (code, text) = r.init();
+    assert_eq!(code, 1, "{text}");
+    assert_eq!(
+        text,
+        "init-config: .adlc/config.json: Cannot read signing settings. Expected signing as {mode: git or unsigned, emailDomain: a lowercase domain}. Fix .adlc/config.json or its folder, then run adlc-next init again.\n"
+    );
+    assert_eq!(r.config(), original);
+}
+
+#[test]
+fn invalid_manifests_name_the_manifest_to_fix() {
+    for (name, bytes) in [
+        ("package.json", &b"{"[..]),
+        ("package.json", &b"\xff"[..]),
+        ("Cargo.toml", &b"\xff"[..]),
+    ] {
+        let r = Repo::new();
+        fs::write(r.0.join(name), bytes).unwrap();
+        let (code, text) = r.init();
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains(&format!("Fix {name}, then run adlc-next init again.")),
+            "{text}"
+        );
+        assert!(!text.contains(".adlc/config.json or its folder"), "{text}");
+        assert_eq!(text.matches("then ").count(), 1, "{text}");
+        assert!(!r.0.join(".adlc").exists());
+        assert_eq!(fs::read(r.0.join(name)).unwrap(), bytes);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_new_config_write_removes_the_created_file() {
+    let r = Repo::new();
+    let output = r
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "trap '' XFSZ; ulimit -f 0 || exit; exec \"$1\" init",
+            "init-write-failure",
+            BIN,
+        ])
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("Cannot write .adlc/config.json"), "{text}");
+    assert!(
+        !r.0.join(".adlc/config.json").exists(),
+        "a failed write left a partial config"
+    );
+}
+
+#[test]
+fn package_managers_and_missing_dependency() {
+    for (lock, expected) in [
+        ("", "npm test"),
+        ("package-lock.json", "npm test"),
+        ("pnpm-lock.yaml", "pnpm test"),
+        ("yarn.lock", "yarn test"),
+        ("bun.lock", "bun test"),
+        ("bun.lockb", "bun test"),
+    ] {
+        let r = Repo::new();
+        r.put("package.json", r#"{"scripts":{"test":"node test.js"}}"#);
+        if !lock.is_empty() {
+            r.put(lock, "");
+        }
+        let text = r.success();
+        let config = r.config();
+        let v: Value = serde_json::from_str(&config).unwrap();
+        assert_eq!(v["test"]["command"], expected);
+        assert!(config.ends_with('\n'));
+        assert!(config.find("\"test\"") < config.find("\"signing\""));
+        assert!(config.find("\"signing\"") < config.find("\"models\""));
+        assert!(text.contains("packs: typescript (package.json)"), "{text}");
+        assert!(
+            text.contains("warning") && text.contains("typescript"),
+            "{text}"
+        );
+        assert!(
+            text.contains("signing: added (emailDomain example.test)"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn stub_tsconfig_and_no_pack_have_no_test() {
+    for (name, contents, pack) in [
+        (
+            "package.json",
+            r#"{"scripts":{"test":"echo \"Error: no test specified\" && exit 1"},"devDependencies":{"typescript":"*"}}"#,
+            "typescript",
+        ),
+        ("tsconfig.json", "{}", "typescript"),
+        ("unrelated", "", "none found (built in: rust, typescript)"),
+    ] {
+        let r = Repo::new();
+        r.put(name, contents);
+        let text = r.success();
+        assert!(text.contains(&format!("packs: {pack}")), "{text}");
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        assert!(v.get("test").is_none());
+        assert!(v.get("signing").is_some() && v.get("models").is_some());
+    }
+}
+
+#[test]
+fn rust_crate_workspace_and_ambiguous_commands() {
+    for (cargo, expected) in [
+        ("[package]\nname = \"fixture\"\n", "cargo test"),
+        ("[workspace]\nmembers = []\n", "cargo test --workspace"),
+        ("[ workspace ]\nmembers = []\n", "cargo test --workspace"),
+        (
+            "[package]\nname = \"fixture\"\n\n[workspace.package]\nversion = \"0.1.0\"\n",
+            "cargo test --workspace",
+        ),
+        ("[workspace . package] # shared\n", "cargo test --workspace"),
+        (
+            "[package]\nname = \"fixture\"\n\n[workspaces]\n",
+            "cargo test",
+        ),
+        ("[dependencies.workspace]\n", "cargo test"),
+        ("[[workspace]]\n", "cargo test"),
+    ] {
+        let r = Repo::new();
+        r.put("Cargo.toml", cargo);
+        r.success();
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        assert_eq!(v["test"]["command"], expected);
+    }
+    let r = Repo::new();
+    r.put("Cargo.toml", "[workspace]\n");
+    r.put(
+        "package.json",
+        r#"{"scripts":{"test":"node test.js"},"dependencies":{"typescript":"*"}}"#,
+    );
+    let text = r.success();
+    assert!(
+        text.contains("cargo test --workspace") && text.contains("npm test"),
+        "{text}"
+    );
+    let v: Value = serde_json::from_str(&r.config()).unwrap();
+    assert!(v.get("test").is_none());
+}
+
+#[test]
+fn init_turns_on_ci_broad_tests_only_for_a_pull_request_test_job() {
+    const TESTS: &str = "on:\n  pull_request:\n  merge_group:\njobs:\n  tests:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n    steps:\n      - run: cargo test\n";
+    const PUSH_ONLY: &str = "on:\n  push:\njobs:\n  tests:\n    steps:\n      - run: cargo test\n";
+    // Config before init, workflow, expected ciChecks (None: no broadTests key), output part.
+    type Row<'a> = (
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a [&'a str]>,
+        &'a str,
+    );
+    let rows: [Row; 5] = [
+        (
+            None,
+            Some(TESTS),
+            Some(&["tests (ubuntu-latest)", "tests (macos-latest)"]),
+            "broad tests: ci (CI checks: tests (ubuntu-latest), tests (macos-latest)). build runs only the changed tests, and these checks must pass in CI. To turn it off, remove test.broadTests and test.ciChecks from .adlc/config.json",
+        ),
+        (
+            None,
+            None,
+            None,
+            "broad tests: local (no CI job surely runs the tests on each pull request)",
+        ),
+        (
+            None,
+            Some(PUSH_ONLY),
+            None,
+            "broad tests: not counted: .github/workflows/ci.yml job tests: the workflow runs on push only, not on pull_request or merge_group",
+        ),
+        (
+            Some(r#"{"test":{"command":"cargo test"}}"#),
+            Some(TESTS),
+            None,
+            "broad tests: local (test is kept). CI runs the tests in tests (ubuntu-latest), tests (macos-latest); adlc-next doctor shows the lines to add",
+        ),
+        (
+            Some(r#"{"test":{"command":"cargo test","broadTests":"local"}}"#),
+            Some(TESTS),
+            None,
+            "broad tests: kept",
+        ),
+    ];
+    for (config, workflow, checks, line) in rows {
+        let r = Repo::new();
+        r.put("Cargo.toml", "[package]\nname = \"fixture\"\n");
+        if let Some(config) = config {
+            r.put(".adlc/config.json", config);
+        }
+        if let Some(workflow) = workflow {
+            r.put(".github/workflows/ci.yml", workflow);
+        }
+        let text = r.success();
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        match checks {
+            Some(checks) => {
+                assert_eq!(v["test"]["broadTests"], "ci", "{text}");
+                assert_eq!(v["test"]["ciChecks"], serde_json::json!(checks), "{text}");
+            }
+            None => assert_eq!(
+                v["test"].get("broadTests").cloned(),
+                config.and_then(|c| serde_json::from_str::<Value>(c).unwrap()["test"]
+                    .get("broadTests")
+                    .cloned()),
+                "{text}"
+            ),
+        }
+        assert_eq!(
+            adlc_packs::config::ci_checks_from(&r.config()).unwrap(),
+            checks.map(|checks| checks.iter().map(|c| c.to_string()).collect())
+        );
+    }
+}
+
+#[test]
+fn init_from_a_subfolder_detects_the_repository_root() {
+    let r = Repo::new();
+    r.put(
+        "package.json",
+        r#"{"scripts":{"test":"node test.js"},"dependencies":{"typescript":"*"}}"#,
+    );
+    fs::create_dir(r.0.join("nested")).unwrap();
+    let output = r
+        .command(BIN)
+        .arg("init")
+        .current_dir(r.0.join("nested"))
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(!text.contains("warning"), "{text}");
+    assert!(r.0.join(".adlc/config.json").is_file());
+    assert!(!r.0.join("nested/.adlc").exists());
+}
+
+#[test]
+fn signing_email_cases() {
+    for (email, domain) in [
+        (None, None),
+        (Some("fixture@users.noreply.github.com"), None),
+        (Some("fixture@EXAMPLE.TEST"), Some("example.test")),
+    ] {
+        let r = Repo::new();
+        if let Some(email) = email {
+            r.git(&["config", "user.email", email]);
+        } else {
+            r.git(&["config", "--unset", "user.email"]);
+        }
+        let text = r.success();
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        if let Some(domain) = domain {
+            assert_eq!(v["signing"]["emailDomain"], domain);
+        } else {
+            assert!(v.get("signing").is_none());
+            assert!(text.contains("skipped") && text.contains("Fix:"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn append_preserves_prefix_order_indent_and_line_endings() {
+    for (indent, newline) in [("  ", "\n"), ("\t", "\r\n")] {
+        let r = Repo::new();
+        let prefix = format!(
+            "{{{newline}{indent}\"zeta\": {{\"nested\": \"}}\"}},{newline}{indent}\"alpha\": 7"
+        );
+        let original = format!("{prefix}{newline}}}{newline}");
+        r.put(".adlc/config.json", &original);
+        let text = r.success();
+        let merged = r.config();
+        assert!(merged.starts_with(&prefix), "{merged}");
+        assert!(
+            merged.contains(&format!(",{newline}{indent}\"signing\":")),
+            "{merged}"
+        );
+        if newline == "\r\n" {
+            assert!(!merged.replace("\r\n", "").contains('\n'));
+        }
+        assert!(text.contains("kept 2 other keys"), "{text}");
+        let path = r.0.join(".adlc/config.json");
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        let text = r.success();
+        assert_eq!(r.config(), merged);
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), before);
+        assert!(
+            text.contains("signing: kept") && text.contains("models: kept"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn present_owned_values_and_this_repository_are_unchanged() {
+    let own =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.adlc/config.json"))
+            .unwrap();
+    for original in [own, "{\"models\":{},\"test\":{\"command\":\"custom test\"},\"signing\":{\"mode\":\"unsigned\"},\"packs\":{\"use\":[\"typescript-lint\",\"accessibility\",\"rust-lint\"]}}".into()] {
+        let r = Repo::new(); r.put(".adlc/config.json", &original);
+        let path = r.0.join(".adlc/config.json"); let modified = fs::metadata(&path).unwrap().modified().unwrap();
+        let text = r.success();
+        assert_eq!(r.config(), original);
+        assert_eq!(fs::metadata(path).unwrap().modified().unwrap(), modified);
+        for key in ["test", "signing", "models", "rule packs"] { assert!(text.contains(&format!("{key}: kept")), "{text}"); }
+    }
+}
+
+#[test]
+fn init_writes_the_recommended_rule_packs_once() {
+    let r = Repo::new();
+    let text = r.success();
+    let recommended = adlc_packs::rule_packs::recommended().unwrap();
+    assert!(
+        text.contains(&format!("rule packs: added ({})", recommended.join(", "))),
+        "{text}"
+    );
+    let config = r.config();
+    let v: Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(v["packs"], serde_json::json!({"use": recommended}));
+    // The written set is the set a run without pack config gets, so the choice is the same.
+    let written = adlc_packs::rule_packs::choice(Some(&config)).unwrap();
+    let default = adlc_packs::rule_packs::choice(None).unwrap();
+    assert_eq!(written.packs, default.packs);
+    assert_eq!(written.source.as_str(), "config");
+    let text = r.success();
+    assert!(text.contains("rule packs: kept"), "{text}");
+    assert_eq!(r.config(), config);
+}
+
+#[test]
+fn refused_config_is_untouched() {
+    for original in [
+        "{",
+        "[]",
+        r#"{"test":{"command":42}}"#,
+        r#"{"signing":false}"#,
+        r#"{"models":false}"#,
+        r#"{"packs":["accessibility"]}"#,
+        r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","visual-check"]}}"#,
+        r#"{"packs":{"use":["accessibility","rust-lint","typescript-lint","storybook"]}}"#,
+        r#"{"packs":{"use":["rust-lint","typescript-lint"],"off":[{"rule":"rust-lint/lint-off-blanket","reason":"This repository wants fewer findings from this rule here"}]}}"#,
+    ] {
+        let r = Repo::new();
+        r.put(".adlc/config.json", original);
+        let (code, text) = r.init();
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.contains(".adlc/config.json")
+                && (text.contains("Fix") || text.contains("Set") || text.contains("Restore")),
+            "{text}"
+        );
+        assert_eq!(r.config(), original);
+        assert_eq!(fs::read_dir(r.0.join(".adlc")).unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_and_wrong_types_are_refused() {
+    use std::os::unix::fs::symlink;
+    for folder in [true, false] {
+        let r = Repo::new();
+        r.put("target/config.json", "{}");
+        if folder {
+            symlink("target", r.0.join(".adlc")).unwrap();
+        } else {
+            fs::create_dir(r.0.join(".adlc")).unwrap();
+            symlink("../target/config.json", r.0.join(".adlc/config.json")).unwrap();
+        }
+        assert_eq!(r.init().0, 1);
+        assert_eq!(
+            fs::read_to_string(r.0.join("target/config.json")).unwrap(),
+            "{}"
+        );
+    }
+    for folder in [true, false] {
+        let r = Repo::new();
+        if folder {
+            r.put(".adlc", "wrong type");
+        } else {
+            fs::create_dir_all(r.0.join(".adlc/config.json")).unwrap();
+        }
+        assert_eq!(r.init().0, 1);
+    }
+}
+
+#[test]
+fn outside_repo_and_extra_arguments() {
+    let r = Repo::new();
+    let o: Output = r.command(BIN).args(["init", "extra"]).output().unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(!r.0.join(".adlc").exists());
+    fs::remove_dir_all(r.0.join(".git")).unwrap();
+    let (code, text) = r.init();
+    assert_eq!(code, 1);
+    assert!(text.contains("no-repo"), "{text}");
+    assert!(!r.0.join(".adlc").exists());
+}
+
+#[test]
+fn defaults_equal_repository_models_and_parse() {
+    let source =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.adlc/config.json"))
+            .unwrap();
+    let source: Value = serde_json::from_str(&source).unwrap();
+    let defaults: Value = serde_json::from_str(adlc_core::init::DEFAULT_MODELS).unwrap();
+    assert_eq!(defaults, source["models"]);
+    adlc_models::ModelsConfig::from_config_json(Some(
+        &serde_json::json!({"models": defaults}).to_string(),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn initialized_models_equal_builtin_role_choices() {
+    let repo = Repo::new();
+    let (code, text) = repo.init();
+    assert_eq!(code, 0, "{text}");
+    let written = fs::read_to_string(repo.0.join(".adlc/config.json")).unwrap();
+    let root: Value = serde_json::from_str(&written).unwrap();
+    let defaults: Value = serde_json::from_str(adlc_models::DEFAULT_MODELS).unwrap();
+    assert_eq!(root["models"], defaults);
+    let initialized = adlc_models::ModelsConfig::from_config_json(Some(&written)).unwrap();
+    let builtin = adlc_models::ModelsConfig::builtin();
+    use adlc_models::{Role, resolve, resolve_reviewer};
+    for role in [
+        Role::Planner,
+        Role::Builder,
+        Role::Verifier,
+        Role::Fixer,
+        Role::SecondOpinion,
+        Role::Judge,
+    ] {
+        assert_eq!(
+            resolve(&initialized, &role).model,
+            resolve(&builtin, &role).model
+        );
+    }
+    let role = Role::Reviewer("tests".into());
+    assert_eq!(
+        resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder)).model,
+        resolve_reviewer(&builtin, &role, &resolve(&builtin, &Role::Builder)).model
+    );
+}
+
+#[test]
+fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
+    // `OK` needs an installed plugin, so doctor must find OpenCode on this PATH. The test
+    // puts its own stand-in there and does not rely on another test program to do it.
+    support::opencode_beside_binary();
+    let r = Repo::new();
+    for _ in 0..2 {
+        let output = r
+            .command(BIN)
+            .arg("doctor")
+            .env("PATH", Path::new(BIN).parent().unwrap())
+            .env("XDG_CONFIG_HOME", r.0.join("config"))
+            .env_remove("OPENCODE_CONFIG_DIR")
+            .env_remove("AI_GATEWAY_API_KEY")
+            // A token in the developer's environment would satisfy gh-auth.
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        for name in ["git-signing", "gateway", "gh-auth"] {
+            let line = text
+                .lines()
+                .find(|line| line.starts_with(&format!("{name}: missing:")))
+                .unwrap();
+            assert!(line.contains("Fix:"), "{line}");
+            assert!(text.find(line).unwrap() < text.find("signing: note:").unwrap());
+        }
+    }
+    let output = r
+        .command(BIN)
+        .arg("doctor")
+        .env("PATH", Path::new(BIN).parent().unwrap())
+        .env("XDG_CONFIG_HOME", r.0.join("config"))
+        .env_remove("OPENCODE_CONFIG_DIR")
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().lines().last(),
+        Some("OK")
+    );
+}
+
+#[test]
+fn guide_verbs_and_flags_are_in_help() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/getting-started.md");
+    let guide = fs::read_to_string(path).expect("the getting-started guide must exist");
+    let help = adlc_conformance::core::isolated_command(BIN)
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8(help.stdout).unwrap();
+    let mismatches = guide_mismatches(&guide, &help);
+    assert!(mismatches.is_empty(), "{mismatches:?}");
+    assert!(!guide_mismatches("`adlc-next approve --chain`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next verify --chain T`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next verify --remote origin`", &help).is_empty());
+    assert!(guide_mismatches("`adlc-next approve --chat`", &help).is_empty());
+}
+
+fn guide_mismatches(guide: &str, help: &str) -> Vec<String> {
+    let mut entries = std::collections::BTreeMap::<&str, String>::new();
+    let mut verb = None;
+    for line in help.lines().skip_while(|line| *line != "Verbs:").skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        let Some(indented) = line.strip_prefix("  ") else {
+            break;
+        };
+        if !indented.starts_with(char::is_whitespace) {
+            verb = indented.split_whitespace().next();
+        }
+        if let Some(verb) = verb {
+            let entry = entries.entry(verb).or_default();
+            entry.push(' ');
+            entry.push_str(indented);
+        }
+    }
+    let mut mismatches = Vec::new();
+    for (offset, _) in guide.match_indices("adlc-next ") {
+        // Executable paths and the slash command are not binary invocations.
+        if offset > 0 && !guide[..offset].ends_with(|c: char| c.is_whitespace() || c == '`') {
+            continue;
+        }
+        let fragment = &guide[offset + "adlc-next ".len()..];
+        let words: Vec<_> = fragment
+            .split(['`', '\n'])
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let Some(verb) = words.first() else {
+            continue;
+        };
+        if verb.starts_with('<') {
+            continue;
+        }
+        let Some(entry) = entries.get(*verb) else {
+            mismatches.push(format!("missing verb {verb}"));
+            continue;
+        };
+        for flag in words.iter().filter(|word| word.starts_with("--")) {
+            if !entry
+                .split(|c: char| c.is_whitespace() || c == '[' || c == ']')
+                .any(|word| word == *flag)
+            {
+                mismatches.push(format!("missing flag {flag} for {verb}"));
+            }
+        }
+    }
+    mismatches
+}
+
+#[test]
+fn origin_that_refuses_refs_adlc_is_the_first_line_and_the_next_action() {
+    let r = Repo::new();
+    r.put("base.txt", "base\n");
+    r.git(&["add", "base.txt"]);
+    r.git(&[
+        "-c",
+        "user.name=Fixture",
+        "commit",
+        "--quiet",
+        "--no-gpg-sign",
+        "-m",
+        "base",
+    ]);
+    let remote = r.0.join(".git/remote.git");
+    let remote = remote.to_str().unwrap();
+    r.git(&["init", "--quiet", "--bare", remote]);
+    r.git(&["remote", "add", "origin", remote]);
+    r.git(&["-C", remote, "config", "receive.hideRefs", "refs/adlc/"]);
+    r.git(&[
+        "-C",
+        remote,
+        "config",
+        "--add",
+        "receive.hideRefs",
+        "refs/heads/adlc/",
+    ]);
+
+    let text = r.success();
+    let first = text.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(
+            "remote: missing: this remote cannot hold a run. Origin refused a probe push to refs/adlc/probe/"
+        ),
+        "{text}"
+    );
+    assert!(
+        first.contains("So adlc-next start refuses here with publication-refused. Fix: Make origin accept pushes to refs/adlc/* or to the branch mirror refs/heads/adlc/*"),
+        "{first}"
+    );
+    assert!(
+        text.lines().any(|line| line.starts_with(
+            "next: make origin accept pushes to refs/adlc/* (see the remote line), then review .adlc/config.json"
+        )),
+        "{text}"
+    );
+
+    r.git(&["-C", remote, "config", "--unset-all", "receive.hideRefs"]);
+    r.git(&["-C", remote, "config", "receive.hideRefs", "refs/adlc/"]);
+    let text = r.success();
+    assert!(!text.contains("remote:"), "{text}");
+    assert!(
+        text.lines().any(|line| line.starts_with(
+            "publication: branch mirror. Origin refused refs/adlc/*, so this run publishes its evidence to the branch mirror refs/heads/adlc/* on origin."
+        )),
+        "{text}"
+    );
+
+    r.git(&["-C", remote, "config", "--unset-all", "receive.hideRefs"]);
+    let text = r.success();
+    assert!(!text.contains("remote:"), "{text}");
+    assert!(!text.contains("branch mirror"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("next: review .adlc/config.json")),
+        "{text}"
+    );
+    let left = r
+        .command("git")
+        .args([
+            "-C",
+            remote,
+            "for-each-ref",
+            "refs/adlc/",
+            "refs/heads/adlc/",
+        ])
+        .output()
+        .unwrap();
+    assert!(left.stdout.is_empty(), "the probe leaves no ref on origin");
+}
+
+fn verify_workflow_path(r: &Repo) -> std::path::PathBuf {
+    r.0.join(adlc_core::init::VERIFY_WORKFLOW_PATH)
+}
+
+const RELEASES_PATH: &str = "/repos/mentimeter/adlc-next/releases?per_page=100";
+
+/// A release as the GitHub API lists it, with these asset names.
+fn release(version: &str, draft: bool, assets: &[String]) -> Value {
+    let assets: Vec<_> = assets
+        .iter()
+        .map(|name| serde_json::json!({"name": name}))
+        .collect();
+    serde_json::json!({"tag_name": format!("v{version}"), "draft": draft, "assets": assets})
+}
+
+/// A release with the Linux archive and `SHA256SUMS`.
+fn installable_release(version: &str) -> Value {
+    release(
+        version,
+        false,
+        &[
+            adlc_core::verify_release::archive_name(version),
+            adlc_core::verify_release::SUMS.into(),
+        ],
+    )
+}
+
+/// `init` with the releases that the loopback host lists.
+fn init_with_releases(r: &Repo, server: &crate::pull_server::Server, args: &[&str]) -> Output {
+    r.command(BIN)
+        .args(args)
+        .env("GITHUB_API_URL", &server.url)
+        .env("GH_TOKEN", ["synthetic", "read"].join("-"))
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn init_verify_ci_writes_the_workflow_once_and_never_overwrites_it() {
+    let r = Repo::new();
+    for args in [
+        &["init", "--verify-ci", "--verify-ci"][..],
+        &["init", "--verify-ci", "--unsigned"],
+        &["init", "--verify-ci", "extra"],
+    ] {
+        let o = r.command(BIN).args(args).output().unwrap();
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+    }
+    assert!(!r.0.join(".github").exists());
+    // Help and shell completion read the verb table.
+    let o = r
+        .command(BIN)
+        .args(["__complete", "init", "--"])
+        .output()
+        .unwrap();
+    let flags = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(flags.lines().any(|line| line == "--verify-ci"), "{flags}");
+    let o = r.command(BIN).arg("--help").output().unwrap();
+    let help = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert!(
+        help.contains("init [--learn-ci [--unsigned]] [--verify-ci]"),
+        "{help}"
+    );
+    // The newest release predates the archive, so init pins the one before it.
+    let server = crate::pull_server::Server::new();
+    server.respond(serde_json::json!([
+        release("9.9.0", false, &["adlc-next.zip".into()]),
+        installable_release("9.8.7"),
+    ]));
+    let o = init_with_releases(&r, &server, &["init", "--verify-ci"]);
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("verify-ci: added (.github/workflows/adlc-verify.yml, adlc-next 9.8.7)"),
+        "{text}"
+    );
+    assert!(text.contains("public release v9.8.7"), "{text}");
+    assert_eq!(
+        *server.requests.lock().unwrap(),
+        [format!("GET {RELEASES_PATH} HTTP/1.1")]
+    );
+    assert!(text.contains("required status check"), "{text}");
+    assert!(
+        text.contains("adlc-verify.yml, commit them"),
+        "the next line names the new file: {text}"
+    );
+    let path = verify_workflow_path(&r);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        adlc_core::init::verify_workflow("9.8.7")
+    );
+    // A present file is never changed, also with the learn job in the same call.
+    // Init lists no release for it.
+    fs::write(&path, "# owned by the repository\n").unwrap();
+    let o = init_with_releases(&r, &server, &["init", "--verify-ci", "--learn-ci"]);
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("verify-ci: kept (.github/workflows/adlc-verify.yml)"),
+        "{text}"
+    );
+    assert!(text.contains("learn-ci: added"), "{text}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# owned by the repository\n"
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn init_verify_ci_without_an_installable_release_writes_nothing() {
+    let archive = adlc_core::verify_release::archive_name("2.0.0");
+    let sums = adlc_core::verify_release::SUMS.to_owned();
+    // (HTTP status, release list, text of the refusal)
+    let rows = [
+        (200, serde_json::json!([]), "Publish a public release"),
+        (
+            200,
+            serde_json::json!([release("2.0.0", true, &[archive.clone(), sums.clone()])]),
+            "Publish a public release",
+        ),
+        (
+            200,
+            serde_json::json!([release("2.0.0", false, std::slice::from_ref(&archive))]),
+            "Publish a public release",
+        ),
+        (404, serde_json::json!({}), "Cannot list the releases"),
+    ];
+    for (status, releases, expected) in rows {
+        let r = Repo::new();
+        let server = crate::pull_server::Server::new();
+        server.respond_path(RELEASES_PATH, status, releases.clone());
+        let o = init_with_releases(&r, &server, &["init", "--verify-ci"]);
+        let text = String::from_utf8_lossy(&o.stdout).into_owned();
+        assert_eq!(o.status.code(), Some(1), "{releases}: {text}");
+        assert!(text.starts_with("init-verify-release: "), "{text}");
+        assert!(text.contains(expected), "{text}");
+        assert!(text.contains("init --verify-ci again"), "{text}");
+        assert!(!r.0.join(".github").exists(), "{text}");
+        assert!(!r.0.join(".adlc/config.json").exists(), "{text}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn init_verify_ci_refuses_a_symlinked_workflows_folder() {
+    let r = Repo::new();
+    let elsewhere = r.0.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::create_dir_all(r.0.join(".github")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, r.0.join(".github/workflows")).unwrap();
+    let o = r
+        .command(BIN)
+        .args(["init", "--verify-ci"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    assert_eq!(o.status.code(), Some(1), "{text}");
+    assert!(text.contains("init --verify-ci again"), "{text}");
+    assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+}
+
+/// The text of the YAML step whose `name:` or `uses:` line contains `marker`, up to the next step.
+fn step<'a>(workflow: &'a str, marker: &str) -> &'a str {
+    let start = workflow
+        .match_indices("\n      - ")
+        .map(|(at, _)| at + 1)
+        .find(|at| workflow[*at..].lines().next().unwrap().contains(marker))
+        .unwrap_or_else(|| panic!("no step with {marker}"));
+    let rest = &workflow[start + 1..];
+    let end = rest.find("\n      - ").map_or(rest.len(), |at| at + 1);
+    &workflow[start..start + 1 + end]
+}
+
+#[test]
+fn the_verify_workflow_is_pinned_and_trusts_only_the_base() {
+    let text = adlc_core::init::verify_workflow("1.2.3");
+    assert!(!text.contains("@VERSION@"));
+    assert!(text.contains("ADLC_NEXT_VERSION: '1.2.3'"));
+
+    // Empty default permissions; the one job asks only for what it needs.
+    assert!(text.contains("\npermissions: {}\n"), "{text}");
+    let (_, job) = text.split_once("\n    permissions:\n").unwrap();
+    let (job_permissions, _) = job.split_once("\n    steps:\n").unwrap();
+    let job_permissions: Vec<_> = job_permissions
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(text.matches("permissions:").count(), 2, "{text}");
+    assert_eq!(
+        job_permissions,
+        [
+            "contents: read",
+            "pull-requests: write",
+            "checks: read",
+            "statuses: read"
+        ]
+    );
+    assert!(!text.contains("secrets."));
+    assert!(!text.contains("id-token"));
+
+    // Every action is pinned to a full commit SHA.
+    let uses: Vec<_> = text
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("- uses: ")
+                .or_else(|| line.trim_start().strip_prefix("uses: "))
+        })
+        .collect();
+    assert!(!uses.is_empty());
+    for action in uses {
+        let (_, reference) = action.split_once('@').unwrap();
+        let sha = reference.split_whitespace().next().unwrap();
+        assert!(
+            sha.len() == 40
+                && sha
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()),
+            "{action}"
+        );
+    }
+
+    // The base, never the head: the trigger runs this file from the repository's branch, the
+    // checkout is the base commit, and nothing reads the head's files or runs its code.
+    assert!(text.contains("\n  pull_request_target:\n"), "{text}");
+    assert!(!text.contains("\n  pull_request:"), "{text}");
+    let checkout = step(&text, "actions/checkout@");
+    assert!(
+        checkout.contains("ref: ${{ github.event.pull_request.base.sha }}"),
+        "{checkout}"
+    );
+    assert!(
+        checkout.contains("persist-credentials: false"),
+        "{checkout}"
+    );
+    assert_eq!(text.matches("actions/checkout@").count(), 1);
+    for head in [
+        "head.ref",
+        "head.repo",
+        "github.head_ref",
+        "merge_commit_sha",
+        "git checkout",
+        "git switch",
+        "git worktree",
+        "git show",
+        "config.json",
+    ] {
+        let used = text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .any(|line| line.contains(head));
+        assert!(!used, "the workflow must not use {head}");
+    }
+    let fetch = step(&text, "Fetch the head commit");
+    assert!(
+        fetch.contains("git cat-file -e \"$HEAD_SHA^{commit}\""),
+        "{fetch}"
+    );
+    // The base commit's config sets the mode; --mode warn is only the fallback.
+    let verify = step(&text, "name: adlc-next verify");
+    assert!(
+        verify.contains("verify --base \"$BASE_SHA\" --head \"$HEAD_SHA\""),
+        "{verify}"
+    );
+    assert!(verify.contains("--mode warn"), "{verify}");
+    assert!(!verify.contains("--allow-eval"), "{verify}");
+    assert!(
+        verify.contains("BASE_SHA: ${{ github.event.pull_request.base.sha }}"),
+        "{verify}"
+    );
+
+    // The archive is checked against the release's checksum file before anything runs it.
+    let install = step(&text, "Install adlc-next");
+    let download = install.find("gh release download").unwrap();
+    assert!(
+        install[download..].contains("--pattern SHA256SUMS"),
+        "{install}"
+    );
+    let check = install.find("sha256sum --check --strict").unwrap();
+    let unpack = install.find("tar -xzf").unwrap();
+    let first_run = install.find("adlc-bin/adlc-next\" --version").unwrap();
+    assert!(
+        download < check && check < unpack && unpack < first_run,
+        "{install}"
+    );
+    assert!(install.contains("set -euo pipefail"), "{install}");
+    assert!(text.find("Install adlc-next").unwrap() < text.find("verify --base").unwrap());
+}

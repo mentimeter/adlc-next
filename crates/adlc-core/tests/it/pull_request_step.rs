@@ -1,0 +1,1117 @@
+use crate::fixture;
+use adlc_core::{
+    pull_request_step::{PullRequest, PullRequests, check_with, repository_from_origin},
+    refusal::Refusal,
+    settings::Settings,
+    steps::{CheckCtx, Outcome},
+};
+use fixture::{Repo, git};
+
+struct Host(Vec<PullRequest>);
+impl PullRequests for Host {
+    fn for_commit(&self, _: &str) -> Result<Vec<PullRequest>, Refusal> {
+        Ok(self.0.clone())
+    }
+}
+struct Never;
+impl PullRequests for Never {
+    fn for_commit(&self, _: &str) -> Result<Vec<PullRequest>, Refusal> {
+        panic!("host must not be called")
+    }
+}
+fn scenario(edit: impl FnOnce(&Repo, &mut PullRequest)) -> (Repo, Outcome) {
+    scenario_many(|repo, pulls| edit(repo, &mut pulls[0]))
+}
+fn scenario_many(edit: impl FnOnce(&Repo, &mut Vec<PullRequest>)) -> (Repo, Outcome) {
+    scenario_files(&[], edit)
+}
+/// Commit `text` at `path`, with its folders.
+fn commit_file(repo: &Repo, path: &str, text: &str) {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(repo.0.join(parent)).unwrap();
+    }
+    repo.commit(path, text);
+}
+/// The run's id in these scenarios.
+const RUN: &str = "T-0000000000000000000000000A";
+/// A scenario whose run base and certified commit hold `files`.
+fn scenario_files(
+    files: &[(&str, &str)],
+    edit: impl FnOnce(&Repo, &mut Vec<PullRequest>),
+) -> (Repo, Outcome) {
+    let repo = Repo::new();
+    for (path, text) in files {
+        commit_file(&repo, path, text);
+    }
+    let run = RUN;
+    let dir = repo.0.join(".git/run");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("state.json"), r#"{"branch":"main"}"#).unwrap();
+    adlc_packs::changes::record_base(&repo.0, &dir).unwrap();
+    adlc_evidence::close_run(&adlc_evidence::CloseRun {
+        repo: &repo.0,
+        ticket: run,
+        branch: Some("main"),
+        signals: &[],
+        signer: &adlc_evidence::Signer::Unsigned,
+        namespace: adlc_evidence::Namespace::Adlc,
+    });
+    let mut pulls = vec![PullRequest {
+        number: 7,
+        url: "https://github.com/example/project/pull/7".into(),
+        head_ref: "main".into(),
+        head_sha: git(&repo.0, &["rev-parse", "HEAD"]),
+        state: "open".into(),
+        merged: false,
+        title: "Synthetic title".into(),
+        body: "Synthetic change".into(),
+    }];
+    edit(&repo, &mut pulls);
+    let ctx = CheckCtx {
+        eval: None,
+        top: &repo.0,
+        run,
+        state_dir: &dir,
+        answers: &[],
+        on_done: true,
+    };
+    let result = check_with(&ctx, &Host(pulls), &Settings::default());
+    (repo, result)
+}
+fn next(outcome: Outcome, text: &str) {
+    assert!(
+        matches!(outcome, Outcome::NotReady { ref next, .. } if next.contains(text)),
+        "{outcome:?}"
+    );
+}
+#[test]
+fn passes_open_pr_at_certified_head() {
+    assert_eq!(scenario(|_, _| {}).1, Outcome::Pass);
+}
+#[test]
+fn personal_draft_and_title_rule_change_publication_instructions() {
+    use adlc_core::{engine::Engine, git::discover, state, steps};
+    use serde_json::json;
+    const CHILD: &str = "TEST_PUBLICATION_SETTINGS_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let repo = Repo::new();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pull_request_step::personal_draft_and_title_rule_change_publication_instructions",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env("ADLC_NEXT_SETTINGS", repo.0.join(".git/settings.json"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+        return;
+    }
+    let top = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+    let path = top.join(".git/settings.json");
+    let repo = discover(&top).unwrap();
+    let pull = adlc_core::pull_request_step::step();
+    let ordinary = pull.instruction.to_owned();
+    let builtin = steps::builtin();
+    let minimal = builtin
+        .steps()
+        .iter()
+        .find(|step| step.id == "minimal")
+        .unwrap();
+    let minimal = steps::Step { ..*minimal };
+    let table = steps::StepTable::new(vec![pull, minimal]).unwrap();
+    let engine = Engine::new(top, table);
+    let start =
+        engine.handle(&json!({"session":"publication","op":"start","request":"Export rows"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap();
+    let mut st = state::load(&repo.common_dir, run).unwrap();
+    let packet = |st: &state::RunState| {
+        engine.packet(st, &repo).unwrap()["instruction"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let dir = state::run_dir(&repo.common_dir, run);
+    let files = format!(
+        "\nPull request guide (run folder): `{}`. Body file: `{}`.",
+        dir.join("pull-request-guide.md").display(),
+        dir.join("pull-request-body.md").display()
+    );
+    for settings in [
+        r#"{"pullRequest":{"draft":false}}"#,
+        r#"{"pullRequest":{"titleRule":""}}"#,
+    ] {
+        std::fs::write(&path, settings).unwrap();
+        assert_eq!(packet(&st), format!("{ordinary}{files}"));
+    }
+    let guide = std::fs::read_to_string(dir.join("pull-request-guide.md")).unwrap();
+    assert!(guide.contains("no pull request template"), "{guide}");
+    assert!(!guide.contains("The owner's description rule"), "{guide}");
+    let preferences = r#"{"pullRequest":{"draft":true,"titleRule":"Start with a verb","descriptionRule":"Lead with the user"}}"#;
+    std::fs::write(&path, preferences).unwrap();
+    assert_eq!(
+        packet(&st),
+        format!(
+            "{}{files}\nTitle rule: Start with a verb",
+            ordinary.replace("gh pr create ", "gh pr create --draft ")
+        )
+    );
+    let guide = std::fs::read_to_string(dir.join("pull-request-guide.md")).unwrap();
+    assert!(guide.contains("\n> Lead with the user\n"), "{guide}");
+    let nudge = engine.handle(&json!({"session":"publication","op":"turn-ended"}));
+    let nudge = nudge["nudge"].as_str().unwrap();
+    assert!(nudge.contains("gh pr create --draft"), "{nudge}");
+    assert!(
+        nudge.ends_with("\nTitle rule: Start with a verb"),
+        "{nudge}"
+    );
+    std::fs::write(
+        state::run_dir(&repo.common_dir, run).join("plan-review.json"),
+        json!({
+            "schema":"adlc.plan-review/1","digest":"unused","reviewers":[],"state":"approved",
+            "draft":{"number":7,"url":"https://example.test/pull/7","author":"owner"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let kept = packet(&st);
+    assert!(
+        kept.contains("gh pr edit 7") && kept.contains("Leave it as a draft"),
+        "{kept}"
+    );
+    assert!(!kept.contains("gh pr ready"), "{kept}");
+    assert!(kept.ends_with("\nTitle rule: Start with a verb"), "{kept}");
+    std::fs::remove_file(&path).unwrap();
+    let before = packet(&st);
+    assert!(before.contains("gh pr ready 7"), "{before}");
+    std::fs::write(&path, r#"{"pullRequest":{"draft":false}}"#).unwrap();
+    assert_eq!(packet(&st), before);
+    // The title rule shapes the pull request title only, never a commit subject.
+    st.open = 1;
+    let before = packet(&st);
+    assert!(
+        before.contains(adlc_core::pull_request_step::COMMIT_SUBJECT_LINE),
+        "{before}"
+    );
+    std::fs::write(&path, r#"{"pullRequest":{"titleRule":""}}"#).unwrap();
+    assert_eq!(packet(&st), before);
+    std::fs::write(&path, preferences).unwrap();
+    assert_eq!(packet(&st), before);
+    st.open = 0;
+    st.eval = true;
+    assert_eq!(packet(&st), ordinary);
+    st.open = 1;
+    assert_eq!(packet(&st), before);
+}
+
+#[test]
+fn no_pr_names_gh_pr_create() {
+    next(
+        scenario(|_, p| p.head_ref = "other".into()).1,
+        "gh pr create --head main --title \"…\" --body-file ",
+    );
+}
+#[test]
+fn stale_pr_head_names_push() {
+    next(scenario(|_, p| p.head_sha = "0".repeat(40)).1, "push");
+}
+#[test]
+fn head_moved_after_certificate() {
+    next(
+        scenario(|r, _| {
+            r.commit("later.txt", "later\n");
+        })
+        .1,
+        "reset",
+    );
+}
+#[test]
+fn empty_body_not_ready() {
+    next(
+        scenario(|_, p| p.body = " \n".into()).1,
+        "gh pr edit 7 --body-file ",
+    );
+}
+#[test]
+fn closed_unmerged_pr_is_not_an_open_match() {
+    next(
+        scenario(|_, p| p.state = "closed".into()).1,
+        "gh pr create --head main",
+    );
+}
+#[test]
+fn merged_pr_asks_owner() {
+    assert!(
+        matches!(scenario(|_, p| p.merged = true).1, Outcome::Ask { questions } if questions[0].id == "pull-request-merged" && questions[0].options == ["stop"])
+    );
+}
+#[test]
+fn held_passes_without_host() {
+    let repo = Repo::new();
+    let ctx = CheckCtx {
+        eval: None,
+        top: &repo.0,
+        run: "unused",
+        state_dir: &repo.0,
+        answers: &[],
+        on_done: true,
+    };
+    assert_eq!(
+        check_with(
+            &ctx,
+            &Never,
+            &Settings {
+                pull_request_hold: true,
+                ..Settings::default()
+            }
+        ),
+        Outcome::Pass
+    );
+}
+#[test]
+fn probe_does_not_call_host() {
+    let repo = Repo::new();
+    let ctx = CheckCtx {
+        eval: None,
+        top: &repo.0,
+        run: "unused",
+        state_dir: &repo.0,
+        answers: &[],
+        on_done: false,
+    };
+    next(check_with(&ctx, &Never, &Settings::default()), "done");
+}
+#[test]
+fn repository_from_origin_url() {
+    for url in [
+        "git@github.com:example/project.git",
+        "https://github.com/example/project.git",
+        "https://github.com/example/project",
+        "ssh://git@github.com/example/project.git",
+    ] {
+        assert_eq!(
+            repository_from_origin(url).as_deref(),
+            Some("example/project")
+        );
+    }
+    assert_eq!(
+        repository_from_origin("https://example.org/example/project.git"),
+        None
+    );
+}
+
+#[test]
+fn missing_origin_names_the_commands_to_add_fetch_and_set_its_head() {
+    let repo = Repo::new();
+    let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
+        .err()
+        .expect("a clone without origin refuses");
+    assert_eq!(error.code, "pull-request-host");
+    assert_eq!(
+        error.message,
+        "No origin is configured. Add it with `git remote add origin <url of the GitHub repository>`, fetch it with `git fetch origin`, and set its head with `git remote set-head origin --auto`, then retry."
+    );
+}
+
+#[test]
+fn missing_token_names_gh_token() {
+    const CHILD: &str = "ADLC_PULL_REQUEST_MISSING_TOKEN_TEST";
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pull_request_step::missing_token_names_gh_token",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env(
+                "ADLC_NEXT_GH",
+                // scratch: allow; this gh path must not exist, and nothing creates it.
+                std::env::temp_dir().join(format!("missing-gh-{}", std::process::id())),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+        return;
+    }
+    let repo = Repo::new();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
+    let error = adlc_core::pull_request_step::GitHubPullRequests::from_env(&repo.0)
+        .err()
+        .expect("missing token refuses");
+    assert_eq!(error.code, "pull-request-host");
+    assert!(error.message.contains("No GH_TOKEN or GITHUB_TOKEN"));
+    assert!(
+        error
+            .message
+            .contains("gh auth token --hostname github.com")
+    );
+    assert!(error.next.contains("GH_TOKEN"));
+    assert!(error.next.contains("gh auth token"));
+    assert!(error.next.contains("gh auth login"));
+}
+
+#[cfg(unix)]
+#[test]
+fn token_lookup_uses_origin_and_api_hosts() {
+    const CHILD: &str = "ADLC_PULL_REQUEST_GH_HOST_TEST";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let result =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
+        assert!(result.is_ok(), "{:?}", result.err());
+        return;
+    }
+    let repo = Repo::new();
+    let tools = adlc_conformance::fixture::Scratch::temp("fake-gh");
+    let gh = tools.join("fake-gh");
+    fixture::write_executable(
+        &gh,
+        "#!/bin/sh\nprintf '%s' \"$4\" > \"$TEST_GH_HOST_FILE\"\nprintf '%s\\n' \"$TEST_GH_VALUE\"\n",
+        0o700,
+    );
+    let marker = repo.0.join(".git/gh-host");
+    let token = ["synthetic", "read", "value"].join("-");
+    for (origin, api, expected) in [
+        ("https://github.com/example/project.git", None, "github.com"),
+        (
+            "git@enterprise.example:example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            "enterprise.example",
+        ),
+        (
+            "https://person@enterprise.example/example/project.git",
+            Some("https://enterprise.example/api/v3"),
+            "enterprise.example",
+        ),
+        (
+            "git@enterprise.example:example/project.git",
+            Some("https://other.example/api/v3"),
+            "other.example",
+        ),
+    ] {
+        if repo.0.join(".git/config").exists() {
+            let _ = adlc_conformance::test_env::git()
+                .current_dir(&repo.0)
+                .args(["remote", "remove", "origin"])
+                .output();
+        }
+        git(&repo.0, &["remote", "add", "origin", origin]);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "pull_request_step::token_lookup_uses_origin_and_api_hosts",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env("ADLC_NEXT_GH", &gh)
+            .env("TEST_GH_HOST_FILE", &marker)
+            .env("TEST_GH_VALUE", &token);
+        if let Some(api) = api {
+            child.env("GITHUB_API_URL", api);
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), expected);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+    }
+    std::fs::remove_file(gh).unwrap();
+}
+
+#[test]
+fn unknown_network_origin_never_falls_back_to_github_com() {
+    const CHILD: &str = "ADLC_UNKNOWN_ORIGIN_TEST";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let token = std::env::var("GH_TOKEN").unwrap();
+        let error =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
+                .err()
+                .expect("unknown origin must be refused");
+        assert_eq!(error.code, "pull-request-host");
+        assert!(error.message.contains("GITHUB_API_URL"));
+        assert!(!format!("{error:?}").contains(&token));
+        return;
+    }
+    let repo = Repo::new();
+    git(&repo.0, &["remote", "add", "origin", "/local/project"]);
+    let token = ["synthetic", "credential"].join("-");
+    for origin in [
+        "http://enterprise.example/example/project.git",
+        "enterprise.example:example/project.git",
+        "enterprise.example:invalid",
+    ] {
+        git(&repo.0, &["remote", "set-url", "origin", origin]);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pull_request_step::unknown_network_origin_never_falls_back_to_github_com",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env("GH_TOKEN", &token)
+            .env("GITHUB_REPOSITORY", "example/project")
+            .env_remove("GITHUB_API_URL")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{origin}: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures() {
+    const CHILD: &str = "ADLC_BINDING_TEST_CHILD";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let result =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo));
+        if std::env::var_os("EXPECT_SUCCESS").is_some() {
+            assert!(result.is_ok(), "{:?}", result.err());
+        } else {
+            let error = result.err().expect("unbound origin must refuse");
+            assert!(
+                error
+                    .message
+                    .contains(&std::env::var("EXPECT_ERROR").unwrap()),
+                "{error:?}"
+            );
+        }
+        return;
+    }
+    struct Case {
+        origin: Option<&'static str>,
+        push: Option<&'static str>,
+        extra_fetch: Option<&'static str>,
+        global: &'static str,
+        api: Option<&'static str>,
+        repository: Option<&'static str>,
+        expected_host: Option<&'static str>,
+        error: &'static str,
+    }
+    let cases = [
+        Case {
+            origin: None,
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: Some("https://api.github.com"),
+            repository: Some("example/project"),
+            expected_host: None,
+            error: "No origin",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "[broken",
+            api: Some("https://api.github.com"),
+            repository: Some("example/project"),
+            expected_host: None,
+            error: "Cannot read origin",
+        },
+        Case {
+            origin: Some("github.com:example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "[url \"https://enterprise.example/\"]\n    insteadOf = github.com:\n",
+            api: None,
+            repository: None,
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("github.com:example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "[url \"https://enterprise.example/\"]\n    pushInsteadOf = github.com:\n",
+            api: None,
+            repository: None,
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: Some("https://enterprise.example/example/project.git"),
+            extra_fetch: None,
+            global: "",
+            api: Some("https://enterprise.example/api/v3"),
+            repository: None,
+            expected_host: None,
+            error: "explicit repository",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: Some("https://enterprise.example/example/project.git"),
+            extra_fetch: None,
+            global: "",
+            api: Some("https://enterprise.example/api/v3"),
+            repository: Some("example/project"),
+            expected_host: Some("enterprise.example"),
+            error: "",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: Some("https://enterprise.example/example/project.git"),
+            global: "",
+            api: None,
+            repository: None,
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("/local/name@example/project"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: None,
+            repository: Some("example/project"),
+            expected_host: None,
+            error: "GITHUB_API_URL",
+        },
+        Case {
+            origin: Some("file:///local/name@example/project"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: Some("https://enterprise.example/api/v3"),
+            repository: Some("example/project"),
+            expected_host: Some("enterprise.example"),
+            error: "",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: Some("https://api.github.com:8443"),
+            repository: None,
+            expected_host: Some("api.github.com:8443"),
+            error: "",
+        },
+        Case {
+            origin: Some("https://github.com/example/project.git"),
+            push: None,
+            extra_fetch: None,
+            global: "",
+            api: None,
+            repository: None,
+            expected_host: Some("github.com"),
+            error: "",
+        },
+    ];
+    let token = ["synthetic", "read", "value"].join("-");
+    for case in cases {
+        let repo = Repo::new();
+        if let Some(origin) = case.origin {
+            git(&repo.0, &["remote", "add", "origin", origin]);
+        }
+        if let Some(push) = case.push {
+            git(&repo.0, &["config", "remote.origin.pushurl", push]);
+        }
+        if let Some(fetch) = case.extra_fetch {
+            git(&repo.0, &["config", "--add", "remote.origin.url", fetch]);
+        }
+        let tools = adlc_conformance::fixture::Scratch::temp("binding-gh");
+        let gh = tools.join("binding-gh");
+        fixture::write_executable(
+            &gh,
+            "#!/bin/sh\nprintf '%s' \"$4\" > \"$TEST_GH_HOST_FILE\"\nprintf '%s\\n' \"$TEST_GH_VALUE\"\n",
+            0o700,
+        );
+        let marker = repo.0.join(".git/gh-host");
+        let config = repo.0.join(".git/test-global-config");
+        std::fs::write(&config, case.global).unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "pull_request_step::origin_binding_accounts_for_rewrites_push_urls_local_paths_and_git_failures",
+                "--nocapture",
+            ])
+            .env(CHILD, &repo.0)
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env(adlc_conformance::test_env::GIT_CONFIG_FROM_PARENT, "1")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("GH_TOKEN")
+            .env_remove("GITHUB_TOKEN")
+            .env_remove("GITHUB_API_URL")
+            .env_remove("GITHUB_REPOSITORY")
+            .env("ADLC_NEXT_GH", &gh)
+            .env("TEST_GH_HOST_FILE", &marker)
+            .env("TEST_GH_VALUE", &token)
+            .env("EXPECT_ERROR", case.error);
+        if let Some(api) = case.api {
+            child.env("GITHUB_API_URL", api);
+        }
+        if let Some(repository) = case.repository {
+            child.env("GITHUB_REPOSITORY", repository);
+        }
+        if case.expected_host.is_some() {
+            child.env("EXPECT_SUCCESS", "1");
+        } else {
+            child.env_remove("EXPECT_SUCCESS");
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "origin {:?}: {}",
+            case.origin,
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+        if let Some(host) = case.expected_host {
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), host);
+        } else {
+            assert!(
+                !marker.exists(),
+                "credential lookup must not start on an unbound origin"
+            );
+        }
+        assert!(!String::from_utf8_lossy(&output.stdout).contains(&token));
+        assert!(!String::from_utf8_lossy(&output.stderr).contains(&token));
+        std::fs::remove_file(gh).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn destination_preflight_never_runs_clone_configured_helpers() {
+    const CHILD: &str = "ADLC_BINDING_HELPER_CHILD";
+    if let Some(repo) = std::env::var_os(CHILD) {
+        let error =
+            adlc_core::pull_request_step::GitHubPullRequests::from_env(std::path::Path::new(&repo))
+                .err()
+                .expect("clone-configured helpers must refuse");
+        assert!(error.message.contains("Cannot read origin"), "{error:?}");
+        return;
+    }
+    let repo = Repo::new();
+    git(
+        &repo.0,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ],
+    );
+    let helper = repo.0.join("helper");
+    let marker = repo.0.join(".git/helper-called");
+    fixture::write_executable(
+        &helper,
+        "#!/bin/sh\nprintf called > \"$TEST_HELPER_MARKER\"\n",
+        0o700,
+    );
+    git(
+        &repo.0,
+        &[
+            "config",
+            "remote.origin.uploadpack",
+            helper.to_str().unwrap(),
+        ],
+    );
+    let tools = adlc_conformance::fixture::Scratch::temp("helper-test-gh");
+    let gh = tools.join("helper-test-gh");
+    fixture::write_executable(
+        &gh,
+        "#!/bin/sh\nprintf called > \"$TEST_GH_MARKER\"\n",
+        0o700,
+    );
+    let gh_marker = repo.0.join(".git/gh-called");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pull_request_step::destination_preflight_never_runs_clone_configured_helpers",
+            "--nocapture",
+        ])
+        .env(CHILD, &repo.0)
+        .env("TEST_HELPER_MARKER", &marker)
+        .env("TEST_GH_MARKER", &gh_marker)
+        .env("ADLC_NEXT_GH", &gh)
+        .env("GITHUB_API_URL", "https://api.github.com")
+        .env("GITHUB_REPOSITORY", "example/project")
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
+    assert!(!marker.exists() && !gh_marker.exists());
+    std::fs::remove_file(gh).unwrap();
+}
+
+#[test]
+fn merged_pull_request_stop_stops_the_run() {
+    use adlc_core::{
+        engine::Engine,
+        state::Question,
+        steps::{Step, StepTable},
+    };
+    use serde_json::json;
+    let repo = Repo::new();
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![Step {
+            id: "pull-request",
+            instruction: "Call done.",
+            may_write: &[],
+            why: "Synthetic merged pull request.",
+            check: |_| Outcome::Ask {
+                questions: vec![Question {
+                    id: "pull-request-merged".into(),
+                    text: "The pull request was merged. Stop?".into(),
+                    options: vec!["stop".into()],
+                    recommended: None,
+                    reason: None,
+                }],
+            },
+            dispatch: None,
+        }])
+        .unwrap(),
+    );
+    let start =
+        engine.handle(&json!({"session":"merged-test","op":"start","request":"Synthetic change"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let answer = engine.handle(&json!({"session":"merged-test","op":"answer","question":"pull-request-merged","text":"stop"}));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(answer["step"].is_null(), "{answer}");
+    let status = engine.handle(&json!({"session":"merged-test","op":"status"}));
+    assert_eq!(status["status"], "stopped", "{status}");
+}
+
+#[test]
+fn open_match_takes_priority_over_merged_matches() {
+    assert_eq!(
+        scenario_many(|_, pulls| {
+            let mut merged = pulls[0].clone();
+            merged.merged = true;
+            merged.state = "closed".into();
+            pulls.insert(0, merged);
+        })
+        .1,
+        Outcome::Pass
+    );
+}
+
+#[test]
+fn repeated_check_logs_one_pull_request_event() {
+    let mut saved = Vec::new();
+    let (repo, outcome) = scenario_many(|_, pulls| saved = pulls.clone());
+    assert_eq!(outcome, Outcome::Pass);
+    let dir = repo.0.join(".git/run");
+    let ctx = CheckCtx {
+        eval: None,
+        top: &repo.0,
+        run: "T-0000000000000000000000000A",
+        state_dir: &dir,
+        answers: &[],
+        on_done: true,
+    };
+    assert_eq!(
+        check_with(&ctx, &Host(saved), &Settings::default()),
+        Outcome::Pass
+    );
+    let count = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap()
+        .lines()
+        .filter(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["event"] == "pull-request"
+        })
+        .count();
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn only_create_and_edit_replies_name_the_body_file() {
+    for outcome in [
+        scenario(|_, p| p.head_sha = "0".repeat(40)).1,
+        scenario(|r, _| {
+            r.commit("later.txt", "later\n");
+        })
+        .1,
+        scenario(|repo, _| corrupt_certificate(repo, |st| st["subject"] = serde_json::json!([]))).1,
+    ] {
+        assert!(
+            matches!(outcome, Outcome::NotReady { ref next, .. } if !next.contains("--body-file")),
+            "{outcome:?}"
+        );
+    }
+    next(
+        scenario(|_, p| p.head_ref = "other".into()).1,
+        "Call done with `text`",
+    );
+    next(scenario(|_, p| p.body = " \n".into()).1, "--body-file");
+}
+
+#[test]
+fn hold_set_while_the_step_is_open_passes_without_host() {
+    let (repo, outcome) = scenario_many(|_, pulls| pulls.clear());
+    next(outcome, "gh pr create");
+    let dir = repo.0.join(".git/run");
+    let ctx = CheckCtx {
+        eval: None,
+        top: &repo.0,
+        run: "T-0000000000000000000000000A",
+        state_dir: &dir,
+        answers: &[],
+        on_done: true,
+    };
+    assert_eq!(
+        check_with(
+            &ctx,
+            &Never,
+            &Settings {
+                pull_request_hold: true,
+                ..Settings::default()
+            }
+        ),
+        Outcome::Pass
+    );
+}
+
+fn corrupt_certificate(repo: &Repo, edit: impl FnOnce(&mut serde_json::Value)) {
+    let reference = "refs/adlc/cert/T-0000000000000000000000000A";
+    let mut statement: serde_json::Value = serde_json::from_str(&git(
+        &repo.0,
+        &["show", &format!("{reference}:statement.json")],
+    ))
+    .unwrap();
+    edit(&mut statement);
+    let blob = String::from_utf8(fixture::git_bytes(
+        &repo.0,
+        &["hash-object", "-w", "--stdin"],
+        statement.to_string().as_bytes(),
+    ))
+    .unwrap();
+    let tree = String::from_utf8(fixture::git_bytes(
+        &repo.0,
+        &["mktree"],
+        format!("100644 blob {}\tstatement.json\n", blob.trim()).as_bytes(),
+    ))
+    .unwrap();
+    let commit = git(
+        &repo.0,
+        &[
+            "commit-tree",
+            tree.trim(),
+            "-m",
+            "Synthetic malformed certificate",
+        ],
+    );
+    git(&repo.0, &["update-ref", reference, &commit]);
+}
+
+#[test]
+fn empty_certificate_subject_refuses_without_panicking() {
+    next(
+        scenario(|repo, _| corrupt_certificate(repo, |st| st["subject"] = serde_json::json!([]))).1,
+        "Restore the certificate",
+    );
+}
+
+#[test]
+fn invalid_certificate_commit_refuses_before_lookup() {
+    for sha in [
+        "a".repeat(39),
+        "A".repeat(40),
+        "g".repeat(64),
+        "../other".into(),
+    ] {
+        next(
+            scenario(|repo, _| {
+                corrupt_certificate(repo, |st| {
+                    st["subject"][0]["digest"]["gitCommit"] = serde_json::json!(sha)
+                })
+            })
+            .1,
+            "Restore the certificate",
+        );
+    }
+}
+
+#[test]
+fn instruction_names_the_guide_the_check_and_the_body_file() {
+    let step = adlc_core::pull_request_step::step();
+    assert!(
+        step.instruction
+            .contains("--title \"…\" --body-file <body file>")
+    );
+    assert!(step.instruction.contains("Call done with `text`"));
+    assert!(step.instruction.contains("pull request guide"));
+    assert!(step.instruction.contains("ask the owner before changing"));
+    assert!(adlc_core::steps::word_count(step.instruction) <= 300);
+}
+
+#[test]
+fn the_description_follows_the_template_and_the_spec_of_the_run() {
+    let spec = format!(".adlc/changes/{RUN}/spec.md");
+    let template =
+        "## 🧩 Summary\n\n<!-- One or two lines. -->\n\n## 🧪 Testing\n\n## ❓ Unknowns\n";
+    let files = [
+        (".github/PULL_REQUEST_TEMPLATE.md", template),
+        (spec.as_str(), "# Spec\n"),
+    ];
+    let body = |repo: &Repo, headings: [&str; 3], commit: Option<&str>| {
+        let commit = commit.map_or_else(|| git(&repo.0, &["rev-parse", "HEAD"]), str::to_owned);
+        format!(
+            "## {}\n\nSynthetic change for a reader.\n\n- See [spec](https://github.com/example/project/blob/{commit}/{spec}).\n\n## {}\n\n- CI proved it.\n\n## {}\n\n- None known.\n",
+            headings[0], headings[1], headings[2]
+        )
+    };
+    type Edit = fn(&Repo) -> ([&'static str; 3], Option<&'static str>);
+    let cases: [(&str, Edit, Option<&str>); 5] = [
+        (
+            "every heading and the spec line",
+            |_| (["🧩 Summary", "🧪 Testing", "❓ Unknowns"], None),
+            None,
+        ),
+        (
+            "headings without emoji or case",
+            |_| (["summary", "TESTING", "unknowns"], None),
+            None,
+        ),
+        (
+            "a missing heading",
+            |_| (["Summary", "Evidence", "Unknowns"], None),
+            Some("\"🧪 Testing\""),
+        ),
+        (
+            "headings out of order",
+            |_| (["Summary", "Unknowns", "Testing"], None),
+            Some("`template-headings`"),
+        ),
+        (
+            "a spec link at a branch",
+            |_| (["Summary", "Testing", "Unknowns"], Some("main")),
+            Some("`spec-link`"),
+        ),
+    ];
+    for (name, edit, refused) in cases {
+        let (_, outcome) = scenario_files(&files, |repo, pulls| {
+            let (headings, commit) = edit(repo);
+            pulls[0].body = body(repo, headings, commit);
+        });
+        match refused {
+            None => assert_eq!(outcome, Outcome::Pass, "{name}"),
+            Some(text) => {
+                let Outcome::NotReady { message, next } = &outcome else {
+                    panic!("{name}: {outcome:?}");
+                };
+                assert!(message.contains(text), "{name}: {message}");
+                assert!(next.contains("gh pr edit 7 --body-file"), "{name}: {next}");
+            }
+        }
+    }
+    // Without the spec in the certified commit, the spec rules do not apply.
+    let (_, outcome) = scenario_files(&files[..1], |_, pulls| {
+        pulls[0].body = "## Summary\n\nSynthetic change.\n\n## Testing\n\n## Unknowns\n".into();
+    });
+    assert_eq!(outcome, Outcome::Pass);
+}
+
+#[test]
+fn done_with_text_checks_the_description_and_saves_the_body_file() {
+    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use serde_json::json;
+    let repo = Repo::new();
+    commit_file(
+        &repo,
+        ".github/pull_request_template.md",
+        "## Why\n\n## Unknowns\n",
+    );
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+    );
+    let start =
+        engine.handle(&json!({"session":"body-file","op":"start","request":"Synthetic change"}));
+    assert_eq!(start["ok"], true, "{start}");
+    let run = start["run"].as_str().unwrap();
+    let dir = state::run_dir(&discover(&repo.0).unwrap().common_dir, run);
+    let body = dir.join("pull-request-body.md");
+    let done = |text: &str| engine.handle(&json!({"session":"body-file","op":"done","text":text}));
+    let refused = done("## Why\n\n- A list first.\n");
+    assert_eq!(
+        refused["refusal"]["code"], "pull-request-description",
+        "{refused}"
+    );
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("`lead`") && message.contains("\"Unknowns\""),
+        "{message}"
+    );
+    assert!(!body.exists());
+    // A JSON object with `items` is the issue comment's list, never a description. With the
+    // owner's setting off, it refuses and saves nothing.
+    let list = done(r#"{"items":[]}"#);
+    assert_eq!(list["refusal"]["code"], "issue-comment", "{list}");
+    assert!(!body.exists());
+    assert!(!dir.join("issue-comment.json").exists());
+    let long = format!(
+        "## Why\n\nSynthetic change for a reader.\n\n{}\n\n## Unknowns\n\n- None known.\n",
+        (0..30)
+            .map(|item| format!("- Item {item} has ten words in it for the length check."))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let saved = done(&long);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert_eq!(saved["step"], "pull-request", "{saved}");
+    let notice = saved["notice"].as_str().unwrap();
+    assert!(notice.contains("`body-length`"), "{notice}");
+    assert!(notice.contains("--body-file"), "{notice}");
+    assert_eq!(std::fs::read_to_string(&body).unwrap(), long);
+    // A check of the description adds no try.
+    let status = engine.handle(&json!({"session":"body-file","op":"status"}));
+    assert_eq!(status["ok"], true, "{status}");
+    assert_eq!(
+        state::load(&discover(&repo.0).unwrap().common_dir, run)
+            .unwrap()
+            .flail
+            .get("pull-request"),
+        None
+    );
+}

@@ -55,6 +55,16 @@ impl Style {
         )
     }
 
+    /// Bold text, when the terminal shows bold.
+    pub(crate) fn strong(self, text: &str) -> String {
+        self.paint(text, "1", self.bold)
+    }
+
+    /// Text in the ANSI colour `code`, when colour is on.
+    pub(crate) fn coloured(self, text: &str, code: &str) -> String {
+        self.paint(text, code, self.color)
+    }
+
     fn paint(self, text: &str, code: &str, enabled: bool) -> String {
         if enabled && !text.is_empty() {
             format!("\x1b[{code}m{text}\x1b[0m")
@@ -184,13 +194,49 @@ fn request_text(line: &[width::Piece], style: Style) -> String {
 
 /// A `file://` URL for an absolute path, with every byte other than unreserved
 /// characters and `/` percent-encoded. `None` when the path is not plain text.
+///
+/// On Windows, a drive path `C:\a b` gives `file:///C:/a%20b` and a UNC path
+/// `\\server\share\a` gives `file://server/share/a`, without the verbatim
+/// `\\?\` prefix.
 fn file_url(path: &Path) -> Option<String> {
-    let text = path.to_str().filter(|text| {
-        path.is_absolute() && text.starts_with('/') && !text.chars().any(char::is_control)
-    })?;
-    let mut url = String::from("file://");
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+    if !path.is_absolute() {
+        return None;
+    }
+    let path = crate::git::plain_path(path.to_path_buf());
+    file_url_of(path.to_str()?, cfg!(windows))
+}
+
+/// [`file_url`] of the text of an absolute path. `windows` selects the Windows
+/// path forms, so both forms can be tested on every platform.
+fn file_url_of(text: &str, windows: bool) -> Option<String> {
+    if text.chars().any(char::is_control) {
+        return None;
+    }
+    let (mut url, rest) = if !windows {
+        (
+            String::from("file://"),
+            text.starts_with('/').then_some(text)?,
+        )
+    } else if let Some(unc) = text.strip_prefix(r"\\").or_else(|| text.strip_prefix("//")) {
+        // `\\server\share\rest`: the server is the URL's host.
+        let (server, rest) = unc.split_once(['\\', '/'])?;
+        let host = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '.';
+        if server.is_empty() || server == "." || !server.chars().all(host) {
+            return None;
+        }
+        (format!("file://{server}/"), rest)
+    } else {
+        // `C:\rest`: the drive is the first segment of the URL's path.
+        let mut chars = text.chars();
+        let drive = chars.next().filter(char::is_ascii_alphabetic)?;
+        let rest = chars.as_str().strip_prefix(':')?;
+        let rest = rest.strip_prefix('\\').or_else(|| rest.strip_prefix('/'))?;
+        (format!("file:///{drive}:/"), rest)
+    };
+    for byte in rest.bytes() {
+        if windows && byte == b'\\' {
+            url.push('/');
+        } else if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
             url.push(byte as char);
         } else {
             url.push_str(&format!("%{byte:02X}"));
@@ -857,4 +903,58 @@ fn table_inner(
     output.push_str(&width::cut_end_with(&footer, cols, style.ellipsis()));
     output.push('\n');
     output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_unix_path_gives_a_file_url_with_encoded_bytes() {
+        assert_eq!(
+            file_url_of("/work/tree with space/ä", false).as_deref(),
+            Some("file:///work/tree%20with%20space/%C3%A4")
+        );
+        for text in ["work/tree", "C:\\work", "/a\nb"] {
+            assert_eq!(file_url_of(text, false), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_windows_drive_or_unc_path_gives_a_file_url() {
+        for (text, url) in [
+            (
+                r"C:\work\tree with space",
+                "file:///C:/work/tree%20with%20space",
+            ),
+            ("D:/a/adlc-next", "file:///D:/a/adlc-next"),
+            (r"\\host\share\a b", "file://host/share/a%20b"),
+        ] {
+            assert_eq!(file_url_of(text, true).as_deref(), Some(url), "{text}");
+        }
+        for text in [
+            r"\\?\Volume{synthetic}\a",
+            r"\\.\pipe\a",
+            r"\\\share",
+            "C:work",
+            "/work/tree",
+            "C:\\a\tb",
+        ] {
+            assert_eq!(file_url_of(text, true), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_relative_path_has_no_file_url() {
+        assert_eq!(file_url(Path::new("work/tree")), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_verbatim_windows_path_links_in_its_plain_form() {
+        assert_eq!(
+            file_url(Path::new(r"\\?\C:\work\a")).as_deref(),
+            Some("file:///C:/work/a")
+        );
+    }
 }

@@ -138,7 +138,11 @@ impl Grant {
         for item in list {
             let gate = item
                 .as_str()
-                .filter(|gate| names.iter().any(|name| name == gate) && *gate != POLICY_CHANGE)
+                .filter(|gate| {
+                    (names.iter().any(|name| name == gate)
+                        || crate::gates::OBSOLETE_GATES.contains(gate))
+                        && *gate != POLICY_CHANGE
+                })
                 .ok_or_else(|| {
                     fix(
                         "scope",
@@ -271,7 +275,7 @@ impl Grant {
             .map(|(to, from)| to.saturating_sub(from));
         if length.is_none_or(|length| length > TERMINAL_MAX_SECONDS) {
             return Err(format!(
-                "The terminal grant ends at {}, more than 30 days after {from}. Run adlc-next grant in a terminal for a new grant of at most 30 days.",
+                "The terminal grant ends at {}, more than 30 days after {from}. Sign a new grant of at most 30 days on the core's page in an OpenCode chat (confirm kind grant), or with adlc-next grant in a terminal.",
                 self.expires
             ));
         }

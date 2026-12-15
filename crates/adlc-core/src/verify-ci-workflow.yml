@@ -1,0 +1,104 @@
+# Written by `adlc-next init --verify-ci`. Edit it freely; init never overwrites it.
+#
+# Checks the adlc-next certificate of each pull request with `adlc-next verify`. The job installs a
+# pinned adlc-next release and checks the archive against the release's SHA256SUMS file before it
+# runs anything. It posts one status comment on the pull request.
+#
+# Install: the job downloads the release with this repository's GITHUB_TOKEN only. That token can
+# read the release only when the release is public. Init pins the newest published release that has
+# the Linux archive; `adlc-next doctor` warns when the pinned release does not have it. For a private
+# release, replace the install step with another way to put the binary in $RUNNER_TEMP/adlc-bin.
+#
+# Trust: the pull request cannot change this job.
+# - `pull_request_target` runs this file from the repository's own branch, never from the pull
+#   request. Keep it that way: do not change the trigger to `pull_request`.
+# - The job checks out the base commit only. It fetches the head commit as git objects and never
+#   runs a file from it.
+# - `adlc-next verify` reads the gate mode from `gate.mode` in the base commit's
+#   `.adlc/config.json`, or from an organisation policy that the base names. `--mode warn` applies
+#   only when neither sets a mode. Set `"gate": {"mode": "enforce"}` there to fail a pull request.
+#
+# The job uses this repository's GITHUB_TOKEN only; no secret is stored. Make it a required status
+# check in a branch ruleset to block a merge when the check fails.
+name: adlc-next verify
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: adlc-next-verify-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: adlc-next verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      # Read the base and head commits and the certificate refs.
+      contents: read
+      # Post the status comment.
+      pull-requests: write
+      # Read the CI checks that run the broad tests, when test.broadTests is "ci".
+      checks: read
+      statuses: read
+    steps:
+      - name: Install adlc-next
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADLC_NEXT_VERSION: '@VERSION@'
+          # Optional: the archive's SHA-256. When set, the archive must also match it.
+          ADLC_NEXT_SHA256: ''
+        run: |
+          set -euo pipefail
+          asset="adlc-next-$ADLC_NEXT_VERSION-x86_64-unknown-linux-musl.tar.gz"
+          mkdir "$RUNNER_TEMP/adlc-download" "$RUNNER_TEMP/adlc-bin"
+          cd "$RUNNER_TEMP/adlc-download"
+          gh release download "v$ADLC_NEXT_VERSION" --repo mentimeter/adlc-next \
+            --pattern "$asset" --pattern SHA256SUMS
+          # Exactly one line of SHA256SUMS names the archive, and the archive matches it.
+          line=$(awk -v name="$asset" '$2 == name' SHA256SUMS)
+          test "$(printf '%s\n' "$line" | grep -c .)" -eq 1
+          printf '%s\n' "$line" | sha256sum --check --strict
+          if [ -n "$ADLC_NEXT_SHA256" ]; then
+            printf '%s  %s\n' "$ADLC_NEXT_SHA256" "$asset" | sha256sum --check --strict
+          fi
+          tar -xzf "$asset" -C "$RUNNER_TEMP/adlc-bin" adlc-next
+          "$RUNNER_TEMP/adlc-bin/adlc-next" --version
+
+      # The base commit only. Never check out the head of the pull request.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the head commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # The token goes in one command's header and is never stored in .git/config.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          echo "::add-mask::$auth"
+          git -c "http.extraheader=$auth" fetch --no-tags origin \
+            "+refs/pull/$PR/head:refs/remotes/pull/$PR/head"
+          # A later push moved the pull request. Its own run checks the new head.
+          git cat-file -e "$HEAD_SHA^{commit}"
+
+      - name: adlc-next verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/adlc-bin/adlc-next" verify --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --pr "$PR" --repo "$REPO" --mode warn

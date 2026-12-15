@@ -2,10 +2,9 @@
 use crate::{
     PackError, changes,
     command::{self, Exit, Kind, Limits},
-    config,
-    freeze::{self, Record},
-    manifest, setup,
+    config, manifest, setup,
     static_commands::{Resolver, Source},
+    test_record::{self, Record},
 };
 use adlc_ticket::{program::Lookup, spec, ticket};
 use std::{
@@ -15,10 +14,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Hard limit shared by every command in a step check, including mutation.
-// The core sends the adapter a reply limit of this budget plus a margin for
-// output draining, state checks and the refusal (contract §7.3).
+// Hard limit shared by every command in a step check, including mutation, when the
+// repository config sets no `test.budgetSeconds`. The core sends the adapter a reply
+// limit of the run's budget plus a margin for output draining, state checks and the
+// refusal (contract §7.3).
 pub const STEP_BUDGET: Duration = Duration::from_secs(1500);
+/// The step budget of the run in `run_dir`: `test.budgetSeconds` of the config at the run
+/// base, so a change cannot raise its own limit. Without a readable run base, or with a
+/// base config that the reader refuses, it is [`STEP_BUDGET`].
+pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
+    changes::base(run_dir)
+        .and_then(|base| config::step_budget(top, Some(&base)))
+        .unwrap_or(STEP_BUDGET)
+}
 pub struct ExistingWork {
     pub head: String,
     pub intent_source: String,
@@ -91,38 +99,29 @@ pub fn replaced_checks(run_dir: &Path) -> Result<Vec<serde_json::Value>, PackErr
     Ok(entries)
 }
 
-/// Rebuild statement evidence from the frozen config, base and tree, never the diagnostic record.
+/// Rebuild statement evidence from the run's config, base and tree, never the diagnostic record.
 pub fn statement_replaced_checks(
     top: &Path,
     run_dir: &Path,
 ) -> Result<Vec<serde_json::Value>, PackError> {
-    let frozen = Record::load(run_dir)?;
-    frozen.verify(top, run_dir)?;
-    verify_config_freeze(top, run_dir)?;
     let base = changes::base(run_dir)?;
     let files = changes::changed_files(top, &base)?;
-    let plan = static_check_plan(top, &base, &files, false)?;
-    frozen.verify(top, run_dir)?;
+    let plan = static_check_plan(top, run_dir, &base, &files, false)?;
     Ok(plan.replaced)
 }
 
-/// Check the frozen record against its statement commit and the sealed ticket.
-pub fn verify_frozen(ctx: &Ctx) -> Result<(), PackError> {
-    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-    Record::load(ctx.run_dir)?.verify_at(ctx)
+/// Check the sealed ticket.
+pub fn verify_ticket(ctx: &Ctx) -> Result<(), PackError> {
+    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)
 }
 
-/// Rebuild scope evidence from the checked tree and verified frozen config.
+/// Rebuild scope evidence from the checked tree and the run's config.
 pub fn statement_test_scope(
     top: &Path,
     run_dir: &Path,
 ) -> Result<Option<serde_json::Value>, PackError> {
-    let frozen = Record::load(run_dir)?;
-    frozen.verify(top, run_dir)?;
-    verify_config_freeze(top, run_dir)?;
     let files = changes::changed_files(top, &changes::base(run_dir)?)?;
-    let selected = config::select_test_command(top, &files)?;
-    frozen.verify(top, run_dir)?;
+    let selected = config::select_test_command(top, config::At::Run(run_dir), &files)?;
     Ok(selected.and_then(|test| test.scope_evidence()))
 }
 impl From<PackError> for Verdict {
@@ -174,26 +173,6 @@ pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
             .join("\n"),
     )
 }
-pub(crate) fn config_freeze(ctx: &Ctx) -> Vec<String> {
-    if ctx.top.join(".adlc/config.json").exists() {
-        vec![".adlc/config.json".into()]
-    } else {
-        Vec::new()
-    }
-}
-fn verify_config_freeze(top: &Path, run_dir: &Path) -> Result<(), PackError> {
-    let path = ".adlc/config.json";
-    if top.join(path).exists() && !freeze::frozen_paths(run_dir)?.iter().any(|p| p == path) {
-        let step = freeze::boundary(run_dir);
-        return Err(PackError::new(
-            format!("Repository config `.adlc/config.json` exists but was not frozen at {step}."),
-            format!(
-                "Ask the owner to restart the run with this config in place so {step} can validate and freeze it."
-            ),
-        ));
-    }
-    Ok(())
-}
 /// The full log of the command `id` at `step`.
 fn log_path(ctx: &Ctx, step: &str, id: &str) -> PathBuf {
     ctx.run_dir
@@ -243,9 +222,10 @@ pub(crate) fn limits(ctx: &Ctx, step: &str, id: &str) -> Result<Limits, PackErro
 }
 pub(crate) fn selected_test(
     top: &Path,
+    run_dir: &Path,
     files: &[String],
 ) -> Result<config::SelectedTest, PackError> {
-    config::select_test_command(top, files)?.ok_or_else(|| PackError::new(config::MISSING_TEST_COMMAND,
+    config::select_test_command(top, config::At::Run(run_dir), files)?.ok_or_else(|| PackError::new(config::MISSING_TEST_COMMAND,
         "Set test.command in .adlc/config.json, for example cargo test --offline, then call done."))
 }
 
@@ -263,12 +243,11 @@ fn test_first_check(
     ctx: &Ctx,
     base: Option<(&str, bool)>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
-    freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify_at(ctx)?;
-    }
+    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    // Only the test command of this check names the tests that failed before the change.
+    crate::test_failure::clear_before(ctx.run_dir)?;
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
-    config::static_checks(ctx.top, manifest::builtin()?)?;
+    config::static_checks(ctx.top, config::At::Run(ctx.run_dir), manifest::builtin()?)?;
     let files = changed(ctx)?;
     // Implementation files are writable here only for their inline test modules. After
     // `minimal`, the recorded commit is the base, so its code changes do not count.
@@ -277,10 +256,10 @@ fn test_first_check(
     let data = test_data_at_run_base(ctx)?;
     refuse_unsafe_test_data(packs, &data, &files, true)?;
     if !ctx.tests_required && ticket["tests"]["required"] == false {
-        freeze_without_tests(ctx, &ticket)?;
+        without_tests(ctx, &ticket)?;
         return Ok(None);
     }
-    // Test data from the base config's `test.dataFiles` counts and freezes as a test.
+    // Test data from the base config's `test.dataFiles` counts as a test.
     let mut tests: Vec<_> = files
         .iter()
         .filter(|path| {
@@ -297,20 +276,18 @@ fn test_first_check(
         )
         .with_cause("no-test-file"));
     }
-    let selected = selected_test(ctx.top, &files)?;
+    let selected = selected_test(ctx.top, ctx.run_dir, &files)?;
     // At HEAD only the new tests need to fail, so Cargo runs just their targets.
-    let at_head = crate::test_targets::for_test_first(ctx.top, &selected, &tests);
-    let mut frozen_paths = tests.clone();
-    frozen_paths.extend(config_freeze(ctx));
-    frozen_paths.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
-    let frozen = freeze::freeze(ctx.top, &frozen_paths)?;
+    let at_head = crate::test_targets::for_changed_tests(ctx.top, &selected, &tests);
+    // A command that edits the tests it runs cannot prove them.
+    let frozen = test_record::freeze(ctx.top, &tests)?;
     let proof = match base {
         Some((base, advanced)) => match crate::base_proof::test_first(ctx, base, &tests, &selected)
         {
             // A later escalation can still have work left for build. If the
             // base is red, the ordinary failure at HEAD can prove that work.
             Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
-                match test_first_at_head(ctx, &at_head) {
+                match test_first_at_head(ctx, &at_head, &selected, &tests) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
                         error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
@@ -321,18 +298,12 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => test_first_at_head(ctx, &at_head).map(|()| None),
+        None => test_first_at_head(ctx, &at_head, &selected, &tests).map(|()| None),
     };
-    if !freeze::drift(ctx.top, &frozen).is_empty() {
-        return Err(PackError::new(
-            "Test files changed while the test command ran (or its config changed).",
-            "Restore the tests and config, remove the self-editing behaviour, then call done again.",
-        ).with_cause("frozen-changed"));
-    }
+    frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
-    // The config freezes only after these checks, so a broken override can still be fixed.
     test_file_checks(ctx, packs, &tests, &frozen, true)?;
-    frozen.save(ctx.top, ctx.run_dir)?;
+    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)?;
     Ok(proof)
 }
 
@@ -428,7 +399,7 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
     if !unparsed.is_empty() {
         return Err(PackError::new(
             format!(
-                "The core cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as frozen, and test-first may not change code.",
+                "The core cannot parse {}, so it cannot find the #[cfg(test)] module. It treats the whole file as code, and test-first may not change code.",
                 unparsed.join(", ")
             ),
             "Fix the syntax error, or restore the file and put the test in a file that matches testFiles, then call done.",
@@ -451,11 +422,28 @@ fn module_tests(ctx: &Ctx, base: Option<&str>, files: &[String]) -> Result<Vec<S
 }
 
 /// The selected commands count as one: the first command that fails is the proof.
-fn test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
-    removing_check_outputs(ctx, || run_test_first_at_head(ctx, selected))
+/// `configured` holds the commands before Cargo was limited to the changed tests: the
+/// failed tests are read with them.
+fn test_first_at_head(
+    ctx: &Ctx,
+    selected: &config::SelectedTest,
+    configured: &config::SelectedTest,
+    tests: &[String],
+) -> Result<(), PackError> {
+    let run = setup::RunTests::read(ctx.top, tests);
+    removing_check_outputs(ctx, || {
+        run_test_first_at_head(ctx, selected, configured, &run, tests)
+    })
 }
 
-fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<(), PackError> {
+fn run_test_first_at_head(
+    ctx: &Ctx,
+    selected: &config::SelectedTest,
+    configured: &config::SelectedTest,
+    run: &setup::RunTests,
+    tests: &[String],
+) -> Result<(), PackError> {
+    let configured = configured.commands();
     for (index, command) in selected.commands().into_iter().enumerate() {
         let id = command_id("test", index);
         let limits = limits(ctx, "test-first", &id)?;
@@ -463,10 +451,33 @@ fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<
             .map_err(|error| setup::program(error, None, "Test command", false))?;
         setup::failed_output(ctx.top, &ran, &limits, "Test command", false)?;
         setup::fixture_not_run(&ran, &limits, &format!("The test command `{command}`"))?;
-        setup::tests_timed_out(&ran, &limits, &format!("The test command `{command}`"))?;
+        setup::tests_timed_out(
+            &ran,
+            &limits,
+            &format!("The test command `{command}`"),
+            Some(run),
+        )?;
         match ran.exit {
             Exit::Code(0) => {}
-            Exit::Code(_) => return Ok(()),
+            Exit::Code(_) => {
+                let output = limits
+                    .log
+                    .as_deref()
+                    .and_then(|log| std::fs::read(log).ok())
+                    .filter(|bytes| bytes.len() < command::LOG_BYTES)
+                    .map_or_else(
+                        || ran.tail.clone(),
+                        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+                    );
+                // The limit to the changed tests adds target and filter words that the
+                // reader of failed tests does not take; the output has the same shape.
+                let read_as = configured.get(index).copied().unwrap_or(command);
+                crate::test_failure::save_before(
+                    ctx.run_dir,
+                    &failed_before_change(ctx.top, read_as, &output, tests),
+                )?;
+                return Ok(());
+            }
             _ => {
                 return Err(PackError::new(
                     format!(
@@ -488,6 +499,49 @@ fn run_test_first_at_head(ctx: &Ctx, selected: &config::SelectedTest) -> Result<
     .with_cause("test-passed"))
 }
 
+/// The failed tests in the `test-first` output of `command` that are not tests of
+/// `test-first` (contract §6, "Tests that failed before the change"). A test counts as one
+/// of the run's tests as at `build`: an integration test by its target, a unit test by a
+/// function of its name in a test of `test-first`. When such a test is a Rust file under a
+/// `tests/` folder that is no target of its own, any target can use it, so none counts.
+fn failed_before_change(
+    top: &Path,
+    command: &str,
+    output: &str,
+    tests: &[String],
+) -> crate::test_failure::BeforeChange {
+    let mut before = crate::test_failure::BeforeChange::default();
+    let unsure = tests.iter().any(|path| {
+        Path::new(path).extension().is_some_and(|ext| ext == "rs")
+            && (path.starts_with("tests/") || path.contains("/tests/"))
+            && crate::test_targets::cargo_target_of(path).is_none()
+    });
+    let Some(found) = crate::test_targets::cargo_failed_tests(command, output) else {
+        return before;
+    };
+    if unsure {
+        return before;
+    }
+    let targets: BTreeSet<String> = tests
+        .iter()
+        .filter_map(|path| crate::test_targets::cargo_target_of(path))
+        .collect();
+    for test in &found.tests {
+        let own = match test.integration_target() {
+            Some(target) => targets.contains(target),
+            None => defines_function(
+                top,
+                tests,
+                test.name.rsplit("::").next().unwrap_or(&test.name),
+            ),
+        };
+        if !own {
+            before.add(test);
+        }
+    }
+    before
+}
+
 /// The log id of a selected command: `id` for the first, `{id}-{n}` after.
 pub(crate) fn command_id(id: &str, index: usize) -> String {
     if index == 0 {
@@ -501,10 +555,10 @@ pub(crate) fn test_file_checks(
     ctx: &Ctx,
     packs: &[manifest::Pack],
     tests: &[String],
-    frozen: &freeze::Frozen,
+    frozen: &test_record::Frozen,
     config_open: bool,
 ) -> Result<(), PackError> {
-    let overrides = config::static_checks(ctx.top, packs)?;
+    let overrides = config::static_checks(ctx.top, config::At::Run(ctx.run_dir), packs)?;
     let base = changes::base(ctx.run_dir)?;
     let resolver = Resolver::new(ctx.top, &base, &overrides);
     let choice = crate::rule_packs::at_base(ctx.top, &base)?;
@@ -593,7 +647,7 @@ pub(crate) fn test_lint_docs(
 
 fn guard_test_file_check<T>(
     ctx: &Ctx,
-    frozen: &freeze::Frozen,
+    frozen: &test_record::Frozen,
     format: bool,
     run: impl FnOnce() -> Result<T, PackError>,
 ) -> Result<T, PackError> {
@@ -609,11 +663,11 @@ fn guard_test_file_check<T>(
     if !paths.is_empty() {
         return Err(code_changed(&format!("A {label}"), &paths));
     }
-    if !freeze::drift(ctx.top, frozen).is_empty() {
+    if !test_record::drift(ctx.top, frozen).is_empty() {
         return Err(PackError::new(
             format!("Test files or config changed while a {label} ran."),
             "Restore the tests and config, remove the self-editing behaviour, then call done again.",
-        ).with_cause("frozen-changed"));
+        ).with_cause("tests-changed"));
     }
     result
 }
@@ -792,7 +846,7 @@ fn test_file_check_budget(
         || (Instant::now() >= deadline && !ran.is_some_and(command::Ran::passed))
     {
         return Err(PackError::new(
-            format!("The step time budget ran out while `{key}` ran; nothing was frozen."),
+            format!("The step time budget ran out while `{key}` ran."),
             "Reduce the check's runtime or split the change, then call done to retry the checks.",
         )
         .with_cause("budget-exhausted"));
@@ -1022,11 +1076,9 @@ fn compiler_error(line: &str) -> Option<(&str, &str)> {
     })
 }
 
-pub(crate) fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
-    config::test_command(ctx.top)?;
-    if freeze::Frozen::load(ctx.run_dir)?.is_some() {
-        Record::load(ctx.run_dir)?.verify_at(ctx)?;
-    }
+/// The check of a run that needs no failing test: its ticket says why.
+pub(crate) fn without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(), PackError> {
+    config::test_command(ctx.top, config::At::Run(ctx.run_dir))?;
     if ticket["tests"]["skipReason"]
         .as_str()
         .is_none_or(|s| s.trim().is_empty())
@@ -1036,36 +1088,32 @@ pub(crate) fn freeze_without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Res
             "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
         ));
     }
-    let mut frozen_metadata = config_freeze(ctx);
-    frozen_metadata.push(format!(".adlc/changes/{}/ticket.json", ctx.run));
-    freeze::freeze(ctx.top, &frozen_metadata)?.save(ctx.top, ctx.run_dir)
+    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
 }
 
-/// Freeze metadata for the core-verified config-only exception, without a test claim.
-pub(crate) fn freeze_config_only(ctx: &Ctx, head: &str) -> Result<(), PackError> {
-    config::test_command(ctx.top)?;
+/// The check of the core-verified config-only exception, without a test claim.
+pub(crate) fn config_only(ctx: &Ctx, head: &str) -> Result<(), PackError> {
+    config::test_command(ctx.top, config::At::Run(ctx.run_dir))?;
     let ticket = format!(".adlc/changes/{}/ticket.json", ctx.run);
-    freeze::verify_committed_metadata(ctx.top, head, ".adlc/config.json", false)?;
-    freeze::verify_committed_metadata(ctx.top, head, &ticket, true)?;
-    let mut paths = config_freeze(ctx);
-    paths.push(ticket);
-    freeze::freeze(ctx.top, &paths)?.save(ctx.top, ctx.run_dir)
+    test_record::verify_committed_metadata(ctx.top, head, ".adlc/config.json", false)?;
+    test_record::verify_committed_metadata(ctx.top, head, &ticket, true)?;
+    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
 }
 
-/// Prepare the config freeze when the run does not require a test-first step.
+/// The check before build when the run does not require a test-first step.
 pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        freeze::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+        test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ctx.tests_required || ticket["tests"]["required"] != false {
-            let step = freeze::boundary(ctx.run_dir);
+            let step = test_record::boundary(ctx.run_dir);
             return Err(PackError::new(
                 "This run requires a failing test before build.",
                 format!("Finish {step}, then call done for build."),
             ));
         }
-        freeze_without_tests(ctx, &ticket)
+        without_tests(ctx, &ticket)
     })())
 }
 
@@ -1158,6 +1206,8 @@ struct Reruns {
     unsure: bool,
     /// The failed test targets of test commands that did not pass, by kind.
     failed: crate::test_failure::TestFailure,
+    /// The tests that failed at `test-first` outside the run's own tests.
+    before: Option<crate::test_failure::BeforeChange>,
 }
 
 enum Rerun {
@@ -1175,7 +1225,11 @@ impl Reruns {
                 .filter_map(|path| crate::test_targets::cargo_target_of(path))
                 .collect()
         };
-        let frozen_paths = crate::freeze::frozen_paths(ctx.run_dir)?;
+        let frozen_paths: Vec<String> = Record::at_with(ctx, Some(changed))?
+            .files()
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
         let unsure = frozen_paths.iter().chain(changed).any(|path| {
             Path::new(path).extension().is_some_and(|ext| ext == "rs")
                 && (path.starts_with("tests/") || path.contains("/tests/"))
@@ -1193,7 +1247,40 @@ impl Reruns {
             flaky: Vec::new(),
             unsure,
             failed: crate::test_failure::TestFailure::default(),
+            before: crate::test_failure::before_change(ctx.run_dir),
         })
+    }
+
+    /// The failed tests of `check` when every one of them failed at `test-first` and none
+    /// is a test that the run wrote or changed (contract §6, "Tests that failed before the
+    /// change"). `None` when the pack cannot name every failed test, or any other test
+    /// failed.
+    fn failed_before(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        check: &CheckCommand,
+        ran: &command::Ran,
+    ) -> Option<Vec<String>> {
+        let before = self.before.as_ref()?;
+        if self.unsure
+            || !matches!(check.source, CheckSource::Test { .. })
+            || !matches!(ran.exit, Exit::Code(_))
+        {
+            return None;
+        }
+        let output = full_output(ctx, step, check, ran);
+        let found = crate::test_targets::cargo_failed_tests(&check.command, &output)?;
+        let mut names = Vec::new();
+        for test in &found.tests {
+            if self.kind_of(ctx, test) != (false, false) || !before.has(test) {
+                return None;
+            }
+            if !names.contains(&test.name) {
+                names.push(test.name.clone());
+            }
+        }
+        Some(names)
     }
 
     /// Records the failed test targets and test names of a test command that did not pass.
@@ -1528,10 +1615,48 @@ fn run_checks_with(
     let mut outside = false;
     // The failed test targets and the command that reruns only them, per test command.
     let mut targeted = Vec::new();
+    // Whether a done-when check failed. The test commands after it then do not start.
+    let mut check_failed = false;
+    let mut skipped = Vec::new();
+    // Test commands that the core stopped at their time limit before any test failed.
+    let mut timed_out = Vec::new();
+    // Whether a command failed in a way that the change can cause and the builder can fix.
+    let mut real_failure = false;
+    // The result of each done-when check, for a refusal at the time limit.
+    let mut check_results = Vec::new();
+    // The failed tests that failed at `test-first` too, and whether every failed command
+    // failed only in such tests (contract §6, "Tests that failed before the change").
+    let mut before_change: Vec<String> = Vec::new();
+    let mut only_before = true;
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
-        match check.run(ctx, step) {
-            Ok(ran) if ran.passed() => {}
+        let appendix = matches!(check.source, CheckSource::Appendix);
+        if check_failed && matches!(check.source, CheckSource::Test { .. }) {
+            // The trace shows the command as not run.
+            if let Ok(limits) = limits(ctx, step, &check.id) {
+                crate::trace::command(&limits, Duration::ZERO, None);
+            }
+            skipped.push(format!("`{command}`"));
+            continue;
+        }
+        let result = check.run(ctx, step);
+        // A missing program is a setup error: every command still runs.
+        if appendix
+            && match &result {
+                Ok(ran) => !ran.passed(),
+                Err(e) => {
+                    e.kind != crate::ErrorKind::Setup && e.cause != Some("program-unavailable")
+                }
+            }
+        {
+            check_failed = true;
+        }
+        match result {
+            Ok(ran) if ran.passed() => {
+                if appendix {
+                    check_results.push(format!("{label} (`{command}`) passed."));
+                }
+            }
             Ok(ran) => {
                 let rerun = reruns.as_deref().map_or(Rerun::None, |reruns| {
                     reruns.attempt(ctx, step, &check, &ran)
@@ -1550,20 +1675,65 @@ fn run_checks_with(
                     .as_deref_mut()
                     .map(|reruns| reruns.note_failure(ctx, step, &check, &ran))
                     .unwrap_or_default();
-                crate::trace::cause(
-                    if matches!(step, "static-checks" | "mutation-static-checks") {
-                        "static-check-failed"
-                    } else if matches!(&check.source, CheckSource::Test { .. }) {
-                        "test-failed"
-                    } else {
-                        "check-failed"
-                    },
-                );
+                match reruns
+                    .as_deref()
+                    .filter(|_| step == "build")
+                    .and_then(|reruns| reruns.failed_before(ctx, step, &check, &ran))
+                {
+                    Some(names) => {
+                        for name in names {
+                            if !before_change.contains(&name) {
+                                before_change.push(name);
+                            }
+                        }
+                    }
+                    None => only_before = false,
+                }
+                // A test command stopped at its time limit is no fault of the change
+                // unless a test failed before the stop (contract §6, "`build`: a test
+                // command stopped at its time limit").
+                let stopped = (step == "build"
+                    && matches!(check.source, CheckSource::Test { .. })
+                    && ran.exit == Exit::TimedOut)
+                    .then(|| {
+                        crate::test_targets::CargoProgress::of(&full_output(
+                            ctx, step, &check, &ran,
+                        ))
+                    })
+                    .filter(|progress| !progress.failed);
+                if let Some(progress) = stopped {
+                    let cargo = command.split_whitespace().next().is_some_and(|program| {
+                        Path::new(program)
+                            .file_stem()
+                            .and_then(|stem| stem.to_str())
+                            == Some("cargo")
+                    });
+                    timed_out.push((
+                        label.clone(),
+                        command.clone(),
+                        ran.took,
+                        cargo.then_some(progress),
+                    ));
+                } else {
+                    real_failure = true;
+                    crate::trace::cause(
+                        if matches!(step, "static-checks" | "mutation-static-checks") {
+                            "static-check-failed"
+                        } else if matches!(&check.source, CheckSource::Test { .. }) {
+                            "test-failed"
+                        } else {
+                            "check-failed"
+                        },
+                    );
+                }
                 let exit = match ran.exit {
                     Exit::Code(code) => format!("exit code {code}"),
                     Exit::Signal => "a signal".into(),
                     Exit::TimedOut => "a timeout".into(),
                 };
+                if appendix {
+                    check_results.push(format!("{label} (`{command}`) failed with {exit}."));
+                }
                 if matches!(check.source, CheckSource::Test { .. })
                     && matches!(ran.exit, Exit::Code(_))
                     && let Some(rerun) =
@@ -1581,14 +1751,14 @@ fn run_checks_with(
                 }
                 if !untouched.is_empty() {
                     failure.push_str(&format!(
-                        "\nThe failed test targets {} are tests that this run did not freeze or change.",
+                        "\nThe failed test targets {} are tests that this run did not write or change.",
                         backticked(&untouched)
                     ));
                     outside = true;
                 }
                 if !named.is_empty() {
                     failure.push_str(&format!(
-                        "\nThe failed tests {} are tests that this run did not freeze or change.",
+                        "\nThe failed tests {} are tests that this run did not write or change.",
                         backticked(&named)
                     ));
                     outside = true;
@@ -1609,15 +1779,78 @@ fn run_checks_with(
                 }
             }
             Err(e) => {
+                only_before = false;
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
+                }
+                if e.cause == Some("budget-exhausted") {
+                    if appendix {
+                        check_results.push(format!(
+                            "{label} (`{command}`) did not run, because no time was left."
+                        ));
+                    }
+                } else {
+                    real_failure = true;
+                    if appendix {
+                        check_results.push(format!("{label} (`{command}`) could not run."));
+                    }
                 }
                 failures.push(format!("{label} (`{command}`): {e}"));
             }
         }
     }
+    if !skipped.is_empty() {
+        failures.push(format!(
+            "The core did not run the test {} {}, because a done-when check failed. The test commands run once every check passes.",
+            if skipped.len() == 1 { "command" } else { "commands" },
+            skipped.join(", ")
+        ));
+    }
+    if !timed_out.is_empty() && !failures.is_empty() {
+        if real_failure {
+            crate::trace::cause("test-failed");
+        } else {
+            crate::trace::cause(TIMED_OUT_CAUSE);
+            let mut facts = Vec::new();
+            for (label, command, took, progress) in timed_out {
+                facts.push(format!(
+                    "{label} (`{command}`) ran for {} s, and the core stopped it at the step time limit.",
+                    took.as_secs()
+                ));
+                if let Some(progress) = progress {
+                    facts.push(progress.text());
+                }
+            }
+            facts.extend(check_results);
+            facts.push(TIMED_OUT_CAUSE_TEXT.into());
+            failures.push(facts.join("\n"));
+            let mut message = failures.join("\n");
+            let mut next = TIMED_OUT_NEXT.to_owned();
+            if let Some(setup) = setup_error {
+                message.push('\n');
+                message.push_str(&setup.message);
+                next.push('\n');
+                next.push_str(&setup.next);
+            }
+            return Err(PackError::new(message, next).with_cause(TIMED_OUT_CAUSE));
+        }
+    }
     if failures.is_empty() {
         setup_error.map_or(Ok(()), Err)
+    } else if only_before
+        && !before_change.is_empty()
+        && timed_out.is_empty()
+        && skipped.is_empty()
+        && setup_error.is_none()
+    {
+        // The builder cannot fix a test that failed before the change, so the core asks
+        // the owner at once and spends no try. The check still fails.
+        crate::trace::cause(BEFORE_CHANGE_CAUSE);
+        failures.push(format!(
+            "The failed tests {} also failed at test-first, before the change. They are not tests of test-first, and the run did not change them.",
+            backticked(&before_change)
+        ));
+        Err(PackError::new(failures.join("\n"), BEFORE_CHANGE_NEXT).with_cause(BEFORE_CHANGE_CAUSE))
     } else {
         let mut next = if step == "static-checks" {
             "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
@@ -1641,9 +1874,22 @@ fn run_checks_with(
         Err(PackError::new(failures.join("\n"), next))
     }
 }
-/// The next action for a failure in a test that the run did not freeze or change
+/// The trace cause of a `build` refusal whose only failure is a test command that the core
+/// stopped at its time limit (contract §6, "`build`: a test command stopped at its time
+/// limit"). The core then asks the owner at once and adds no try.
+pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
+const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
+const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
+
+/// The trace cause of a `build` refusal whose only failures are tests that failed at
+/// `test-first` too and that are not the run's own (contract §6, "Tests that failed before
+/// the change"). The core then asks the owner at once and adds no try.
+pub const BEFORE_CHANGE_CAUSE: &str = "test-failed-before-change";
+const BEFORE_CHANGE_NEXT: &str = "Do not change code or those tests for this. Fix the tests on the base branch in a separate pull request, or fix this machine or its setup when that is the cause. No answer skips a check: build passes only when its test command and every done-when check pass.";
+
+/// The next action for a failure in a test that the run did not write or change
 /// (contract §6, "A test outside the change fails").
-const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--frozen-test-wrong <report>` on the command line) that names the test and why. The core then asks the owner.";
+const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--test-report <report>` on the command line) that names the test and why. The core then asks the owner.";
 
 /// The output of a failed check for its refusal (contract §6, "`build`: the failure text").
 /// A test command's output leaves out passing `test … ok` lines and says so, with the
@@ -1763,11 +2009,41 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
 /// Capture the already-checked minimal change for the subsequent static checks.
 pub fn record_minimal(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        freeze::freeze(ctx.top, &config_freeze(ctx))?.save(ctx.top, ctx.run_dir)?;
         let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
         changes::save_built(ctx.run_dir, &snapshot)
     })())
 }
+/// The Appendix checks that changed after the last plan approval, and the files that the
+/// approved checks run that changed since, one line each (contract §6, "Appendix checks at
+/// build"). Build runs the current checks; the review packet and the gate comment show these.
+pub fn checks_changed_after_approval(ctx: &Ctx) -> Result<Vec<String>, PackError> {
+    let Some((commit, approved)) = approved_spec(ctx)? else {
+        return Ok(Vec::new());
+    };
+    let text = std::fs::read_to_string(change_dir(ctx).join("spec.md")).map_err(|e| {
+        PackError::new(
+            format!("Cannot read spec.md: {e}."),
+            "Restore spec.md and its Appendix checks, then call done.",
+        )
+    })?;
+    let spec = spec::parse(&text).map_err(problems)?;
+    let mut lines: Vec<String> = adlc_ticket::approval::changed_checks(&approved, &spec)
+        .into_iter()
+        .map(|problem| problem.message)
+        .collect();
+    let tests: Vec<String> = Record::at(ctx)?
+        .files()
+        .iter()
+        .map(|file| file.path.clone())
+        .collect();
+    lines.extend(
+        crate::check_files::changed_run_files(ctx.top, &commit, &spec.checks(), &tests)?
+            .into_iter()
+            .map(|problem| problem.message),
+    );
+    Ok(lines)
+}
+
 /// The last approval's plan commit, `planCommit` in the run log, and the spec
 /// at it. A run log without one gives none.
 fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
@@ -1907,7 +2183,40 @@ pub fn statement_flaky(
 /// `step` (contract §11.1, "Frozen tests that the core did not prove").
 pub const UNPROVEN_FILE: &str = "unproven-tests.json";
 
+/// The unproven-tests record of the last check in this process, by run folder: the step and
+/// the record bytes, or no bytes when that check proved every frozen test. The statement
+/// recorder reads it first, so a process that the tests leave behind cannot hide the record by
+/// removing or rewriting the run file.
+static CHECKED_UNPROVEN: std::sync::Mutex<Vec<CheckedUnproven>> = std::sync::Mutex::new(Vec::new());
+
+/// A run folder, the step whose check ran, and the record bytes of that check, if any.
+type CheckedUnproven = (PathBuf, String, Option<Vec<u8>>);
+
+/// Keep the result of a check of `step` for `run_dir` in memory.
+fn remember_unproven(run_dir: &Path, step: &str, bytes: Option<Vec<u8>>) {
+    let mut checked = CHECKED_UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    checked.retain(|(dir, _, _)| dir != run_dir);
+    checked.push((run_dir.to_path_buf(), step.to_string(), bytes));
+}
+
+/// The record that a check in this process kept for `run_dir`. `None` when no check of this
+/// process ran for it.
+fn remembered_unproven(run_dir: &Path) -> Option<(String, Option<Vec<u8>>)> {
+    CHECKED_UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(dir, _, _)| dir == run_dir)
+        .map(|(_, step, bytes)| (step.clone(), bytes.clone()))
+}
+
 fn clear_unproven(run_dir: &Path) -> Result<(), PackError> {
+    CHECKED_UNPROVEN
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(dir, _, _)| dir != run_dir);
     match std::fs::remove_file(run_dir.join(UNPROVEN_FILE)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -1924,6 +2233,7 @@ fn save_unproven(
     unproven: crate::test_runner::Unproven,
 ) -> Result<(), PackError> {
     if unproven.files.is_empty() {
+        remember_unproven(ctx.run_dir, step, None);
         return Ok(());
     }
     let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
@@ -1942,6 +2252,7 @@ fn save_unproven(
             "Call done to rerun the tests.",
         )
     })?;
+    remember_unproven(ctx.run_dir, step, Some(bytes.clone()));
     std::fs::write(ctx.run_dir.join(UNPROVEN_FILE), bytes).map_err(|e| {
         PackError::new(
             format!("Cannot write {UNPROVEN_FILE}: {e}."),
@@ -1952,13 +2263,24 @@ fn save_unproven(
 
 /// The frozen tests that the last check of `step` did not prove to run, for its statement.
 /// The record must name `step` and `tree`, the tree that the statement certifies.
+///
+/// When a check of this process ran for `run_dir`, the record comes from memory, and the run
+/// file does not count. Only a statement without such a check reads the run file.
 pub fn statement_unproven(
     run_dir: &Path,
     step: &str,
     tree: &str,
 ) -> Result<Option<Vec<u8>>, PackError> {
-    let bytes = match std::fs::read(run_dir.join(UNPROVEN_FILE)) {
-        Ok(bytes) => bytes,
+    let remembered = remembered_unproven(run_dir);
+    let read = match remembered {
+        Some((checked, bytes)) if checked == step => Ok(bytes),
+        // Another step's check ran last; this statement ran no tests.
+        Some(_) => return Ok(None),
+        None => std::fs::read(run_dir.join(UNPROVEN_FILE)).map(Some),
+    };
+    let bytes = match read {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
             return Err(PackError::new(
@@ -1992,17 +2314,72 @@ pub fn statement_unproven(
     Ok(Some(bytes))
 }
 
+/// With `test.broadTests` set to `ci`, `build` runs only the test targets of the changed
+/// tests and of the tests of test-first. CI runs the broad tests (contract §11, "Broad
+/// tests in CI"). A command that the pack cannot limit runs as configured.
+fn narrow_for_ci(
+    ctx: &Ctx,
+    selected: config::SelectedTest,
+    changed: &[String],
+    frozen: &Record,
+) -> Result<config::SelectedTest, PackError> {
+    if config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_none() {
+        return Ok(selected);
+    }
+    let packs = manifest::builtin()?;
+    let data = test_data_at_run_base(ctx)?;
+    let mut tests: Vec<String> = changed
+        .iter()
+        .filter(|path| {
+            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+        })
+        .cloned()
+        .collect();
+    for path in frozen.existing_paths(ctx.top) {
+        if !tests.contains(&path) {
+            tests.push(path);
+        }
+    }
+    tests.sort();
+    Ok(crate::test_targets::for_changed_tests(
+        ctx.top, &selected, &tests,
+    ))
+}
+
+/// The statement evidence of a run whose broad tests CI runs: the CI checks of the run's
+/// config (contract §9, "Broad tests evidence"). `None` when the broad tests run locally.
+pub fn statement_broad_tests(
+    top: &Path,
+    run_dir: &Path,
+) -> Result<Option<serde_json::Value>, PackError> {
+    Ok(
+        config::ci_checks(top, config::At::Run(run_dir))?.map(|checks| {
+            serde_json::json!({
+                "schema": adlc_evidence::BROAD_TESTS_SCHEMA,
+                "broadTests": "ci",
+                "ciChecks": checks,
+            })
+        }),
+    )
+}
+
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
     step: &str,
     full: bool,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
-    let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify_at(ctx)?;
-    verify_config_freeze(ctx.top, ctx.run_dir)?;
-    let changed = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-    let selected = selected_test(ctx.top, if full { &[] } else { &changed.paths })?;
-    // The script behind a test command must be the script that ran when the tests froze.
+    let before_base = changes::base(ctx.run_dir)?;
+    let changed = changes::ChangeSnapshot::read(ctx.top, &before_base)?;
+    let frozen = Record::at_with(ctx, Some(&changed.paths))?;
+    // A command that edits the tests it runs cannot prove them.
+    let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
+    let selected = selected_test(
+        ctx.top,
+        ctx.run_dir,
+        if full { &[] } else { &changed.paths },
+    )?;
+    let selected = narrow_for_ci(ctx, selected, &changed.paths, &frozen)?;
+    // The script behind a test command must be the script at the run base.
     crate::test_proof::scripts_unchanged(
         ctx.top,
         &changes::base(ctx.run_dir)?,
@@ -2011,7 +2388,7 @@ fn build_checked<'a>(
     crate::static_overlap::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
     let packs = manifest::builtin()?;
-    let chosen = crate::config::test_results(ctx.top, packs)?;
+    let chosen = crate::config::test_results(ctx.top, crate::config::At::Run(ctx.run_dir), packs)?;
     let needed = crate::test_results::needed(packs, &chosen, frozen.files());
     // A frozen test of a pack with runner forms needs the results of the runner itself.
     let mut runner = crate::test_runner::plan(
@@ -2028,7 +2405,7 @@ fn build_checked<'a>(
     } else {
         Some(crate::test_results::Folder::create()?)
     };
-    let mut checks: Vec<_> = selected
+    let checks: Vec<_> = selected
         .runs()
         .into_iter()
         .enumerate()
@@ -2074,31 +2451,27 @@ fn build_checked<'a>(
         )
     })?;
     let spec = spec::parse(&text).map_err(|issues| problems(issues).with_cause("spec-invalid"))?;
-    // The owner approved these checks. Run none when one changed since.
-    if let Some((commit, approved)) = approved_spec(ctx)? {
-        let unapproved = adlc_ticket::approval::changed_checks(&approved, &spec);
-        if !unapproved.is_empty() {
-            return Err(problems(unapproved).with_cause("spec-invalid"));
-        }
-        // The files that the approved checks run are frozen with them.
-        // Tests that `test-first` froze after approval keep their own freeze.
-        let tests = crate::freeze::frozen_paths(ctx.run_dir)?;
-        let changed =
-            crate::check_files::changed_run_files(ctx.top, &commit, &spec.checks(), &tests)?;
-        if !changed.is_empty() {
-            return Err(problems(changed).with_cause("spec-invalid"));
-        }
-    }
+    // Build runs the current checks. A check or a file that it runs that changed after the
+    // approval shows in the review packet and the gate comment (contract §6).
     let issues = spec.check(&Lookup::from_env(ctx.top));
     if !issues.is_empty() {
         crate::trace::cause("spec-invalid");
     }
-    checks.extend(spec.checks().into_iter().map(|c| CheckCommand {
-        id: format!("check-{}", c.number),
-        label: format!("Check {}", c.number),
-        command: c.command,
-        source: CheckSource::Appendix,
-    }));
+    // The done-when checks run first: they are narrow and fast, and a slow test command
+    // must not leave them without a result (contract §6, "`build`: the order of the
+    // checks"). A failed check stops the test commands from starting.
+    let tests = checks;
+    let mut checks: Vec<CheckCommand> = spec
+        .checks()
+        .into_iter()
+        .map(|c| CheckCommand {
+            id: format!("check-{}", c.number),
+            label: format!("Check {}", c.number),
+            command: c.command,
+            source: CheckSource::Appendix,
+        })
+        .collect();
+    checks.extend(tests);
     // Still run every command when one program is missing. Keep coverage errors
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
@@ -2121,16 +2494,49 @@ fn build_checked<'a>(
             }
             Err(_) => Vec::new(),
         });
-        // Keep a pass only when the work tree, untracked files included, is the tree that
-        // the static commands started on. Tests can write files, such as snapshots.
-        let unchanged = !passed.is_empty()
-            && changes::snapshot(ctx.top, ctx.run_dir).is_ok_and(|now| now == before);
-        (result, if unchanged { passed } else { Vec::new() })
+        (result, passed)
+    });
+    let result = result.map_err(|mut error| {
+        if error.cause == Some(TIMED_OUT_CAUSE) && !selected.uncovered.is_empty() {
+            error.message.push_str(&format!(
+                "\nThe whole test command `{}` ran because no test.scopes entry covers {} {}.",
+                selected.command,
+                if selected.uncovered.len() == 1 {
+                    "the changed file"
+                } else {
+                    "the changed files"
+                },
+                backticked(&selected.uncovered)
+            ));
+        }
+        error
     });
     if step == "build" {
         crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
     }
-    frozen.verify_at(ctx)?;
+    watched.unchanged(ctx.top, "the build checks")?;
+    // The test commands run after the done-when checks, so a check that edited the code can
+    // make a test fail. A failed run reads the tree once more and says so. A passing run reads
+    // it below, as every run did before.
+    let result = result.map_err(|mut error| {
+        if error.kind != crate::ErrorKind::Setup
+            && let Ok(now) = changes::ChangeSnapshot::read(ctx.top, &before_base)
+                .and_then(|snapshot| snapshot.snapshot())
+            && let Ok(paths) = without_check_outputs(
+                ctx.top,
+                ctx.run_dir,
+                &before,
+                changes::differ(&before, &now),
+            )
+            && !paths.is_empty()
+        {
+            error.message.push('\n');
+            error
+                .message
+                .push_str(&code_changed("A build check command", &paths).message);
+        }
+        error
+    });
     if issues.is_empty() {
         let result = match result {
             Err(error) if error.kind != crate::ErrorKind::Setup => return Err(error),
@@ -2143,8 +2549,15 @@ fn build_checked<'a>(
             let base = changes::base(ctx.run_dir)?;
             crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
         }
+        // The first read after the commands also decides whether the static
+        // commands' passes stay: only when the work tree, untracked files
+        // included, is the tree that they started on. Tests can write files,
+        // such as snapshots. Nothing between the commands and this read
+        // writes the work tree, so it is the tree that the commands left.
         let mut after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
-        let moved = changes::differ(&before, &after.snapshot()?);
+        let now = after.snapshot()?;
+        let passed = if now == before { passed } else { Vec::new() };
+        let moved = changes::differ(&before, &now);
         let count = moved.len();
         let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
         if paths.len() != count {
@@ -2177,7 +2590,7 @@ fn build_checked<'a>(
 /// test command, in run order.
 fn prove_runner(
     top: &Path,
-    record: &crate::freeze::Frozen,
+    record: &crate::test_record::Frozen,
     required: &[crate::test_runner::Required],
     asked: &[Option<(String, PathBuf, crate::test_runner::Ask)>],
 ) -> Result<(), PackError> {
@@ -2205,20 +2618,21 @@ fn prove_runner(
         .collect();
     let frozen: Vec<crate::test_results::FrozenTest> = required
         .iter()
-        .map(|file| crate::test_results::FrozenTest {
-            path: file.path.clone(),
-            runs: file
-                .runs
-                .iter()
-                .filter_map(|index| places.get(*index).copied().flatten())
-                .collect(),
+        .map(|file| {
             // Only the frozen bytes count. The change cannot add a marker to them.
-            skip_marker: crate::test_runner::holds_skip_marker(
-                record,
-                top,
-                &file.path,
-                &file.skip_markers,
-            ),
+            let marker =
+                crate::test_runner::frozen_marker(record, top, &file.path, &file.skip_markers);
+            crate::test_results::FrozenTest {
+                path: file.path.clone(),
+                runs: file
+                    .runs
+                    .iter()
+                    .filter_map(|index| places.get(*index).copied().flatten())
+                    .collect(),
+                skip_marker: marker.is_some(),
+                skips_each_test: marker
+                    .unwrap_or_else(|| Err("the file holds no skip marker".into())),
+            }
         })
         .collect();
     crate::test_results::prove_runner(top, &frozen, &runs)
@@ -2261,16 +2675,13 @@ fn test_runs(
 /// check keys. Build runs them beside its tests (contract §11.1, "Static checks beside
 /// build's tests"). Such a command runs no project code and writes nothing. Any other
 /// command, such as one that compiles the project or one from config or a package script,
-/// waits for `static-checks`. A closed command gate is per thread, so a busy machine lock
-/// gives none. A plan that cannot be read gives none; `static-checks` reports it.
+/// waits for `static-checks`. A plan that cannot be read gives none; `static-checks`
+/// reports it.
 fn overlap_checks(ctx: &Ctx, paths: &[String]) -> Vec<(CheckCommand, String)> {
-    if !command::commands_open() {
-        return Vec::new();
-    }
     let Ok(base) = changes::base(ctx.run_dir) else {
         return Vec::new();
     };
-    let Ok(plan) = static_check_plan(ctx.top, &base, paths, false) else {
+    let Ok(plan) = static_check_plan(ctx.top, ctx.run_dir, &base, paths, false) else {
         return Vec::new();
     };
     plan.checks
@@ -2591,7 +3002,7 @@ pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<Str
     let base = changes::base(run_dir)?;
     let files = changes::changed_files(top, &base)?;
     let packs = manifest::builtin()?;
-    let overrides = config::static_checks(top, packs)?;
+    let overrides = config::static_checks(top, config::At::Run(run_dir), packs)?;
     let resolver = Resolver::new(top, &base, &overrides);
     let mut entries = Vec::new();
     for pack in packs {
@@ -2639,6 +3050,7 @@ pub(crate) fn nearest_command(
 /// `nearest` runs pack checks for the nearest package of the files when the pack allows it.
 fn static_check_plan(
     top: &Path,
+    run_dir: &Path,
     base: &str,
     files: &[String],
     nearest: bool,
@@ -2648,7 +3060,7 @@ fn static_check_plan(
     let mut lint = Vec::new();
     let mut lint_checks = Vec::new();
     let packs = manifest::builtin()?;
-    let overrides = config::static_checks(top, packs)?;
+    let overrides = config::static_checks(top, config::At::Run(run_dir), packs)?;
     let resolver = Resolver::new(top, base, &overrides);
     let choice = crate::rule_packs::at_base(top, base)?;
     for pack in packs {
@@ -2704,10 +3116,10 @@ fn static_check_plan(
 }
 
 /// Check only files changed since build without replacing static-checks evidence.
-/// `frozen` is mutation's record, with the run-owned tests that grew already accepted.
+/// `watched` is mutation's snapshot of the tests, which the checks may not change.
 pub(crate) fn mutation_static_checks(
     ctx: &Ctx,
-    frozen: &Record,
+    watched: &test_record::Frozen,
     base: &str,
     changed: &mut changes::ChangeSnapshot<'_>,
     paths: &[String],
@@ -2715,9 +3127,7 @@ pub(crate) fn mutation_static_checks(
     if paths.is_empty() {
         return Ok(());
     }
-    frozen.verify_at(ctx)?;
-    verify_config_freeze(ctx.top, ctx.run_dir)?;
-    let plan = static_check_plan(ctx.top, base, paths, true)?;
+    let plan = static_check_plan(ctx.top, ctx.run_dir, base, paths, true)?;
     let report = crate::lint::run_files(ctx.top, changed, plan.lint, paths, Some(ctx.deadline))?;
     let mut result = run_checks(ctx, "mutation-static-checks", plan.checks);
     if let Some(message) = crate::lint::failure(&report) {
@@ -2746,7 +3156,7 @@ pub(crate) fn mutation_static_checks(
             }
         }
     }
-    frozen.verify_at(ctx)?;
+    watched.unchanged(ctx.top, "the static checks")?;
     result
 }
 
@@ -2775,9 +3185,6 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
             ));
         }
     }
-    let frozen = Record::load(ctx.run_dir)?;
-    frozen.verify_at(ctx)?;
-    verify_config_freeze(ctx.top, ctx.run_dir)?;
     // Keep validating the cache format, but never let its contents skip checks.
     changes::load_built(ctx.run_dir)?;
     let base = changes::base(ctx.run_dir)?;
@@ -2790,7 +3197,12 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         let changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
         (changed.snapshot()?, changed)
     };
-    let mut plan = static_check_plan(ctx.top, &base, &changed.paths, false)?;
+    // A command that edits the tests it runs cannot prove them.
+    let watched = test_record::freeze(
+        ctx.top,
+        &Record::at_with(ctx, Some(&changed.paths))?.existing_paths(ctx.top),
+    )?;
+    let mut plan = static_check_plan(ctx.top, ctx.run_dir, &base, &changed.paths, false)?;
     // A shipped command that passed beside build's tests on these files runs no second time.
     let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built);
     let mut reused = Vec::new();
@@ -2884,7 +3296,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
             }
         }
     }
-    frozen.verify_at(ctx)?;
+    watched.unchanged(ctx.top, "the static checks")?;
     let paths = changes::differ(&built, &changes::snapshot(ctx.top, ctx.run_dir)?);
     let paths = without_check_outputs(ctx.top, ctx.run_dir, &built, paths)?;
     if !paths.is_empty() {
@@ -3016,5 +3428,60 @@ pub fn dry_run_static_check(
     } else {
         let tail = cap_diagnostic_lines(ran.tail.lines()).join("\n");
         DryRun::Unlocated(ran.exit, tail)
+    }
+}
+
+#[cfg(test)]
+mod unproven_tests {
+    use super::*;
+
+    fn record(step: &str, tree: &str, file: &str) -> Vec<u8> {
+        serde_json::to_vec(&adlc_evidence::UnprovenTests {
+            schema: adlc_evidence::UNPROVEN_SCHEMA.into(),
+            step: step.into(),
+            tree: tree.into(),
+            files: vec![file.into()],
+            commands: vec!["npm test".into()],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_removed_or_rewritten_run_file_does_not_hide_the_checked_record() {
+        let dir = adlc_conformance::fixture::Scratch::temp("unproven-in-memory");
+        let run_dir: &Path = &dir;
+        let tree = "a".repeat(40);
+        let bytes = record("build", &tree, "tests/a.test.js");
+        // The check of this process kept the record, and a leftover process removed the file.
+        remember_unproven(run_dir, "build", Some(bytes.clone()));
+        assert!(!run_dir.join(UNPROVEN_FILE).exists());
+        assert_eq!(
+            statement_unproven(run_dir, "build", &tree).unwrap(),
+            Some(bytes.clone())
+        );
+        // A rewritten file does not count either.
+        std::fs::write(
+            run_dir.join(UNPROVEN_FILE),
+            record("build", &tree, "tests/other.test.js"),
+        )
+        .unwrap();
+        assert_eq!(
+            statement_unproven(run_dir, "build", &tree).unwrap(),
+            Some(bytes)
+        );
+        // A check that proved every test keeps no record, whatever file appears.
+        remember_unproven(run_dir, "build", None);
+        assert_eq!(statement_unproven(run_dir, "build", &tree).unwrap(), None);
+        // Another step's check ran last, so this statement ran no tests.
+        remember_unproven(run_dir, "static-checks", None);
+        assert_eq!(statement_unproven(run_dir, "build", &tree).unwrap(), None);
+        // Without a check in this process, the run file counts.
+        clear_unproven(run_dir).unwrap();
+        let bytes = record("build", &tree, "tests/a.test.js");
+        std::fs::write(run_dir.join(UNPROVEN_FILE), &bytes).unwrap();
+        assert_eq!(
+            statement_unproven(run_dir, "build", &tree).unwrap(),
+            Some(bytes)
+        );
     }
 }

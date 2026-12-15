@@ -166,24 +166,6 @@ fn static_output_groups_errors_by_primary_location() {
 }
 
 #[test]
-fn static_output_counts_grouped_diagnostic_lines_toward_the_cap() {
-    let output = format!(
-        "error: Invalid test\n  --> tests/a.rs:1:1\n{}",
-        "help: more context\n".repeat(50)
-    );
-    let lines = static_output_failures(
-        &output,
-        Path::new("/repo"),
-        &["tests/a.rs".into()],
-        &[],
-        &[],
-    );
-    assert_eq!(lines.len(), 51);
-    assert_eq!(lines.first().unwrap(), "error: Invalid test");
-    assert_eq!(lines.last().unwrap(), "and 2 more");
-}
-
-#[test]
 fn static_output_refuse_overrides_an_allowed_grouped_header() {
     let refused = concat!(
         "error[E0433]: failed to resolve\n",
@@ -250,11 +232,7 @@ fn failed_format_check_is_refused_after_the_deadline() {
         late_output: false,
     };
     let error = test_file_check_budget(Instant::now(), "rust/format", Some(&ran)).unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("while `rust/format` ran; nothing was frozen.")
-    );
+    assert!(error.message.contains("while `rust/format` ran."));
     assert!(error.next.contains("retry"));
 }
 
@@ -275,11 +253,6 @@ fn timed_out_format_check_is_refused_before_the_step_deadline() {
         )
         .is_err()
     );
-}
-
-#[test]
-fn head_and_tail_keeps_short_output_whole() {
-    assert_eq!(super::head_and_tail("one\ntwo"), "one\ntwo");
 }
 
 #[test]

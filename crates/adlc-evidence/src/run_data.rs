@@ -49,6 +49,7 @@ pub fn listed(file: &str) -> bool {
         "review-verdicts.json",
         "second-opinion-verdicts.json",
         "premortem.json",
+        "premortem-cover.json",
     ];
     if NAMES.contains(&file) {
         return true;
@@ -108,7 +109,7 @@ fn adlc_link(target: &[u8]) -> bool {
 /// The object id must already be resolved. A gitlink or an `.adlc`-related
 /// symlink anywhere in the tree disables the exemption.
 pub fn allows_run_data_exemption(repo: &Path, tree: &str) -> Result<bool, Error> {
-    if ![40, 64].contains(&tree.len()) || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !crate::object_id(tree) {
         return Err(Error::new(
             "A checked snapshot is not a Git object id.",
             "Restore the run's saved review and build records, then call done.",
@@ -213,10 +214,7 @@ fn confirm(after: &Entries, kept: &Entries) -> Result<(), Error> {
 
 /// Compare two snapshots directly, ignoring only the run data omitted from a certificate.
 pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result<bool, Error> {
-    if [before, after]
-        .iter()
-        .any(|id| ![40, 64].contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
+    if ![before, after].iter().all(|id| crate::object_id(id)) {
         return Err(Error::new(
             "A checked snapshot is not a Git object id.",
             "Restore the run's saved review and build records, then call done.",
@@ -235,28 +233,47 @@ pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result
 
 /// Builds the merge-base diff that the patch id hashes.
 pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
-    let resolve = |reference: &str| {
-        git::text(
-            repo,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{reference}^{{commit}}"),
-            ],
-            &[],
-        )
-    };
-    let head = resolve(head)?;
-    let base = resolve(change.base)?;
-    let base = git::text(repo, &["merge-base", &base, &head], &[])?;
-    let entries = raw(repo, &base, &head, &[])?;
-    let (kept, exclusions) = if disables_run_data_exemption(repo, &head)? {
+    let head = git::commit_id(repo, head)?;
+    let base = git::commit_id(repo, change.base)?;
+    commit_diff(
+        repo,
+        &head,
+        Change {
+            base: &base,
+            ..change
+        },
+    )
+}
+
+/// [`change_diff`] for a head and base that git already resolved to commit ids.
+/// Inside a read scope, the diff of the same commits and run is built once.
+pub(crate) fn commit_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
+    let key = crate::memo::diff_key(repo, head, change);
+    if let Some(diff) = key.as_ref().and_then(crate::memo::diff) {
+        return Ok(diff);
+    }
+    let diff = build_diff(repo, head, change)?;
+    if let Some(key) = key {
+        crate::memo::insert_diff(key, diff.clone());
+    }
+    Ok(diff)
+}
+
+fn build_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Error> {
+    let base = crate::memo::reuse_merge_base(repo, change.base, head, || {
+        git::text(repo, &["merge-base", change.base, head], &[])
+    })?;
+    let entries = raw(repo, &base, head, &[])?;
+    let (kept, exclusions) = if disables_run_data_exemption(repo, head)? {
         (entries.clone(), Vec::new())
     } else {
         plan(&entries, change.run)?
     };
-    confirm(&raw(repo, &base, &head, &exclusions)?, &kept)?;
+    // With no exclusions, the check would repeat the same raw diff of the same
+    // commits. The kept entries are then exactly that diff.
+    if !exclusions.is_empty() {
+        confirm(&raw(repo, &base, head, &exclusions)?, &kept)?;
+    }
     let mut args = vec![
         "-c",
         "core.quotePath=true",
@@ -278,7 +295,7 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
         "--inter-hunk-context=0",
         "--indent-heuristic",
         &base,
-        &head,
+        head,
         "--",
     ];
     args.extend(exclusions.iter().map(String::as_str));
@@ -288,6 +305,23 @@ pub fn change_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snapshots_must_be_lowercase_object_ids() {
+        let repo = Path::new(".");
+        let lower = "0123456789abcdef".repeat(4);
+        for bad in [lower[..40].to_ascii_uppercase(), lower[..39].to_string()] {
+            assert!(allows_run_data_exemption(repo, &bad).is_err(), "{bad}");
+            assert!(
+                trees_differ(repo, "run", &lower[..40], &bad).is_err(),
+                "{bad}"
+            );
+            assert!(
+                trees_differ(repo, "run", &bad, &lower[..40]).is_err(),
+                "{bad}"
+            );
+        }
+    }
 
     #[test]
     fn listed_names_are_byte_exact() {
@@ -300,6 +334,7 @@ mod tests {
             "review-verdicts.json",
             "second-opinion-verdicts.json",
             "premortem.json",
+            "premortem-cover.json",
             "review-r5-second-opinion.json",
             "review-r6-security.json",
             "review-r255-tests.json",

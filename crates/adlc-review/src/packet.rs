@@ -243,6 +243,14 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     visual_changes: Vec<VisualChange>,
+    /// The Appendix checks, and the files that they run, that changed after the plan
+    /// approval. Build ran the current checks (contract §6, "Appendix checks at build").
+    #[serde(
+        default,
+        rename = "changedChecks",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub changed_checks: Vec<String>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -407,8 +415,7 @@ fn check_path(path: &str) -> Result<()> {
 }
 pub(crate) fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     snapshot::object(base)?;
-    let listed =
-        snapshot::output(snapshot::command(top)?.args(["ls-tree", "-z", base, "--", path]))?;
+    let listed = snapshot::read(top, &["ls-tree", "-z", base, "--", path])?;
     if listed.is_empty() {
         return Ok(None);
     }
@@ -442,11 +449,21 @@ fn unreadable_sides(diff: &[u8]) -> (bool, bool) {
 fn code_file(packs: &[adlc_packs::manifest::Pack], path: &str) -> bool {
     adlc_signals::code_file(path) || packs.iter().any(|pack| pack.owns(path))
 }
+/// The changed lines of a diff, without their `+` or `-` mark. The file header also has `+++`
+/// and `---` lines, so only lines after a hunk starts count.
+fn changed_bytes(diff: &[u8]) -> impl Iterator<Item = &[u8]> {
+    diff.split(|byte| *byte == b'\n')
+        .skip_while(|line| !line.starts_with(b"@@ "))
+        .filter(|line| matches!(line.first(), Some(b'+' | b'-')))
+        .map(|line| &line[1..])
+}
 /// The diff of one reviewed file as the packet shows it.
 ///
 /// - A code file whose added lines are unreadable refuses the review, so no reviewer misses
 ///   code that git would call binary.
-/// - Any other file with unreadable changed lines gets a stub that names it.
+/// - Any other file whose changed lines are mostly unreadable gets a stub that names it.
+/// - Any other file with some unreadable changed lines shows its diff. Each byte that is not
+///   UTF-8 and each NUL byte shows as the Unicode replacement character.
 fn reviewed_diff(packs: &[adlc_packs::manifest::Pack], path: &str, raw: Vec<u8>) -> Result<String> {
     let (added, removed) = unreadable_sides(&raw);
     if !added && !removed {
@@ -462,8 +479,11 @@ fn reviewed_diff(packs: &[adlc_packs::manifest::Pack], path: &str, raw: Vec<u8>)
         }
         return Ok(String::from_utf8_lossy(&raw).into_owned());
     }
+    if !adlc_signals::mostly_unreadable(changed_bytes(&raw)) {
+        return Ok(String::from_utf8_lossy(&raw).replace('\0', "\u{fffd}"));
+    }
     Ok(format!(
-        "{path} is a binary file: its changed lines hold a NUL byte or bytes that are not UTF-8. The diff of {} bytes is left out. To raise a finding on this file, cite line 1.\n",
+        "{path} is a binary file: its changed lines hold a NUL byte or bytes that are not UTF-8. The diff is mostly unreadable, so its {} bytes are left out. To raise a finding on this file, cite line 1.\n",
         raw.len()
     ))
 }
@@ -964,6 +984,7 @@ impl Packet {
             flaky_tests: vec![],
             unproven_tests: vec![],
             visual_changes: visual_changes(top, run),
+            changed_checks: vec![],
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides: rules.guides,

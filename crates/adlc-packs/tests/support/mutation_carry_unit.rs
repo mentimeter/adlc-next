@@ -51,41 +51,37 @@ fn refuses_append(path: &str, old: &str, append: &str) {
     fs::create_dir_all(earlier.parent().unwrap()).unwrap();
     fs::write(&earlier, old).unwrap();
     let (previous, _) = snapshot(top, None).unwrap();
-    assert!(previous.contains_key(path));
+    assert!(previous.contains_key(path), "{append}");
     fs::write(top.join("added.test.ts"), "// new file\n").unwrap();
     assert!(
         snapshot(top, Some(&previous)).unwrap().1,
-        "unchanged earlier test carries"
+        "{append}: unchanged earlier test carries"
     );
     fs::write(earlier, format!("{old}{append}")).unwrap();
     assert!(!snapshot(top, Some(&previous)).unwrap().1, "{append}");
 }
 
 #[test]
-fn appended_mock_cancels_carry() {
-    refuses_append(
-        "earlier.test.ts",
-        "test('earlier', () => {});\n",
-        "vi.mock('./source');\n",
-    );
-}
-
-#[test]
-fn appended_before_each_spy_cancels_carry() {
-    refuses_append(
-        "earlier.test.ts",
-        "test('earlier', () => {});\n",
-        "beforeEach(() => { vi.spyOn(source, 'answer').mockReturnValue(42); });\n",
-    );
-}
-
-#[test]
-fn appended_rust_exit_cancels_carry() {
-    refuses_append(
-        "tests/earlier.rs",
-        "#[test] fn earlier() {}\n",
-        "#[test] fn z() { std::process::exit(0) }\n",
-    );
+fn appended_mock_spy_or_exit_cancels_carry() {
+    for (earlier, old, append) in [
+        (
+            "earlier.test.ts",
+            "test('earlier', () => {});\n",
+            "vi.mock('./source');\n",
+        ),
+        (
+            "earlier.test.ts",
+            "test('earlier', () => {});\n",
+            "beforeEach(() => { vi.spyOn(source, 'answer').mockReturnValue(42); });\n",
+        ),
+        (
+            "tests/earlier.rs",
+            "#[test] fn earlier() {}\n",
+            "#[test] fn z() { std::process::exit(0) }\n",
+        ),
+    ] {
+        refuses_append(earlier, old, append);
+    }
 }
 
 fn can_carry_added_test(earlier: &str, added: &str) -> bool {
@@ -111,35 +107,42 @@ fn can_carry_added_test(earlier: &str, added: &str) -> bool {
 }
 
 #[test]
-fn added_typescript_helper_without_test_or_spec_name_cancels_carry() {
-    assert!(!can_carry_added_test(
-        "__tests__/helpers.ts",
-        "__tests__/another-helper.js",
-    ));
-}
-
-#[test]
-fn added_test_under_a_nested_mock_folder_cancels_carry() {
-    assert!(!can_carry_added_test(
-        "earlier.test.ts",
-        "src/__mocks__/nested/new.spec.ts",
-    ));
-}
-
-#[test]
-fn added_test_with_the_stem_of_a_tracked_file_cancels_carry() {
-    assert!(!can_carry_added_test("src/x.test.ts", "src/x.test.js"));
-    assert!(!can_carry_added_test("src/x.test.css", "src/x.test.js"));
-}
-
-#[test]
-fn added_test_whose_stem_differs_only_in_case_cancels_carry() {
-    assert!(!can_carry_added_test("src/x.test.ts", "src/X.test.js"));
-}
-
-#[test]
-fn added_typescript_test_with_a_distinct_stem_can_carry() {
-    assert!(can_carry_added_test("src/x.test.ts", "src/y.spec.js"));
+fn an_added_test_carries_only_with_a_test_name_and_a_distinct_stem() {
+    for (row, earlier, added, carries) in [
+        (
+            "helper without a test or spec name",
+            "__tests__/helpers.ts",
+            "__tests__/another-helper.js",
+            false,
+        ),
+        (
+            "test under a nested mock folder",
+            "earlier.test.ts",
+            "src/__mocks__/nested/new.spec.ts",
+            false,
+        ),
+        (
+            "stem of a tracked test",
+            "src/x.test.ts",
+            "src/x.test.js",
+            false,
+        ),
+        (
+            "stem of a tracked file",
+            "src/x.test.css",
+            "src/x.test.js",
+            false,
+        ),
+        (
+            "stem that differs only in case",
+            "src/x.test.ts",
+            "src/X.test.js",
+            false,
+        ),
+        ("distinct stem", "src/x.test.ts", "src/y.spec.js", true),
+    ] {
+        assert_eq!(can_carry_added_test(earlier, added), carries, "{row}");
+    }
 }
 
 #[cfg(unix)]

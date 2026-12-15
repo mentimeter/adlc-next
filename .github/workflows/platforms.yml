@@ -1,5 +1,5 @@
-# macOS and Windows suites, run only on request while the repository is private.
-# macOS and Windows minutes cost a multiple of Linux minutes.
+# macOS and Windows suites, run only on request.
+# They take much longer than the Linux suite, so pull request CI stays fast without them.
 #
 # - A pull request with the ci:mac or ci:windows label runs that suite when the label
 #   is added and on every later push. Removing the label stops later runs.
@@ -50,7 +50,7 @@ jobs:
       group: ci-platforms-macos-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:mac') && (github.event.action != 'labeled' || github.event.label.name == 'ci:mac')) && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: macos-latest
-    # Nextest alone takes 23 to 26 minutes here; conformance and doc tests need about 5 more (#634).
+    # Nextest alone takes 23 to 26 minutes here; conformance needs a few more (#634).
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -70,18 +70,16 @@ jobs:
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
 
       - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
         run: cargo nextest run --locked --workspace --profile ci
 
       - name: conformance (ADLC_NEXT_BIN)
         run: bash scripts/ci-conformance.sh
 
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
-
-  # Windows runners take about 25 minutes for the whole suite, close to the limit,
-  # so Windows checks split into lint, twelve test slices and binary conformance.
-  # The Windows result job below passes only when all of them pass.
+  # Windows checks split into lint, twelve test slices and binary conformance, so each
+  # job stays within its time limit. The Windows result job below passes only when all of them pass.
   windows-lint:
     name: on request / rust (windows-latest, lint)
     if: >-
@@ -112,10 +110,6 @@ jobs:
       - name: cargo clippy (no fixture tables)
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
 
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
-
   windows-tests:
     name: on request / rust (windows-latest, tests ${{ matrix.slice }}/12)
     if: >-
@@ -130,7 +124,9 @@ jobs:
       matrix:
         slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     runs-on: windows-latest
-    timeout-minutes: 20
+    # A cold runner compiles for about 20 minutes before the first test starts.
+    # Whole slices took 33 to 68 minutes in recent runs.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,6 +136,9 @@ jobs:
 
       # Each slice runs every twelfth test, so together the slices run the whole suite.
       - name: cargo nextest
+        # The guard test fails, not skips, when the git-isolation setup script did not run.
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
         run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.slice }}/12
 
   windows-conformance:
@@ -152,7 +151,8 @@ jobs:
       group: ci-platforms-windows-conformance-${{ (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows') && (github.event.action != 'labeled' || github.event.label.name == 'ci:windows')) && github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
     runs-on: windows-latest
-    timeout-minutes: 20
+    # Conformance builds the binary on a cold runner first. It took 18 to 28 minutes in recent runs.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

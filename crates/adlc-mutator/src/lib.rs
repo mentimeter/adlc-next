@@ -8,8 +8,10 @@ pub mod grammar;
 mod rules;
 mod run;
 pub mod substitute;
+mod switched;
+pub use switched::{Site, SwitchVars, Switched};
 pub mod wasm;
-pub use run::{Leftover, Pending, pending, recover, run, save};
+pub use run::{Leftover, Pending, expected, pending, recover, run, run_reporting, save};
 
 #[derive(Debug, Clone)]
 pub struct MutatorError {
@@ -90,10 +92,25 @@ pub struct Mutant {
     /// The runner's line that reported the first failed test, when the run stopped there.
     #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<String>,
+    /// What the covering tests did for this mutant before any full run. Absent when the
+    /// mutant had no coverage record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subset: Option<Subset>,
+    /// The path that decided the outcome, for a mutant whose command has a switched build:
+    /// `switch`, `switch-whole` or `classic`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<DecidedBy>,
+    /// What the reach map of the switched build holds for this mutant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reach: Option<Reach>,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
     pub end: usize,
+    /// The byte range of the node that a switch replaces. `None` when the rule has no switch
+    /// template, or when the node is outside executable code.
+    #[serde(skip)]
+    pub wrap: Option<(usize, usize)>,
 }
 impl Mutant {
     pub fn apply(&self, source: &[u8]) -> Vec<u8> {
@@ -186,6 +203,47 @@ impl SyntaxCheck {
         }
     }
 }
+/// The run of the test units whose measured coverage touches a mutant's line.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Subset {
+    /// How many measured units cover the mutant's line.
+    pub units: usize,
+    /// The command that ran only those units. Absent when no unit covers the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// The time of that command, with its confirming run.
+    pub ms: u128,
+    /// True when that command proved the kill. Otherwise the full command decided the outcome.
+    pub killed: bool,
+}
+/// The path that decided a mutant's outcome.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum DecidedBy {
+    /// The tests that reach the mutant, in the switched build.
+    Switch,
+    /// The whole test command, in the switched build.
+    SwitchWhole,
+    /// The mutant written into the source, and the test command after a rebuild.
+    Classic,
+}
+/// The reach record of one mutant in the switched build.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Reach {
+    /// How many test programs reached the mutant in the baseline.
+    pub units: usize,
+    /// How many single tests reached the mutant, when the record names each of them. Then
+    /// `command` runs only those tests. Absent when a process reached the mutant outside a
+    /// test that the record names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<usize>,
+    /// False when a process could have reached the mutant without a record of its test program.
+    pub complete: bool,
+    /// The command that runs only the tests, or else the test programs, that reach the
+    /// mutant. Absent when the record is not complete, or when no program reaches the mutant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TestSelection {
@@ -193,6 +251,8 @@ pub enum TestSelection {
     Selected,
     /// The earlier killing file alone killed the mutant.
     Recheck,
+    /// The units that cover the mutant's line killed the mutant.
+    Covering,
 }
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;
@@ -225,6 +285,51 @@ pub trait Runner {
     /// Each call takes the value, so it never applies to a later mutant.
     fn take_stopped_at(&mut self) -> Option<String> {
         None
+    }
+    /// What the covering tests did during the last `run_mutant` call, if they had a record.
+    /// Each call takes the value, so it never applies to a later mutant.
+    fn take_subset(&mut self) -> Option<Subset> {
+        None
+    }
+    /// True when the runner expects to decide this mutant without a rebuild. Such mutants
+    /// run before the others.
+    fn first(&self, _mutant: &Mutant) -> bool {
+        false
+    }
+    /// True when `run_switched` can try this mutant.
+    fn switches(&self, _mutant: &Mutant) -> bool {
+        false
+    }
+    /// Decides the mutant without a change to the source, when the runner can. `None` means
+    /// that the mutant runs the classic way: the core writes it into the source and calls
+    /// `run_mutant`. A cut run is `Some(RunResult::Cut)`.
+    fn run_switched(
+        &mut self,
+        _mutant: &Mutant,
+        _timeout: Duration,
+    ) -> Result<Option<RunResult>, MutatorError> {
+        Ok(None)
+    }
+    /// The path that decided the last mutant, and its reach record, when the runner records
+    /// them. Each call takes the value, so it never applies to a later mutant.
+    fn take_path(&mut self) -> Option<(DecidedBy, Option<Reach>)> {
+        None
+    }
+    /// Called after each mutant, when the source holds its original bytes again.
+    fn after_restore(&mut self, _deadline: Instant) -> Result<(), MutatorError> {
+        Ok(())
+    }
+    /// The full per-mutant limit for the mutant that starts next. `default` is the limit that
+    /// the caller gave the loop. The loop reads it before each mutant, and again after
+    /// `before_classic`, so a limit that the runner learns there applies to that mutant.
+    fn limit(&self, default: Duration) -> Duration {
+        default
+    }
+    /// Called before the core writes a mutant into the source, while every source file holds
+    /// its original bytes. `Ok(false)` leaves the mutant `pending` and ends the loop, as a cut
+    /// does. The time of this call is not a part of the mutant's time.
+    fn before_classic(&mut self, _deadline: Instant) -> Result<bool, MutatorError> {
+        Ok(true)
     }
     /// Time left before `deadline` for the mutant whose command starts next.
     fn time_left(&mut self, deadline: Instant) -> Duration {

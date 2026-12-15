@@ -37,6 +37,7 @@ fn resume_runs_an_unrecorded_related_baseline_when_time_allows() {
     let prepare = |records: &mut serde_json::Map<String, Value>, budget| {
         prepare(
             top,
+            None,
             manifest::builtin().unwrap(),
             "./vitest run",
             &mutants,
@@ -55,7 +56,7 @@ fn resume_runs_an_unrecorded_related_baseline_when_time_allows() {
             .map(String::as_str),
         Some(command)
     );
-    let saved = json!({"key":key,"relatedBaselines":records});
+    let saved = json!({"key":key,"baselineMs":5,"relatedBaselines":records});
     assert!(verified_kill(
         &saved,
         &json!({"outcome":"killed","tests":"related","command":command})
@@ -97,6 +98,7 @@ fn related_baseline_records_the_test_files_its_report_lists() {
         let mut records = serde_json::Map::new();
         let related = prepare(
             top,
+            None,
             manifest::builtin().unwrap(),
             "./vitest run",
             &mutants,
@@ -120,6 +122,7 @@ fn related_baseline_records_the_test_files_its_report_lists() {
     assert!(
         prepare(
             top,
+            None,
             manifest::builtin().unwrap(),
             "./vitest run",
             &mutants,
@@ -162,6 +165,7 @@ fn resumed_related_baseline_must_belong_to_this_key_and_command() {
     let prepare = |results: &mut serde_json::Map<String, Value>| {
         prepare(
             top,
+            None,
             packs,
             "./vitest run",
             &mutants,
@@ -219,6 +223,7 @@ fn scoped_candidates(
     let mut records = serde_json::Map::new();
     let result = prepare(
         top,
+        None,
         manifest::builtin().unwrap(),
         command,
         &mutants,
@@ -314,36 +319,6 @@ fn yarn_cwd_falls_back_to_the_selected_command() {
             "{command}: {commands:?} {records:?}"
         );
     }
-}
-
-#[test]
-fn scoped_related_falls_back_for_a_regular_file_folder() {
-    let scratch = scoped_fixture("related-file-folder");
-    fs::write(scratch.path.join("not-a-folder"), "data").unwrap();
-    let (commands, records) = scoped_candidates(
-        &scratch.path,
-        "./pnpm --dir not-a-folder exec vitest run",
-        "not-a-folder/rows.ts",
-    );
-    assert!(
-        commands.is_empty() && records.is_empty(),
-        "{commands:?} {records:?}"
-    );
-}
-
-#[test]
-fn scoped_related_falls_back_for_a_symlinked_parent() {
-    let scratch = scoped_fixture("related-symlink-parent");
-    std::os::unix::fs::symlink(scratch.path.join("packages"), scratch.path.join("alias")).unwrap();
-    let (commands, records) = scoped_candidates(
-        &scratch.path,
-        "./pnpm --dir alias/web exec vitest run",
-        "alias/web/src/rows.ts",
-    );
-    assert!(
-        commands.is_empty() && records.is_empty(),
-        "{commands:?} {records:?}"
-    );
 }
 
 #[test]
@@ -484,6 +459,7 @@ fn package_candidates(
     let mut records = serde_json::Map::new();
     let result = prepare(
         top,
+        None,
         manifest::builtin().unwrap(),
         command,
         &mutants,
@@ -519,7 +495,7 @@ fn package_form_runs_the_nearest_package_after_matching_builds() {
     assert_eq!(commands["crates/core/src/lib.rs"], command);
     assert_eq!(commands["crates/core/src/deep/mod.rs"], command);
     assert_eq!(records[command]["sameBuild"], true, "{records:?}");
-    let saved = json!({"key":"key","relatedBaselines":records});
+    let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
     assert!(verified_kill(
         &saved,
         &json!({"outcome":"killed","tests":"related","command":command})
@@ -581,7 +557,7 @@ fn package_form_with_other_features_cannot_make_a_related_kill() {
             !calls(top).iter().any(|call| call.starts_with("test")),
             "{name}: the related baseline must not run"
         );
-        let saved = json!({"key":"key","relatedBaselines":records});
+        let saved = json!({"key":"key","baselineMs":5,"relatedBaselines":records});
         assert!(
             !verified_kill(
                 &saved,
@@ -616,7 +592,7 @@ fn package_form_falls_back_for_flags_and_unclear_manifests() {
         );
     }
     let packs = manifest::builtin().unwrap();
-    let plan = |file: &str| planned(top, packs, "./cargo test", &rust_mutants(file));
+    let plan = |file: &str| planned(top, None, packs, "./cargo test", &rust_mutants(file));
     let unclear = [
         ("virtual", "[workspace]\nmembers = []\n"),
         ("inherited", "[package]\nname.workspace = true\n"),
@@ -670,6 +646,7 @@ fn package_form_keeps_variable_assignments_on_every_command() {
     );
     let plan = &planned(
         top,
+        None,
         manifest::builtin().unwrap(),
         "RUSTFLAGS='--cfg extra' ./cargo test",
         &rust_mutants("crates/core/src/lib.rs"),

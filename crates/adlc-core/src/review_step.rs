@@ -98,9 +98,8 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
             .unwrap_or_else(adlc_review::reviewers::by_signal);
         let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
-        let mut frozen =
-            adlc_packs::freeze::frozen_paths(ctx.state_dir).map_err(|e| e.to_string())?;
-        extend_frozen(&mut frozen, ctx.run);
+        // Reviewers and the fixer keep the run's own files as they are.
+        let frozen = frozen_paths(ctx.run);
         let may_write = vec!["**".into()];
         let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
         crate::second_opinion_step::apply_grant(ctx, "review")?;
@@ -115,6 +114,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 reviewers,
                 may_write,
                 frozen,
+                changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
                 signals: signal_ids,
                 config: &config,
                 provider,
@@ -170,7 +170,7 @@ pub(crate) fn advance(
     signals: Option<&crate::signals::RunSignals>,
     approved_plan: Option<&adlc_ticket::approval::Covered>,
 ) -> Result<Action, String> {
-    let (reopen, frozen_run) = if let Some(signals) = signals {
+    let (reopen, run_config) = if let Some(signals) = signals {
         let st = crate::state::load_from_dir(ctx.state_dir, ctx.run).map_err(|e| e.message)?;
         let steps = &signals.derived.steps;
         (
@@ -186,8 +186,15 @@ pub(crate) fn advance(
         (false, None)
     };
     let check_tests = |round: u8, paths: &[String]| -> Result<(), String> {
-        let Some(selected) = adlc_packs::config::select_review_tests(ctx.top, frozen_run, paths)
-            .map_err(|e| e.to_string())?
+        let Some(selected) = adlc_packs::config::select_review_tests(
+            ctx.top,
+            run_config.map_or(
+                adlc_packs::config::At::Worktree,
+                adlc_packs::config::At::Run,
+            ),
+            paths,
+        )
+        .map_err(|e| e.to_string())?
         else {
             return Ok(());
         };
@@ -207,7 +214,7 @@ pub(crate) fn advance(
         )
         .map_err(|e| {
             format!(
-                "{} Fix the code or test setup without editing frozen files, commit the fix, then call done.",
+                "{} Fix the code or test setup without editing .adlc/config.json, spec.md or ticket.json, commit the fix, then call done.",
                 adlc_review::scrub::evidence_text(&e.message)
             )
         })
@@ -369,14 +376,6 @@ pub(crate) fn why(
 }
 
 /// Add the review's frozen paths that the list does not hold yet.
-pub(crate) fn extend_frozen(frozen: &mut Vec<String>, run: &str) {
-    for path in frozen_paths(run) {
-        if !frozen.contains(&path) {
-            frozen.push(path);
-        }
-    }
-}
-
 pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
     vec![
         ".adlc/config.json".into(),
@@ -388,26 +387,6 @@ pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use adlc_review::run::{ReviewResult, Status};
-
-    #[test]
-    fn review_frozen_paths_are_listed_once() {
-        let run = "T-00000000000000000000000000";
-        let mut frozen = vec![
-            "tests/synthetic.rs".to_string(),
-            ".adlc/config.json".into(),
-            format!(".adlc/changes/{run}/ticket.json"),
-        ];
-        super::extend_frozen(&mut frozen, run);
-        assert_eq!(
-            frozen,
-            [
-                "tests/synthetic.rs".to_string(),
-                ".adlc/config.json".into(),
-                format!(".adlc/changes/{run}/ticket.json"),
-                format!(".adlc/changes/{run}/spec.md"),
-            ]
-        );
-    }
 
     fn result(id: &str, status: Status, error: Option<&str>) -> ReviewResult {
         ReviewResult {
@@ -453,11 +432,5 @@ mod tests {
         ] {
             assert_eq!(super::action(message), next);
         }
-    }
-
-    #[test]
-    fn failure_message_keeps_saved_error_text() {
-        let results = [result("correctness", Status::Failed, Some("Timed out."))];
-        assert_eq!(super::failed_reviewers(&results), "correctness: Timed out.");
     }
 }

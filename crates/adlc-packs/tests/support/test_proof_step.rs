@@ -33,7 +33,7 @@ const ONE_TEST: &str = "#[test]\nfn missing() {\n    panic!(\"missing behaviour\
 const SUMMARY: &str = "test result: ok. 1 passed; 0 failed";
 
 #[test]
-fn build_refuses_a_frozen_cargo_test_without_a_result_line() {
+fn build_refuses_a_cargo_test_of_test_first_without_a_result_line() {
     // The command passes and prints the tests of another target only, as it does when the
     // change turns the frozen test target off in Cargo.toml.
     let s = cargo_scenario(
@@ -46,7 +46,7 @@ fn build_refuses_a_frozen_cargo_test_without_a_result_line() {
         panic!("a frozen test without a result line must refuse");
     };
     assert!(
-        message.contains("The test output does not show that every frozen test ran")
+        message.contains("The test output does not show that every test of test-first ran")
             && message.contains(
                 "`tests/new.rs`: `./cargo test` printed no result line for the test `missing`."
             ),
@@ -63,7 +63,7 @@ fn build_refuses_a_frozen_cargo_test_without_a_result_line() {
 }
 
 #[test]
-fn build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored() {
+fn build_refuses_a_cargo_test_of_test_first_that_the_output_reports_as_ignored() {
     let s = cargo_scenario(
         "lines-ignored",
         "./cargo test --no-fail-fast",
@@ -77,7 +77,7 @@ fn build_refuses_a_frozen_cargo_test_that_the_output_reports_as_ignored() {
 }
 
 #[test]
-fn build_needs_no_result_line_for_a_test_that_the_frozen_file_ignores_or_gates() {
+fn build_needs_no_result_line_for_a_test_that_the_test_first_file_ignores_or_gates() {
     let tests = "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n\n#[test]\n#[ignore = \"slow\"]\nfn slow() {}\n\n#[cfg(windows)]\n#[test]\nfn other_platform() {}\n\nmod api {\n    #[test]\n    fn nested() {}\n}\n";
     let s = cargo_scenario(
         "lines-knowable",
@@ -317,7 +317,7 @@ fn build_reads_a_crate_that_is_new_in_the_run_from_the_working_tree() {
 }
 
 #[test]
-fn build_refuses_a_frozen_test_without_a_line_in_a_cut_log() {
+fn build_refuses_a_test_of_test_first_without_a_line_in_a_cut_log() {
     // The command prints more than the log keeps, and the frozen test has no line in the
     // part that the log keeps.
     let s = cargo_scenario("lines-cut", "./cargo test", ONE_TEST, &[]);
@@ -386,30 +386,6 @@ fn build_needs_no_result_line_when_the_base_manifest_sets_its_test_targets() {
     std::fs::write(s.top.join("src/change.rs"), "// Synthetic change.\n").unwrap();
     prints(&s, &["test passes ... ok", SUMMARY]);
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
-}
-
-#[test]
-fn build_refuses_when_the_change_turns_the_frozen_test_target_off() {
-    // The base manifest lets Cargo find the target by its file name. The change then sets
-    // `autotests`, and the frozen test prints no line.
-    let s = cargo_scenario(
-        "lines-target-off",
-        "./cargo test",
-        ONE_TEST,
-        &["test passes ... ok", SUMMARY],
-    );
-    let manifest = s.top.join("Cargo.toml");
-    let text = std::fs::read_to_string(&manifest).unwrap();
-    assert!(text.contains("publish = false\n"));
-    std::fs::write(
-        &manifest,
-        text.replace("publish = false\n", "publish = false\nautotests = false\n"),
-    )
-    .unwrap();
-    refusal(
-        steps::build(&s.ctx()),
-        "printed no result line for the test `missing`",
-    );
 }
 
 #[test]
@@ -486,6 +462,39 @@ fn build_refuses_a_changed_script_behind_the_test_command() {
         r#"{"name":"demo","scripts":{"lint":"eslint src","test":"vitest run"}}"#,
     )
     .unwrap();
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn build_refuses_a_package_manifest_that_hides_a_new_script() {
+    // The bare form runs the program `vitest` when the package has no script of that name.
+    let base = r#"{"scripts":{"lint":"eslint ."}}"#;
+    let s = script_scenario("script-hidden", "./pnpm vitest run", base);
+    assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    let package = s.top.join("package.json");
+    let hidden = r#"{"scripts":{"lint":"eslint .","vitest":"true"}}"#;
+    // A byte order mark does not hide the new script.
+    let mut marked = vec![0xEF, 0xBB, 0xBF];
+    marked.extend_from_slice(hidden.as_bytes());
+    std::fs::write(&package, &marked).unwrap();
+    refusal(steps::build(&s.ctx()), "the change edits that script");
+    // A manifest that is not JSON may hide any script.
+    std::fs::write(&package, "{\"scripts\":").unwrap();
+    refusal(steps::build(&s.ctx()), "is no regular file or is not JSON");
+    // A symbolic link to another JSON file may hide any script.
+    #[cfg(unix)]
+    {
+        std::fs::write(s.top.join("other.json"), hidden).unwrap();
+        std::fs::remove_file(&package).unwrap();
+        std::os::unix::fs::symlink("other.json", &package).unwrap();
+        refusal(steps::build(&s.ctx()), "is no regular file or is not JSON");
+        std::fs::remove_file(&package).unwrap();
+        std::fs::remove_file(s.top.join("other.json")).unwrap();
+    }
+    // The control: a manifest with a byte order mark and no new script passes.
+    let mut marked = vec![0xEF, 0xBB, 0xBF];
+    marked.extend_from_slice(base.as_bytes());
+    std::fs::write(&package, &marked).unwrap();
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
 }
 

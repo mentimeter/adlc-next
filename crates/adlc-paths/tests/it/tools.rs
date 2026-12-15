@@ -1,0 +1,1289 @@
+//! Which tool arguments are paths, and the decisions that follow from them.
+
+use crate::table::{DENY, Want, expect, next, reason, report};
+use adlc_paths::decide::{Decision, StepContext, decide, is_narrow};
+use adlc_paths::tools::{Access, Target, classify};
+use serde_json::{Value, json};
+
+fn target(raw: &str) -> Target {
+    Target {
+        raw: raw.to_string(),
+        cwd: None,
+    }
+}
+
+fn writes(tool: &str, args: Value) -> Vec<String> {
+    match classify("opencode", tool, &args) {
+        Access::Write(list) => list.into_iter().map(|t| t.raw).collect(),
+        other => panic!("{tool}: expected a write, got {other:?}"),
+    }
+}
+
+fn is_read(tool: &str, args: Value) -> bool {
+    classify("opencode", tool, &args) == Access::Read
+}
+
+fn ctx(step: &str, may_write: &[&str], protected: &[&str], owned: &[&str]) -> StepContext {
+    let list = |items: &[&str]| items.iter().map(|s| s.to_string()).collect();
+    StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: step.into(),
+        may_write: list(may_write),
+        protected: list(protected),
+        harness_owned: list(owned),
+        scratchpad: None,
+    }
+}
+
+fn build() -> StepContext {
+    ctx(
+        "build",
+        &["src/**", "tests/**"],
+        &["tests/fee_test.rs"],
+        &[".harness/scratch/**"],
+    )
+}
+
+fn plan() -> StepContext {
+    ctx(
+        "plan",
+        &[".adlc/changes/T-X/**"],
+        &[],
+        &[".harness/scratch/**"],
+    )
+}
+
+fn write_to(path: &str) -> Value {
+    json!({"filePath": path, "content": "x"})
+}
+
+fn deny(decision: Decision) -> (String, String) {
+    match decision {
+        Decision::Deny { reason, next } => {
+            assert!(!reason.is_empty() && !next.is_empty());
+            (reason, next)
+        }
+        Decision::Allow => panic!("expected a denial"),
+    }
+}
+
+fn bash(command: &str) -> Value {
+    json!({ "command": command })
+}
+
+#[test]
+fn tool_calls_get_the_right_decision() {
+    let wide = ctx("any", &["**"], &[], &[]);
+    let broad = ctx("build", &["**"], &[], &[]);
+    let review = ctx("review", &[], &[], &[]);
+    let mut other_harness = build();
+    other_harness.harness = "other".into();
+    // The reserved-verb cases ran in a root at `/repo`.
+    let mut at_repo = broad.clone();
+    at_repo.root = "/repo".into();
+    let mut rows: Vec<(String, StepContext, &str, Value, Want)> = Vec::new();
+    let mut add = |name: &str, step: &StepContext, tool: &'static str, args: Value, want: Want| {
+        rows.push((name.to_string(), step.clone(), tool, args, want));
+    };
+
+    // The step rules.
+    let built = build();
+    add(
+        "a read of a protected file",
+        &built,
+        "read",
+        json!({"filePath": "tests/fee_test.rs"}),
+        Want::Allow,
+    );
+    for path in ["src/lib.rs", "/work/repo/src/lib.rs", "./src/../src/lib.rs"] {
+        add(
+            "a write inside the step",
+            &built,
+            "write",
+            write_to(path),
+            Want::Allow,
+        );
+    }
+    add(
+        "a protected file is denied with its reason",
+        &built,
+        "edit",
+        json!({"filePath": "tests/fee_test.rs"}),
+        Want::Deny {
+            reason: &[
+                "`tests/fee_test.rs` is protected in step `build`; protected files stay as they are.",
+            ],
+            next: &[
+                "Leave `tests/fee_test.rs` unchanged and change files inside src/**, tests/**, then call done.",
+            ],
+        },
+    );
+    add(
+        "a path outside mayWrite is denied with its reason",
+        &plan(),
+        "write",
+        write_to("src/lib.rs"),
+        Want::Deny {
+            reason: &[
+                "Step `plan` may write only .adlc/changes/T-X/**; `src/lib.rs` is outside it.",
+            ],
+            next: &["Write only inside .adlc/changes/T-X/**, or call next to see the open step."],
+        },
+    );
+    add(
+        "a path outside the repository may be written",
+        &built,
+        "write",
+        write_to("/outside/notes.txt"),
+        Want::Allow,
+    );
+    add(
+        "a parent path outside the repository may be written",
+        &built,
+        "write",
+        write_to("../x.rs"),
+        Want::Allow,
+    );
+    add(
+        "a home path may be written",
+        &built,
+        "write",
+        write_to("~/x.rs"),
+        Want::Allow,
+    );
+    add(
+        "a step that may write nothing still gives a next action",
+        &review,
+        "write",
+        write_to("src/lib.rs"),
+        Want::Deny {
+            reason: &["review", "src/lib.rs"],
+            next: &["next"],
+        },
+    );
+    let owned = ctx("build", &["src/**"], &["src/gen/out.rs"], &["src/gen/**"]);
+    add(
+        "protected beats harness-owned",
+        &owned,
+        "write",
+        write_to("src/gen/out.rs"),
+        reason(&["protected"]),
+    );
+    add(
+        "harness-owned allows the rest",
+        &owned,
+        "write",
+        write_to("src/gen/other.rs"),
+        Want::Allow,
+    );
+    add(
+        "protected beats mayWrite",
+        &built,
+        "write",
+        write_to("tests/fee_test.rs"),
+        reason(&["protected"]),
+    );
+    add(
+        "harness-owned beats a narrow mayWrite",
+        &plan(),
+        "write",
+        write_to(".harness/scratch/a.json"),
+        Want::Allow,
+    );
+    add(
+        "outside the root no pattern applies",
+        &ctx("any", &["**"], &[], &["**"]),
+        "write",
+        write_to("/outside/a"),
+        Want::Allow,
+    );
+    add(
+        "one denied patch target denies the call",
+        &built,
+        "apply_patch",
+        json!({"patchText": "*** Begin Patch\n*** Add File: src/new.rs\n+x\n*** Update File: docs/a.md\n@@\n-a\n+b\n*** End Patch\n"}),
+        reason(&["docs/a.md"]),
+    );
+    add(
+        "one denied shell target denies the call",
+        &built,
+        "bash",
+        bash("touch src/a.rs tests/fee_test.rs"),
+        reason(&["tests/fee_test.rs"]),
+    );
+    add(
+        "an unreadable patch is denied in a wide step",
+        &wide,
+        "apply_patch",
+        json!({"patchText": "garbage"}),
+        reason(&["patch"]),
+    );
+    add(
+        "a write without a path is denied in a wide step",
+        &wide,
+        "write",
+        json!({}),
+        DENY,
+    );
+    add(
+        "a shell command with unknown targets is denied in a narrow step",
+        &plan(),
+        "bash",
+        bash("eval \"$SCRIPT\""),
+        Want::Deny {
+            reason: &[
+                "Cannot find what this shell command writes (eval)",
+                "`plan`",
+                ".adlc/changes/T-X/**",
+            ],
+            next: &[
+                "Use write, edit or apply_patch, or a plain command that names its targets, such as `cmd > file`.",
+            ],
+        },
+    );
+    add(
+        "a shell command with unknown targets runs in a broad step with protected files",
+        &ctx("build", &["**"], &["tests/fee_test.rs"], &[]),
+        "bash",
+        bash("eval \"$SCRIPT\""),
+        Want::Allow,
+    );
+    add(
+        "a shell command with unknown targets is allowed in a wide step with nothing protected",
+        &wide,
+        "bash",
+        bash("eval \"$SCRIPT\""),
+        Want::Allow,
+    );
+    add(
+        "a read-only sed is allowed in a narrow step",
+        &plan(),
+        "bash",
+        bash("sed -n '1,5p' src/lib.rs"),
+        Want::Allow,
+    );
+    add(
+        "shell work in a workdir",
+        &built,
+        "bash",
+        json!({"command": "rm old.rs", "workdir": "src"}),
+        Want::Allow,
+    );
+    add(
+        "shell work in a protected workdir",
+        &built,
+        "bash",
+        json!({"command": "rm fee_test.rs", "workdir": "tests"}),
+        DENY,
+    );
+    add(
+        "shell work after cd",
+        &built,
+        "bash",
+        bash("cd tests && rm fee_test.rs"),
+        DENY,
+    );
+    add(
+        "shell work after a cd that may fail",
+        &built,
+        "bash",
+        bash("cd src; rm tests/fee_test.rs"),
+        DENY,
+    );
+    add(
+        "a test run after cd",
+        &built,
+        "bash",
+        bash("cd tests && cargo test"),
+        Want::Allow,
+    );
+    for (tool, args) in [
+        ("read", json!({"filePath": "src/lib.rs"})),
+        ("write", write_to("src/lib.rs")),
+    ] {
+        add(
+            "a harness other than opencode is denied",
+            &other_harness,
+            tool,
+            args,
+            next(&["only opencode and claude-code are supported"]),
+        );
+    }
+    for may_write in [&["**"][..], &[".git/**"], &[".git/config", "src/**"]] {
+        add(
+            "no write list opens the git folder",
+            &ctx("build", may_write, &[], &[]),
+            "write",
+            write_to(".git/config"),
+            reason(&["No step writes inside the `.git` folder."]),
+        );
+    }
+
+    // Reserved verbs.
+    for command in [
+        "pwsh -c 'adlc-next stop'",
+        "perl -e 'system(\"adlc-next stop\")'",
+        "node -e 'require(\"child_process\").execSync(\"adlc-next stop\")'",
+        "python -c 'import os; os.system(\"adlc-next stop\")'",
+        "adlc-next $(echo stop)",
+    ] {
+        add(
+            "a plain-text stop names stopping, not approval",
+            &at_repo,
+            "bash",
+            bash(command),
+            Want::Deny {
+                reason: &["Stopping a run is reserved for the person."],
+                next: &[
+                    "When the owner asks in chat to stop the run, call confirm with kind stop, then relay their go-ahead verbatim in reply; or show the core's page.",
+                ],
+            },
+        );
+    }
+    add(
+        "an unreadable verb names writing it literally",
+        &at_repo,
+        "bash",
+        bash("x=stop; adlc-next $x"),
+        Want::Deny {
+            reason: &["Cannot establish that this adlc-next command avoids a reserved action."],
+            next: &[
+                "Write the verb and reserved arguments literally. For an owner decision, relay the owner's chat words, or use the `confirm` action with the appropriate kind, such as `stop`, `archive`, `reopen`, `grant`, `repin`, `move` or `remote-decision`.",
+            ],
+        },
+    );
+    for command in [
+        "adlc-next update vnext",
+        "adlc-next update v1.0 main",
+        "adlc-next --run T update some-branch",
+        "sh -c 'adlc-next update main'",
+        "env -i adlc-next update main",
+        "perl -e 'system(\"adlc-next\",\"update\",\"main\")'",
+        "node -e 'require(\"child_process\").execFileSync(\"adlc-next\",[\"update\",\"main\"])'",
+        // A release update replaces the core too.
+        "/usr/local/bin/adlc-next update v1.2.3",
+        "adlc-next --session s update v1.2.3",
+        "bash -lc 'adlc-next update'",
+        "timeout 60 adlc-next update v1.2.3",
+        "nohup adlc-next update v1.2.3 &",
+        "python3 -c 'import subprocess; subprocess.run([\"adlc-next\", \"update\"])'",
+        "true && adlc-next update v1.2.3",
+        // Package managers can put another core in place.
+        "cargo install --path crates/adlc-core --force",
+        "npm i -g @mentimeter/adlc-next",
+        "pnpm add -g @mentimeter/adlc-next",
+        "npx @mentimeter/adlc-next update v1.2.3",
+        "npm exec -- adlc-next update",
+    ] {
+        add(
+            "the agent may update the core",
+            &at_repo,
+            "bash",
+            bash(command),
+            Want::Allow,
+        );
+    }
+    for command in [
+        "adlc-next help update",
+        "adlc-next answer handover-build update",
+        "cargo install ripgrep",
+        "npm install -g typescript",
+    ] {
+        add(
+            "a command that only names update is allowed",
+            &at_repo,
+            "bash",
+            bash(command),
+            Want::Allow,
+        );
+    }
+    for step in ["plan", "build"] {
+        let mut step = ctx(step, &["**"], &[], &[]);
+        step.root = "/repo".into();
+        for command in [
+            "adlc-next __complete answer ''",
+            "adlc-next __complete",
+            "adlc-next --run T __complete done --step ''",
+            "sh -c 'adlc-next __complete answer \"\"'",
+            "python3 -c 'import subprocess; subprocess.run([\"adlc-next\",\"__complete\",\"answer\"])'",
+        ] {
+            add(
+                "the hidden completion verb is not an agent verb",
+                &step,
+                "bash",
+                bash(command),
+                Want::Deny {
+                    reason: &["`adlc-next __complete` is for shell completion, not for the agent."],
+                    next: &["Use adlc-next status or next to read the run."],
+                },
+            );
+        }
+        step.harness = "claude-code".into();
+        for command in [
+            "adlc-next mcp",
+            "adlc-next --session other mcp",
+            "printf '%s\\n' '{\"jsonrpc\":\"2.0\"}' | adlc-next mcp",
+            "sh -c 'adlc-next mcp < requests.jsonl'",
+            "env adlc-next mcp",
+            "python3 -c 'import subprocess; subprocess.run([\"adlc-next\",\"mcp\"])'",
+        ] {
+            add(
+                "the MCP server verb is not an agent verb",
+                &step,
+                "bash",
+                bash(command),
+                Want::Deny {
+                    reason: &[
+                        "`adlc-next mcp` is the MCP server that Claude Code starts, not an agent command.",
+                    ],
+                    next: &["adlc_next tool"],
+                },
+            );
+        }
+    }
+    add(
+        "the serve verb is reserved",
+        &broad,
+        "bash",
+        bash("printf '%s\\n' x | adlc-next serve"),
+        Want::Deny {
+            reason: &["`adlc-next serve`"],
+            next: &["adlc_next tool"],
+        },
+    );
+    add(
+        "a terminal tool's text is not scanned for signing",
+        &broad,
+        "pty_spawn",
+        json!({"command": "adlc-next", "args": ["serve"]}),
+        Want::Allow,
+    );
+    add(
+        "other programs keep their own serve verb",
+        &broad,
+        "bash",
+        json!({"command": "npm run serve", "workdir": "/work/repo"}),
+        Want::Allow,
+    );
+    for command in [
+        "cat x | sh",
+        "cat x | source /dev/stdin",
+        "xargs sh -c",
+        "pwsh -EncodedCommand x",
+    ] {
+        add(
+            "hidden code denials name a readable command or script file",
+            &broad,
+            "bash",
+            bash(command),
+            Want::Deny {
+                reason: &["read"],
+                next: &[
+                    "Write the command out in the shell call, or run a script file, so the core can read it.",
+                ],
+            },
+        );
+    }
+
+    // Planning steps run only read-only shell programs in the root.
+    for step in ["questions", "plan-approval"] {
+        let mut step = ctx(step, &[".adlc/changes/T-x/**"], &[], &[]);
+        step.root = "/repo".into();
+        for command in [
+            ".adlc/changes/T-x/runner",
+            "cat .adlc/changes/T-x/spec.md && cargo test",
+            "git diff | pytest",
+            "X=1 cat spec.md",
+            "X='1' cat spec.md",
+            "X=\"1\" cat spec.md",
+        ] {
+            add(
+                "planning runs plain programs",
+                &step,
+                "bash",
+                bash(command),
+                Want::Allow,
+            );
+        }
+        // These keep the rule of a narrow step: a listed program in a form it does not
+        // accept, inline code and a program-choosing variable stay unknown.
+        for command in [
+            "./cat .adlc/changes/T-x/spec.md",
+            "sh -c 'cat spec.md'",
+            "git diff && git worktree prune",
+            "cat .adlc/changes/T-x/spec.md && git worktree add other",
+            "cat spec.md; PATH=.adlc/changes/T-x cat spec.md",
+        ] {
+            add(
+                "planning keeps the narrow-step rule for unknown forms",
+                &step,
+                "bash",
+                bash(command),
+                DENY,
+            );
+        }
+        for command in [
+            "/usr/bin/cat .adlc/changes/T-x/spec.md",
+            "printf 'pytest cargo npm go'",
+            "cat .adlc/changes/T-x/spec.md && git diff",
+        ] {
+            add(
+                "planning allows a read-only program",
+                &step,
+                "shell",
+                bash(command),
+                Want::Allow,
+            );
+        }
+        for workdir in [
+            json!(".adlc/changes/T-x/sub"),
+            json!("/repo/.adlc/changes/T-x"),
+            json!("/outside"),
+            json!("~"),
+        ] {
+            add(
+                "planning runs from any workdir",
+                &step,
+                "bash",
+                json!({"command": "cat spec.md", "workdir": workdir}),
+                Want::Allow,
+            );
+        }
+        for workdir in [
+            json!(null),
+            json!(""),
+            json!("."),
+            json!("/repo"),
+            json!("/repo/."),
+        ] {
+            add(
+                "planning allows the root as the workdir",
+                &step,
+                "bash",
+                json!({"command": "cat spec.md", "workdir": workdir}),
+                Want::Allow,
+            );
+        }
+    }
+
+    // Unknown tools: every command-like argument is read.
+    for args in [
+        json!({"COMMAND_LINE": "adlc-next approve"}),
+        json!({"options": {"Cmd": "adlc-next approve"}}),
+        json!({"argv": ["sh", "-c", "adlc-next approve"]}),
+        json!({"executable": "sh", "arguments": ["-c", "adlc-next approve"]}),
+        json!({"command": "adlc-next", "args": ["approve"]}),
+        json!({"keys": ["adlc-next approve", "Enter"]}),
+        json!({"cmdline": "adlc-next approve"}),
+        json!({"run": "adlc-next approve"}),
+    ] {
+        add(
+            "an unknown tool's command keys are not scanned for signing",
+            &broad,
+            "custom_run",
+            args,
+            Want::Allow,
+        );
+    }
+    add(
+        "an argv keeps its words apart",
+        &broad,
+        "custom_run",
+        json!({"argv": ["printf", "adlc-next approve"]}),
+        Want::Allow,
+    );
+    add(
+        "file content is not a command",
+        &broad,
+        "write",
+        json!({"filePath": "x", "content": "adlc-next approve"}),
+        Want::Allow,
+    );
+    for program in ["bin", "binary", "exe", "run"] {
+        for argv in ["params", "parameters"] {
+            add(
+                "an unknown tool's program and arguments are not scanned for signing",
+                &broad,
+                "custom_run",
+                json!({program: "adlc-next", argv: ["approve"]}),
+                Want::Allow,
+            );
+            add(
+                "a program's arguments keep their words apart",
+                &broad,
+                "custom_run",
+                json!({program: "printf", argv: ["adlc-next approve"]}),
+                Want::Allow,
+            );
+        }
+    }
+    for name in ["lsp_exec", "lspmcp_run", "lsp_hover"] {
+        add(
+            "lsp-prefixed tools get no signing scan",
+            &broad,
+            name,
+            bash("adlc-next approve"),
+            Want::Allow,
+        );
+    }
+    let mut nested = json!({"command": "echo ok"});
+    for _ in 0..9 {
+        nested = json!({"options": nested});
+    }
+    add(
+        "an unknown tool past the depth cap is denied",
+        &broad,
+        "custom_run",
+        nested,
+        reason(&["Cannot read"]),
+    );
+    add(
+        "an unknown tool past the value cap is denied",
+        &broad,
+        "custom_run",
+        json!({"args": vec!["ok"; 1025]}),
+        reason(&["Cannot read"]),
+    );
+    add(
+        "an unknown tool at the value cap is allowed",
+        &broad,
+        "custom_run",
+        json!({"args": vec!["ok"; 1024]}),
+        Want::Allow,
+    );
+    add(
+        "a file URI outside the step is denied",
+        &plan(),
+        "mcp_fs_save",
+        json!({"resource": "file:///work/repo/src/a.rs"}),
+        DENY,
+    );
+    add(
+        "a file URI inside the step is allowed",
+        &plan(),
+        "mcp_fs_save",
+        json!({"resource": "file:///work/repo/.adlc/changes/T-X/spec.md"}),
+        Want::Allow,
+    );
+
+    let mut failures = Vec::new();
+    for (name, step, tool, args, want) in rows {
+        let got = decide(&step, tool, &args);
+        let mut shown = args.to_string();
+        shown.truncate(200);
+        expect(&mut failures, format!("{name}: {tool} {shown}"), got, want);
+    }
+    report(failures);
+}
+
+#[test]
+fn tools_that_only_read() {
+    let mut rows: Vec<(&str, Value)> = vec![
+        ("read", json!({"filePath": "tests/fee_test.rs"})),
+        ("glob", json!({"pattern": "tests/**", "path": "tests"})),
+        ("grep", json!({"pattern": "x", "path": "tests"})),
+        ("list", json!({"path": "src"})),
+        // Tool names are matched without regard to case.
+        ("Read", json!({"filePath": "a"})),
+        // An unknown tool without a path-like argument or value.
+        ("mcp_search", json!({"query": "x"})),
+        ("mcp_search", json!({})),
+        // A path-like key that holds no string is not a path.
+        ("mcp_search", json!({"path": 3, "file": null})),
+        ("mcp__x__call", json!({"query": "fee", "limit": 3})),
+        ("mcp__x__call", json!({"url": "https://example.com/a/b"})),
+        (
+            "mcp__x__call",
+            json!({"repo": "owner/name", "body": "two\nlines /x"}),
+        ),
+        (
+            "mcp__x__call",
+            json!({"content": "/not/a/target", "new_string": "/x"}),
+        ),
+    ];
+    for tool in [
+        "webfetch",
+        "websearch",
+        "codesearch",
+        "todoread",
+        "todowrite",
+        "task",
+        "skill",
+        "question",
+        "lsp",
+        "lsp_hover",
+        "lsp_diagnostics",
+    ] {
+        rows.push((tool, json!({"filePath": "/etc/passwd", "path": "x"})));
+    }
+    let failures: Vec<String> = rows
+        .into_iter()
+        .filter(|(tool, args)| !is_read(tool, args.clone()))
+        .map(|(tool, args)| format!("{tool} {args}: {:?}", classify("opencode", tool, &args)))
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn tools_that_write_name_their_paths() {
+    let patch = json!({"patchText": "*** Begin Patch\n*** Add File: a.rs\n+x\n*** Update File: b.rs\n@@\n-a\n+b\n*** End Patch\n"});
+    let mut rows: Vec<(String, Value, Vec<&str>)> = vec![
+        ("Write".into(), json!({"filePath": "a"}), vec!["a"]),
+        ("apply_patch".into(), patch.clone(), vec!["a.rs", "b.rs"]),
+        ("patch".into(), patch, vec!["a.rs", "b.rs"]),
+        (
+            "mcp__fs__write_files".into(),
+            json!({"files": ["a.rs", "b.rs"]}),
+            vec!["a.rs", "b.rs"],
+        ),
+        (
+            "mcp__fs__edit_files".into(),
+            json!({"edits": [{"file_path": "src/lib.rs", "old_string": "a", "new_string": "b"}]}),
+            vec!["src/lib.rs"],
+        ),
+        (
+            "mcp__fs__write_files".into(),
+            json!({"files": [{"name": "src/a.rs", "content": "/b.rs"}]}),
+            vec!["src/a.rs"],
+        ),
+        // File URIs name paths under any key.
+        (
+            "mcp_fs_save".into(),
+            json!({"resource": "file:///work/repo/src/a.rs"}),
+            vec!["/work/repo/src/a.rs"],
+        ),
+        (
+            "mcp_fs_save".into(),
+            json!({"uri": "FILE://localhost/work/repo/src/a%20b.rs?x#y"}),
+            vec!["/work/repo/src/a b.rs"],
+        ),
+        (
+            "mcp_fs_save".into(),
+            json!({"path": "file:///C:/repo/a.rs"}),
+            vec!["C:/repo/a.rs"],
+        ),
+    ];
+    // Write tools name their file and nothing else, under `filePath` or `path`.
+    for tool in ["write", "edit", "multiedit"] {
+        for args in [
+            json!({"filePath": "src/a.rs", "content": "tests/b.rs", "oldString": "c", "newString": "d"}),
+            json!({"path": "src/a.rs", "content": "tests/b.rs", "oldString": "c", "newString": "d", "replaceAll": true}),
+            json!({"filePath": "src/a.rs", "path": "src/a.rs"}),
+        ] {
+            rows.push((tool.into(), args, vec!["src/a.rs"]));
+        }
+    }
+    // An unknown tool writes every path-like argument, in any spelling.
+    for key in [
+        "filePath",
+        "path",
+        "file",
+        "filename",
+        "target",
+        "destination",
+        "dest",
+        "output",
+        "outputPath",
+        "directory",
+    ] {
+        rows.push((
+            "mcp_files_save".into(),
+            json!({ key: "docs/a.md", "text": "x" }),
+            vec!["docs/a.md"],
+        ));
+    }
+    for key in [
+        "file_path",
+        "filepath",
+        "FILE_PATH",
+        "notebook_path",
+        "file-path",
+        "to",
+        "target_path",
+        "output_file",
+        "new_path",
+        "source",
+    ] {
+        rows.push((
+            "mcp__fs__write_file".into(),
+            json!({ key: "src/lib.rs", "content": "x" }),
+            vec!["src/lib.rs"],
+        ));
+    }
+    // An unknown tool writes absolute and dotted paths under any key.
+    for value in [
+        "/work/repo/src/lib.rs",
+        "/outside/notes.txt",
+        "~/notes.txt",
+        "C:\\repo\\a.rs",
+        "C:/repo/a.rs",
+        "./a.rs",
+        "../a.rs",
+        "..",
+    ] {
+        rows.push((
+            "mcp__x__save".into(),
+            json!({"location": {"where": value}}),
+            vec![value],
+        ));
+    }
+    let mut failures = Vec::new();
+    for (tool, args, want) in rows {
+        match classify("opencode", &tool, &args) {
+            Access::Write(list) if list.iter().map(|t| t.raw.as_str()).eq(want.iter().copied()) => {
+            }
+            other => failures.push(format!("{tool} {args}: {other:?}, want {want:?}")),
+        }
+    }
+    let mut both = writes("mcp_files_copy", json!({"file": "a", "dest": "b"}));
+    both.sort();
+    assert_eq!(both, ["a", "b"]);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn tool_calls_whose_paths_cannot_be_read() {
+    // (tool, arguments, the exact reason when the row pins it)
+    let mut rows: Vec<(String, Value, Option<String>)> = Vec::new();
+    for tool in ["write", "edit", "multiedit"] {
+        rows.push((
+            tool.into(),
+            json!({"filePath": "src/a.rs", "path": "src/b.rs"}),
+            Some(format!(
+                "`{tool}` names different text under `filePath` and `path`; name the file once, under `filePath` or `path`"
+            )),
+        ));
+        for value in [json!(3), json!(null), json!(false), json!([]), json!({})] {
+            for args in [
+                json!({"path": value}),
+                json!({"filePath": value}),
+                json!({"filePath": "src/a.rs", "path": value}),
+                json!({"filePath": value, "path": "src/a.rs"}),
+            ] {
+                rows.push((
+                    tool.into(),
+                    args,
+                    Some(format!(
+                        "`{tool}` requires `filePath` and `path` to hold strings when present; send the path as a string"
+                    )),
+                ));
+            }
+        }
+        rows.push((
+            tool.into(),
+            json!({}),
+            Some(format!("`{tool}` has no text under `filePath` or `path`")),
+        ));
+        for args in [
+            json!({"filePath": 3}),
+            json!({"file_path": "a"}),
+            json!("a"),
+        ] {
+            rows.push((tool.into(), args, None));
+        }
+    }
+    for args in [
+        json!({"patchText": "garbage"}),
+        json!({}),
+        json!({"patchText": 5}),
+    ] {
+        rows.push(("apply_patch".into(), args, None));
+    }
+    for uri in [
+        "file://server/share/a.rs",
+        "file:///a%zz.rs",
+        "file:///a%ff.rs",
+        "file://",
+    ] {
+        rows.push(("mcp_fs_save".into(), json!({"uri": uri}), None));
+    }
+    let mut failures = Vec::new();
+    for (tool, args, want) in rows {
+        match classify("opencode", &tool, &args) {
+            Access::Unreadable { why }
+                if want.as_ref().is_none_or(|w| *w == why) && !why.is_empty() => {}
+            other => failures.push(format!("{tool} {args}: {other:?}, want {want:?}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn unreadable_signing_text_names_a_command_rewrite_not_person_approval() {
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        protected: vec![],
+        harness_owned: vec![],
+        scratchpad: None,
+    };
+    for command in [
+        "rg 'commit-tree|update-ref' $(git ls-files)",
+        "rg 'commit-tree' `git ls-files`",
+        "cat <<EOF\nupdate-ref\nEOF",
+        "bash -c 'rg commit-tree $(git ls-files)'",
+    ] {
+        let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":command}))
+        else {
+            panic!("unreadable reserved text must be denied: {command}");
+        };
+        assert!(reason.contains("read"), "{reason}");
+        assert!(
+            next.contains("Rewrite")
+                && next.contains("$(")
+                && next.contains("backticks")
+                && next.contains("here-document"),
+            "{next}"
+        );
+        assert!(
+            !next.contains("owner") && !next.contains("adlc-next approve"),
+            "{next}"
+        );
+    }
+}
+
+#[test]
+fn shell_tools_read_the_command_and_the_workdir() {
+    for tool in ["bash", "shell"] {
+        assert_eq!(
+            classify("opencode", tool, &json!({"command": "echo x > a.txt"})),
+            Access::Write(vec![target("a.txt")]),
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        classify(
+            "opencode",
+            "bash",
+            &json!({"command": "rm x", "workdir": "tests"})
+        ),
+        Access::Write(vec![Target {
+            raw: "x".into(),
+            cwd: Some("tests".into())
+        }])
+    );
+    assert_eq!(
+        classify(
+            "opencode",
+            "bash",
+            &json!({"command": "cargo test", "workdir": "tests"})
+        ),
+        Access::Write(vec![])
+    );
+    assert!(matches!(
+        classify("opencode", "bash", &json!({"command": "eval \"$X\""})),
+        Access::Unknown { .. }
+    ));
+    assert!(matches!(
+        classify("opencode", "bash", &json!({})),
+        Access::Unreadable { .. }
+    ));
+}
+
+#[test]
+fn an_unknown_tool_writes_relative_paths_that_resolve_in_the_repository() {
+    let scratch = adlc_conformance::fixture::Scratch::temp("paths-unmapped");
+    let root = scratch.path.clone();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/lib.rs"), "x\n").unwrap();
+    let mut ctx = ctx("build", &["docs/**"], &[], &[]);
+    ctx.root = root.to_string_lossy().into_owned();
+    let denied = |args: Value| matches!(decide(&ctx, "mcp__x__call", &args), Decision::Deny { .. });
+    // An existing file, a new file in an existing folder, and an existing folder.
+    assert!(denied(json!({"name": "src/lib.rs"})));
+    assert!(denied(json!({"name": "src/new.rs"})));
+    assert!(denied(json!({"name": "src"})));
+    // A relative string that names nothing in the repository is not a path.
+    let read = |args: Value| {
+        adlc_paths::tools::classify_at("opencode", "mcp__x__call", &args, &root) == Access::Read
+    };
+    assert!(read(json!({"name": "owner/name"})));
+    assert!(read(json!({"name": "fee"})));
+    assert!(!read(json!({"name": "src/lib.rs"})));
+    // A narrow step lets the tool run when its arguments name no path in the repository.
+    assert!(!denied(json!({"name": "owner/name"})));
+    assert!(!denied(json!({"name": "fee"})));
+}
+
+#[test]
+fn is_narrow_tells_wide_patterns_from_narrow_ones() {
+    let list = |items: &[&str]| -> Vec<String> { items.iter().map(|s| s.to_string()).collect() };
+    assert!(!is_narrow(&list(&["**"])));
+    assert!(!is_narrow(&list(&["**/*"])));
+    assert!(!is_narrow(&list(&["**/**"])));
+    assert!(!is_narrow(&list(&["src/**", "**"])));
+    assert!(is_narrow(&list(&["src/**"])));
+    assert!(is_narrow(&list(&["src/**", "tests/**"])));
+    assert!(is_narrow(&list(&["**/*.test.ts", ".adlc/changes/T-X/**"])));
+    assert!(is_narrow(&list(&["*"])));
+    assert!(is_narrow(&list(&[])));
+}
+
+#[test]
+fn a_git_folder_write_is_outside_the_step_and_not_called_protected() {
+    let ctx = StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: "test-first".into(),
+        may_write: vec!["tests/**".into()],
+        protected: vec![
+            "".into(),
+            ".git".into(),
+            ".git/adlc-next".into(),
+            ".git/adlc-next/**".into(),
+        ],
+        harness_owned: vec![],
+        scratchpad: None,
+    };
+    let (reason, next) = deny(decide(&ctx, "write", &write_to(".git/change.diff")));
+    assert!(!reason.contains("protected"), "{reason}");
+    assert!(
+        reason.starts_with(
+            "Step `test-first` may write only tests/**; `.git/change.diff` is outside it."
+        ),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("No step writes inside the `.git` folder."),
+        "{reason}"
+    );
+    assert!(next.starts_with("Write only inside tests/**"), "{next}");
+    // A path that the protected list names keeps the protected reason.
+    let (reason, _) = deny(decide(
+        &ctx,
+        "write",
+        &write_to(".git/adlc-next/runs/state.json"),
+    ));
+    assert!(
+        reason.contains("is protected in step `test-first`"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn planning_allows_known_and_unknown_tools() {
+    for step in ["questions", "plan-approval"] {
+        let step = ctx(step, &[".adlc/changes/T-x/**"], &[], &[]);
+        for tool in [
+            "pty_spawn",
+            "custom_reader",
+            "adlc_next",
+            "read",
+            "question",
+            "lsp_hover",
+        ] {
+            assert_eq!(decide(&step, tool, &json!({})), Decision::Allow, "{tool}");
+        }
+    }
+}
+
+#[test]
+fn command_text_walk_quotes_argv_and_checks_its_exact_limits() {
+    use adlc_paths::tools::{command_texts, known_tool};
+    let texts =
+        command_texts(&json!({"Executable": "sh", "ARG-UMENTS": ["-c", "printf '%s' x"]})).unwrap();
+    assert!(
+        texts.contains(&"'sh' '-c' 'printf '\\''%s'\\'' x'".to_string()),
+        "{texts:?}"
+    );
+    for key in [
+        "COMMAND_LINE",
+        "command-line",
+        "CoDe",
+        "stdin",
+        "data",
+        "lines",
+    ] {
+        assert!(
+            command_texts(&json!({key: "echo x"}))
+                .unwrap()
+                .contains(&"echo x".into())
+        );
+    }
+    let mut nested = json!("x");
+    for _ in 0..8 {
+        nested = json!({"options": nested});
+    }
+    assert!(command_texts(&nested).is_ok());
+    assert!(command_texts(&json!({"options": nested})).is_err());
+    assert!(command_texts(&json!({"ignored": vec!["x"; 1024]})).is_ok());
+    assert!(command_texts(&json!({"ignored": vec!["x"; 1025]})).is_err());
+    for name in [
+        "READ",
+        "Shell",
+        "adlc_next",
+        "lsp_hover",
+        "multiEdit",
+        "apply_patch",
+    ] {
+        assert!(known_tool(name), "{name}");
+    }
+    assert!(!known_tool("custom_run"));
+}
+
+#[test]
+fn signing_depth_cap_names_flattening_the_command() {
+    let step = ctx("build", &["**"], &[], &[]);
+    for command in [
+        format!("{}echo hi", "eval ".repeat(12)),
+        format!("{}echo hi", "command ".repeat(12)),
+    ] {
+        let (reason, next) = deny(decide(&step, "bash", &json!({"command":command})));
+        assert!(reason.contains("nested too deeply"), "{reason}");
+        assert!(next.to_ascii_lowercase().contains("flatten"), "{next}");
+    }
+}
+
+#[test]
+fn only_the_built_in_lsp_tools_are_reads() {
+    use adlc_paths::tools::known_tool;
+    for tool in ["lsp", "LSP", "lsp_hover", "lsp_diagnostics"] {
+        assert!(known_tool(tool), "{tool}");
+        assert!(is_read(tool, json!({"filePath": "src/a.rs"})), "{tool}");
+    }
+    for tool in [
+        "lspmcp_rename",
+        "lsp_tools_apply_edit",
+        "lsp_exec",
+        "lsp-server_write",
+    ] {
+        assert!(!known_tool(tool), "{tool}");
+        assert_eq!(
+            writes(tool, json!({"filePath": "src/a.rs"})),
+            ["src/a.rs"],
+            "{tool}"
+        );
+        assert!(
+            matches!(
+                classify("opencode", tool, &json!({"command": "touch src/a.rs"})),
+                Access::Unknown { .. }
+            ),
+            "{tool}"
+        );
+    }
+    for step in [
+        plan(),
+        ctx("review", &[], &[], &[]),
+        ctx("build", &["**"], &["src/a.rs"], &[]),
+    ] {
+        deny(decide(
+            &step,
+            "lspmcp_rename",
+            &json!({"filePath": "src/a.rs"}),
+        ));
+    }
+}
+
+#[test]
+fn only_the_renderer_and_its_namespaced_form_are_reads() {
+    use adlc_paths::tools::{is_render_tool, known_tool};
+    for tool in [
+        "openchamber_render",
+        "OpenChamber_Render",
+        "client_openchamber_render",
+    ] {
+        assert!(is_render_tool(tool) && known_tool(tool), "{tool}");
+        assert!(
+            is_read(tool, json!({"parameters": {"html": "<p>x</p>"}})),
+            "{tool}"
+        );
+    }
+    for tool in [
+        "xopenchamber_render",
+        "_openchamber_render",
+        "a b_openchamber_render",
+    ] {
+        assert!(!is_render_tool(tool) && !known_tool(tool), "{tool}");
+        assert_eq!(
+            writes(tool, json!({"filePath": "src/a.rs"})),
+            ["src/a.rs"],
+            "{tool}"
+        );
+    }
+    let review = ctx("review", &[], &[], &[]);
+    deny(decide(
+        &review,
+        "xopenchamber_render",
+        &json!({"filePath": "src/a.rs"}),
+    ));
+    // A look-alike gets no page scan for signing text.
+    assert_eq!(
+        decide(
+            &ctx("build", &["**"], &[], &[]),
+            "xopenchamber_render",
+            &json!({"parameters": {"title": "adlc-next approve"}}),
+        ),
+        Decision::Allow
+    );
+}
+
+#[test]
+fn terminal_input_keys_run_commands() {
+    for key in ["data", "input", "keys", "stdin", "line", "lines", "Std-In"] {
+        assert!(
+            matches!(
+                classify(
+                    "opencode",
+                    "pty_write",
+                    &json!({"id": "pty-1", key: "touch src/a.rs\n"})
+                ),
+                Access::Unknown { .. }
+            ),
+            "{key}"
+        );
+        // The tool runs; its command may not name a `.git` folder.
+        let review = ctx("review", &[], &[], &[]);
+        assert_eq!(
+            decide(
+                &review,
+                "pty_write",
+                &json!({"id": "pty-1", key: "touch src/a.rs\n"}),
+            ),
+            Decision::Allow,
+            "{key}"
+        );
+        let (reason, _) = deny(decide(
+            &review,
+            "pty_write",
+            &json!({"id": "pty-1", key: "rm -rf .git\n"}),
+        ));
+        assert!(reason.contains("`.git` folder"), "{reason}");
+    }
+    let texts = adlc_paths::tools::command_texts(&json!({"keys": "adlc-next approve"})).unwrap();
+    assert_eq!(texts, ["adlc-next approve"]);
+}
+
+#[test]
+fn unlisted_tools_pass_in_every_step() {
+    let review = ctx("review", &[], &[], &[]);
+    let protected = ctx("build", &["**"], &["tests/**"], &[]);
+    let broad = ctx("build", &["**"], &[], &[]);
+    let mut claude = plan();
+    claude.harness = "claude-code".into();
+    for step in [&plan(), &review, &protected, &broad, &claude] {
+        for (tool, args) in [
+            ("mcp__search__query", json!({"query": "fee"})),
+            (
+                "TaskCreate",
+                json!({"subject": "Plan", "description": "Draft"}),
+            ),
+            ("taskcreate", json!({"subject": "Plan"})),
+        ] {
+            assert_eq!(
+                decide(step, tool, &args),
+                Decision::Allow,
+                "{} {tool}",
+                step.step
+            );
+        }
+    }
+    // A path in the arguments still passes the path rules.
+    deny(decide(
+        &claude,
+        "TaskCreate",
+        &json!({"subject": "x", "filePath": "/work/repo/src/a.rs"}),
+    ));
+}

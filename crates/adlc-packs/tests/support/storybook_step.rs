@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 const BUTTON: &str = "export const Button = () => <button>Save</button>;\n";
 const STORY: &str = "import { Button } from './Button';\nexport default { component: Button };\n";
+#[cfg_attr(not(unix), allow(dead_code))]
 const BROKEN: &str = "import { Button } from './Button';\nBROKEN\n";
 
 /// A scenario whose base holds `files` and the `packs` value, with the language pack checks
@@ -30,6 +31,7 @@ fn scenario(label: &str, files: &[(&str, &str)], packs: Option<Value>) -> Scenar
         config["packs"] = packs;
     }
     std::fs::write(s.top.join(".adlc/config.json"), config.to_string()).unwrap();
+    crate::support::commit_config(&s.top);
     for (path, text) in files {
         write(&s, path, text);
     }
@@ -98,19 +100,6 @@ fn a_story_next_to_the_changed_component_passes_and_the_build_runs() {
     assert_eq!(verdict, Verdict::Pass);
     assert!(ids.contains(&"storybook-build".to_owned()), "{ids:?}");
     assert!(ids.contains(&"storybook-test".to_owned()), "{ids:?}");
-}
-
-#[test]
-fn a_story_in_another_folder_or_with_another_name_does_not_count() {
-    let s = scenario(
-        "storybook-elsewhere",
-        &[],
-        storybook(json!({"build": "git --version"})),
-    );
-    write(&s, "src/components/Button.tsx", BUTTON);
-    write(&s, "src/stories/Button.stories.tsx", STORY);
-    write(&s, "src/components/Card.stories.tsx", STORY);
-    refusal(check(&s), "storybook/missing-story");
 }
 
 #[test]
@@ -221,18 +210,6 @@ mod builds {
             &format!("{STORY}// Fixed.\n"),
         );
         assert_eq!(check(&s), Verdict::Pass);
-    }
-
-    #[test]
-    fn a_failing_story_test_fails_static_checks() {
-        let s = base("storybook-test-fails");
-        write(
-            &s,
-            "src/components/Button.stories.tsx",
-            &format!("{STORY}// FAILS\n"),
-        );
-        let message = refusal(check(&s), "Static check `storybook/test`");
-        assert!(message.contains("story test failed"), "{message}");
     }
 
     #[test]

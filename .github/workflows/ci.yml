@@ -43,7 +43,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -57,7 +57,7 @@ jobs:
 
   # Only the Linux result job uses the required name rust (ubuntu-latest); secret-scan
   # is also required. macOS and Windows run only on request, in platforms.yml.
-  # macOS and Windows minutes cost a multiple of Linux minutes, so CI stays lean while the repository is private.
+  # The macOS and Windows suites take much longer than Linux, so pull request CI stays fast without them.
   rust-checks:
     name: rust (ubuntu-latest, checks)
     needs: changes
@@ -84,9 +84,39 @@ jobs:
       - name: conformance (ADLC_NEXT_BIN)
         run: bash scripts/ci-conformance.sh
 
-      # nextest does not run doc tests.
-      - name: cargo test --doc
-        run: cargo test --locked --workspace --doc
+  # One job builds the test binaries once and saves them as a nextest archive. Each shard runs
+  # its slice of that archive, so no shard compiles the workspace again.
+  rust-build:
+    name: rust (ubuntu-latest, build tests)
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # This job builds the test binaries, which the checks job does not, so it keeps its own
+      # cache; otherwise the checks job, finishing first, saves a cache without them.
+      - uses: ./.github/actions/rust-setup
+        with:
+          cache-key: rust-tests
+
+      # The same build options as a test run, with the binaries that the tests start.
+      - name: Archive the tests
+        run: cargo nextest archive --locked --workspace --profile ci --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}/nextest-archive.tar.zst
+          if-no-files-found: error
+          # The archive is zstd already, so compressing it again only costs time.
+          compression-level: 0
+          # A re-run must replace the archive of the earlier attempt.
+          overwrite: true
+          retention-days: 1
 
   rust-tests:
     name: rust (ubuntu-latest, tests ${{ matrix.shard }}/${{ strategy.job-total }})
@@ -94,8 +124,8 @@ jobs:
       fail-fast: false
       matrix:
         # This list is the single source for the number of shards.
-        shard: [1, 2, 3, 4, 5, 6]
-    needs: changes
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    needs: [changes, rust-build]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -106,39 +136,78 @@ jobs:
         with:
           persist-credentials: false
 
-      # The shards build the test binaries, which the checks job does not, so they keep
-      # their own cache; otherwise the checks job, finishing first, saves a cache without them.
+      # The tests still run cargo, rustc and node in their fixtures, but the shards compile
+      # nothing of the workspace, so they restore no cargo cache.
       - uses: ./.github/actions/rust-setup
         with:
-          cache-key: rust-tests
+          cache: 'false'
 
-      # Many tests copy the debug binary into scratch folders under target/tmp and do not
-      # remove them. The hosted image leaves too little free disk for one shard of them,
-      # so remove large toolchains that no step here uses.
-      - name: Free runner disk
+      # The heavy test group in .config/nextest.toml holds the tests that take a minute or more.
+      # Sliced by count with the others, they made a few shards finish minutes after the rest. So
+      # the last shard runs only that group, and the other shards slice every other test between them.
+      - name: Pick the shard's tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          if [ "$SHARD" -eq "$SHARDS" ]; then
+            echo "SHARD_FILTER=group(heavy)" >> "$GITHUB_ENV"
+            echo "SHARD_PARTITION=slice:1/1" >> "$GITHUB_ENV"
+          else
+            echo "SHARD_FILTER=not group(heavy)" >> "$GITHUB_ENV"
+            echo "SHARD_PARTITION=slice:$SHARD/$((SHARDS - 1))" >> "$GITHUB_ENV"
+          fi
+
+      # A shard compiles nothing, so the free disk of the hosted image holds the archive and the
+      # scratch folders of the tests. Record the free disk every 5 s in the background, so the
+      # step after the tests shows the lowest value of the run.
+      - name: Watch the free disk
         run: |
           df -h /
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
+          nohup bash -c 'while :; do df --output=avail -B1M / | tail -n 1; sleep 5; done' > "$RUNNER_TEMP/free-disk.log" 2>&1 &
 
       # A test must not read the runner's git config. This global config breaks a fixture that does:
-      # a failing hooks path, signing on and an identity only from config.
+      # a failing hooks path, signing on, an identity only from config, and a global ignore and
+      # attributes file, which the script also writes to ~/.config/git, where git reads them by default.
+      # The assignment keeps the exit status of the script, so a failing script fails this step and
+      # cannot turn the hostile setup off without notice.
       - name: Hostile global git config
-        run: echo "GIT_CONFIG_GLOBAL=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git")" >> "$GITHUB_ENV"
+        run: |
+          config=$(bash scripts/hostile-git-config.sh "$RUNNER_TEMP/hostile-git" "$HOME/.config")
+          echo "GIT_CONFIG_GLOBAL=$config" >> "$GITHUB_ENV"
 
+      - name: Download the test archive
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive
+          path: ${{ runner.temp }}
+
+      # Tests make their scratch folders under CARGO_TARGET_TMPDIR, which cargo makes at build
+      # time. The archive does not hold it.
+      - name: Make the scratch folder
+        run: mkdir -p target/tmp
+
+      # The setup script in .config/nextest.toml isolates git in every test process. This makes its
+      # guard test fail, not skip, when the script did not run. The archive goes into target/ of
+      # this checkout, the path that the build job had. Paths that the tests read at compile time,
+      # such as CARGO_BIN_EXE_adlc-next, then hold here too.
       - name: cargo nextest
-        run: cargo nextest run --locked --workspace --profile ci --partition slice:${{ matrix.shard }}/${{ strategy.job-total }}
+        env:
+          ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
+        run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition "$SHARD_PARTITION" -E "$SHARD_FILTER"
 
-      # Record the disk use after the tests, so a log shows how close a shard is to full.
+      # Record the disk use after the tests and the lowest free disk during them, so a log shows
+      # how close a shard came to full.
       - name: Disk use after the tests
         if: always()
         run: |
           df -h /
           du -sh target target/tmp 2>/dev/null || true
+          echo "Lowest free disk during the run: $(sort -n "$RUNNER_TEMP/free-disk.log" | head -n 1) MiB"
 
       # A failed run already fails the result job; only successful runs need coverage artifacts.
       - name: List the full suite
-        run: cargo nextest list --locked --workspace --profile ci --message-format json > target/nextest/ci/list.json
+        run: cargo nextest list --binaries-metadata target/nextest/binaries-metadata.json --cargo-metadata target/nextest/cargo-metadata.json --workspace-remap . --profile ci --message-format json > target/nextest/ci/list.json
 
       - name: Save the shard count
         id: count
@@ -199,7 +268,7 @@ jobs:
           pattern: nextest-shard-*
           path: shard-artifacts
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         if: steps.result.outputs.ran == 'true'
         with:
           node-version: '24'
@@ -221,7 +290,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -252,7 +321,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 

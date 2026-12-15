@@ -1,14 +1,10 @@
 //! Unit tests of the runner forms (contract §11.1, "Runner results at `build`"). They use the
 //! shipped TypeScript pack, so they are not in `src`.
 use crate::{
-    freeze::FrozenFile,
     manifest::Pack,
-    test_runner::{
-        Ask, Required, Unproven, holds_skip_marker, plain, plain_script, plan, program_words,
-        refused,
-    },
+    test_runner::{Ask, holds_skip_marker, plain, plain_script, program_words, refused},
 };
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 fn typescript() -> &'static Pack {
     crate::manifest::builtin()
@@ -189,7 +185,7 @@ fn only_the_frozen_bytes_of_a_test_file_can_hold_a_skip_marker() {
         .iter()
         .map(|name| format!("src/{name}.test.js"))
         .collect();
-    let frozen = crate::freeze::freeze(&top, &paths).unwrap();
+    let frozen = crate::test_record::freeze(&top, &paths).unwrap();
     let markers = markers();
     let holds = |path: &str| holds_skip_marker(&frozen, &top, path, &markers);
     assert!(holds("src/skip.test.js"));
@@ -221,83 +217,4 @@ fn only_the_frozen_bytes_of_a_test_file_can_hold_a_skip_marker() {
     assert!(!holds("src/todo.test.js"));
     // Without a marker list, nothing is a marker.
     assert!(!holds_skip_marker(&frozen, &top, "src/only.test.js", &[]));
-}
-
-fn frozen(path: &str) -> FrozenFile {
-    FrozenFile {
-        path: path.into(),
-        sha256: "00".into(),
-        modules: None,
-    }
-}
-
-#[test]
-fn plan_requires_the_files_that_a_known_command_covers() {
-    let top = Path::new("/nonexistent");
-    let packs = crate::manifest::builtin().unwrap();
-    let files = [
-        frozen("web/src/a.test.ts"),
-        frozen("web/src/__tests__/helper.ts"),
-        frozen("api/src/b.spec.js"),
-        frozen("tests/passing.rs"),
-        FrozenFile {
-            path: "web/src/gone.test.ts".into(),
-            sha256: "deleted".into(),
-            modules: None,
-        },
-    ];
-    // One scope runs vitest, the other a command that the core does not know.
-    let runs = [
-        ("npx vitest run", Some(vec!["web/**"])),
-        ("node scripts/test.mjs", Some(vec!["api/**"])),
-    ];
-    let found = plan(top, "HEAD", packs, &BTreeMap::new(), &files, &runs);
-    assert!(found.asks[0].is_some() && found.asks[1].is_none());
-    assert_eq!(
-        found.required,
-        [Required {
-            path: "web/src/a.test.ts".into(),
-            runs: vec![0],
-            skip_markers: markers(),
-        }]
-    );
-    // The helper has no test name, and the other command has no known form.
-    assert_eq!(
-        found.unproven,
-        Unproven {
-            files: vec![
-                "api/src/b.spec.js".into(),
-                "web/src/__tests__/helper.ts".into()
-            ],
-            commands: vec!["npx vitest run".into(), "node scripts/test.mjs".into()],
-        }
-    );
-    // `test.command` covers every file.
-    let found = plan(
-        top,
-        "HEAD",
-        packs,
-        &BTreeMap::new(),
-        &files,
-        &[("jest", None)],
-    );
-    let required: Vec<&str> = found.required.iter().map(|r| r.path.as_str()).collect();
-    assert_eq!(required, ["web/src/a.test.ts", "api/src/b.spec.js"]);
-    assert_eq!(found.unproven.files, ["web/src/__tests__/helper.ts"]);
-    // A repository that names a result format for the pack keeps that rule alone.
-    let chosen = BTreeMap::from([("typescript".to_string(), "junit".to_string())]);
-    let found = plan(top, "HEAD", packs, &chosen, &files, &[("jest", None)]);
-    assert!(found.asks[0].is_none() && found.required.is_empty());
-    assert_eq!(found.unproven, Unproven::default());
-    // A run without a frozen test of the pack asks nothing.
-    let found = plan(
-        top,
-        "HEAD",
-        packs,
-        &BTreeMap::new(),
-        &[frozen("tests/passing.rs")],
-        &[("jest", None)],
-    );
-    assert!(found.asks[0].is_none() && found.required.is_empty());
-    assert_eq!(found.unproven, Unproven::default());
 }

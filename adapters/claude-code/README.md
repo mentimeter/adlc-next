@@ -38,7 +38,7 @@ session and ask the agent to run `adlc-next doctor`. Four lines are about Claude
 | `claude-code-hooks:` | Whether all four hooks are in place and can run. `not active` means that a setting turns the hooks off, a matcher is too narrow, a command has another shape, or `hook.mjs` is not at the path that the settings name. |
 | `harness:` | The harness whose shell runs doctor. In Claude Code it is `claude-code`. |
 | `claude-code-session:` | Whether the session-start hook ran in this session. `missing` means that the session started before the hooks were in place. |
-| `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `not loaded` means a cloud session; see [cloud sessions](#cloud-sessions). |
+| `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. `unsure` means a cloud session that may hold the tool as a deferred tool; see [the tool in a cloud session](#the-adlc_next-tool-in-a-cloud-session). |
 
 ## Cloud sessions
 
@@ -80,21 +80,26 @@ than the repository, or may be older. See [a core older than the repository](../
 
 ### The `adlc_next` tool in a cloud session
 
-A cloud session does not load MCP servers from `~/.claude.json`. So the server that `enable` adds there gives the
-agent no `adlc_next` tool, even though `claude mcp list` shows it as connected. The agent then runs the agent verbs in
-the shell, which also works.
+A cloud session does not always load MCP servers from `~/.claude.json`. When it does, it often gives the agent the
+`adlc_next` tool as a deferred tool. A deferred tool is in the session's list of deferred tools, and the agent loads it
+with `ToolSearch` before the first call. The core cannot see that list.
+
+So when only `~/.claude.json` names the server, the session-start context and doctor do not say that the tool is
+absent. They tell the agent to load it:
+
+1. Call `ToolSearch` with query `select:mcp__adlc-next__adlc_next`.
+2. If the tool loads, call it with the session id that the context names.
+3. If `ToolSearch` finds no such tool, run the agent verbs in the shell, which also works.
 
 Claude Code reads its MCP servers once, when it starts. A worker restart in the middle of a run can then load the
-server, so the tool can appear late. Do not rely on that. The session-start context names the `adlc_next` tool only
-when `.mcp.json` names the server. Otherwise it tells the agent to use the shell verbs, so the agent does not search for
-a tool that it does not have.
+server, so the tool can appear late.
 
-Doctor's `claude-code-mcp` line says `not loaded` in this case. To give the agent the tool, add the server to the
-repository's `.mcp.json`, which a cloud session loads:
+Doctor's `claude-code-mcp` line says `unsure` in this case. To load the server in every cloud session, add it to the
+repository's `.mcp.json`, which a cloud session always loads:
 
 1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
    entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other
-   servers. The guard denies an agent write to this file, so a person runs the command.
+   servers. While a run is open, the guard denies an agent write to this file, so a person runs the command.
 2. Commit `.mcp.json`, and start a new session.
 3. In the new session, ask the agent to run `adlc-next doctor`. Check that `claude-code-mcp` says `ok`.
 
@@ -109,8 +114,11 @@ record must hold what Claude Code started with, not what the agent's shell holds
 
 ### Plan approval in a cloud session
 
-The owner has no terminal in a cloud session. Unless the base allows `humanGates.promptApproval`, Claude's question
-prompt cannot approve the plan either. Then the owner approves with `adlc-next approve --remote` from their own clone.
+The owner approves the plan in the chat, in their own words, and the agent relays them. Chat approval is on by
+default. The base closes it when it sets `humanGates.chatApproval` to `off`, or when it requires
+`humanGates.remoteApproval` or `humanGates.ownerCountersign`. Then, unless the base allows `humanGates.promptApproval`,
+the owner approves from their own clone: on the core's remote-decision page in an OpenCode chat, or with
+`adlc-next approve --remote`.
 The signing key must be in `humanGates.grantKeys` of the run base. See
 [when only a remote approval is left](../../docs/contract.md#when-only-a-remote-approval-is-left).
 
@@ -125,18 +133,13 @@ that has commits cannot move to a newer base.
 
 In `questions` and `plan-approval`, the run waits for the owner. In these steps:
 
-- The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`. The
-  guard allows this tool by its exact name. See [message tools](../../docs/contract.md#message-tools).
-- A message may name a signing step, a ref or a verb. It may not hold a command that signs, quoted or not. See
-  [signing actions in messages](../../docs/contract.md#signing-actions-in-messages).
-- When the packet dispatches the planner again, the agent can resume the planner it started earlier with
-  `SendMessage`. Other `SendMessage` calls stay denied. See
-  [resuming the run's subagent](../../docs/contract.md#resuming-the-runs-subagent).
+- The agent can send a message to the person who coordinates it with `mcp__claude-code-remote__send_message`, and
+  to its subagents with `SendMessage`. See [message tools](../../docs/contract.md#message-tools).
 - The agent can load a deferred tool with `ToolSearch` and read queued messages with `ReadNotifications`. See
   [harness read tools](../../docs/contract.md#harness-read-tools).
-- The agent does not push. The guard denies `git push` and says that pushing waits until a later step. The core
-  pushes the run branch itself when the owner needs it. In a cloud session, it also pushes the run branch after each
-  `done`, so commits survive when the container is reclaimed. See
+- The agent may push, for example when you want the branch on origin as the run builds. The guard denies a push
+  that forces. The core pushes the run branch itself when the owner needs it. In a cloud session, it also pushes the
+  run branch after each `done`, so commits survive when the container is reclaimed. See
   [the run branch at done](../../docs/contract.md#the-run-branch-at-done).
 - A cloud environment can have a Stop hook that asks the agent to push unpushed commits. While the run waits for the
   owner, the agent replies that the push waits for a later step of the run, and ends its turn.
@@ -161,7 +164,7 @@ The adapter tells the agent this in two places:
 - The core's end-of-turn nudge in `plan`, `questions`, `plan-approval`, `premortem` and `test-first` names the commit
   that the step allows and how the run branch reaches origin. See
   [nudges](../../docs/contract.md#rules-for-done-nudges).
-- The guard's denial of `git push` names when the run branch reaches origin. See
+- The guard's denial of a push that forces names when the run branch reaches origin. See
   [`git push`](../../docs/contract.md#git-push).
 
 If you can change the environment's Stop hook, make it skip while a run is open. Then the agent loses no turn to it.
@@ -196,27 +199,29 @@ To give a cloud session a judge, set one of these in the cloud environment's set
 
 ### Update the core in a running cloud session
 
-A cloud session has no terminal or browser for the owner, so `adlc-next update` and the `update-core` page do not
-work there. The agent cannot update the core itself.
+Ask the agent to update the core. It runs `adlc-next update` with a release tag or a branch in its shell: the
+command needs no terminal and has no time limit. A cloud environment can reuse a container, so change the setup script
+too when the next session must start with the new core.
 
-**A release** installs from another machine. This needs a run in the session, origin, and an SSH key of yours in
-`humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release archive in
-the setup script.
+**A release** can also install from your own machine. This needs a run in the session, origin, and an SSH key of
+yours in `humanGates.grantKeys`. It also needs a release binary that did not come from npm, so install the release
+archive in the setup script.
 
 1. Ask the agent for the `updateElsewhere` command from `adlc-next status`.
-2. In your own clone of the repository, run it with the release tag, for example
+2. In your own clone of the repository, sign it on the core's remote-decision page in an OpenCode chat, with the
+   request in `updateElsewhere.confirm` and the release tag. Or run the command with the release tag, for example
    `adlc-next update --remote --run <id> --target x86_64-unknown-linux-musl v1.2.3`. Your machine downloads the
    release, checks it and shows the SHA-256 of its executable. Type `update-core` to sign.
 3. Ask the agent to call `adlc-next status`. When the run waits for you, is stopped or is finished, the core installs
    exactly that executable. The decision holds for one hour. See
    [the contract](../../docs/contract.md#remote-decisions).
 
-The agent cannot update the core, and Claude Code's question prompt does not offer an update. The `adlc_next` tool
-has no `confirm` action, so the `update-core` page is not a route either. The guard's denial names only the routes
-in this section.
+Claude Code's question prompt does not offer an update, and the `adlc_next` tool has no `confirm` action, so the
+`update-core` page is not a route here.
 
-**A branch build** needs a new session. The owner's machine cannot check a build of a commit on another machine. Build
-the branch in the setup script, then start a new session in that environment:
+**A branch build** from your own machine needs a new session. Your machine cannot check a build of a commit on another
+machine. The agent can build the branch itself, or you build it in the setup script and start a new session in that
+environment:
 
 ```sh
 cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <branch> adlc-core
@@ -259,16 +264,26 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   your answer to the core. The agent does not type it.
 - The core records an answer only when the prompt shows the core's exact question and options, and the question is
   still open. Otherwise it records nothing, and the agent asks again.
+- The prompt counts only in a permission mode where it waits for you: `default`, `acceptEdits` or `plan`. In any
+  other mode, such as `auto` or `bypassPermissions`, the prompt can return without you. The core then records
+  nothing, signs nothing and does not ask through the prompt again. The agent asks you in the chat, and you answer
+  there in your own words. For plan approval, use `adlc-next approve --remote` or the approval page, or the chat
+  where the base allows it (see below).
+- A dogfood repository can let a relayed proxy, such as an advisor session, answer planner questions in an
+  unattended run. Its trusted base sets `"humanGates": {"proxyAnswers": "allowed"}`. The agent then calls `adlc_next`
+  with action `answer` and `proxy` set to the proxy's name. The core records the answer as `proxy`, never as yours,
+  and the run shows it. A proxy cannot approve, reopen, stop, grant, waive or delegate. See
+  [the contract](../../docs/contract.md#proxy-answers).
 - A question that the prompt cannot show, such as a free-text question or one with more than four options, comes in
   the chat.
-- Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve with
-  `adlc-next approve` in a terminal, or with the `approve --remote` command that the agent gives you.
+- Plan approval: by default, the prompt only tells you that the plan waits. It approves nothing. Approve in the chat,
+  in your own words, and the agent relays them. The `approve --remote` command that the agent gives you and
+  `adlc-next approve` in a terminal are the last routes.
 - If you have no terminal and no signing key, for example in a cloud session from the Claude app, the run's trusted
   base can set `"humanGates": {"promptApproval": "allowed"}` in `.adlc/config.json` or in the organisation policy
   file. An `off` in either file wins. Then:
-  - The prompt asks `Approve this plan?`. Beside it, Claude Code's terminal shows you the core's own text of the
-    plan, with its full digest. Whether the Claude app shows that message is not verified; if it does not, read the
-    plan in the chat and match the short digest in the `Approve plan` option.
+  - The agent shows the plan once in the chat. The prompt asks `Approve this plan?`. Beside it, Claude Code's terminal
+    shows a short message with the path of the full spec. The `Approve plan` option holds the plan's short digest.
   - `Approve plan` signs the plan approval as you, and `Stop the run` stops the run.
   - Each prompt holds a one-time code for one plan and 30 minutes.
   - In a cloud container whose signing email is outside `signing.emailDomain`, the gate reports the approval as
@@ -276,27 +291,32 @@ When adlc-next needs you, the agent asks with Claude Code's own `AskUserQuestion
   - The record is weaker than `approve --remote`: it shows that the prompt was answered, not that a person answered
     it. A process in the container that the guard does not see could forge it.
   - See [plan approval through the prompt](../../docs/contract.md#plan-approval-through-the-prompt).
-- Re-freeze at build: when a frozen test is wrong, the agent asks you to let it change the test, then to accept the
-  change. Claude Code has no confirmation page, so this works only when the run's trusted base sets
-  `"humanGates": {"promptRefreeze": "allowed"}`. `promptApproval` does not cover it. Then:
-  - The prompt asks `Allow changes to these frozen tests?`, then `Freeze the changed tests again?`. Beside it, the
-    core's text shows the files, the reason and, at the second stage, the diff.
-  - `Refuse` comes first and changes nothing. `Re-freeze` confirms the stage as you. `Stop the run` stops the run.
-  - The core freezes the changed tests again only if they still fail on the code frozen at `test-first`.
-  - At build the agent runs code, so a script it writes could forge your answer. Allow this only where that risk is
-    acceptable.
-  - See [re-freeze through the prompt](../../docs/contract.md#re-freeze-through-the-prompt).
+- If you follow a cloud session from the Claude app in `auto` mode, the prompt cannot approve. Chat approval is on by
+  default. The run's trusted base can turn it off with `"humanGates": {"chatApproval": "off"}`, in either file, and it
+  never holds where `remoteApproval` or `ownerCountersign` is `required`. Where it holds:
+  - You approve the plan in the chat, in your own words. The agent relays them with `adlc_next` action `approve`, the
+    open approval question id and your words verbatim.
+  - The core signs a `chat` approval, as for OpenCode's relayed approval. It signs only the open approval of the
+    current plan, and the action can do nothing else.
+  - The core trusts the agent to relay your words. It cannot tell them from text that the agent wrote. Opt in only
+    where that risk is acceptable.
+  - See [plan approval in the chat under Claude Code](../../docs/contract.md#plan-approval-in-the-chat-under-claude-code).
+- In a cloud container, when the express lane or the human gate policy approves the plan, no person's approval
+  carries the run's signer key. The start reply then gives `adlc-next delegate --remote --run <id>`. Run it in your
+  own clone right after the run starts, with a key in `humanGates.grantKeys`. The gate then certifies the run's
+  statements from then on for seven days. See
+  [delegated run signers](../../docs/contract.md#delegated-run-signers).
 
 See [owner questions under Claude Code](../../docs/contract.md#owner-questions-under-claude-code) for the exact rules.
 
 ## Sessions that do not hold the run
 
 The guard binds the session that holds the run and the subagents inside it. Claude Code gives a new `session_id` to
-`/clear` and to a second terminal. While a run is open in the worktree, such a session can read but not write.
+`/clear` and to a second terminal. Such a session is not the holder, so the run does not guard it. It can read and
+write, including writes that the holder's current step forbids. Claude Code's own permission rules still apply.
 
-- To work on the run from that session, run `adlc-next next` there. The session then holds the run.
-- To stop the run, run `adlc-next stop` in a terminal.
-- For other work, use another worktree.
+- Keep one Claude Code session for a run. Do not `/clear` in the middle of a run.
+- A session that calls `adlc-next start` or `adlc-next next` on the branch is held to the run's rules.
 
 See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact rule.
 
@@ -313,17 +333,20 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 
 - Each call names the caller's session id in `session`. The session context gives the id. A subagent uses its own id,
   which a denial names.
-- The `PreToolUse` hook judges every call. It denies an owner action, such as `approve`, `confirm`, `stop`, `grant` or
-  `update`, and a call that names another session.
+- The `PreToolUse` hook judges every call. It denies an owner action, such as `confirm`, `stop`, `grant` or `update`,
+  and a call that names another session. `approve` relays your chat approval, a re-pin or a feedback round. The core
+  signs it unless the base sets `humanGates.chatApproval` to `off`, or requires `humanGates.remoteApproval` or
+  `humanGates.ownerCountersign`.
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
-- `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. No other action takes `reply`.
+- `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. Only `approve` also takes
+  `reply`.
 - A call that runs longer than 45 s replies `running` in time, and the core goes on. The same call again waits for
   its reply. `status` answers in time while it runs.
 - An agent command that starts `adlc-next mcp` itself is denied.
 - The server starts only with `ADLC_NEXT_HARNESS=claude-code`, which the server entry sets. Each call needs the
   session-start record of its session, or of the parent session for a subagent.
-- The agent cannot write Claude Code's settings files, `.claude.json` or a project `.mcp.json`, with or without a run.
-  Change them yourself, then restart Claude Code.
+- While a run governs the session, the agent cannot write Claude Code's settings files, `.claude.json` or a project
+  `.mcp.json`. Outside a run, it may change them when you ask. Restart Claude Code after a change.
 
 Without the tool, the agent runs the same verbs in the shell. The core treats a plain `adlc-next <verb>` command, with
 plain or single-quoted words only, as the agent's tool call. Other shell forms stay under the shell guard.
@@ -333,9 +356,12 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 ## Limits
 
 - Claude Code cannot pick an exact model per subagent. Planners and builders run on the model that Claude Code picks.
-  The run records the session model when Claude Code reports it.
-- A hook cannot replace a tool result or keep a secret from the agent. So plan approval happens in the owner's
-  terminal, `adlc-next approve`, or from another machine, `approve --remote`.
+  Claude Code hooks carry no model, so the core reads the session model from the session's own transcript. When it
+  cannot, the run records the model as unknown. See "The session model under Claude Code" in
+  [the contract](../../docs/contract.md).
+- A hook cannot replace a tool result or keep a secret from the agent. So the agent relays the owner's plan approval
+  from the chat, unless the base turns chat approval off. The other routes are `approve --remote` from another machine
+  and `adlc-next approve` in the owner's terminal.
 - A hook cannot set a timer. A planning wait is reported at the next stop.
 - The guard reads commands, not the files they run. In a step that writes and runs files, a script or a test can run
   `adlc-next hook` with a forged input. See "Owner questions under Claude Code" in [the contract](../../docs/contract.md).
@@ -343,9 +369,9 @@ See [the `adlc_next` MCP tool](../../docs/contract.md#the-adlc_next-mcp-tool) fo
 
 ## When the core is not available
 
-If `hook.mjs` cannot run the core, reads (`Read`, `Glob`, `Grep`, `LS`) still pass. Other tools are denied while a
-run entry exists in the repository, with a message that says how to install the binary. A core that does not answer
-within 45 seconds counts as not available. Restore the core with `adlc-next doctor`.
+If `hook.mjs` cannot run the core, every tool call passes with a warning that says how to install the binary. The
+guard cannot check calls until the core answers. With `ADLC_NEXT_EVAL` set, every call is denied instead. A core that does not
+answer within 45 seconds counts as not available. Restore the core with `adlc-next doctor`.
 
 `hook.mjs` runs `ADLC_NEXT_BIN`, else the path in `binary.json`, else `adlc-next` from an absolute `PATH` folder. It
 never runs a bare program name. Run `adlc-next enable` again after you move the binary.

@@ -1,5 +1,6 @@
 //! Statements and content-addressed evidence in git refs (contract 9).
 mod atomic;
+mod base_move;
 mod batch;
 mod chain;
 mod close;
@@ -21,7 +22,7 @@ mod object_id;
 #[cfg(unix)]
 mod private_group;
 mod program;
-mod refreeze;
+mod refs;
 mod remote;
 pub mod run_data;
 mod scrub;
@@ -35,17 +36,22 @@ mod unproven;
 pub mod visual;
 mod waiver;
 pub use atomic::{sync_dir, write_atomic};
+pub use base_move::{
+    BASE_MOVE_COMMIT_LIMIT, BASE_MOVE_EVIDENCE, BASE_MOVE_FROZEN_LIMIT, BASE_MOVE_SCHEMA,
+    BASE_MOVE_STEP, BaseMoveRecord, FrozenFile, ReplayedCommit, after_base_move,
+    base_move_evidence, regular_blobs,
+};
 pub use feedback_round::{FEEDBACK_ROUND_EVIDENCE, FEEDBACK_ROUND_STEP, feedback_round_evidence};
 pub use not_run::{NotRun, not_run};
 pub use object_id::object_id;
 pub use waiver::{WAIVABLE_STEPS, WAIVED_PREFIX, WAIVER_STEP, WaiverTarget, waived, waiver_target};
 
 pub use chain::{
-    append, append_express, append_feedback_round, append_local, append_person, append_person_from,
-    append_person_local, append_policy, append_waiver, chain_signals, check_chain,
-    check_chain_entries_allowed, check_chain_entries_delegated, check_chain_entries_with_approvals,
-    check_chain_entries_with_express, check_chain_with_express, check_statements, checked_chain,
-    closed_tip, closing, entry_signals, eval_tip, read_chain,
+    append, append_base_move, append_express, append_feedback_round, append_local, append_person,
+    append_person_from, append_person_local, append_policy, append_waiver, chain_signals,
+    check_chain, check_chain_entries_allowed, check_chain_entries_delegated,
+    check_chain_entries_with_approvals, check_chain_entries_with_express, check_chain_with_express,
+    check_statements, checked_chain, closed_tip, closing, entry_signals, eval_tip, read_chain,
 };
 pub use close::{
     RULE_OFF_PREFIX, RULE_PACK_PREFIX, close_run, close_run_with_evidence, close_run_with_packs,
@@ -53,12 +59,18 @@ pub use close::{
 };
 pub use evidence::{
     Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
-    check_usage_entries, in_branch_mirror, kept_probe_ref, local_refs, mirror_name,
-    origin_head_branch, probe_publication, probe_publication_cache, probe_publication_reading,
-    probe_publication_with, publish, publish_plan_branch, publish_to, push, push_run_branch,
-    put_evidence, remove_created_refs, set_reviewed, unreferenced_usage, usage_bytes_safe,
+    check_usage_entries, fetch_branch_tip, in_branch_mirror, kept_probe_ref, local_refs,
+    mirror_name, origin_head_branch, probe_publication, probe_publication_cache,
+    probe_publication_reading, probe_publication_with, publish, publish_plan_branch, publish_to,
+    push, push_run_branch, put_evidence, remove_created_refs, set_reviewed, unreferenced_usage,
+    usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
+/// The evidence name of a statement whose broad tests CI runs (contract §9, "Broad tests
+/// evidence").
+pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";
+/// The schema of the `broad-tests` evidence.
+pub const BROAD_TESTS_SCHEMA: &str = "adlc.broad-tests/1";
 pub use flagged::crlf_checkout;
 pub use flaky::{
     FLAKY_EVIDENCE, FLAKY_LOG_BYTES, FLAKY_SCHEMA, FlakyEvidence, FlakyRerun, flaky_log,
@@ -79,26 +91,29 @@ pub use identity::*;
 #[doc(hidden)]
 pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
-pub use memo::{check_boundary, reset_request_reads, reuse_object_reads};
+pub use memo::{
+    check_boundary, note_object_format, once_per_request, reset_request_reads, reuse_ancestry,
+    reuse_blob_bytes, reuse_commit, reuse_layout, reuse_merge_base, reuse_object_output,
+    reuse_object_reads, reuse_remotes,
+};
 pub use program::{
-    GitReader, gh_auth_command, gh_read_command, git_checkout_command, git_publish_command,
-    git_read_command, git_write_command, local_url, owner_only_group, publication_programs,
-    signing_programs,
+    CheckoutSettings, GitReader, gh_auth_command, gh_read_command, git_checkout_command,
+    git_publish_command, git_read_command, git_write_command, local_url, owner_only_group,
+    publication_programs, signing_programs,
 };
-pub use refreeze::{
-    REFREEZE_DIFF_CUT, REFREEZE_DIFF_LIMIT, REFREEZE_REASON_LIMIT, REFREEZE_SCHEMA,
-    REFREEZE_SOURCE_PROMPT, RefreezeEvidence, RefreezePolicy, refreeze_cut_diff, refreeze_digest,
-    regular_blobs,
-};
+pub use refs::{GitRun, git_runs, reuse_ref};
 pub use remote::{
-    DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, fetch_origin_branch,
-    fetch_origin_chain, fetch_remote_decisions, list_remote_decisions, list_remote_learn_refs,
-    origin_default_branch, push_remote_decision, read_remote_decision, remote_decision_ref,
-    resolve_ref, valid_name as valid_remote_decision_name, write_remote_decision,
+    DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, countersign_ref,
+    fetch_origin_branch, fetch_origin_chain, fetch_remote_decisions, list_remote_decisions,
+    list_remote_learn_refs, origin_default_branch, publish_countersignature, push_remote_decision,
+    read_remote_decision, remote_decision_ref, resolve_ref,
+    valid_name as valid_remote_decision_name, write_remote_decision,
 };
 pub use run_data::Change;
 pub use scrub::{known_from_env, labelled_known_from_env, scrub, scrub_with_kinds, scrub_wrapped};
-pub use settings::{Settings, signing_settings};
+pub use settings::{
+    Settings, delegated_signers_allowed, delegated_signers_allowed_in, signing_settings,
+};
 pub use sha::digest as sha256;
 pub use sha::lower_hex;
 pub use sha::shard;
@@ -107,8 +122,10 @@ pub use sign::{
     signature_header, signature_shaped, validate_eval_key, windows_path,
 };
 pub use signer::{
-    Delegation, SIGNER_FILE, delegable, delegated_outcome, fetch_origin_signer, generate_run_key,
-    judge_delegated, publish_signer, run_public_key, signed_by, signer_ref, valid_signer_key,
+    Delegation, MAX_SIGNER_DELEGATIONS, SIGNER_DELEGATIONS_EVIDENCE, SIGNER_FILE, delegable,
+    delegated_outcome, delegation_for_signer, fetch_origin_signer, generate_run_key,
+    judge_delegated, judging_delegation, publish_signer, run_public_key, signed_by, signer_ref,
+    valid_signer_key,
 };
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};

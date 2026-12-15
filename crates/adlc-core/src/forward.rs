@@ -4,24 +4,24 @@ use serde_json::{Value, json};
 use std::io;
 
 const FILE: &str = "approval-forward.json";
-pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, `resume-run`, or `refreeze-tests`.";
+pub(crate) const REFUSAL: &str = "Nothing was signed or confirmed. Call adlc_next with action next for the current request, or request a new confirmation with the appropriate `confirm` kind: `stop`, `setting`, `archive`, `skip-team-review`, or `resume-run`.";
 
 // Unix reads 32 bytes from the OS. On other platforms, current std RandomState
 // uses SipHash-1-3 with 128-bit OS-seeded keys (cached per thread and varied
 // per state). Hashing several outputs mixes values unpredictable without those
 // keys. The standard library does not promise this algorithm or a CSPRNG API.
 pub(crate) fn random() -> io::Result<[u8; 32]> {
-    let mut bytes = [0; 32];
     #[cfg(unix)]
     {
         use std::io::Read;
+        let mut bytes = [0; 32];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
     #[cfg(not(unix))]
     {
-        bytes = random_fallback();
+        Ok(random_fallback())
     }
-    Ok(bytes)
 }
 
 #[cfg(any(not(unix), test))]
@@ -96,7 +96,28 @@ pub(crate) fn issue_approval(repo: &Repo, reply: &Value, hash: &str) -> Result<(
     {
         return Err(io_error("approval changed"));
     }
-    state::save_json_atomic(&dir, FILE, &json!({"question":id,"hash":hash})).map_err(io_error)
+    // The prompt shows no ids: the record binds its nonce to the approval and to the
+    // covered digest, so a changed plan cannot take an answer to the old prompt.
+    let digest = crate::planning::covered_plan(&repo.top, run)
+        .map_err(|error| io_error(error.message))?
+        .hash();
+    if format!("approval-{}", &digest[7..19]) != id {
+        return Err(io_error("approval changed"));
+    }
+    state::save_json_atomic(
+        &dir,
+        FILE,
+        &json!({"question":id,"digest":digest,"hash":hash}),
+    )
+    .map_err(io_error)
+}
+
+/// Whether the stored nonce record was issued for the covered digest `digest`.
+pub(crate) fn covers(dir: &std::path::Path, digest: &str) -> bool {
+    std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|record| record["digest"] == digest)
 }
 
 /// Drop proof when its question closes, so reopening the same id cannot revive it.

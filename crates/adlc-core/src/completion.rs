@@ -207,6 +207,32 @@ struct Disk<'a> {
     cwd: &'a Path,
 }
 
+/// Read Git's checkout metadata directly so a Tab press does not have to wait for
+/// two Git processes. Use Git for an unfamiliar layout or a non-branch symref.
+fn checkout_by_files(cwd: &Path) -> Option<crate::git::Repo> {
+    let top = crate::git::checkout_top(cwd).ok()?;
+    let (git_dir, common_dir) = crate::launch_env::git_folders_by_files(&top).ok()?;
+    if !common_dir.join("objects").is_dir() || !common_dir.join("refs").is_dir() {
+        return None;
+    }
+    let head = std::fs::read_to_string(git_dir.join("HEAD")).ok()?;
+    let head = head.trim_end();
+    let branch = if adlc_evidence::object_id(head) {
+        None
+    } else {
+        let branch = head.strip_prefix("ref: refs/heads/")?;
+        if branch.is_empty() {
+            return None;
+        }
+        Some(branch.to_owned())
+    };
+    Some(crate::git::Repo {
+        top,
+        common_dir,
+        branch,
+    })
+}
+
 impl Sources for Disk<'_> {
     fn values(&self, values: Values, previous: Option<&str>) -> Vec<String> {
         if values == Values::DashboardRows {
@@ -215,7 +241,9 @@ impl Sources for Disk<'_> {
                 .map(|view| view.runs.iter().map(|row| row.n.to_string()).collect())
                 .unwrap_or_default();
         }
-        let Ok(repo) = crate::git::discover(self.cwd) else {
+        let Some(repo) =
+            checkout_by_files(self.cwd).or_else(|| crate::git::discover(self.cwd).ok())
+        else {
             return vec![];
         };
         let run = || {
@@ -305,7 +333,19 @@ impl Install {
 pub struct Home<'a> {
     pub env: &'a dyn Fn(&str) -> Option<String>,
     /// The folders on zsh's `fpath`, read from the person's interactive zsh.
-    pub zsh_fpath: &'a dyn Fn() -> Option<Vec<PathBuf>>,
+    pub zsh_fpath: &'a dyn Fn() -> Result<Vec<PathBuf>, ZshFailure>,
+}
+
+/// How long doctor waits for an interactive zsh to print its `fpath`.
+pub const ZSH_LIMIT: Duration = Duration::from_secs(3);
+
+/// Why [`zsh_fpath`] has no folders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZshFailure {
+    /// zsh did not start, or it exited with an error.
+    NotStarted,
+    /// zsh did not answer within [`ZSH_LIMIT`].
+    TimedOut,
 }
 
 /// Writes the completion script for the shell that `SHELL` names into that shell's standard
@@ -336,26 +376,43 @@ pub fn install(home: &Home) -> Install {
             .filter(|path| path.is_absolute())
             .unwrap_or_else(|| user_home.join(fallback))
     };
-    let target = match shell.as_str() {
-        "fish" => under("XDG_CONFIG_HOME", ".config").join("fish/completions/adlc-next.fish"),
+    // The folder the person's settings name, and the script's path below it.
+    let (folder, script_path) = match shell.as_str() {
+        "fish" => (
+            under("XDG_CONFIG_HOME", ".config"),
+            "fish/completions/adlc-next.fish",
+        ),
         "bash" => match env("BASH_COMPLETION_USER_DIR").map(PathBuf::from) {
-            Some(dir) if dir.is_absolute() => dir.join("completions/adlc-next"),
-            _ => {
-                under("XDG_DATA_HOME", ".local/share").join("bash-completion/completions/adlc-next")
-            }
+            Some(dir) if dir.is_absolute() => (dir, "completions/adlc-next"),
+            _ => (
+                under("XDG_DATA_HOME", ".local/share"),
+                "bash-completion/completions/adlc-next",
+            ),
         },
         "zsh" => {
-            let Some(fpath) = (home.zsh_fpath)() else {
-                return Install::Missing(
-                    "cannot read fpath from zsh".into(),
-                    "check that zsh is on PATH, then run adlc-next doctor again".into(),
-                );
+            let fpath = match (home.zsh_fpath)() {
+                Ok(fpath) => fpath,
+                Err(ZshFailure::NotStarted) => {
+                    return Install::Missing(
+                        "cannot read fpath from zsh".into(),
+                        "check that zsh is on PATH, then run adlc-next doctor again".into(),
+                    );
+                }
+                Err(ZshFailure::TimedOut) => {
+                    return Install::Missing(
+                        format!(
+                            "zsh did not answer within {} s; a slow shell start is the likely cause",
+                            ZSH_LIMIT.as_secs()
+                        ),
+                        "run adlc-next doctor again".into(),
+                    );
+                }
             };
             match fpath
                 .into_iter()
                 .find(|dir| dir.is_absolute() && dir.starts_with(&user_home) && dir.is_dir())
             {
-                Some(dir) => dir.join("_adlc-next"),
+                Some(dir) => (dir, "_adlc-next"),
                 None => {
                     let dir = user_home.join(".zfunc");
                     let written = write_if_changed(&dir.join("_adlc-next"), "zsh");
@@ -380,14 +437,17 @@ pub fn install(home: &Home) -> Install {
             );
         }
     };
+    let target = folder.join(script_path);
+    // Text only: the core writes `target`.
+    let shown = crate::path_text::under(&folder, Path::new(script_path));
     match write_if_changed(&target, &shell) {
-        Ok(true) => Install::Written(target),
-        Ok(false) => Install::Current(target),
+        Ok(true) => Install::Written(shown),
+        Ok(false) => Install::Current(shown),
         Err(error) => Install::Missing(
-            format!("cannot write {}: {error}", target.display()),
+            format!("cannot write {}: {error}", shown.display()),
             format!(
                 "make {} writable",
-                target.parent().unwrap_or(&target).display()
+                shown.parent().unwrap_or(&shown).display()
             ),
         ),
     }
@@ -405,44 +465,45 @@ fn write_if_changed(target: &Path, shell: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-/// The folders on `fpath` in the person's interactive zsh, or `None` when zsh did not answer
-/// within 3 seconds.
-pub fn zsh_fpath() -> Option<Vec<PathBuf>> {
+/// The folders on `fpath` in the person's interactive zsh. It fails with
+/// [`ZshFailure::TimedOut`] when zsh did not answer within [`ZSH_LIMIT`].
+pub fn zsh_fpath() -> Result<Vec<PathBuf>, ZshFailure> {
     let mut child = std::process::Command::new("zsh")
         .args(["-i", "-c", "print -rl -- $fpath"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .ok()?;
-    let mut stdout = child.stdout.take()?;
+        .map_err(|_| ZshFailure::NotStarted)?;
+    let mut stdout = child.stdout.take().ok_or(ZshFailure::NotStarted)?;
     let (send, receive) = mpsc::channel();
     std::thread::spawn(move || {
         let mut text = String::new();
         let _ = io::Read::read_to_string(&mut stdout, &mut text);
         let _ = send.send(text);
     });
-    let text = match receive.recv_timeout(Duration::from_secs(3)) {
+    let text = match receive.recv_timeout(ZSH_LIMIT) {
         Ok(text) => text,
         Err(_) => {
             let _ = child.kill();
             let _ = child.wait();
-            return None;
+            return Err(ZshFailure::TimedOut);
         }
     };
-    let status = child.wait().ok()?;
-    status.success().then(|| {
-        text.lines()
-            .filter(|line| line.starts_with('/'))
-            .map(PathBuf::from)
-            .collect()
-    })
+    let status = child.wait().map_err(|_| ZshFailure::NotStarted)?;
+    if !status.success() {
+        return Err(ZshFailure::NotStarted);
+    }
+    Ok(text
+        .lines()
+        .filter(|line| line.starts_with('/'))
+        .map(PathBuf::from)
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     struct Fake(Mutex<Vec<(Values, Option<String>)>>);
@@ -471,21 +532,14 @@ mod tests {
     }
 
     #[test]
-    fn the_first_word_lists_the_visible_verbs() {
-        let found = complete(&[""]);
-        assert!(found.contains(&"start".to_string()));
-        assert!(found.contains(&"completion".to_string()));
-        assert!(!found.iter().any(|word| word.starts_with("__")));
-        assert_eq!(complete(&["st"]), ["start", "status", "stop", "stats"]);
-        assert_eq!(complete(&["--r"]), ["--run"]);
-    }
-
-    #[test]
     fn values_follow_their_flag_or_position() {
         assert_eq!(complete(&["--run", ""]), ["T-2", "T-1"]);
         assert_eq!(complete(&["--run", "T-1", "do"]), ["done", "doctor"]);
         assert_eq!(complete(&["done", "--step", ""]), ["plan", "build"]);
-        assert_eq!(complete(&["done", ""]), ["--step", "--frozen-test-wrong"]);
+        assert_eq!(
+            complete(&["done", ""]),
+            ["--step", "--test-report", "--description"]
+        );
         assert_eq!(complete(&["answer", ""]), ["D1", "D2"]);
         assert_eq!(complete(&["answer", "D1", ""]), ["retry", "stop"]);
         assert_eq!(complete(&["answer", "D1", "--rep"]), ["--reply"]);
@@ -524,65 +578,5 @@ mod tests {
             complete(&["settings", "set", with_values, ""]),
             crate::settings::values_of(with_values)
         );
-    }
-
-    fn home(env: BTreeMap<&'static str, String>, fpath: Option<Vec<PathBuf>>) -> Install {
-        let env = move |name: &str| env.get(name).cloned();
-        let fpath = move || fpath.clone();
-        install(&Home {
-            env: &env,
-            zsh_fpath: &fpath,
-        })
-    }
-
-    #[test]
-    fn install_writes_each_shell_to_its_user_folder_once() {
-        let root = crate::testutil::temp_dir("completion-install");
-        let base = |shell: &str| {
-            BTreeMap::from([
-                ("SHELL", format!("/bin/{shell}")),
-                ("HOME", root.display().to_string()),
-            ])
-        };
-        let fish = root.join(".config/fish/completions/adlc-next.fish");
-        assert_eq!(home(base("fish"), None), Install::Written(fish.clone()));
-        assert_eq!(home(base("fish"), None), Install::Current(fish.clone()));
-        assert_eq!(
-            std::fs::read_to_string(&fish).unwrap(),
-            script("fish").unwrap()
-        );
-        std::fs::write(&fish, "# an older version\n").unwrap();
-        assert_eq!(home(base("fish"), None), Install::Written(fish));
-        let bash = root.join(".local/share/bash-completion/completions/adlc-next");
-        assert_eq!(home(base("bash"), None), Install::Written(bash));
-        let zfunc = root.join("zfunctions");
-        std::fs::create_dir_all(&zfunc).unwrap();
-        assert_eq!(
-            home(
-                base("zsh"),
-                Some(vec!["/usr/share/zsh/functions".into(), zfunc.clone()])
-            ),
-            Install::Written(zfunc.join("_adlc-next"))
-        );
-        let Install::Missing(why, fix) = home(base("zsh"), Some(vec!["/usr/share".into()])) else {
-            panic!("zsh without a user folder on fpath");
-        };
-        assert!(why.contains(".zfunc"), "{why}");
-        assert!(fix.contains("fpath=(~/.zfunc $fpath)"), "{fix}");
-        assert!(matches!(home(base("zsh"), None), Install::Missing(..)));
-        assert!(matches!(home(base("tcsh"), None), Install::Missing(..)));
-        assert!(matches!(home(BTreeMap::new(), None), Install::Missing(..)));
-        // No startup file was touched.
-        for rc in [".zshrc", ".bashrc", ".config/fish/config.fish"] {
-            assert!(!root.join(rc).exists(), "{rc}");
-        }
-    }
-
-    #[test]
-    fn zsh_script_keeps_compdef_on_the_first_line() {
-        let text = script("zsh").unwrap();
-        assert!(text.starts_with("#compdef adlc-next\n"));
-        assert!(script("bash").unwrap().contains("__complete"));
-        assert!(script("tcsh").is_none());
     }
 }

@@ -19,29 +19,32 @@ pub struct Repo {
 ///
 /// The top folder is the nearest folder with a `.git` entry. A `core.worktree` in clone
 /// config does not move it. Git comes from the trusted lookup and runs with clone
-/// programs turned off.
+/// programs turned off. It starts one git process, and a second one only when the `HEAD`
+/// file is not a plain link to a branch or a commit id. Inside a request, the first lookup
+/// of a top folder starts the git process; later lookups reuse its answer, which also
+/// names the object format for the request's other reads.
 pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
-    let here = cwd
-        .canonicalize()
-        .map_err(|e| no_repo(cwd, &format!("cannot resolve the folder: {e}")))?;
-    let Some(top) = here.ancestors().find(|p| p.join(".git").exists()) else {
-        return Err(no_repo(cwd, "no folder above it holds a .git entry"));
-    };
-    if here.strip_prefix(top).is_ok_and(|rest| {
-        rest.components().next() == Some(std::path::Component::Normal(".git".as_ref()))
-    }) {
-        return Err(no_repo(cwd, "it is inside the git folder"));
-    }
-    let top = plain_path(top.to_path_buf());
-    let out = trusted(
-        &top,
-        cwd,
-        &["rev-parse", "--show-toplevel", "--git-common-dir"],
-    )?;
+    let top = checkout_top(cwd)?;
+    let out = adlc_evidence::reuse_layout(&top, || {
+        trusted(
+            &top,
+            cwd,
+            &[
+                "rev-parse",
+                "--show-toplevel",
+                "--git-common-dir",
+                "--absolute-git-dir",
+                "--show-object-format",
+            ],
+        )
+    })?;
     let mut lines = out.lines();
-    let (Some(shown), Some(common)) = (lines.next(), lines.next()) else {
+    let (Some(shown), Some(common), Some(git_dir), Some(format)) =
+        (lines.next(), lines.next(), lines.next(), lines.next())
+    else {
         return Err(no_repo(cwd, "git printed an unexpected answer"));
     };
+    adlc_evidence::note_object_format(&top, format);
     // `GIT_WORK_TREE` pins the top, so git must report the same folder.
     if Path::new(shown).canonicalize().ok() != top.canonicalize().ok() {
         return Err(no_repo(cwd, "git reported a different top folder"));
@@ -53,16 +56,70 @@ pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
             .canonicalize()
             .map_err(|e| no_repo(cwd, &format!("cannot resolve the shared git folder: {e}")))?,
     );
-    // `symbolic-ref` works before the first commit; it fails on a detached HEAD.
-    let branch = trusted(&top, cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .ok()
-        .map(|b| b.trim().to_string())
-        .filter(|b| !b.is_empty());
+    let branch = match branch_from_head_file(&native_path(git_dir)) {
+        Some(branch) => branch,
+        // `symbolic-ref` works before the first commit; it fails on a detached HEAD.
+        None => trusted(&top, cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
+            .ok()
+            .map(|b| b.trim().to_string())
+            .filter(|b| !b.is_empty()),
+    };
     Ok(Repo {
         top,
         common_dir,
         branch,
     })
+}
+
+/// The current branch, read from the `HEAD` file in the worktree's git folder without a git
+/// process. `Some(None)` is a detached HEAD.
+///
+/// `None` means that git must read it: the file is not a plain file that holds a link to a branch
+/// or a commit id. Examples are the reftable ref store, which keeps `refs/heads/.invalid` in the
+/// file, and a `HEAD` that is a symbolic link.
+fn branch_from_head_file(git_dir: &Path) -> Option<Option<String>> {
+    let head = git_dir.join("HEAD");
+    if !head.symlink_metadata().ok()?.file_type().is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(head).ok()?;
+    let line = text.strip_suffix('\n')?;
+    if let Some(name) = line.strip_prefix("ref: refs/heads/") {
+        return plain_branch_name(name).then(|| Some(name.to_string()));
+    }
+    let commit = matches!(line.len(), 40 | 64) && line.bytes().all(|b| b.is_ascii_hexdigit());
+    commit.then_some(None)
+}
+
+/// Whether `name` is a branch name that git accepts, by the rules of `git check-ref-format`.
+/// A name that fails, such as reftable's `.invalid`, goes to git instead.
+fn plain_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "@"
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("@{")
+        && !name
+            .bytes()
+            .any(|b| b.is_ascii_control() || b" ~^:?*[\\".contains(&b))
+        && name
+            .split('/')
+            .all(|part| !part.is_empty() && !part.starts_with('.') && !part.ends_with(".lock"))
+}
+
+pub(crate) fn checkout_top(cwd: &Path) -> Result<PathBuf, Refusal> {
+    let here = cwd
+        .canonicalize()
+        .map_err(|e| no_repo(cwd, &format!("cannot resolve the folder: {e}")))?;
+    let Some(top) = here.ancestors().find(|p| p.join(".git").exists()) else {
+        return Err(no_repo(cwd, "no folder above it holds a .git entry"));
+    };
+    if here.strip_prefix(top).is_ok_and(|rest| {
+        rest.components().next() == Some(std::path::Component::Normal(".git".as_ref()))
+    }) {
+        return Err(no_repo(cwd, "it is inside the git folder"));
+    }
+    Ok(plain_path(top.to_path_buf()))
 }
 
 /// Whether `cwd` is outside every git checkout: no folder from it upward has a `.git`
@@ -132,6 +189,20 @@ pub(crate) fn plain_path(path: PathBuf) -> PathBuf {
     #[cfg(not(windows))]
     {
         path
+    }
+}
+
+/// A path that git printed, in the spelling of [`plain_path`]. Git for Windows prints `/`
+/// separators, such as `D:/a/b`; on Windows they become `\`. On other platforms the text does
+/// not change.
+pub(crate) fn native_path(text: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        plain_path(PathBuf::from(text.replace('/', "\\")))
+    }
+    #[cfg(not(windows))]
+    {
+        PathBuf::from(text)
     }
 }
 
@@ -289,12 +360,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("tests")).unwrap();
         std::fs::write(repo.join("tests/fee.test.ts"), "it('charges a fee')\n").unwrap();
         for args in [&["add", "."][..], &["commit", "--quiet", "-m", "base"][..]] {
-            let status = adlc_conformance::test_env::git()
-                .args(args)
-                .current_dir(&*repo)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            crate::testutil::git(&repo, args).unwrap();
         }
         let head = git_read(&repo, &["rev-parse", "HEAD"]).unwrap();
         let empty = temp_dir("git-read-env-objects");
@@ -383,25 +449,233 @@ mod tests {
         );
     }
 
+    /// Set in the child test process that counts the git starts of `discover`.
+    const DISCOVER_CHILD: &str = "ADLC_TEST_DISCOVER_CHILD";
+
+    /// The git processes that started, as the `GIT_TRACE2_EVENT` file at `trace` shows.
+    fn git_starts(trace: &Path) -> usize {
+        std::fs::read_to_string(trace)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["event"] == "start"
+            })
+            .count()
+    }
+
     #[test]
     fn discover_finds_top_common_dir_and_branch() {
+        let name = "git::tests::discover_finds_top_common_dir_and_branch";
+        if std::env::var_os(DISCOVER_CHILD).is_none() {
+            let scratch = temp_dir("git-discover-trace");
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", name, "--nocapture"]);
+            adlc_conformance::test_env::isolate_git_config(&mut command);
+            let out = command
+                .env(DISCOVER_CHILD, "1")
+                .env("GIT_TRACE2_EVENT", scratch.join("trace.jsonl"))
+                .output()
+                .unwrap();
+            adlc_conformance::test_env::relay_skips(&out.stderr);
+            adlc_conformance::test_env::assert_ran_one_test(&out);
+            return;
+        }
+        let trace = PathBuf::from(std::env::var_os("GIT_TRACE2_EVENT").unwrap());
+        let git = |dir: &Path, args: &[&str]| {
+            crate::testutil::git(dir, args).unwrap();
+        };
         let repo = temp_repo("git-discover");
         let sub = repo.join("a").join("b");
         std::fs::create_dir_all(&sub).unwrap();
-        let found = discover(&sub).unwrap();
-        assert_eq!(
-            found.top.canonicalize().unwrap(),
-            repo.canonicalize().unwrap()
-        );
-        assert!(found.common_dir.is_absolute(), "{:?}", found.common_dir);
-        assert_eq!(
-            found.common_dir.canonicalize().unwrap(),
-            repo.join(".git").canonicalize().unwrap()
-        );
-        assert!(
-            found.branch.is_some_and(|b| !b.is_empty()),
-            "an unborn branch still has a name"
-        );
+        let side = temp_dir("git-discover-side");
+        let side = side.join("side");
+        let reftable = temp_dir("git-discover-reftable");
+        let reftable_made = adlc_conformance::test_env::git_in(
+            &reftable,
+            &[
+                "init",
+                "--quiet",
+                "--ref-format=reftable",
+                "--initial-branch=trunk",
+            ],
+        )
+        .is_ok();
+        if !reftable_made {
+            adlc_conformance::test_env::skip_for_missing_git_feature(
+                name,
+                "make a repository with the reftable ref store",
+            );
+        }
+        let link_head = || {
+            git(&repo, &["checkout", "--quiet", "feat/rows"]);
+            let head = repo.join(".git/HEAD");
+            std::fs::remove_file(&head).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink("refs/heads/feat/rows", head).unwrap();
+        };
+        let none = || {};
+        let commit_on_a_branch = || {
+            git(&repo, &["commit", "--quiet", "--allow-empty", "-m", "Base"]);
+            git(&repo, &["checkout", "--quiet", "-b", "feat/rows"]);
+        };
+        let detach = || git(&repo, &["checkout", "--quiet", "--detach"]);
+        let add_worktree = || {
+            git(
+                &repo,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "-b",
+                    "side",
+                    side.to_str().unwrap(),
+                ],
+            )
+        };
+        /// One discovery: the folder it runs in and what it must find.
+        struct Row<'a> {
+            row: &'a str,
+            runs: bool,
+            set_up: &'a dyn Fn(),
+            folder: &'a Path,
+            top: &'a Path,
+            common_dir: PathBuf,
+            branch: Option<&'a str>,
+            git_starts: usize,
+        }
+        let rows = [
+            Row {
+                row: "an unborn branch, from a subfolder",
+                runs: true,
+                set_up: &none,
+                folder: &sub,
+                top: &repo,
+                common_dir: repo.join(".git"),
+                branch: Some("master"),
+                git_starts: 1,
+            },
+            Row {
+                row: "a branch with a slash in its name",
+                runs: true,
+                set_up: &commit_on_a_branch,
+                folder: &repo,
+                top: &repo,
+                common_dir: repo.join(".git"),
+                branch: Some("feat/rows"),
+                git_starts: 1,
+            },
+            Row {
+                row: "a detached HEAD",
+                runs: true,
+                set_up: &detach,
+                folder: &repo,
+                top: &repo,
+                common_dir: repo.join(".git"),
+                branch: None,
+                git_starts: 1,
+            },
+            Row {
+                row: "a linked worktree",
+                runs: true,
+                set_up: &add_worktree,
+                folder: &side,
+                top: &side,
+                common_dir: repo.join(".git"),
+                branch: Some("side"),
+                git_starts: 1,
+            },
+            // Git reads a HEAD that is a symbolic link itself.
+            Row {
+                row: "a HEAD that is a symbolic link",
+                runs: cfg!(unix),
+                set_up: &link_head,
+                folder: &repo,
+                top: &repo,
+                common_dir: repo.join(".git"),
+                branch: Some("feat/rows"),
+                git_starts: 2,
+            },
+            // The reftable ref store keeps a placeholder in the HEAD file.
+            Row {
+                row: "the reftable ref store",
+                runs: reftable_made,
+                set_up: &none,
+                folder: &reftable,
+                top: &reftable,
+                common_dir: reftable.join(".git"),
+                branch: Some("trunk"),
+                git_starts: 2,
+            },
+        ];
+        for Row {
+            row,
+            runs,
+            set_up,
+            folder,
+            top,
+            common_dir,
+            branch,
+            git_starts: starts,
+        } in rows
+        {
+            if !runs {
+                continue;
+            }
+            set_up();
+            std::fs::write(&trace, "").unwrap();
+            let found = discover(folder).unwrap_or_else(|refusal| panic!("{row}: {refusal:?}"));
+            assert_eq!(git_starts(&trace), starts, "{row}: git starts");
+            assert_eq!(
+                found.top.canonicalize().unwrap(),
+                top.canonicalize().unwrap(),
+                "{row}"
+            );
+            assert!(
+                found.common_dir.is_absolute(),
+                "{row}: {:?}",
+                found.common_dir
+            );
+            assert_eq!(
+                found.common_dir.canonicalize().unwrap(),
+                common_dir.canonicalize().unwrap(),
+                "{row}"
+            );
+            assert_eq!(found.branch.as_deref(), branch, "{row}");
+        }
+    }
+
+    #[test]
+    fn only_a_plain_branch_link_or_commit_id_in_head_skips_git() {
+        let dir = temp_dir("git-head-file");
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        for (row, text, expected) in [
+            ("a branch", "ref: refs/heads/main\n", Some(Some("main"))),
+            (
+                "a nested branch",
+                "ref: refs/heads/feat/rows\n",
+                Some(Some("feat/rows")),
+            ),
+            ("a commit id", &format!("{id}\n"), Some(None)),
+            ("reftable's placeholder", "ref: refs/heads/.invalid\n", None),
+            (
+                "a link outside refs/heads",
+                "ref: refs/remotes/origin/main\n",
+                None,
+            ),
+            ("no final newline", "ref: refs/heads/main", None),
+            ("a second line", "ref: refs/heads/main\nmore\n", None),
+            ("a name with a space", "ref: refs/heads/a b\n", None),
+            ("a name with two dots", "ref: refs/heads/a..b\n", None),
+            ("a lock name", "ref: refs/heads/a.lock\n", None),
+            ("a short id", "0123abc\n", None),
+        ] {
+            std::fs::write(dir.join("HEAD"), text).unwrap();
+            assert_eq!(
+                branch_from_head_file(&dir),
+                expected.map(|branch| branch.map(str::to_string)),
+                "{row}"
+            );
+        }
     }
 
     #[test]
@@ -527,12 +801,7 @@ mod tests {
             ("core.worktree", decoy.to_str().unwrap()),
             ("core.fsmonitor", repo.join("fsmonitor").to_str().unwrap()),
         ] {
-            let status = adlc_conformance::test_env::git()
-                .args(["config", "--local", key, value])
-                .current_dir(&repo)
-                .status()
-                .unwrap();
-            assert!(status.success());
+            crate::testutil::git(&repo, &["config", "--local", key, value]).unwrap();
         }
         let path = std::env::join_paths(
             std::iter::once(repo.join("bin"))
@@ -552,6 +821,7 @@ mod tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 
     #[cfg(windows)]
@@ -573,6 +843,21 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "{out:?}");
+    }
+
+    #[test]
+    fn a_path_that_git_printed_has_the_native_spelling() {
+        #[cfg(not(windows))]
+        assert_eq!(native_path("/a/b c/d"), PathBuf::from("/a/b c/d"));
+        #[cfg(windows)]
+        for (input, expected) in [
+            ("D:/a/b c/d", r"D:\a\b c\d"),
+            (r"D:\a\b", r"D:\a\b"),
+            ("//host/share/a", r"\\host\share\a"),
+            (r"\\?\D:\a", r"D:\a"),
+        ] {
+            assert_eq!(native_path(input).as_os_str(), expected, "{input}");
+        }
     }
 
     #[cfg(windows)]

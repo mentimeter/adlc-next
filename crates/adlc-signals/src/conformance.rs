@@ -249,6 +249,9 @@ pub fn gates_reply(v: &Value) -> Value {
         "configured": table.configured,
         "level": table.level,
         "values": values,
+        "remoteApprovalRequired": table.remote_approval_required,
+        "ownerCountersignRequired": table.owner_countersign_required,
+        "chatApprovalAllowed": table.chat_approval_allowed,
     })
 }
 /// Which human gate a grant opens (contract §12, "Run grants"). Without `grant`, the run
@@ -319,8 +322,8 @@ pub fn grants_reply(v: &Value) -> Value {
     }
     let changed = strings(&v["changed"]);
     let gate = v["gate"].as_str().unwrap_or_default();
-    // A question vector is a decision after the plan: a waiver, a review decision or a
-    // re-freeze, with the run's signals.
+    // A question vector is a decision after the plan: a waiver or a review decision, with
+    // the run's signals.
     let decided = match v["question"].as_str() {
         Some(question) => {
             let Some(signals) = strings(&v["signals"])

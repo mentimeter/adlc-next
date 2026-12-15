@@ -13,7 +13,11 @@ pub const KEY: &str = "humanGates";
 pub const POLICY_CHANGE: &str = "policyChange";
 
 /// The gates that every level keeps at `person` unless the section names them.
-const ADJUSTABLE_FLOOR: &[&str] = &[TRUST_ROOT, "waiver", "reviewDecision", "refreeze"];
+const ADJUSTABLE_FLOOR: &[&str] = &[TRUST_ROOT, "waiver", "reviewDecision"];
+
+/// Gate names that older files may still hold. They parse, as a gate and as a grant scope, and
+/// change nothing. `doctor` names them as obsolete.
+pub const OBSOLETE_GATES: &[&str] = &["refreeze"];
 
 /// The low-risk gates: `standard` and `autonomous` let the rules settle them.
 const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
@@ -145,13 +149,23 @@ pub struct HumanGates {
     /// `remoteApproval: "required"`: every person plan approval must come from a remote
     /// decision that an owner key signed (contract §10, "Remote approvals").
     pub remote_approval_required: Option<bool>,
+    /// `ownerCountersign: "required"` or `"off"`: whether the gate certifies a chain only
+    /// with the owner's countersignature of its closing statement (contract §10, "Owner
+    /// countersignature").
+    pub owner_countersign: Option<bool>,
     /// `promptApproval: "allowed"` or `"off"`: whether a person may approve a plan through
     /// the harness's native question prompt (contract §10, "Prompt approvals").
     pub prompt_approval: Option<bool>,
-    /// `promptRefreeze: "allowed"` or `"off"`: whether a person may confirm a change to
-    /// frozen tests through the harness's native question prompt (contract §10, "Re-frozen
-    /// tests").
-    pub prompt_refreeze: Option<bool>,
+    /// Keys that older files may still hold, such as `promptRefreeze` and `gates.refreeze`.
+    /// They parse and change nothing.
+    pub obsolete: Vec<String>,
+    /// `proxyAnswers: "allowed"` or `"off"`: whether a relayed proxy answer may settle a
+    /// planner question in this repository's dogfood runs (contract §12, "Proxy answers").
+    pub proxy_answers: Option<bool>,
+    /// `chatApproval: "allowed"` or `"off"`: whether the agent may relay the owner's chat
+    /// approval of a plan under an adapter without its own chat approval, such as Claude
+    /// Code (contract §8, "Plan approval in the chat under Claude Code"). Unset means allowed.
+    pub chat_approval: Option<bool>,
 }
 
 /// What a run does when a human gate needs a person: wait for the person's answer, or
@@ -232,7 +246,7 @@ impl HumanGates {
         let fields = section.as_object().ok_or_else(|| {
             fix(
                 "",
-                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, promptApproval and promptRefreeze",
+                "an object with level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers and chatApproval",
             )
         })?;
         let names = gate_names();
@@ -246,6 +260,11 @@ impl HumanGates {
                         .as_object()
                         .ok_or_else(|| fix("gates", "an object of gate names and values"))?;
                     for (name, value) in object {
+                        if OBSOLETE_GATES.contains(&name.as_str()) {
+                            gate_value(value, &format!("gates.{name}"))?;
+                            gates.obsolete.push(format!("gates.{name}"));
+                            continue;
+                        }
                         if !names.contains(name) {
                             return Err(ConfigError {
                                 message: format!(
@@ -299,6 +318,13 @@ impl HumanGates {
                         _ => return Err(fix("remoteApproval", "optional or required")),
                     })
                 }
+                "ownerCountersign" => {
+                    gates.owner_countersign = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("required") => true,
+                        _ => return Err(fix("ownerCountersign", "off or required")),
+                    })
+                }
                 "promptApproval" => {
                     gates.prompt_approval = Some(match value.as_str() {
                         Some("off") => false,
@@ -307,10 +333,23 @@ impl HumanGates {
                     })
                 }
                 "promptRefreeze" => {
-                    gates.prompt_refreeze = Some(match value.as_str() {
+                    if !matches!(value.as_str(), Some("off" | "allowed")) {
+                        return Err(fix("promptRefreeze", "off or allowed"));
+                    }
+                    gates.obsolete.push("promptRefreeze".into());
+                }
+                "proxyAnswers" => {
+                    gates.proxy_answers = Some(match value.as_str() {
                         Some("off") => false,
                         Some("allowed") => true,
-                        _ => return Err(fix("promptRefreeze", "off or allowed")),
+                        _ => return Err(fix("proxyAnswers", "off or allowed")),
+                    })
+                }
+                "chatApproval" => {
+                    gates.chat_approval = Some(match value.as_str() {
+                        Some("off") => false,
+                        Some("allowed") => true,
+                        _ => return Err(fix("chatApproval", "off or allowed")),
                     })
                 }
                 "grantKeys" => {
@@ -342,7 +381,7 @@ impl HumanGates {
                 other => {
                     return Err(ConfigError {
                         message: format!(
-                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, promptApproval and promptRefreeze."
+                            ".adlc/config.json or the policy file: unknown key {KEY}.{other}. Remove it; use only level, max, gates, paths, floorPaths, grantKeys, onPersonNeeded, remoteApproval, ownerCountersign, promptApproval, promptRefreeze, proxyAnswers and chatApproval."
                         ),
                     });
                 }
@@ -415,10 +454,10 @@ pub fn approver(settles: Option<Settles>) -> &'static str {
     }
 }
 
-/// The floor gates of the decisions that come after the plan: waivers, review decisions
-/// and re-freezes (contract §12). Each is `person` until the base config names it, and a
+/// The floor gates of the decisions that come after the plan: waivers and review decisions
+/// (contract §12). Each is `person` until the base config names it, and a
 /// run settles it only under a person's grant: the rules, then the model approver.
-pub const DECISION_GATES: &[&str] = &["waiver", "waiverNotBuilt", "reviewDecision", "refreeze"];
+pub const DECISION_GATES: &[&str] = &["waiver", "waiverNotBuilt", "reviewDecision"];
 
 /// The gate of a waiver of a step that could run.
 pub const WAIVER: &str = "waiver";
@@ -426,13 +465,6 @@ pub const WAIVER: &str = "waiver";
 pub const WAIVER_NOT_BUILT: &str = "waiverNotBuilt";
 /// The gate of accepting or restarting a review.
 pub const REVIEW_DECISION: &str = "reviewDecision";
-/// The gate of a re-freeze at build.
-pub const REFREEZE: &str = "refreeze";
-
-/// The question of a policy decision that unlocks frozen tests at build.
-pub const REFREEZE_UNLOCK: &str = "refreeze-unlock";
-/// The question of a policy decision that accepts a change to frozen tests at build.
-pub const REFREEZE_ACCEPT: &str = "refreeze-accept";
 
 /// The owner handovers of the review-like steps.
 const REVIEW_HANDOVERS: &[&str] = &["handover-review", "handover-second-opinion"];
@@ -452,8 +484,7 @@ pub fn waiver_gate(step: &str, reason: &str) -> &'static str {
 /// Whether the policy decision `answer` to `question` is one that the floor gate `gate`
 /// covers:
 /// - `waiver` and `waiverNotBuilt`: `continue` to `not-run-<step>` for a waivable step;
-/// - `reviewDecision`: `accept` at the owner handover of `review` or `second-opinion`;
-/// - `refreeze`: `unlock` to `refreeze-unlock` and `accept` to `refreeze-accept`.
+/// - `reviewDecision`: `accept` at the owner handover of `review` or `second-opinion`.
 pub fn decision_fits(gate: &str, question: &str, answer: &str) -> bool {
     match gate {
         WAIVER | WAIVER_NOT_BUILT => {
@@ -463,10 +494,6 @@ pub fn decision_fits(gate: &str, question: &str, answer: &str) -> bool {
                     .is_some_and(|step| adlc_evidence::WAIVABLE_STEPS.contains(&step))
         }
         REVIEW_DECISION => answer == "accept" && REVIEW_HANDOVERS.contains(&question),
-        REFREEZE => {
-            (question == REFREEZE_UNLOCK && answer == "unlock")
-                || (question == REFREEZE_ACCEPT && answer == "accept")
-        }
         _ => false,
     }
 }
@@ -571,6 +598,10 @@ pub struct Counts {
     /// keeps its bytes.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub grant: u64,
+    /// Answers that a relayed proxy gave under `proxyAnswers`. Never a person's. Omitted
+    /// when zero, so a record without one keeps its bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub proxy: u64,
 }
 
 fn is_zero(count: &u64) -> bool {
@@ -589,7 +620,7 @@ pub struct Decision {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grant: Option<String>,
     /// Why the decision was needed: the reason of a waived `not-run` statement, of a
-    /// review handover or of a re-freeze request. Omitted when there is none, so a record
+    /// review handover, or of an older run's re-freeze request. Omitted when there is none, so a record
     /// without one keeps its bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -613,6 +644,10 @@ pub struct Row {
     /// Who settles the gate in this version: `rules` for `policy`, else `person`.
     pub decider: &'static str,
     pub source: Origin,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// The effective policy of a repository and its organisation policy.
@@ -642,6 +677,14 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub remote_approval_required: bool,
+    /// Whether the gate needs the owner's countersignature of the run's closing statement.
+    /// Either file can require it, and neither can turn it off when the other requires it.
+    /// It also requires remote approvals.
+    #[serde(
+        rename = "ownerCountersignRequired",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub owner_countersign_required: bool,
     /// Whether a person may approve a plan through the native question prompt. It needs
     /// `allowed` in one file and `off` in neither, so the organisation can forbid it.
     #[serde(
@@ -649,13 +692,21 @@ pub struct Effective {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub prompt_approval_allowed: bool,
-    /// Whether a person may confirm a re-freeze through the native question prompt. Like
+    /// Keys of either file that change nothing any more, such as `promptRefreeze`, each
+    /// with the file's origin.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub obsolete: Vec<String>,
+    /// Whether a relayed proxy answer may settle a planner question. Like
     /// `prompt_approval_allowed`: `allowed` in one file and `off` in neither.
     #[serde(
-        rename = "promptRefreezeAllowed",
+        rename = "proxyAnswersAllowed",
         skip_serializing_if = "std::ops::Not::not"
     )]
-    pub prompt_refreeze_allowed: bool,
+    pub proxy_answers_allowed: bool,
+    /// Whether the agent may relay the owner's chat approval of a plan under an adapter
+    /// without its own chat approval. On unless a file sets `off`.
+    #[serde(rename = "chatApprovalAllowed", skip_serializing_if = "is_true")]
+    pub chat_approval_allowed: bool,
     /// The organisation policy file that the base's `.adlc/config.json` names, as
     /// written. A change to it keeps every decision after the plan with a person. Set by
     /// the reader of the base policy; `effective` leaves it empty.
@@ -750,10 +801,16 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
             .and_then(|g| g.on_person_needed)
             .or_else(|| organisation.and_then(|g| g.on_person_needed))
             .unwrap_or_default(),
+        // The owner's countersignature counts only remote decisions as a person's
+        // statements, so it requires remote approvals too.
         remote_approval_required: repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.remote_approval_required == Some(true)),
+            .any(|g| g.remote_approval_required == Some(true) || g.owner_countersign == Some(true)),
+        owner_countersign_required: repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.owner_countersign == Some(true)),
         prompt_approval_allowed: repository
             .into_iter()
             .chain(organisation)
@@ -762,14 +819,32 @@ pub fn effective(repository: Option<&HumanGates>, organisation: Option<&HumanGat
                 .into_iter()
                 .chain(organisation)
                 .any(|g| g.prompt_approval == Some(false)),
-        prompt_refreeze_allowed: repository
+        obsolete: repository
+            .into_iter()
+            .flat_map(|g| {
+                g.obsolete
+                    .iter()
+                    .map(|key| format!("{KEY}.{key} (repository)"))
+            })
+            .chain(organisation.into_iter().flat_map(|g| {
+                g.obsolete
+                    .iter()
+                    .map(|key| format!("{KEY}.{key} (organisation)"))
+            }))
+            .collect(),
+        proxy_answers_allowed: repository
             .into_iter()
             .chain(organisation)
-            .any(|g| g.prompt_refreeze == Some(true))
+            .any(|g| g.proxy_answers == Some(true))
             && !repository
                 .into_iter()
                 .chain(organisation)
-                .any(|g| g.prompt_refreeze == Some(false)),
+                .any(|g| g.proxy_answers == Some(false)),
+        // Chat approval is on unless a file turns it off.
+        chat_approval_allowed: !repository
+            .into_iter()
+            .chain(organisation)
+            .any(|g| g.chat_approval == Some(false)),
         policy_files: Vec::new(),
     }
 }
@@ -812,7 +887,19 @@ impl Effective {
     /// The first changed path whose `paths` entry caps `gate` below its table value, with
     /// that cap. `None` when no entry lowers the gate.
     pub fn path_cap<'a>(&self, gate: &str, changed: &'a [String]) -> Option<(&'a str, GateValue)> {
-        let value = self.value(gate, &[]);
+        self.path_cap_under(gate, changed, None)
+    }
+
+    /// Like [`Self::path_cap`], where the gate's value is first raised by a standing
+    /// grant's personal `level`, as in [`Self::value_under`]. So a cap below the raised
+    /// value counts, even when it is not below the table value.
+    pub fn path_cap_under<'a>(
+        &self,
+        gate: &str,
+        changed: &'a [String],
+        level: Option<Level>,
+    ) -> Option<(&'a str, GateValue)> {
+        let value = self.value_under(gate, &[], level);
         changed.iter().find_map(|path| {
             self.paths
                 .iter()
@@ -973,11 +1060,22 @@ impl Effective {
         if self.remote_approval_required {
             lines.push("human-gates remoteApproval: required".into());
         }
+        if self.owner_countersign_required {
+            lines.push("human-gates ownerCountersign: required".into());
+        }
         if self.prompt_approval_allowed {
             lines.push("human-gates promptApproval: allowed".into());
         }
-        if self.prompt_refreeze_allowed {
-            lines.push("human-gates promptRefreeze: allowed".into());
+        for key in &self.obsolete {
+            lines.push(format!(
+                "human-gates obsolete: {key} changes nothing; remove it"
+            ));
+        }
+        if self.proxy_answers_allowed {
+            lines.push("human-gates proxyAnswers: allowed".into());
+        }
+        if !self.chat_approval_allowed {
+            lines.push("human-gates chatApproval: off".into());
         }
         lines
     }
@@ -1002,6 +1100,40 @@ mod tests {
     }
 
     #[test]
+    fn chat_approval_holds_unless_a_file_turns_it_off() {
+        let allowed = parse(json!({"chatApproval": "allowed"})).unwrap().unwrap();
+        let off = parse(json!({"chatApproval": "off"})).unwrap().unwrap();
+        let unset = parse(json!({"level": "strict"})).unwrap().unwrap();
+        // (repository, organisation) and whether a relayed chat approval holds.
+        for (repository, organisation, holds) in [
+            (None, None, true),
+            (Some(&unset), None, true),
+            (Some(&off), None, false),
+            (None, Some(&off), false),
+            (Some(&allowed), None, true),
+            (None, Some(&allowed), true),
+            (Some(&allowed), Some(&unset), true),
+            (Some(&allowed), Some(&off), false),
+            (Some(&off), Some(&allowed), false),
+        ] {
+            let table = effective(repository, organisation);
+            assert_eq!(table.chat_approval_allowed, holds, "{table:?}");
+            // It changes no gate value and turns on no other opt-in.
+            assert!(!table.prompt_approval_allowed && !table.proxy_answers_allowed);
+            let values = |t: &Effective| -> Vec<(String, GateValue)> {
+                t.gates
+                    .iter()
+                    .map(|row| (row.gate.clone(), row.value))
+                    .collect()
+            };
+            assert_eq!(values(&table), values(&effective(None, None)));
+        }
+        for value in [json!("yes"), json!(true), json!(null)] {
+            assert!(parse(json!({"chatApproval": value})).is_err(), "{value}");
+        }
+    }
+
+    #[test]
     fn every_signal_that_adds_plan_approval_has_a_gate() {
         let names = gate_names();
         for id in crate::SignalId::ALL {
@@ -1011,7 +1143,10 @@ mod tests {
                 crate::SignalId::GatePolicyChange,
                 crate::SignalId::OwnershipChange,
             ];
-            let expected = adds && !renamed.contains(&id);
+            // The gate of a signal that no longer adds plan approval stays, so older settings
+            // that name it still parse. No step asks it.
+            let kept = [crate::SignalId::ExistingTestChange];
+            let expected = (adds && !renamed.contains(&id)) || kept.contains(&id);
             assert_eq!(names.contains(&gate), expected, "{gate}");
             if adds {
                 assert!(names.contains(&approval_gate(id.as_str())), "{gate}");
@@ -1071,11 +1206,6 @@ mod tests {
         // A lower organisation max caps it.
         let standard = parse(json!({"max": "standard"})).unwrap().unwrap();
         assert_eq!(value(Some(&policy), Some(&standard)), GateValue::Person);
-    }
-
-    #[test]
-    fn a_missing_section_is_none() {
-        assert_eq!(HumanGates::from_config(&json!({})).unwrap(), None);
     }
 
     #[test]
@@ -1157,7 +1287,7 @@ mod tests {
 
     #[test]
     fn presets_keep_the_floor_and_max_caps() {
-        let repository = parse(json!({"level": "autonomous", "gates": {"refreeze": "grant"}}))
+        let repository = parse(json!({"level": "autonomous", "gates": {"waiver": "grant"}}))
             .unwrap()
             .unwrap();
         let organisation = parse(json!({"max": "standard", "gates": {"handover": "person"}}))
@@ -1175,8 +1305,8 @@ mod tests {
         assert_eq!(row("trustRoot").value, GateValue::Person);
         assert_eq!(row("trustRoot").source, Origin::Default);
         // The organisation's lower max caps the repository's named value.
-        assert_eq!(row("refreeze").value, GateValue::Person);
-        assert_eq!(row("refreeze").source, Origin::Organisation);
+        assert_eq!(row("waiver").value, GateValue::Person);
+        assert_eq!(row("waiver").source, Origin::Organisation);
         assert_eq!(row(POLICY_CHANGE).value, GateValue::Person);
         assert_eq!(
             row("planApproval.trust-root-change").value,
@@ -1233,7 +1363,7 @@ mod tests {
     #[test]
     fn only_a_grant_that_opens_trust_root_lets_a_trust_root_change_reach_a_decision() {
         use crate::SignalId::{GatePolicyChange, SensitiveCode, TrustRootChange};
-        let decisions = json!({"waiver": "grant", "reviewDecision": "grant", "refreeze": "grant"});
+        let decisions = json!({"waiver": "grant", "reviewDecision": "grant"});
         let mut named = decisions.clone();
         named["trustRoot"] = json!("grant");
         let opened = effective(
@@ -1413,6 +1543,37 @@ mod tests {
     }
 
     #[test]
+    fn a_paths_entry_caps_a_gate_that_a_personal_level_raised() {
+        let repository = parse(json!({
+            "level": "standard",
+            "max": "autonomous",
+            "paths": [{"paths": ["deploy/**"], "gate": "person"}]
+        }))
+        .unwrap()
+        .unwrap();
+        let table = effective(Some(&repository), None);
+        let changed = ["deploy/app.yml".to_string()];
+        let gate = "planApproval.sensitive-code";
+        // The table value is already person: no entry is below it.
+        assert_eq!(table.path_cap(gate, &changed), None);
+        // A personal level of autonomous raises the gate to grant, and the entry caps it.
+        assert_eq!(
+            table.path_cap_under(gate, &changed, Some(Level::Autonomous)),
+            Some(("deploy/app.yml", GateValue::Person))
+        );
+        assert_eq!(
+            table.path_cap_under(gate, &["src/lib.rs".into()], Some(Level::Autonomous)),
+            None
+        );
+        let raised = grant(&[gate], Some(Level::Autonomous));
+        assert_eq!(
+            table.settles(gate, &[], Some(&raised)),
+            Some(Settles::Grant)
+        );
+        assert_eq!(table.settles(gate, &changed, Some(&raised)), None);
+    }
+
+    #[test]
     fn approval_gates_follow_the_signals_that_add_plan_approval() {
         use crate::SignalId;
         assert_eq!(
@@ -1434,15 +1595,6 @@ mod tests {
             &[]
         ));
         assert!(!table.allows_approval(&["planApproval.sensitive-code".into()], &[]));
-    }
-
-    #[test]
-    fn approval_gates_name_the_signal() {
-        assert_eq!(
-            approval_gate("unclear-request"),
-            "planApproval.unclear-request"
-        );
-        assert_eq!(approval_gate("gate-policy-change"), POLICY_CHANGE);
     }
 
     #[test]

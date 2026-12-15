@@ -1,30 +1,630 @@
-import { lstatSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createInterface } from "node:readline";
+
+// The plugin behind index.ts: the connection to the core and every OpenCode hook. index.ts only registers
+// the hooks. The core decides; this code forwards calls and does what the core answers.
+
+// An OpenChamber tool that shows a page in the chat, with or without a client prefix.
+const RENDER = /^(?:[a-z0-9_-]+_)?openchamber_render$/i;
+// OpenChamber's own action tool. Its `file.open` action opens a file for the person.
+const OPENCHAMBER = /^(?:[a-z0-9_-]+_)?openchamber$/i;
+const INSTALL = "adlc-next is unavailable: install adlc-next, put it on PATH, then run adlc-next doctor. It retries on a later call.";
+// The advice after each cause of a stopped core.
+const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before retrying start or answer, and next before retrying done, "
+  + "approve or confirm.";
+// The causes of a stopped core: no reply in time, an exit, a refusal outside any request, or a reply that breaks
+// the protocol.
+const DEAD = "adlc-next did not answer after its time limit, so the plugin stopped it.";
+const BAD = "adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.";
+// A line with no request id and a refusal: the core refused to serve, for example at its launch check. The error
+// quotes the core's own text, so the reader sees why.
+function refused(r) {
+  const f = r?.refusal, text = v => (typeof v === "string" ? v.trim().slice(0, 2000) : "");
+  if (r?.id != null || r?.ok !== false || typeof f !== "object" || f === null || !text(f.message)) return null;
+  return `adlc-next refused to serve: ${[text(f.message), text(f.next)].filter(Boolean).join(" ")}`;
+}
+function gone(code, signal) {
+  return `adlc-next ${signal ? "exited by signal " + signal : code != null ? "exited with code " + code : "exited or closed its output"}.`;
+}
+const LOST = "OpenCode did not return the session within 5 s, so adlc-next did not check or run this call. Retry it; if this repeats, "
+  + "restart OpenCode.";
+
+// The error of a call that missed its time limit. A late start or answer may still take effect.
+function missed(p, pending) {
+  const { op } = p;
+  const advice = /^(start|answer)$/.test(op)
+    ? `adlc-next missed the ${op} time limit and is still running, so the ${op} may still take effect. Do not repeat it: call adlc_next `
+      + "with action status to check it."
+    : `adlc-next is still running but missed the ${op} time limit. Retry; if this repeats, run adlc-next doctor or restart OpenCode.`;
+  return advice + timeoutDetail(p, pending);
+}
+
+function timeoutDetail(p, pending) {
+  const seconds = ((Date.now() - p.sent) / 1000).toFixed(1), others = pending.size - 1;
+  return ` The ${p.op} request waited ${seconds} s; ${others} other ${others === 1 ? "request was" : "requests were"} waiting.`;
+}
+
+// The forward nonces and the per-prompt snapshots of each location. OpenCode loads the plugin again when its
+// config changes, even while a prompt is open. The new copy finds them here, so it still forwards the nonces
+// that the old copy held. They stay in memory of this process: an agent with a shell cannot read them.
+const HELD = Symbol.for("adlc-next.opencode.nonces");
+function heldNonces(directory) {
+  const all = globalThis[HELD] ??= new Map();
+  if (!all.has(directory)) all.set(directory, { nonces: [], asked: new Map() });
+  return all.get(directory);
+}
+
+// `url` is the module URL of index.ts: binary.json lies beside it.
+export function plugin(ctx, url) {
+  const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
+  const bin = () => coreBinary(url);
+  const abort = new AbortController();
+  const wakes = new Map(), notices = new Set(), requests = new Map();
+  const { nonces, asked } = heldNonces(cwd);
+  const core = coreRouter(bin, opts, wakes, notices, abort.signal);
+  const look = sessionID => new Promise((ok, no) => {
+    AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
+    ctx.session.get({ sessionID }).then(ok, no);
+  });
+  const calls = toolCalls();
+  const usage = usageReports(ctx, core.ask, look, abort.signal);
+  const chat = chatCommand(bin, opts);
+  const titles = sessionTitles(ctx, abort.signal);
+  const tasks = taskNames();
+  const undo = undoReports(ctx, core.ask, titles);
+  const guarded = guard(ctx, { core, look, calls, undo, notices });
+  // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
+  // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
+  const before = e => {
+    if (e.tool === "question") {
+      asked.set(e.id, [...nonces]);
+      if (asked.size > 64) asked.delete(asked.keys().next().value);
+    }
+    return guarded(e);
+  };
+  const after = async e => {
+    const dispatch = calls.get(e)?.dispatch;
+    calls.finish(e);
+    const { result, sessionID } = e;
+    const child = e.tool === "subagent" && (result?.output?.sessionID ?? result?.metadata?.sessionID);
+    if (dispatch && typeof child === "string" && child) void usage.report(child, sessionID, dispatch, []).catch(() => {});
+    const shown = asked.get(e.id) ?? [...nonces];
+    asked.delete(e.id);
+    if (e.status !== "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return;
+    const r = await chat({ ...result.output, ...result, session: sessionID, tool: e.tool, input: e.input, nonces: shown });
+    if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []), { type: "text", text: r.text }];
+  };
+  // The capabilities that start reports. approvalPage depends on the tools of the moment.
+  const capabilities = {
+    toolHook: true, subagents: true, modelPerDispatch: true, turnEnded: true, questions: true, notifications: false,
+    commandExpansion: true, approvalPrompt: true, confirmPrompt: true, approvalPage: false, usage: true,
+    judgeDispatch: ctx.options?.judgeDispatch !== false,
+  };
+  const tool = () => agentTool(ctx, {
+    ask: core.ask, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
+  });
+  const command = () => ({
+    name: "adlc-next",
+    description: "Start or resume a change.",
+    execute: async ({ sessionID, prompt, delivery }) => {
+      const r = await core.ask(sessionID, "command", { arguments: prompt.text });
+      if (r.request != null) requests.set(sessionID, { id: Symbol(), text: r.request });
+      else requests.delete(sessionID);
+      if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
+      await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
+    },
+  });
+  const wake = turnEnded(ctx, core.ask, wakes, titles, tasks, undo);
+  return {
+    before, after, tool, command,
+    observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo),
+    close: () => {
+      abort.abort();
+      core.stop();
+    },
+  };
+}
+
+// How long a new core may take to send its first line. A cold start on a loaded machine can take longer than a
+// request's limit, so a request's limit runs only after the core has answered once. This wait bounds a core that
+// never answers; when it runs out, the waiting request has missed its limit.
+const FIRST_ANSWER = 60000;
+
+// Keep usage, turn ends, and other workflow calls on the main process. Only quick checks
+// can pass a request that announced an extended limit.
+function coreRouter(bin, opts, wakes, notices, signal) {
+  const main = coreConnection(bin, opts, notices, signal, wakes);
+  let quick, serial = 0;
+  const connection = (op, args = {}) => {
+    const check = op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
+    if (check && (main.pending.values().next().value?.budgetPhase > 0 || quick?.pending.size)) {
+      quick ??= coreConnection(bin, opts, notices, signal);
+      return quick.connection();
+    }
+    return main.connection();
+  };
+  const ask = async (session, op, args = {}, c, after) => {
+    c ??= await connection(op, args);
+    if (c.failure) throw c.failure;
+    const id = ++serial, { pending } = c;
+    return new Promise((resolve, reject) => {
+      pending.set(id, {
+        op, after, resolve, reject, sent: Date.now(), budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op),
+      });
+      if (pending.size === 1) c.arm();
+      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
+    });
+  };
+  return { connection, ask, stop: () => { main.stop(); quick?.stop(); } };
+}
+
+// The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
+// raise the time limit of the first request with a reply budget line. A missing, stopped or invalid core
+// fails every waiting request; a later call starts a new core at least five seconds after the failure.
+function coreConnection(bin, opts, notices, signal, wakes) {
+  let core;
+  const start = () => {
+    const pending = new Map(), c = core = { pending };
+    let child, lines, timer, stall, exited, late, spawned = false, closed = false, answered = false;
+    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode), detail = "") => {
+      if (c !== core || c.failure) return;
+      c.failure = new Error(spawned ? why + RECOVER + detail : INSTALL);
+      c.failedAt = Date.now();
+      for (const t of [timer, stall, exited, ...(wakes?.values() ?? [])]) clearTimeout(t);
+      wakes?.clear();
+      for (const p of pending.values()) p.reject(c.failure);
+      pending.clear();
+      lines?.close();
+      child?.kill();
+    };
+    const stalled = p => stop(DEAD, timeoutDetail(p, pending));
+    try {
+      child = c.child = spawn(bin(), ["serve"], opts);
+    } catch {
+      stop();
+      return;
+    }
+    c.ready = new Promise(done => {
+      child.once("spawn", () => {
+        spawned = true;
+        done();
+      });
+      child.once("error", done);
+    });
+    lines = createInterface({ input: child.stdout });
+    // Output can close just before the exit event, so wait 1 s for the exit code before naming the cause.
+    // A closed output cannot carry a reply, so no request limit may fire during that wait: a known exit wins.
+    lines.on("close", () => {
+      closed = true;
+      if (c.failure || (child.exitCode ?? child.signalCode) != null) return stop();
+      clearTimeout(timer);
+      clearTimeout(stall);
+      setTimeout(stop, 1000);
+    });
+    // The exit can come before the last lines are read, so a refusal line still names the cause. The close of the
+    // output, or 1 s, ends the wait.
+    child.on("error", () => stop()).on("exit", (code, signal) => {
+      if (closed) stop(gone(code, signal));
+      else exited = setTimeout(stop, 1000, gone(code, signal));
+    });
+    child.stdin.on("error", () => stop());
+    // Time the first waiting request. Until the core's first line, it waits for that line instead. A late request
+    // keeps its place; the core gets 60 s more to answer it.
+    c.arm = () => {
+      clearTimeout(timer);
+      const [id, p] = pending.entries().next().value ?? [];
+      if (p && late === undefined) {
+        timer = setTimeout(() => {
+          late = id;
+          stall = setTimeout(stalled, 60000, p);
+          if (!/^(done|approve|confirm|turn-ended)$/.test(p.op)) p.reject(Object.assign(new Error(missed(p, pending)), { late: true }));
+        }, answered ? p.timeout : FIRST_ANSWER);
+      }
+    };
+    lines.on("line", line => {
+      if (c !== core || c.failure) return;
+      try {
+        const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value;
+        const refusal = refused(r);
+        if (refusal) return stop(refusal);
+        if (!p || (late != null && r.id !== late)) return stop(BAD);
+        const first = !answered;
+        answered = true;
+        if ("replyTimeoutMs" in r || "phase" in r || "stage" in r) {
+          if (!budget(r, p, head)) return stop(BAD);
+          p.budgetPhase = "phase" in r ? 2 : 1;
+          p.timeout = r.replyTimeoutMs;
+          if (late != null) {
+            clearTimeout(stall);
+            stall = setTimeout(stalled, r.replyTimeoutMs, p);
+          } else c.arm();
+          return;
+        }
+        if (late != null) {
+          clearTimeout(stall);
+          late = undefined;
+        }
+        notices.clear();
+        pending.delete(r.id);
+        // The first answer starts the limit of the oldest request, also when it answers a newer one.
+        if (head || first) c.arm();
+        try {
+          p.after?.(r);
+        } catch {}
+        p.resolve(r);
+      } catch {
+        stop(BAD);
+      }
+    });
+  };
+  start();
+  const connection = async () => {
+    if (core.failure && !signal.aborted && Date.now() - core.failedAt >= 5000) start();
+    const c = core;
+    await c.ready;
+    return c;
+  };
+  return { connection, get pending() { return core.pending; }, stop: () => core.stop() };
+}
+
+// Whether a reply budget line `r` is valid for the waiting request `p`. Only the first request gets one. Its
+// limit is a positive 32-bit count of milliseconds. A plain budget comes first and once; a `stage` budget
+// names git, issue or judge; a `phase` budget is the last, and only start and done have the publication phase.
+function budget(r, p, head) {
+  const ms = r.replyTimeoutMs, phase = "phase" in r, stage = "stage" in r;
+  if (!head || !Number.isInteger(ms) || ms <= 0 || ms > 2147483647 || p.budgetPhase === 2) return false;
+  if (phase) return !stage && r.phase === "publication" && p.canPublish;
+  if (stage) return ["git", "issue", "judge"].includes(r.stage);
+  return p.budgetPhase === 0;
+}
+
+// The tool calls that OpenCode has started and not finished, by call. `done` waits for the calls of its
+// own message, so it reads their effects. A call that the guard has not admitted within 10 s is dropped.
+function toolCalls() {
+  const calls = new Map();
+  const id = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]);
+  const scope = e => JSON.stringify([e.sessionID, e.messageID]);
+  const tracked = e => !["adlc_next", "execute"].includes(e.tool);
+  const prune = () => {
+    for (const [key, c] of calls) if (!c.admitted && Date.now() - c.at >= 10000) calls.delete(key);
+  };
+  return {
+    prune,
+    get: e => calls.get(id(e)),
+    // Count a started call. Returns its entry; `admit` marks it admitted by the guard.
+    begin: e => {
+      const entry = calls.get(id(e)) ?? { key: scope(e), at: Date.now(), count: 0, admitted: false };
+      if (tracked(e)) {
+        entry.count++;
+        calls.set(id(e), entry);
+      }
+      return entry;
+    },
+    admit: (e, entry) => {
+      if (!tracked(e)) return;
+      entry.admitted = true;
+      calls.set(id(e), entry);
+    },
+    finish: e => {
+      if (!tracked(e)) return;
+      const c = calls.get(id(e));
+      if (c && --c.count === 0) calls.delete(id(e));
+    },
+    // Wait up to 120 s for the other calls of `context`'s message, then forget them.
+    drain: async context => {
+      const key = scope(context), until = Date.now() + 120000;
+      try {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        for (;;) {
+          prune();
+          if (![...calls.values()].some(c => c.key === key) || Date.now() >= until) break;
+          if (context.signal.aborted) throw new Error("The call was cancelled. Call next to resume.");
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+      } finally {
+        for (const [k, c] of calls) if (c.key === key) calls.delete(k);
+      }
+    },
+  };
+}
+
+// The `execute.before` hook: the core allows or denies every tool call. While the core is down, every tool
+// works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8).
+function guard(ctx, { core, look, calls, undo, notices }) {
+  const parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
+  const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
+  return async e => {
+    calls.prune();
+    const { sessionID, tool } = e;
+    const entry = calls.begin(e);
+    let c;
+    try {
+      c = await core.connection("tool-before");
+      if (c.failure) throw c.failure;
+      await undo.before(sessionID);
+      if (!parents.has(sessionID)) parents.set(sessionID, (await look(sessionID)).parentID ?? null);
+      // A work frame can arrive while the guard reads the session or checks undo.
+      c = await core.connection("tool-before");
+      const r = await core.ask(sessionID, "tool-before", { tool, args: e.input, parentSession: parents.get(sessionID) }, c);
+      if (r.ok !== true || r.decision !== "allow") {
+        throw new Error([
+          r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
+          r.next ?? r.refusal?.next ?? "Call adlc_next with action next.",
+        ].join(" "));
+      }
+    } catch (error) {
+      const down = c?.failure && error === c.failure;
+      const read = isRead(tool) && !evalMode;
+      if (!down || evalMode || tool === "adlc_next") {
+        calls.finish(e);
+        throw error;
+      }
+      if (!read && !notices.has(sessionID)) {
+        notices.add(sessionID);
+        const text = `${error.message} Tools still work, but the guard cannot check them until adlc-next answers.`;
+        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
+      }
+    }
+    calls.admit(e, entry);
+    if (tool === "subagent") {
+      const { agent, model, prompt } = e.input ?? {};
+      entry.dispatch = {
+        call: e.id,
+        startedAt: entry.at,
+        agent: agent ?? null,
+        model: model ?? null,
+        briefSha256: typeof prompt === "string" ? createHash("sha256").update(prompt).digest("hex") : null,
+      };
+    }
+  };
+}
+
+// Usage reports: the assistant messages of a session that changed since the last report, 200 at a time.
+function usageReports(ctx, ask, look, signal) {
+  const fingerprints = new Map(), reports = new Map();
+  const report = (session, parentSession, dispatch, messages) =>
+    ask(session, "usage", { parentSession, source: "opencode", semantics: "opencode-v2", dispatch, messages });
+  const reportTurn = sessionID => {
+    const job = (reports.get(sessionID) ?? Promise.resolve()).then(async () => {
+      const parent = (await look(sessionID)).parentID ?? null, messages = [], changed = new Map();
+      for (const { type, id, model, agent, time, finish, error, tokens, cost } of await ctx.session.context({ sessionID })) {
+        if (type !== "assistant") continue;
+        const raw = { id, model, agent, time, finish, error: !!error, tokens, cost };
+        const key = JSON.stringify([sessionID, id]), value = JSON.stringify(raw);
+        if (fingerprints.get(key) !== value) {
+          messages.push(raw);
+          changed.set(key, value);
+        }
+      }
+      while (messages.length && !signal.aborted) {
+        const batch = messages.splice(0, 200);
+        await report(sessionID, parent, null, batch);
+        for (const raw of batch) {
+          const key = JSON.stringify([sessionID, raw.id]);
+          fingerprints.set(key, changed.get(key));
+        }
+      }
+    }).catch(() => {}).finally(() => {
+      if (reports.get(sessionID) === job) reports.delete(sessionID);
+    });
+    reports.set(sessionID, job);
+  };
+  return { report, reportTurn };
+}
+
+// `adlc-next approve --chat`: the core reads a form answer and says what to show. Null when it fails.
+function chatCommand(bin, opts) {
+  return input => new Promise(resolve => {
+    let out = "", p;
+    try {
+      p = spawn(bin(), ["approve", "--chat"], opts);
+    } catch {
+      resolve(null);
+      return;
+    }
+    const t = setTimeout(() => p.kill(), 600000);
+    p.stdout.on("data", d => {
+      out += d;
+    });
+    p.on("error", () => resolve(null));
+    p.stdin.on("error", () => {});
+    p.stdin.end(JSON.stringify(input));
+    p.on("close", () => {
+      clearTimeout(t);
+      try {
+        resolve(JSON.parse(out));
+      } catch {
+        resolve(null);
+      }
+    });
+  });
+}
+
+// The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
+// request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
+function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
+  const text = () => ({ type: "string" });
+  const execute = async ({ action, ...args }, context) => {
+    const { sessionID } = context;
+    const req = action === "start" ? requests.get(sessionID) : undefined;
+    if (req) args.request = req.text;
+    if (action === "done") await calls.drain(context);
+    const resume = undo.resumes(action, args);
+    const finishStart = action === "start" || resume ? undo.starting(sessionID) : () => {};
+    let startedRun;
+    try {
+      const captured = action === "start" ? await undo.capture(context) : {};
+      if (["start", "next"].includes(action)) args.harness = await harness(ctx, look, sessionID);
+      if (action === "start") {
+        args.capabilities = { ...capabilities, approvalPage: (await ctx.tool.list().catch(() => [])).some(t => RENDER.test(t.id)) };
+      }
+      // Runs before the core's next reply, so a later call sees the run that this one opened.
+      const settle = r => {
+        if (typeof r.forward === "string") {
+          nonces.push(r.forward);
+          if (nonces.length > 64) nonces.shift();
+        }
+        if (typeof r.openSpec?.path === "string") void openSpec(r.openSpec.path, r.questions?.[0]?.id).catch(() => {});
+        if ((action === "start" || resume) && r.ok === true) {
+          startedRun = r.run;
+          undo.started(sessionID, resume ? { startMessage: true } : captured, r.run);
+        } else if (r.refusal?.code === "judge-dispatch") undo.judging(sessionID, captured);
+        if (action === "start" && (r.ok === true || r.refusal?.code === "run-open") && requests.get(sessionID)?.id === req?.id) {
+          requests.delete(sessionID);
+        }
+      };
+      const r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+      delete r.forward;
+      if (action !== "why") {
+        titles.apply(sessionID, r.sessionTitle, r.run);
+        tasks.apply(sessionID, r.taskName);
+      }
+      return { content: JSON.stringify(r) };
+    } finally {
+      finishStart(startedRun);
+    }
+  };
+  return {
+    name: "adlc_next",
+    options: { codemode: false },
+    description: "Use only for owner /adlc-next requests or runs already open in this session. "
+      + "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",
+    input: {
+      type: "object",
+      properties: {
+        action: { ...text(), enum: ["start", "next", "done", "answer", "approve", "status", "why", "rebase", "confirm"] },
+        request: text(), run: text(), step: text(), question: text(), text: text(), reply: text(),
+        items: { type: "array", items: text() },
+        params: { type: "object" },
+        judgeReplies: { type: "object", additionalProperties: text() },
+        kind: text(), reason: text(),
+      },
+      required: ["action"],
+      additionalProperties: false,
+    },
+    execute,
+  };
+}
+
+// The `harness` report of start and next: the session's model provider and, when OpenCode gives it within
+// 2 s, the origin and path of the provider's base URL.
+async function harness(ctx, look, sessionID) {
+  const { model } = await look(sessionID), providerID = model?.providerID ?? ctx.options?.modelProvider;
+  const report = { modelProvider: providerID, modelNaming: "provider-prefix", agents: ["general"], defaultAgent: "general" };
+  let timer;
+  try {
+    const wait = new Promise(resolve => {
+      timer = setTimeout(resolve, 2000);
+    });
+    const base = (await Promise.race([ctx.provider?.get({ providerID }), wait]))?.settings?.baseURL;
+    if (typeof base === "string") {
+      const u = new URL(base);
+      report.modelBaseURL = u.origin + u.pathname;
+    }
+  } catch {
+  } finally {
+    clearTimeout(timer);
+  }
+  return report;
+}
+
+// The end of a turn: the core may send a nudge, a session title, a task name, and a time to wake the session again.
+function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
+  const wake = async (id, woken = false, turnId, generation) => {
+    try {
+      const clear = () => {
+        clearTimeout(wakes.get(id));
+        wakes.delete(id);
+      };
+      clear();
+      const r = await ask(id, "turn-ended", { wake: woken, turnId, wakeGeneration: generation }), ms = r.wakeAfterMs;
+      clear();
+      if (Number.isFinite(ms) && ms >= 0) wakes.set(id, setTimeout(() => void wake(id, true, r.wakeId, r.wakeGeneration), ms));
+      if (r.duplicate) return;
+      titles.apply(id, r.sessionTitle, r.run || undo.current(id));
+      tasks.apply(id, r.taskName);
+      if (r.nudge) {
+        try {
+          await ctx.session.synthetic({ sessionID: id, text: r.nudge, resume: true });
+        } catch {
+          await ctx.session.prompt({ sessionID: id, text: r.nudge, delivery: "queue" });
+        }
+      }
+    } catch {
+      // The next write reports recovery.
+    }
+  };
+  return wake;
+}
+
 // Forward OpenCode's revert evidence. The core decides whether it proves an undo.
-// Also forward OpenChamber answers that arrive as messages; the core decides whether one answers its form.
-export function observe(ctx, signal, wake, reportTurn, undo, chat, nonces) {
+export function observe(ctx, signal, wake, reportTurn, undo) {
   void (async () => {
     for await (const event of ctx.event.subscribe({
-      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed", "session.inbox.enqueued"], signal,
+      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed"], signal,
     })) {
       if (event.type === "session.execution.succeeded") {
         await wake(event.data.sessionID, false, event.id);
         reportTurn(event.data.sessionID);
-      } else if (event.type === "session.inbox.enqueued") void answer(ctx, chat, nonces, event.data).catch(() => {});
-      else void undo.event(event).catch(() => {});
+      } else void undo.event(event).catch(() => {});
     }
   })().catch(() => {});
 }
 
-// A synthetic message with metadata may be an inline or later form answer. An inline
-// answer names the assistant message that holds the form, so send that message too.
-async function answer(ctx, chat, nonces, { sessionID, item }) {
-  const metadata = item?.payload?.metadata;
-  if (item?.type !== "synthetic" || !metadata) return;
-  const id = metadata.openchamberUiBlockAnswer?.messageId;
-  const message = id ? (await ctx.session.context({ sessionID })).find(entry => entry.id === id) : undefined;
-  const reply = await chat({ session: sessionID, inbox: item, message, nonces: [...nonces] });
-  if (reply?.text) await ctx.session.synthetic({ sessionID, text: reply.text, resume: false });
+// Opens the spec that the plan approval links, once per approval request, best effort. With
+// OpenChamber's own tool, the agent opens it with `file.open`. Otherwise the system opener runs,
+// but never under CI or over SSH, where no person sees it. A failure is ignored, never retried.
+export function specOpener(ctx, env = process.env, platform = process.platform, run = spawn) {
+  const opened = new Set();
+  return async (path, approval) => {
+    const key = `${approval ?? ""}\n${path}`;
+    if (opened.has(key) || !isAbsolute(path) || ctx.options?.openSpec === false) return;
+    opened.add(key);
+    if (env.CI || env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY) return;
+    if ((await ctx.tool.list().catch(() => [])).some(t => OPENCHAMBER.test(t.id))) return;
+    const system = platform === "darwin" ? ["open"] : platform === "win32" ? ["explorer.exe"] : ["xdg-open"];
+    const openers = [["cursor"], ["code"], system];
+    const next = () => {
+      const [command] = openers.shift() ?? [];
+      if (!command) return;
+      const child = run(command, [path], { detached: true, stdio: "ignore" });
+      child.on("error", next);
+      child.unref?.();
+    };
+    next();
+  };
+}
+
+// Names the OpenChamber worktree task with the core's `taskName`, through OpenChamber's agent tool and its
+// `work.name` action. The core sends a name only in an OpenChamber linked worktree. Naming is best effort, in
+// order and in the background: a failure is ignored and a later reply tries again. OpenChamber keeps a name that
+// the person gave.
+export function taskNames(env = process.env, post = (url, init) => fetch(url, init)) {
+  const named = new Map();
+  let queue = Promise.resolve(), calls = 0;
+  const apply = (sessionID, name) => {
+    if (typeof name !== "string" || !name.trim()) return queue;
+    const url = env.OPENCHAMBER_AGENT_TOOL_URL, token = env.OPENCHAMBER_AGENT_TOOL_TOKEN;
+    if (typeof url !== "string" || !url || typeof token !== "string" || !token) return queue;
+    queue = queue.then(async () => {
+      if (named.get(sessionID) === name) return;
+      const response = await post(url, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          tool: "openchamber", sessionID, callID: `adlc-next-task-${++calls}`, input: { action: "work.name", title: name },
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(3000),
+      });
+      if (response.ok) named.set(sessionID, name);
+    }).catch(() => {});
+    return queue;
+  };
+  return { apply };
 }
 
 export function sessionTitles(ctx, signal) {
@@ -33,8 +633,10 @@ export function sessionTitles(ctx, signal) {
     if (signal.aborted || (!check && typeof title !== "string")) return;
     const key = `session-title:${sessionID}`;
     writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
-      const stored = run ? await ctx.storage?.get(key) : undefined;
-      const last = stored?.released ? stored : titles.get(sessionID) ?? stored ?? await ctx.storage?.get(key);
+      // Another copy of this plugin can write the same record. Storage is the truth; memory
+      // only stands in when storage has no record.
+      const stored = await ctx.storage?.get(key);
+      const last = stored ?? titles.get(sessionID);
       const owner = run ?? last?.run;
       if (owner && active.has(sessionID) && active.get(sessionID) !== owner) return;
       if (owner && stored?.run && stored.run !== owner && active.get(sessionID) !== owner) return;
@@ -42,7 +644,8 @@ export function sessionTitles(ctx, signal) {
           (check ? !last?.grace || last.run !== owner : last?.title === title && last.run === owner)) return;
       if (check) title = last.title;
       const { title: current } = await ctx.session.get({ sessionID });
-      const changed = last && current !== last.title;
+      // A live title that another copy just applied is not a rename by the owner.
+      const changed = last && current !== last.title && current !== title;
       const locked = !check && changed && Date.now() >= last.grace;
       if (!locked && (!check || changed)) await ctx.session.update({ sessionID, title });
       const saved = locked ? { ...last, locked } : {
@@ -108,6 +711,10 @@ export function undoReports(ctx, ask, titles) {
   const judged = new Map();
   const key = sessionID => `session-undo:${sessionID}`;
   const releaseKey = sessionID => `session-undo-release:${sessionID}`;
+  // The record of the manual-stop notice. Another copy of this plugin can handle the same session's events, so
+  // the copies share it through storage. Each copy claims it with its own token before it sends.
+  const noticeKey = sessionID => `session-undo-notice:${sessionID}`;
+  const copy = `${Date.now()}-${Math.random()}`;
   const store = (sessionID, job) => {
     const next = (storageJobs.get(sessionID) ?? Promise.resolve()).then(job).catch(() => {});
     storageJobs.set(sessionID, next);
@@ -168,9 +775,27 @@ export function undoReports(ctx, ask, titles) {
       for (const { boundary, at } of held.reverts) track(sessionID, report(sessionID, boundary, at, true, run));
     void titles.begin(sessionID, run).catch(() => {});
     notified.delete(sessionID);
+    store(sessionID, () => ctx.storage?.set(noticeKey(sessionID), null));
     if (!captured.startMessage) return;
     known.set(sessionID, run);
     store(sessionID, () => ctx.storage?.set(key(sessionID), run));
+  };
+  // Sends the notice once per session, across plugin copies. A copy sends only while its own claim is the stored
+  // one; a failed delivery gives the claim back, so any copy can send it on a later report.
+  const notice = async (sessionID, text) => {
+    const held = await ctx.storage?.get(noticeKey(sessionID));
+    if (held && held !== copy) return void notified.add(sessionID);
+    await ctx.storage?.set(noticeKey(sessionID), copy);
+    // A copy that handles the same event at the same time can write its claim meanwhile: the last claim wins.
+    const claimed = await ctx.storage?.get(noticeKey(sessionID));
+    if (claimed != null && claimed !== copy) return void notified.add(sessionID);
+    try {
+      await ctx.session.synthetic({ sessionID, text, resume: false });
+    } catch (error) {
+      if (await ctx.storage?.get(noticeKey(sessionID)) === copy) await ctx.storage?.set(noticeKey(sessionID), null);
+      throw error;
+    }
+    notified.add(sessionID);
   };
   const report = async (sessionID, boundary, eventAt, event = false, run) => {
     try {
@@ -190,8 +815,7 @@ export function undoReports(ctx, ask, titles) {
       } else if (reply.tracking === false) clearTracking(sessionID, generation);
       if (typeof reply.manualStop === "string" && !notified.has(sessionID) && !notifying.has(sessionID)) {
         notifying.add(sessionID);
-        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text: reply.manualStop, resume: false }))
-          .then(() => notified.add(sessionID)).catch(() => {}).finally(() => notifying.delete(sessionID));
+        void notice(sessionID, reply.manualStop).catch(() => {}).finally(() => notifying.delete(sessionID));
       }
     } catch { /* An unavailable context or core is not proof of undo. */ }
   };
@@ -267,31 +891,3 @@ function text(path) {
   return readFileSync(path, "utf8").trim();
 }
 
-// True when a run entry exists in the repository that holds `start`, or when the check cannot prove
-// that none does. The first `.git` entry above `start` must lead to a real Git folder, one with a
-// HEAD file; an empty folder or a `.git` file that names no Git folder fails closed.
-export function runEntry(start) {
-  const present = path => !!lstatSync(path, { throwIfNoEntry: false });
-  const directory = (base, path) => {
-    if (!path) throw new Error("Missing Git directory");
-    const dir = realpathSync(resolve(base, path));
-    if (!statSync(dir).isDirectory()) throw new Error("Not a Git directory");
-    return dir;
-  };
-  try {
-    if (process.env.GIT_DIR !== undefined || process.env.GIT_COMMON_DIR !== undefined) return true;
-    let dir = realpathSync(start), dot = join(dir, ".git");
-    while (!present(dot)) {
-      const up = dirname(dir);
-      if (up === dir) return false;
-      dir = up;
-      dot = join(dir, ".git");
-    }
-    const git = directory(dir, statSync(dot).isDirectory() ? dot : /^gitdir: (.+)$/.exec(text(dot))?.[1]);
-    if (!statSync(join(git, "HEAD")).isFile()) return true;
-    const common = join(git, "commondir"), runs = join(present(common) ? directory(git, text(common)) : git, "adlc-next", "runs");
-    return present(runs) && readdirSync(runs).some(name => /^T-[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(name));
-  } catch {
-    return true;
-  }
-}

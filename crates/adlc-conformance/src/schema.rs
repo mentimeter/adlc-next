@@ -178,8 +178,8 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
-        file: "planning/frozen-approval.jsonl",
-        id_prefix: "frozen-approval.",
+        file: "planning/locked-approval.jsonl",
+        id_prefix: "locked-approval.",
         fields: &[
             req(
                 "scenario",
@@ -396,12 +396,50 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/approval-record.jsonl",
+        id_prefix: "approval-record.",
+        fields: &[
+            // The approval's source, as the core passes it.
+            req("source", Ty::NonEmptyStr),
+            // `record`: `current-approval.json` without its `id`. `unknown`: not a source.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let expect = &v["expect"];
+            check_fields(
+                expect,
+                &[opt("record", Ty::Obj), opt("unknown", Ty::Bool)],
+                "expect",
+            )?;
+            match (expect.get("record"), expect.get("unknown")) {
+                (Some(record), None) => check_fields(
+                    record,
+                    &[
+                        req("schema", Ty::OneOf(&["adlc.approval-current/1"])),
+                        req("status", Ty::OneOf(&["approved"])),
+                        req("source", Ty::NonEmptyStr),
+                        req("told", Ty::Bool),
+                    ],
+                    "expect.record",
+                ),
+                (None, Some(Value::Bool(true))) => Ok(()),
+                _ => Err("expect has either a record or unknown: true".into()),
+            }
+        },
+    },
+    Spec {
         file: "run-state/stats.jsonl",
         id_prefix: "stats.",
         fields: &[
             // The spend files of the runs, in order: each is a list of lines, as text.
             req("runs", Ty::List),
-            // `rows` for a tally, or `bad` for a refusal.
+            // The cover record of each run, in order: its covered items, or null when the run
+            // has items without a valid record. Without it, each run has no item.
+            opt("covers", Ty::List),
+            // The `log.jsonl` of each run with a log: each is a list of lines, as text.
+            opt("logs", Ty::List),
+            // `rows` for a tally, or `bad` for a refusal. With `rows`, `steps` and `runTime`
+            // for the logs.
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -411,6 +449,76 @@ pub const SPECS: &[Spec] = &[
                     return Err("each spend line is a string".into());
                 }
             }
+            for log in v["logs"].as_array().into_iter().flatten() {
+                let lines = log.as_array().ok_or("each log is a list of lines")?;
+                if !lines.iter().all(Value::is_string) {
+                    return Err("each log line is a string".into());
+                }
+            }
+            if v["expect"].get("steps").is_some() != v["expect"].get("runTime").is_some() {
+                return Err("expect holds steps and runTime, or neither".into());
+            }
+            if v["expect"].get("steps").is_some() && v.get("logs").is_none() {
+                return Err("expect.steps needs logs".into());
+            }
+            for step in v["expect"]["steps"].as_array().into_iter().flatten() {
+                check_fields(
+                    step,
+                    &[
+                        // One row per step id, in the order of the built-in step table.
+                        req("step", Ty::NonEmptyStr),
+                        req("runs", Ty::Count),
+                        req("visits", Ty::Count),
+                        // Over the runs with a known wall time, or null without one.
+                        req("wallP50Ms", Ty::CountOrNull),
+                        req("wallP90Ms", Ty::CountOrNull),
+                        // Runs of the step with an open visit or an anchor without `ts`.
+                        req("wallUnknown", Ty::Count),
+                        req("coreMs", Ty::Count),
+                        req("coreComplete", Ty::Bool),
+                        req("refused", Ty::Count),
+                        // Each cause and its count.
+                        req("causes", Ty::Obj),
+                        // Refusals whose line names no cause.
+                        req("causesUnknown", Ty::Count),
+                    ],
+                    "expect.steps[]",
+                )?;
+                if !step["causes"]
+                    .as_object()
+                    .is_some_and(|causes| causes.values().all(Value::is_u64))
+                {
+                    return Err("expect.steps[].causes maps each cause to a count".into());
+                }
+            }
+            if let Some(run_time) = v["expect"].get("runTime") {
+                check_fields(
+                    run_time,
+                    &[
+                        // Runs with a log, and those that finished.
+                        req("runs", Ty::Count),
+                        req("finished", Ty::Count),
+                        // Over the finished runs with a known time, or null without one.
+                        req("p50Ms", Ty::CountOrNull),
+                        req("p90Ms", Ty::CountOrNull),
+                        // Finished runs without a known time.
+                        req("unknown", Ty::Count),
+                        // The core time of the `start` lines that opened a first step.
+                        req("startCoreMs", Ty::Count),
+                        req("startCoreComplete", Ty::Bool),
+                    ],
+                    "expect.runTime",
+                )?;
+            }
+            if let Some(covers) = v.get("covers") {
+                let covers = covers.as_array().ok_or("covers is a list")?;
+                if covers.len() != v["runs"].as_array().map_or(0, Vec::len) {
+                    return Err("covers has one entry for each run".into());
+                }
+                if !covers.iter().all(|c| c.is_null() || c.is_u64()) {
+                    return Err("each cover is a count or null".into());
+                }
+            }
             check_fields(
                 &v["expect"],
                 &[
@@ -418,6 +526,8 @@ pub const SPECS: &[Spec] = &[
                     opt("rows", Ty::List),
                     // The run, from 1, and its line, from 1, that refuses.
                     opt("bad", Ty::Obj),
+                    opt("steps", Ty::List),
+                    opt("runTime", Ty::Obj),
                 ],
                 "expect",
             )?;
@@ -441,6 +551,10 @@ pub const SPECS: &[Spec] = &[
                                 req("costComplete", Ty::Bool),
                                 req("items", Ty::Count),
                                 req("unusable", Ty::Count),
+                                // The covered items, or null for no count.
+                                opt("actedOn", Ty::CountOrNull),
+                                // Runs with items and no valid cover record.
+                                opt("unrecorded", Ty::Count),
                             ],
                             "expect.rows[]",
                         )?;
@@ -453,6 +567,34 @@ pub const SPECS: &[Spec] = &[
                     "expect.bad",
                 ),
                 _ => Err("expect holds rows or bad, not both".into()),
+            }
+        },
+    },
+    Spec {
+        file: "run-state/premortem-cover.jsonl",
+        id_prefix: "premortem-cover.",
+        fields: &[
+            // The number of accepted premortem items.
+            req("items", Ty::Count),
+            // The builder's cover record.
+            req("record", Ty::Obj),
+            // `covered` for a valid record, or `error` for a refusal.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The covered items, which stats counts as acted on.
+                    opt("covered", Ty::Count),
+                    // A part of the reason that the record is not valid.
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            match (v["expect"].get("covered"), v["expect"].get("error")) {
+                (Some(_), None) | (None, Some(_)) => Ok(()),
+                _ => Err("expect holds covered or error, not both".into()),
             }
         },
     },
@@ -690,6 +832,8 @@ pub const SPECS: &[Spec] = &[
             opt("boundBy", STEP_TABLE),
             // The run's open step index in state.json. Without it the run has no state.json.
             opt("open", Ty::Count),
+            // The exact bytes of the run's binary.json, the binary that bound the step table.
+            opt("binary", Ty::Str),
             // The step table of the binary that reads the run.
             req("table", STEP_TABLE),
             req(
@@ -703,13 +847,16 @@ pub const SPECS: &[Spec] = &[
             ),
             // The exact refusal message.
             opt("message", Ty::NonEmptyStr),
+            // The exact next action. `<build>` and `<binary>` stand for the build and the
+            // path of the binary that reads the run.
+            opt("next", Ty::NonEmptyStr),
         ],
         check: |v| {
             if v.get("saved").is_some() && v.get("boundBy").is_some() {
                 return Err("give saved or boundBy, not both".into());
             }
-            if v["expect"] == "accept" && v.get("message").is_some() {
-                return Err("an acceptance has no message".into());
+            if v["expect"] == "accept" && (v.get("message").is_some() || v.get("next").is_some()) {
+                return Err("an acceptance has no message and no next action".into());
             }
             Ok(())
         },
@@ -922,6 +1069,49 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "feedback/reopen-recover.jsonl",
+        id_prefix: "feedback.reopen-recover.",
+        fields: &[
+            req("call", Ty::OneOf(&["next", "done", "status", "reopen"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    req("opened", Ty::Bool),
+                    opt("refusal", Ty::NonEmptyStr),
+                    opt("nextIncludes", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            if v["expect"].get("nextIncludes").is_some() && v["expect"].get("refusal").is_none() {
+                return Err("expect.nextIncludes needs expect.refusal".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "signing/owner-page.jsonl",
+        id_prefix: "owner-page.",
+        fields: &[
+            req("kind", Ty::NonEmptyStr),
+            req("params", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[opt("params", Ty::Obj), opt("error", Ty::NonEmptyStr)],
+                "expect",
+            )?;
+            if v["expect"].get("error").is_some() == v["expect"].get("params").is_some() {
+                return Err("expect needs exactly one of params and error".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "feedback/reopen-page.jsonl",
         id_prefix: "feedback.reopen-page.",
         fields: &[req("params", Ty::Obj), req("expect", Ty::Obj)],
@@ -993,6 +1183,51 @@ pub const SPECS: &[Spec] = &[
             ),
         ],
         check: publication,
+    },
+    Spec {
+        file: "gate/review-eval.jsonl",
+        id_prefix: "review-eval.",
+        fields: &[
+            req("review", REVIEW_EVAL),
+            req("secondOpinion", REVIEW_EVAL),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| gate_verdict(&v["expect"]),
+    },
+    Spec {
+        file: "gate/feedback-round.jsonl",
+        id_prefix: "feedback-round.",
+        fields: &[
+            req("rounds", Ty::Count),
+            req("lastRound", Ty::OneOf(&["certified", "checked", "signed"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            if v["rounds"].as_u64() == Some(0) {
+                return Err("rounds needs one or more feedback rounds".into());
+            }
+            gate_verdict(&v["expect"])
+        },
+    },
+    Spec {
+        file: "gate/countersign.jsonl",
+        id_prefix: "countersign.",
+        fields: &[
+            // Keys that the vector adds to the base config's humanGates section.
+            opt("baseConfig", Ty::Obj),
+            // The organisation policy file of the trusted base, as a JSON object.
+            opt("policy", Ty::Obj),
+            // The source of the person's plan approval. Absent: remote.
+            opt("approval", Ty::OneOf(&["remote", "terminal"])),
+            // A feedback round and its source. Absent: none.
+            opt("round", Ty::OneOf(&["none", "remote", "terminal"])),
+            // The gate mode. Absent: enforce.
+            opt("mode", Ty::OneOf(&["warn", "enforce"])),
+            // The owner's countersignature on origin. Absent: none.
+            opt("countersign", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: countersign,
     },
     Spec {
         file: "gate/test-growth.jsonl",
@@ -1101,6 +1336,8 @@ pub const SPECS: &[Spec] = &[
                     req("effort", nullable("effort")),
                     req("rolePrompt", Ty::Bool),
                     req("unmappedFields", Ty::StrList),
+                    // Text that the reason of the `model` entry of `unmapped` contains.
+                    opt("modelReasonContains", Ty::NonEmptyStr),
                 ],
                 "expect",
             )?;
@@ -1288,30 +1525,6 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
-        file: "evidence/refreeze.jsonl",
-        id_prefix: "refreeze.",
-        fields: &[
-            opt("note", Ty::NonEmptyStr),
-            req("evidence", Ty::Obj),
-            req("expect", Ty::OneOf(&["valid", "invalid"])),
-        ],
-        check: |_| Ok(()),
-    },
-    Spec {
-        file: "evidence/refreeze-digest.jsonl",
-        id_prefix: "refreeze-digest.",
-        fields: &[req("blobs", Ty::List), req("digest", Ty::NonEmptyStr)],
-        check: |v| {
-            for blob in v["blobs"].as_array().unwrap() {
-                let parts = blob.as_array().filter(|parts| parts.len() == 3);
-                if !parts.is_some_and(|parts| parts.iter().all(|part| part.is_string())) {
-                    return Err("each blobs[] entry is [path, before, after]".into());
-                }
-            }
-            Ok(())
-        },
-    },
-    Spec {
         file: "test-first/fixture-marker.jsonl",
         id_prefix: "fixture-marker.",
         fields: &[
@@ -1327,8 +1540,36 @@ pub const SPECS: &[Spec] = &[
             req("output", Ty::StrList),
             // The failed tests that count as timed out, in output order.
             req("timedOut", Ty::StrList),
+            // The function names in the run's changed test files. With them the case
+            // also pins the `test-first` judgment of the output.
+            opt("runTests", Ty::StrList),
+            // The `test-first` judgment: proof, or the cause of the refusal.
+            opt(
+                "expect",
+                Ty::OneOf(&["pass", "test-timed-out", "environment-timed-out"]),
+            ),
+            // Text that the refusal message and next action include, or do not include.
+            opt("messageIncludes", Ty::StrList),
+            opt("nextIncludes", Ty::StrList),
+            opt("nextExcludes", Ty::StrList),
         ],
-        check: |_| Ok(()),
+        check: |v| {
+            let judged = v.get("runTests").is_some();
+            let refusal = matches!(
+                v["expect"].as_str(),
+                Some("test-timed-out" | "environment-timed-out")
+            );
+            let texts = ["messageIncludes", "nextIncludes", "nextExcludes"]
+                .iter()
+                .any(|field| v.get(field).is_some());
+            if judged != v.get("expect").is_some() {
+                Err("runTests and expect go together".into())
+            } else if texts && !refusal {
+                Err("refusal text needs an expect that refuses".into())
+            } else {
+                Ok(())
+            }
+        },
     },
     Spec {
         file: "test-first/test-data.jsonl",
@@ -1394,6 +1635,8 @@ pub const SPECS: &[Spec] = &[
             req("frozen", Ty::StrList),
             // The frozen test files that hold a skip or focus marker themselves.
             opt("marked", Ty::StrList),
+            // The frozen text of each marked file, by path.
+            opt("texts", Ty::Obj),
             // The lines of the results file. Absent: the runner wrote no file.
             opt("results", Ty::StrList),
             // `older`: the time of the file is before the start of the command.
@@ -1409,6 +1652,18 @@ pub const SPECS: &[Spec] = &[
             }
             if (v["expect"] == "refuse") != v.get("reason").is_some() {
                 return Err("a refuse vector names its reason, and only a refuse vector".into());
+            }
+            let texts = v.get("texts").and_then(|texts| texts.as_object());
+            for text in texts.into_iter().flat_map(|texts| texts.values()) {
+                check_type(text, Ty::NonEmptyStr)?;
+            }
+            for path in v["marked"].as_array().into_iter().flatten() {
+                let path = path.as_str().unwrap_or_default();
+                if !texts.is_some_and(|texts| texts.contains_key(path)) {
+                    return Err(format!(
+                        "`texts` holds no frozen text of the marked file {path}"
+                    ));
+                }
             }
             Ok(())
         },
@@ -2002,6 +2257,7 @@ pub const SPECS: &[Spec] = &[
                     "mixed-eval-chain",
                     "bad-waiver",
                     "bad-feedback-round",
+                    "bad-base-move",
                 ]),
             ),
         ],
@@ -2112,6 +2368,8 @@ pub const SPECS: &[Spec] = &[
                             "reopen",
                             "answer",
                             "update-core",
+                            "delegate",
+                            "countersign",
                         ]),
                     ),
                     opt("question", Ty::Str),
@@ -2193,14 +2451,26 @@ pub const SPECS: &[Spec] = &[
             req("time", Ty::Str),
             // The checker's own clock.
             req("now", Ty::Str),
-            // The holding delegation whose key signed the statement. Absent: there is none.
+            // The run's delegation. Absent: there is none.
             opt("delegation", Ty::Obj),
+            // The public key that signed the statement. Absent: the delegated key.
+            opt("signedBy", Ty::NonEmptyStr),
+            // The trusted base's config and organisation policy, as JSON objects. A file
+            // that sets `signing.delegatedSigners` to `off` turns the delegation off.
+            opt("baseConfig", Ty::Obj),
+            opt("policy", Ty::Obj),
             opt("allowExpress", Ty::Bool),
             opt("allowPolicy", Ty::Bool),
             opt("allowPolicyWaiver", Ty::Bool),
             req(
                 "expect",
-                Ty::OneOf(&["certified", "evidence-only", "unsigned", "eval"]),
+                Ty::OneOf(&[
+                    "certified",
+                    "evidence-only",
+                    "unsigned",
+                    "eval",
+                    "config-error",
+                ]),
             ),
             opt("reason", Ty::NonEmptyStr),
         ],
@@ -2208,7 +2478,13 @@ pub const SPECS: &[Spec] = &[
             if v.get("delegation").is_some() {
                 check_fields(
                     &v["delegation"],
-                    &[req("key", Ty::NonEmptyStr), req("expires", Ty::NonEmptyStr)],
+                    &[
+                        req("key", Ty::NonEmptyStr),
+                        req("expires", Ty::NonEmptyStr),
+                        // The issue time of the owner's `delegate` decision. Absent for a
+                        // delegation in a remote plan approval.
+                        opt("from", Ty::NonEmptyStr),
+                    ],
                     "delegation",
                 )?;
             }
@@ -2359,6 +2635,9 @@ pub const SPECS: &[Spec] = &[
                     opt("configured", Ty::Bool),
                     opt("level", Ty::OneOf(&["strict", "standard", "autonomous"])),
                     opt("values", Ty::Obj),
+                    opt("remoteApprovalRequired", Ty::Bool),
+                    opt("ownerCountersignRequired", Ty::Bool),
+                    opt("chatApprovalAllowed", Ty::Bool),
                     opt("error", Ty::OneOf(&["config-invalid"])),
                 ],
                 "expect",
@@ -2457,6 +2736,10 @@ pub const SPECS: &[Spec] = &[
             opt("modules", Ty::StrList),
             opt("digest", Ty::NonEmptyStr),
             opt("frozen", Ty::OneOf(&["kept", "changed"])),
+            // Other files of the tree at the freeze and now, by path, as lists of lines.
+            // `null` is a file that cannot be read.
+            opt("beforeFiles", Ty::Obj),
+            opt("files", Ty::Obj),
             opt(
                 "change",
                 Ty::OneOf(&["tests", "code", "unchanged", "none", "unparsed"]),
@@ -2479,6 +2762,21 @@ pub const SPECS: &[Spec] = &[
             }
             if has("before") && expect != "change" && expect != "frozen" {
                 return Err("before belongs to expect `change` and `frozen` only".into());
+            }
+            if (has("beforeFiles") || has("files")) && expect != "frozen" {
+                return Err("beforeFiles and files belong to expect `frozen` only".into());
+            }
+            for key in ["beforeFiles", "files"] {
+                for (path, lines) in v.get(key).and_then(Value::as_object).into_iter().flatten() {
+                    // `null` is a file that cannot be read.
+                    let lines = lines.is_null()
+                        || lines
+                            .as_array()
+                            .is_some_and(|lines| lines.iter().all(Value::is_string));
+                    if path.is_empty() || !lines {
+                        return Err(format!("{key} maps each path to a list of lines or null"));
+                    }
+                }
             }
             Ok(())
         },
@@ -2777,6 +3075,49 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "mutator/switch-verdict.jsonl",
+        id_prefix: "switch-verdict.",
+        fields: &[req("observed", Ty::Obj), req("expect", Ty::Obj)],
+        check: |v| {
+            check_fields(
+                &v["observed"],
+                &[
+                    req("complete", Ty::Bool),
+                    req("units", Ty::Count),
+                    opt(
+                        "run",
+                        Ty::OneOf(&["passed", "failed-baseline-test", "failed-other", "timeout"]),
+                    ),
+                    opt("failsAloneOn", Ty::Bool),
+                    opt("passesAloneOff", Ty::Bool),
+                    opt("cut", Ty::Bool),
+                ],
+                "observed",
+            )?;
+            check_fields(
+                &v["expect"],
+                &[
+                    req(
+                        "outcome",
+                        Ty::OneOf(&["killed", "survived", "classic", "pending", "needs-run"]),
+                    ),
+                    opt("path", Ty::OneOf(&["switch", "switch-whole", "classic"])),
+                    req("runs", Ty::StrList),
+                ],
+                "expect",
+            )?;
+            // Only a decided mutant has a path.
+            let decided = !matches!(
+                v["expect"]["outcome"].as_str(),
+                Some("pending" | "needs-run")
+            );
+            if decided != v["expect"]["path"].is_string() {
+                return Err("expect.path is present exactly for a decided mutant".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: TEST_REPO_FILE,
         id_prefix: "<pack>-test-repo.",
         fields: &[
@@ -2787,6 +3128,31 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::Obj),
         ],
         check: check_test_repo,
+    },
+    Spec {
+        file: "mutator/related-unavailable.jsonl",
+        id_prefix: "related-unavailable.",
+        fields: &[
+            // The scripts of each `package.json`, by folder. The empty folder is the top.
+            req("packages", Ty::Obj),
+            req("selected", Ty::NonEmptyStr),
+            req("file", Ty::NonEmptyStr),
+            // The reason that the summary prints, or `null` when the file has a related plan.
+            req("expect", Ty::NonEmptyStrOrNull),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "mutator/kill-evidence.jsonl",
+        id_prefix: "kill-evidence.",
+        fields: &[
+            // The captured output of a failed mutant test run, one line per entry.
+            req("report", Ty::StrList),
+            // `killed`: the output is a reported test failure, so no syntaxCheck runs.
+            // `no-report`: the outcome falls back to syntaxCheck.
+            req("expect", Ty::OneOf(&["killed", "no-report"])),
+        ],
+        check: |_| Ok(()),
     },
     Spec {
         file: "mutator/rust-fixture-mutants.jsonl",
@@ -3062,6 +3428,65 @@ fn publication(v: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A review eval outcome on a statement, or `none` for no `review-eval` evidence.
+const REVIEW_EVAL: Ty = Ty::OneOf(&["pass", "warn", "block", "needs-owner", "partial", "none"]);
+
+/// The gate's verdict. A failing verdict names a text that its findings hold (§10).
+fn gate_verdict(expect: &Value) -> Result<(), String> {
+    check_fields(
+        expect,
+        &[
+            req("verdict", Ty::OneOf(&["pass", "fail"])),
+            opt("finding", Ty::NonEmptyStr),
+        ],
+        "expect",
+    )?;
+    if (expect["verdict"] == "fail") != expect.get("finding").is_some() {
+        return Err("expect.finding is required with verdict fail, and only then".into());
+    }
+    Ok(())
+}
+
+/// The owner's countersignature of a `gate/countersign.jsonl` vector (§10, "Owner
+/// countersignature"). Each key changes one part of a countersignature that holds.
+fn countersign(v: &Value) -> Result<(), String> {
+    if let Some(countersign) = v.get("countersign") {
+        check_fields(
+            countersign,
+            &[
+                // The signing key: the listed owner key, or another key.
+                opt("key", Ty::OneOf(&["owner", "other"])),
+                // The SSH namespace of the signature.
+                opt("namespace", Ty::OneOf(&["remote", "grant"])),
+                opt("action", Ty::OneOf(&["countersign", "stop"])),
+                opt("run", Ty::OneOf(&["this", "other"])),
+                opt("repository", Ty::NonEmptyStr),
+                // The commit that the decision names, and the commit whose ref holds it.
+                opt(
+                    "commit",
+                    Ty::OneOf(&["tip", "parent", "previous-certificate"]),
+                ),
+                opt("ref", Ty::OneOf(&["tip", "previous-certificate"])),
+                opt("publication", Ty::OneOf(&["canonical", "mirror", "split"])),
+                opt("shape", Ty::OneOf(&["valid", "extra-file", "parent"])),
+                // A decision file with an unknown key.
+                opt("invalid", Ty::Bool),
+                opt("issued", Ty::NonEmptyStr),
+                opt("expires", Ty::NonEmptyStr),
+            ],
+            "countersign",
+        )?;
+        let previous = |key: &str| countersign[key] == "previous-certificate";
+        if (previous("commit") || previous("ref"))
+            && v["round"] != "remote"
+            && v["round"] != "terminal"
+        {
+            return Err("a previous certificate needs a feedback round".into());
+        }
+    }
+    gate_verdict(&v["expect"])
 }
 
 /// Changed tickets of a stacked pull request and the run the gate chooses (§10).
@@ -3415,12 +3840,10 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             opt("eval", Ty::Bool),
             opt("testConfigRepair", Ty::Bool),
             opt("restore", Ty::Obj),
-            opt("existingTests", Ty::Obj),
-            opt("ownAgents", Ty::StrList),
             req("step", Ty::NonEmptyStr),
             req("root", Ty::NonEmptyStr),
             req("mayWrite", Ty::StrList),
-            req("frozen", Ty::StrList),
+            req("protected", Ty::StrList),
             req("harnessOwned", Ty::StrList),
             opt("scratchpad", Ty::NonEmptyStr),
         ],
@@ -3438,33 +3861,6 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             "context.restore",
         )?;
     }
-    if let Some(tests) = v["context"].get("existingTests") {
-        check_fields(
-            tests,
-            &[
-                req("files", Ty::List),
-                req("reason", Ty::NonEmptyStr),
-                req("next", Ty::NonEmptyStr),
-                opt("base", Ty::NonEmptyStr),
-                opt("plainRestore", Ty::Bool),
-            ],
-            "context.existingTests",
-        )?;
-        for file in tests["files"].as_array().into_iter().flatten() {
-            check_fields(
-                file,
-                &[
-                    req("path", Ty::NonEmptyStr),
-                    req("markers", Ty::StrList),
-                    opt("text", Ty::Str),
-                    opt("head", Ty::Str),
-                    opt("current", Ty::Str),
-                    opt("exact", Ty::Bool),
-                ],
-                "context.existingTests.files[]",
-            )?;
-        }
-    }
     check_request(&v["request"])?;
     check_fields(
         &v["expect"],
@@ -3472,9 +3868,36 @@ fn check_tool_before(v: &Value) -> Result<(), String> {
             req("decision", DECISION),
             opt("reasonContains", Ty::Str),
             opt("nextContains", Ty::Str),
+            opt("windows", Ty::Obj),
         ],
         "expect",
-    )
+    )?;
+    check_windows_expectation(&v["expect"])
+}
+
+/// `expect.windows` replaces the expectation on Windows. It must say why, and it can only
+/// be equal or stricter: a vector that expects `deny` expects `deny` on Windows too.
+fn check_windows_expectation(expect: &Value) -> Result<(), String> {
+    let windows = &expect["windows"];
+    if windows.is_null() {
+        return Ok(());
+    }
+    check_fields(
+        windows,
+        &[
+            req("decision", DECISION),
+            opt("reasonContains", Ty::Str),
+            opt("nextContains", Ty::Str),
+            req("because", Ty::NonEmptyStr),
+        ],
+        "expect.windows",
+    )?;
+    if expect["decision"] == "deny" && windows["decision"] != "deny" {
+        return Err(
+            "expect.windows.decision must be \"deny\" when expect.decision is \"deny\"; a Windows expectation can only be equal or stricter".into(),
+        );
+    }
+    Ok(())
 }
 
 /// Fixture entries stay inside scratch; link targets start at the link's parent.
@@ -3718,7 +4141,10 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
             check_fields(
                 &step["expect"],
                 &[
-                    req("output", Ty::OneOf(&["silent", "deny", "block", "context"])),
+                    req(
+                        "output",
+                        Ty::OneOf(&["silent", "deny", "block", "message", "context"]),
+                    ),
                     opt("includes", Ty::StrList),
                     opt("excludes", Ty::StrList),
                     opt("envIncludes", Ty::StrList),
@@ -3796,6 +4222,7 @@ fn check_claude_code(v: &Value) -> Result<(), String> {
                     req("cli", Ty::StrList),
                     req("session", Ty::NonEmptyStr),
                     opt("claude", Ty::Bool),
+                    opt("cwd", Ty::NonEmptyStr),
                     opt("env", Ty::Obj),
                     req("expect", Ty::Obj),
                 ],
@@ -4023,6 +4450,45 @@ fn check_visual_check_vector(v: &Value) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_windows_expectation_says_why_and_never_allows_a_denial() {
+        let file = "path-rules/tool-before.jsonl";
+        let vector = |expect: serde_json::Value| serde_json::json!({"id":"tool-before.schema","section":"8","context":{"harness":"opencode","step":"build","root":"/work/repo","mayWrite":["**"],"protected":[],"harnessOwned":[]},"request":{"tool":"bash","args":{"command":"ls"}},"expect":expect});
+        for expect in [
+            serde_json::json!({"decision":"allow","windows":{"decision":"deny","reasonContains":"x","because":"why"}}),
+            serde_json::json!({"decision":"allow","windows":{"decision":"allow","because":"why"}}),
+            serde_json::json!({"decision":"deny","windows":{"decision":"deny","nextContains":"y","because":"why"}}),
+        ] {
+            super::check_vector(file, &vector(expect.clone()))
+                .unwrap_or_else(|e| panic!("{expect}: {e}"));
+        }
+        for (expect, error) in [
+            (
+                serde_json::json!({"decision":"deny","windows":{"decision":"allow","because":"why"}}),
+                "equal or stricter",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":{"decision":"deny"}}),
+                "missing field \"because\"",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":{"decision":"deny","because":""}}),
+                "because",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":{"decision":"deny","because":"why","note":"x"}}),
+                "unknown field",
+            ),
+            (
+                serde_json::json!({"decision":"allow","windows":"deny"}),
+                "must be Obj",
+            ),
+        ] {
+            let got = super::check_vector(file, &vector(expect.clone())).unwrap_err();
+            assert!(got.contains(error), "{expect}: {got}");
+        }
+    }
+
     #[test]
     fn lint_vector_unions_reject_malformed_parts_and_locations() {
         let file = "lint/synthetic.jsonl";
@@ -4411,9 +4877,9 @@ mod tests {
     }
 
     #[test]
-    fn frozen_approval_vectors_require_scenario_specific_expectations() {
-        let file = "planning/frozen-approval.jsonl";
-        let mut vector = json!({"id":"frozen-approval.schema","section":"7.2","scenario":"active-revision","expect":{"scoped":"allow","folder":"deny","recovery":"agent"}});
+    fn locked_approval_vectors_require_scenario_specific_expectations() {
+        let file = "planning/locked-approval.jsonl";
+        let mut vector = json!({"id":"locked-approval.schema","section":"7.2","scenario":"active-revision","expect":{"scoped":"allow","folder":"deny","recovery":"agent"}});
         check_vector(file, &vector).unwrap();
         vector["expect"].as_object_mut().unwrap().remove("scoped");
         assert!(check_vector(file, &vector).is_err());

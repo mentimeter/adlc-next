@@ -3,6 +3,85 @@ use crate::settings::{first_title_line, scrub_title, short_title, title_chars};
 const WIDTH: usize = 80;
 const SEP: &str = " · ";
 
+/// The ADLC phase of each step, for titles only: the step id, the phase number and its name.
+/// P0 (triage) and P2 (routing) have no step, because the core does both itself.
+const PHASES: &[(&str, u8, &str)] = &[
+    ("plan", 1, "Plan"),
+    ("questions", 1, "Plan"),
+    ("plan-approval", 1, "Plan"),
+    ("premortem", 1, "Plan"),
+    ("test-first", 3, "Test"),
+    ("base-proof", 3, "Test"),
+    ("minimal", 4, "Build"),
+    ("build", 4, "Build"),
+    ("static-checks", 4, "Build"),
+    ("removal-check", 4, "Build"),
+    ("advisory-check", 4, "Build"),
+    ("mutation", 4, "Build"),
+    ("review", 5, "Review"),
+    ("second-opinion", 5, "Review"),
+    ("pull-request", 5, "Review"),
+];
+
+/// The plain action of a dispatch, by step and role. The step `*` matches every step.
+/// A reviewer dispatch names its reviewer instead.
+const ACTIONS: &[(&str, &str, &str)] = &[
+    ("plan", "planner", "Write the plan"),
+    ("premortem", "premortem", "List risks"),
+    ("test-first", "builder", "Write failing tests"),
+    ("base-proof", "builder", "Repair tests for existing work"),
+    ("build", "builder", "Write the code"),
+    ("mutation", "builder", "Strengthen tests"),
+    ("mutation", "fixer", "Strengthen tests"),
+    ("review", "verifier", "Check findings"),
+    ("review", "fixer", "Fix findings"),
+    (
+        "second-opinion",
+        "verifier",
+        "Check second-opinion findings",
+    ),
+    ("second-opinion", "fixer", "Fix second-opinion findings"),
+    ("*", "judge", "Decide which checks apply"),
+];
+
+/// The phase label of a step, such as `P3 Test`.
+fn phase(step: &str) -> Option<String> {
+    PHASES
+        .iter()
+        .find(|(id, ..)| *id == step)
+        .map(|(_, number, name)| format!("P{number} {name}"))
+}
+
+/// What the run waits for, when it waits for a person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    Answer,
+    Approval,
+    TeamReview,
+    Engineer,
+}
+
+impl Wait {
+    fn text(self) -> &'static str {
+        match self {
+            Self::Answer => "Waiting for your answer",
+            Self::Approval => "Waiting for your approval",
+            Self::TeamReview => "Waiting for team review",
+            Self::Engineer => "Waiting for an engineer",
+        }
+    }
+}
+
+/// The state of an open run: the open step, if any, the wait and the feedback round.
+/// `round` is the feedback round number: the first feedback round is 1. Titles count the
+/// first pass as round 1, so feedback round `n` shows as round `n + 1`.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Open<'a> {
+    pub step: Option<&'a str>,
+    pub wait: Option<Wait>,
+    pub round: Option<u64>,
+}
+
 pub(crate) enum End {
     PullRequest { number: u64, certified: bool },
     Hold { certified: bool },
@@ -10,29 +89,58 @@ pub(crate) enum End {
     Stopped,
 }
 
+/// The marks of a repeated dispatch: the try of the open step, counted from 1, and the
+/// feedback round, as in [`Open`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Marks {
+    pub try_number: u32,
+    pub round: Option<u64>,
+}
+
+impl Marks {
+    fn suffix(self) -> String {
+        let mut parts = Vec::new();
+        if let Some(round) = self.round {
+            parts.push(format!("round {}", round + 1));
+        }
+        if self.try_number > 1 {
+            parts.push(format!("try {}", self.try_number));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join(", "))
+        }
+    }
+}
+
+/// The run's label: `#N · <ticket title>` with an issue number, else the ticket title, else
+/// the request's first words. The ticket title exists once `plan` writes the ticket.
 pub(crate) fn request_label(
     request: &str,
     ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
 ) -> String {
     let request = scrub_title(request);
-    if let Some(number) = issue_number(&request)
-        && let Ok(ticket) = ticket_title()
-    {
-        let mut label = format!("#{number}");
-        if let Some(title) = ticket {
-            let title: String = title_chars(&scrub_title(first_title_line(&title))).collect();
-            if !title.trim().is_empty() {
-                label.push_str(SEP);
-                label.push_str(title.trim());
-            }
-        }
-        label
-    } else {
-        first_words(&request)
+    let Ok(ticket) = ticket_title() else {
+        return first_words(&request);
+    };
+    let title = ticket
+        .map(|title| {
+            title_chars(&scrub_title(first_title_line(&title)))
+                .collect::<String>()
+                .trim()
+                .to_owned()
+        })
+        .filter(|title| !title.is_empty());
+    match (issue_number(&request), title) {
+        (Some(number), Some(title)) => format!("#{number}{SEP}{title}"),
+        (Some(number), None) => format!("#{number}"),
+        (None, Some(title)) => title,
+        (None, None) => first_words(&request),
     }
 }
 
-fn issue_number(request: &str) -> Option<u64> {
+pub(crate) fn issue_number(request: &str) -> Option<u64> {
     let mut boundary = true;
     for (index, ch) in request.char_indices() {
         if boundary
@@ -72,48 +180,81 @@ fn issue_url_digits(text: &str) -> Option<&str> {
     (parts.next()? == "issues").then(|| parts.next()).flatten()
 }
 
-/// A label beginning `#N · ` puts the step between the issue and its title.
-pub(crate) fn root_title(label: &str, step: &str, waiting: bool, end: Option<End>) -> String {
-    let (label, detail) = label
-        .split_once(SEP)
-        .filter(|(issue, _)| {
-            issue.strip_prefix('#').is_some_and(|number| {
-                number.len() <= 20
-                    && number.as_bytes().first().is_some_and(u8::is_ascii_digit)
-                    && number.parse::<u64>().is_ok_and(|n| n > 0)
-            })
+/// Splits `#N · detail`, or `#N` alone, into the issue and the detail.
+fn split_issue(label: &str) -> (Option<&str>, &str) {
+    let is_issue = |issue: &str| {
+        issue.strip_prefix('#').is_some_and(|number| {
+            number.len() <= 20
+                && number.as_bytes().first().is_some_and(u8::is_ascii_digit)
+                && number.parse::<u64>().is_ok_and(|n| n > 0)
         })
-        .map_or((label, ""), |(issue, detail)| (issue, detail.trim()));
-    if let Some(end) = end {
-        let state = match end {
-            End::PullRequest { number, certified } => {
-                let certification = if certified {
-                    "certified"
-                } else {
-                    "not certified"
-                };
-                format!("PR #{number}{SEP}{certification}")
-            }
-            End::Hold { certified: true } => "certified".to_owned(),
-            End::Hold { certified: false } | End::Uncertified => "not certified".to_owned(),
-            End::Stopped => "stopped".to_owned(),
-        };
-        return with_state("", label, &state);
+    };
+    if is_issue(label) {
+        return (Some(label), "");
     }
+    label
+        .split_once(SEP)
+        .filter(|(issue, _)| is_issue(issue))
+        .map_or((None, label), |(issue, detail)| {
+            (Some(issue), detail.trim())
+        })
+}
 
-    let marker = if waiting { "⏳ " } else { "" };
+/// The root session title: `[⏳ ][#N · ]<state> · <label>`. The state is the phase of the open
+/// step with its wait and round, or the end of the run. Only the label is shortened.
+pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
+    let (issue, detail) = split_issue(label);
+    let (marker, state) = match end {
+        Some(end) => (
+            "",
+            match end {
+                End::PullRequest {
+                    number,
+                    certified: true,
+                } => format!("✓ PR #{number}"),
+                End::PullRequest {
+                    number,
+                    certified: false,
+                } => format!("⚠ PR #{number} not certified"),
+                End::Hold { certified: true } => "✓ Ready, PR held".to_owned(),
+                End::Hold { certified: false } | End::Uncertified => "⚠ Not certified".to_owned(),
+                End::Stopped => "Stopped".to_owned(),
+            },
+        ),
+        None => {
+            let mut state = match open.step {
+                Some(step) => phase(step).unwrap_or_else(|| step.to_owned()),
+                None => "Finished".to_owned(),
+            };
+            if let Some(wait) = open.wait {
+                state.push_str(SEP);
+                state.push_str(wait.text());
+            } else if open.step == Some("pull-request") {
+                state.push_str(SEP);
+                state.push_str("Opening the PR");
+            }
+            if let Some(round) = open.round {
+                state.push_str(&format!("{SEP}Round {}", round + 1));
+            }
+            (if open.wait.is_some() { "⏳ " } else { "" }, state)
+        }
+    };
+    let prefix = match issue {
+        Some(issue) => format!("{marker}{issue}{SEP}{state}"),
+        None => format!("{marker}{state}"),
+    };
     if detail.is_empty() {
-        with_state(marker, label, step)
+        prefix
     } else {
-        with_label(&format!("{marker}{label}{SEP}{step}{SEP}"), detail, "")
+        with_label(&format!("{prefix}{SEP}"), detail, "")
     }
 }
 
-fn with_state(marker: &str, label: &str, state: &str) -> String {
-    if label.is_empty() {
-        format!("{marker}{state}")
-    } else {
-        with_label(marker, label, &format!("{SEP}{state}"))
+/// The worktree task name: the label, then the pull request once it is open.
+pub(crate) fn task_name(label: &str, pull_request: Option<u64>) -> String {
+    match pull_request {
+        Some(number) => with_label("", label, &format!("{SEP}PR #{number}")),
+        None => with_label("", label, ""),
     }
 }
 
@@ -131,12 +272,38 @@ fn with_label(prefix: &str, label: &str, suffix: &str) -> String {
     format!("{prefix}{label}{suffix}")
 }
 
-/// `role` is the reviewer id for review dispatches.
-pub(crate) fn dispatch_title(step: &str, role: &str) -> String {
-    with_label(&format!("{step}{SEP}"), role, "")
+/// `P<n> <Phase> · <action>`, then the marks. `role` is the dispatch role, such as `builder`
+/// or `reviewer.security`. A step or role without a label keeps `<step> · <role>`.
+pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
+    let action = match role.strip_prefix("reviewer.") {
+        Some(reviewer) => Some(sentence(reviewer)),
+        None => ACTIONS
+            .iter()
+            .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
+            .map(|(.., action)| (*action).to_owned()),
+    };
+    match (phase(step), action) {
+        (Some(phase), Some(action)) => {
+            with_label(&format!("{phase}{SEP}"), &action, &marks.suffix())
+        }
+        _ => {
+            let role = role.strip_prefix("reviewer.").unwrap_or(role);
+            with_label(&format!("{step}{SEP}"), role, "")
+        }
+    }
 }
 
-pub(crate) fn question_title(question: &str) -> String {
+/// A reviewer id as words: `test-quality` becomes `Test quality`.
+fn sentence(id: &str) -> String {
+    let words = id.replace(['-', '_'], " ");
+    let mut chars = words.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// `P<n> <Phase> · Ask: <first words>` for a question relayed at `step`.
+pub(crate) fn question_title(step: &str, question: &str) -> String {
     let mut rest = first_title_line(question);
     let mut prose = String::new();
     while let Some(open) = rest.find('`') {
@@ -152,7 +319,10 @@ pub(crate) fn question_title(question: &str) -> String {
     prose.push_str(rest);
     let prompt = prose.split_inclusive('?').next().unwrap_or_default();
     let label = first_words(&scrub_title(prompt));
-    with_label("question: ", &label, "")
+    match phase(step) {
+        Some(phase) => with_label(&format!("{phase}{SEP}Ask: "), &label, ""),
+        None => with_label("question: ", &label, ""),
+    }
 }
 
 fn after_code(mut rest: &str, ticks: usize) -> Option<&str> {
@@ -179,109 +349,194 @@ mod tests {
     use super::*;
 
     #[test]
-    fn first_issue_reference_and_ticket_title_form_the_label() {
-        assert_eq!(
-            request_label("Please work on #123 before #456", || Ok(None)),
-            "#123"
-        );
-        assert_eq!(
-            request_label(
-                "See (https://github.com/example/widgets/issues/123), then #456",
-                || Ok(Some("Scoped review reruns".into())),
-            ),
-            "#123 · Scoped review reruns"
-        );
-        assert_eq!(
-            request_label(
-                "#456 before https://github.com/example/widgets/issues/123",
-                || Ok(None)
-            ),
-            "#456"
-        );
-    }
-
-    #[test]
-    fn requests_without_issues_use_six_scrubbed_words() {
-        assert_eq!(
-            request_label(
+    fn labels_use_the_issue_the_ticket_title_or_six_scrubbed_words() {
+        for (request, ticket, expected) in [
+            (
                 "Export `rows` with each column intact today.\nDetails.",
-                || panic!("a request without an issue does not read its ticket")
+                Ok(None),
+                "Export rows with each column intact",
             ),
-            "Export rows with each column intact"
-        );
-        assert_eq!(
-            request_label("Avoid #123abc and https://example.test/issues/42", || Ok(
-                None
-            )),
-            "Avoid #123abc and https://example.test/issues/42"
-        );
-        assert_eq!(
-            request_label("\n  Export rows\nKeep every column today please.", || Ok(
-                None
-            )),
-            "Export rows Keep every column today"
-        );
-    }
-
-    #[test]
-    fn running_title_accepts_default_and_rule_filled_labels() {
-        let label = request_label("#123", || Ok(Some("Scoped review reruns".into())));
-        assert_eq!(
-            root_title(&label, "build", false, None),
-            "#123 · build · Scoped review reruns"
-        );
-        assert_eq!(
-            root_title("Export all rows", "plan", false, None),
-            "Export all rows · plan"
-        );
-        assert_eq!(
-            root_title("Change: Export rows", "plan", false, None),
-            "Change: Export rows · plan"
-        );
-    }
-
-    #[test]
-    fn waiting_marker_comes_and_goes() {
-        let label = "#123 · Scoped review reruns";
-        assert_eq!(
-            root_title(label, "plan approval", true, None),
-            "⏳ #123 · plan approval · Scoped review reruns"
-        );
-        assert_eq!(
-            root_title(label, "build", false, None),
-            "#123 · build · Scoped review reruns"
-        );
-    }
-
-    #[test]
-    fn end_titles_replace_the_step_and_waiting_marker() {
-        let label = "#123 · Scoped review reruns";
-        for (certified, expected) in [(true, "certified"), (false, "not certified")] {
-            assert_eq!(
-                root_title(
-                    label,
-                    "pull-request",
-                    true,
-                    Some(End::PullRequest {
-                        number: 470,
-                        certified
-                    })
-                ),
-                format!("#123 · PR #470 · {expected}")
-            );
+            (
+                "Avoid #123abc and https://example.test/issues/42",
+                Ok(None),
+                "Avoid #123abc and https://example.test/issues/42",
+            ),
+            (
+                "\n  Export rows\nKeep every column today please.",
+                Ok(None),
+                "Export rows Keep every column today",
+            ),
+            (
+                "Can you please export all rows",
+                Ok(Some("Export rows")),
+                "Export rows",
+            ),
+            (
+                "#123",
+                Ok(Some("Scoped review reruns")),
+                "#123 · Scoped review reruns",
+            ),
+            ("Start the export for #123.", Ok(None), "#123"),
+            (
+                "Start the export for #123.",
+                Err(()),
+                "Start the export for #123.",
+            ),
+        ] {
+            let label = request_label(request, || {
+                ticket
+                    .map(|title| title.map(str::to_owned))
+                    .map_err(|()| std::io::ErrorKind::TimedOut.into())
+            });
+            assert_eq!(label, expected, "{request}");
         }
-        assert_eq!(
-            root_title(label, "build", false, Some(End::Hold { certified: true })),
-            "#123 · certified"
-        );
-        assert_eq!(
-            root_title(label, "build", false, Some(End::Stopped)),
-            "#123 · stopped"
-        );
-        assert_eq!(
-            root_title("Export all rows", "build", false, Some(End::Stopped)),
-            "Export all rows · stopped"
-        );
+    }
+
+    #[test]
+    fn root_titles_show_the_phase_the_wait_the_round_and_the_end() {
+        let open = |step, wait, round| Open {
+            step: Some(step),
+            wait,
+            round,
+        };
+        let pull = |certified| {
+            Some(End::PullRequest {
+                number: 470,
+                certified,
+            })
+        };
+        let issue = "#242 · Export rows";
+        for (label, state, end, expected) in [
+            (
+                issue,
+                open("plan", None, None),
+                None,
+                "#242 · P1 Plan · Export rows",
+            ),
+            ("#242", open("plan", None, None), None, "#242 · P1 Plan"),
+            (
+                "Export rows",
+                open("plan", None, None),
+                None,
+                "P1 Plan · Export rows",
+            ),
+            (
+                "Change: #242 · Export rows",
+                open("plan", None, None),
+                None,
+                "P1 Plan · Change: #242 · Export rows",
+            ),
+            (
+                issue,
+                open("questions", Some(Wait::Answer), None),
+                None,
+                "⏳ #242 · P1 Plan · Waiting for your answer · Export rows",
+            ),
+            (
+                issue,
+                open("plan-approval", Some(Wait::Approval), None),
+                None,
+                "⏳ #242 · P1 Plan · Waiting for your approval · Export rows",
+            ),
+            (
+                issue,
+                open("plan-approval", Some(Wait::TeamReview), None),
+                None,
+                "⏳ #242 · P1 Plan · Waiting for team review · Export rows",
+            ),
+            (
+                issue,
+                open("plan-approval", Some(Wait::Engineer), None),
+                None,
+                "⏳ #242 · P1 Plan · Waiting for an engineer · Export rows",
+            ),
+            (
+                issue,
+                open("test-first", None, None),
+                None,
+                "#242 · P3 Test · Export rows",
+            ),
+            (
+                issue,
+                open("static-checks", None, None),
+                None,
+                "#242 · P4 Build · Export rows",
+            ),
+            (
+                issue,
+                open("review", None, None),
+                None,
+                "#242 · P5 Review · Export rows",
+            ),
+            (
+                issue,
+                open("pull-request", None, None),
+                None,
+                "#242 · P5 Review · Opening the PR · Export rows",
+            ),
+            (
+                issue,
+                open("build", None, Some(1)),
+                None,
+                "#242 · P4 Build · Round 2 · Export rows",
+            ),
+            (
+                issue,
+                open("stub-one", None, None),
+                None,
+                "#242 · stub-one · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                None,
+                "#242 · Finished · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                pull(true),
+                "#242 · ✓ PR #470 · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                pull(false),
+                "#242 · ⚠ PR #470 not certified · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                Some(End::Hold { certified: true }),
+                "#242 · ✓ Ready, PR held · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                Some(End::Hold { certified: false }),
+                "#242 · ⚠ Not certified · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                Some(End::Uncertified),
+                "#242 · ⚠ Not certified · Export rows",
+            ),
+            (
+                issue,
+                Open::default(),
+                Some(End::Stopped),
+                "#242 · Stopped · Export rows",
+            ),
+            (
+                "Export rows",
+                Open::default(),
+                Some(End::Stopped),
+                "Stopped · Export rows",
+            ),
+        ] {
+            assert_eq!(root_title(label, state, end), expected);
+        }
     }
 
     #[test]
@@ -291,42 +546,158 @@ mod tests {
             number: 470,
             certified: false,
         };
-        let title = root_title(&long, "pull-request", false, Some(end));
+        let title = root_title(&long, Open::default(), Some(end));
         assert_eq!(title.chars().count(), 80);
-        assert!(title.ends_with("… · PR #470 · not certified"), "{title}");
-        let title = root_title(&format!("#123 · {long}"), "plan approval", true, None);
-        assert_eq!(title.chars().count(), 80);
-        assert!(title.starts_with("⏳ #123 · plan approval · "), "{title}");
+        assert!(title.starts_with("⚠ PR #470 not certified · é"), "{title}");
         assert!(title.ends_with('…'), "{title}");
-        let rule_label = format!("#{} · Custom", "9".repeat(70));
-        let title = root_title(&rule_label, "plan approval", true, None);
+        let waiting = Open {
+            step: Some("plan-approval"),
+            wait: Some(Wait::Approval),
+            round: None,
+        };
+        let title = root_title(&format!("#123 · {long}"), waiting, None);
         assert_eq!(title.chars().count(), 80);
-        assert!(title.ends_with("… · plan approval"), "{title}");
+        assert!(
+            title.starts_with("⏳ #123 · P1 Plan · Waiting for your approval · "),
+            "{title}"
+        );
+        assert!(title.ends_with('…'), "{title}");
+        let task = task_name(&format!("#123 · {long}"), Some(470));
+        assert_eq!(task.chars().count(), 80);
+        assert!(task.ends_with("… · PR #470"), "{task}");
     }
 
     #[test]
-    fn dispatch_titles_keep_the_role_or_reviewer_id() {
-        for (step, role, expected) in [
-            ("plan", "planner", "plan · planner"),
-            ("test-first", "builder", "test-first · builder"),
-            ("mutation", "fixer", "mutation · fixer"),
-            ("review", "correctness", "review · correctness"),
-            ("review", "architecture", "review · architecture"),
+    fn task_names_add_the_pull_request_once_it_is_open() {
+        for (label, pull, expected) in [
+            ("#242 · Export rows", None, "#242 · Export rows"),
+            (
+                "#242 · Export rows",
+                Some(470),
+                "#242 · Export rows · PR #470",
+            ),
+            ("Export rows", None, "Export rows"),
         ] {
-            assert_eq!(dispatch_title(step, role), expected);
+            assert_eq!(task_name(label, pull), expected);
         }
     }
 
     #[test]
-    fn question_title_keeps_only_the_first_words_of_the_prompt() {
+    fn dispatch_titles_name_the_phase_and_a_plain_action() {
+        let none = Marks::default();
+        let retry = Marks {
+            try_number: 2,
+            round: None,
+        };
+        let round = Marks {
+            try_number: 1,
+            round: Some(1),
+        };
+        let both = Marks {
+            try_number: 3,
+            round: Some(1),
+        };
+        for (step, role, marks, expected) in [
+            ("plan", "planner", none, "P1 Plan · Write the plan"),
+            ("premortem", "premortem", none, "P1 Plan · List risks"),
+            ("plan", "judge", none, "P1 Plan · Decide which checks apply"),
+            (
+                "build",
+                "judge",
+                none,
+                "P4 Build · Decide which checks apply",
+            ),
+            (
+                "test-first",
+                "builder",
+                none,
+                "P3 Test · Write failing tests",
+            ),
+            (
+                "base-proof",
+                "builder",
+                none,
+                "P3 Test · Repair tests for existing work",
+            ),
+            ("build", "builder", none, "P4 Build · Write the code"),
+            (
+                "build",
+                "builder",
+                retry,
+                "P4 Build · Write the code (try 2)",
+            ),
+            (
+                "build",
+                "builder",
+                round,
+                "P4 Build · Write the code (round 2)",
+            ),
+            (
+                "build",
+                "builder",
+                both,
+                "P4 Build · Write the code (round 2, try 3)",
+            ),
+            ("mutation", "builder", none, "P4 Build · Strengthen tests"),
+            ("mutation", "fixer", none, "P4 Build · Strengthen tests"),
+            (
+                "review",
+                "reviewer.correctness",
+                none,
+                "P5 Review · Correctness",
+            ),
+            (
+                "review",
+                "reviewer.test-quality",
+                none,
+                "P5 Review · Test quality",
+            ),
+            (
+                "review",
+                "verifier",
+                round,
+                "P5 Review · Check findings (round 2)",
+            ),
+            ("review", "fixer", none, "P5 Review · Fix findings"),
+            (
+                "second-opinion",
+                "verifier",
+                none,
+                "P5 Review · Check second-opinion findings",
+            ),
+            ("stub-one", "builder", retry, "stub-one · builder"),
+            ("build", "approver", none, "build · approver"),
+        ] {
+            assert_eq!(dispatch_title(step, role, marks), expected);
+        }
+    }
+
+    #[test]
+    fn question_titles_keep_the_phase_and_the_first_words_of_the_prompt() {
+        for (step, question, expected) in [
+            (
+                "questions",
+                "which test runner?\n- first option",
+                "P1 Plan · Ask: which test runner?",
+            ),
+            (
+                "questions",
+                "Should we use `helper()` for image exports this week?",
+                "P1 Plan · Ask: Should we use for image exports",
+            ),
+            (
+                "stub-one",
+                "which test runner?",
+                "question: which test runner?",
+            ),
+        ] {
+            assert_eq!(question_title(step, question), expected);
+        }
         assert_eq!(
-            question_title("which test runner?\n- first option"),
-            "question: which test runner?"
+            question_title("questions", &"é".repeat(100))
+                .chars()
+                .count(),
+            80
         );
-        assert_eq!(
-            question_title("Should we use `helper()` for image exports this week?"),
-            "question: Should we use for image exports"
-        );
-        assert_eq!(question_title(&"é".repeat(100)).chars().count(), 80);
     }
 }

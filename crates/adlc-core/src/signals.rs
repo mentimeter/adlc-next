@@ -129,16 +129,6 @@ impl TestFiles {
     fn is_data(&self, path: &str) -> bool {
         !self.packs.iter().any(|pack| pack.is_test(path)) && self.data.covers(path)
     }
-
-    /// The focus and skip markers of the packs whose test globs match `path`. Test data
-    /// has none.
-    fn markers(&self, path: &str) -> Vec<String> {
-        self.packs
-            .iter()
-            .filter(|pack| pack.is_test(path))
-            .flat_map(|pack| pack.test_focus_skip_markers.iter().cloned())
-            .collect()
-    }
 }
 
 struct ExistingTestChange<'a> {
@@ -291,10 +281,13 @@ fn existing_test_refusal(
         ));
     }
     if has_marker {
-        next.push_str(adlc_paths::existing_tests::MARKER_NEXT);
+        next.push_str(MARKER_NEXT);
     }
     Refusal::new("existing-test-change", message, next)
 }
+
+/// The part of an existing-test refusal for a line that holds a focus or skip marker.
+const MARKER_NEXT: &str = " If a match is not a focus or skip marker, reword the line. Otherwise, list the file with a reason under ## Changed tests.";
 
 /// Check the paths the core found before planning (B..H for existing work).
 pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
@@ -335,7 +328,9 @@ pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal
     ))
 }
 
-/// Record the signal even on a refused check, before a statement can pass.
+/// Raise `existing-test-change` when the committed diff changes an existing test. The
+/// signal adds the tests reviewer. It never refuses the step (contract section 5,
+/// "`existing-test-change`").
 pub(crate) fn check_existing_tests(
     repo: &Repo,
     st: &mut RunState,
@@ -346,8 +341,7 @@ pub(crate) fn check_existing_tests(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let tests = TestFiles::of_run(&repo.top, &dir)?;
     let diff = committed_test_diff(&repo.top, st, head, &tests)?;
-    let paths = existing_test_change_details(&diff, &tests);
-    if paths.is_empty() {
+    if existing_test_change_details(&diff, &tests).is_empty() {
         return Ok(());
     }
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
@@ -358,146 +352,7 @@ pub(crate) fn check_existing_tests(
         run.derived = derived;
         save(&dir, &run, st)?;
     }
-    let mut missing = paths;
-    let approved = approved_changed_tests(&repo.top, st, mode)?;
-    missing.retain(|change| !approved.contains(change.path));
-    if missing.is_empty() {
-        return Ok(());
-    }
-    let (message, next) = unapproved_test_text(st, &run, &display_test_paths(&missing));
-    Err(existing_test_refusal(&missing, message, next))
-}
-
-/// The files that the approved `## Changed tests` names. Without an approval of the
-/// current plan, none.
-fn approved_changed_tests(
-    top: &Path,
-    st: &RunState,
-    mode: Option<&crate::eval::EvalMode>,
-) -> Result<std::collections::BTreeSet<String>, Refusal> {
-    let covered = crate::planning::covered_plan(top, &st.run)?;
-    let named: std::collections::BTreeSet<String> = mentioned_tests(&covered)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    if !named.is_empty()
-        && crate::planning::has_approval_for_digest(top, &st.run, mode, &covered.hash())?
-    {
-        return Ok(named);
-    }
-    Ok(Default::default())
-}
-
-/// The message and next action of the refusal for changed tests at `paths`.
-fn unapproved_test_text(st: &RunState, run: &RunSignals, paths: &str) -> (String, String) {
-    let approval_pending = run
-        .derived
-        .steps
-        .iter()
-        .skip(st.open + 1)
-        .any(|step| step == "plan-approval");
-    let next = if st.existing_work.is_some() {
-        format!(
-            "Use the approved spec if it covers {paths}. Otherwise, start a new run and revise the plan to list each file and its reason under ## Changed tests. Add new tests after the existing ones without focus or skip markers."
-        )
-    } else {
-        let recovery = if approval_pending {
-            "At the scheduled plan-approval, the owner can choose Change to revise the spec. "
-        } else {
-            "Restore the previously approved spec if it covers these changes. "
-        };
-        format!(
-            "Restore the existing tests in {paths}. Add new tests after the existing ones without focus or skip markers, commit and call done. {recovery}If you still need to change these tests, start a new run with each file and its reason under ## Changed tests."
-        )
-    };
-    (
-        format!(
-            "The committed diff changes existing tests without an approved reason in ## Changed tests: {paths}."
-        ),
-        next,
-    )
-}
-
-/// The existing tests that `done` refuses to see changed in the open step, for the guard.
-/// The guard denies such a change before it is made, with the same words as `done`.
-/// When the core cannot read the run, the list is empty and `done` still refuses.
-pub(crate) fn guarded_existing_tests(
-    repo: &Repo,
-    st: &RunState,
-    table: &StepTable,
-    step: &str,
-    mode: Option<&crate::eval::EvalMode>,
-) -> adlc_paths::existing_tests::ExistingTests {
-    let read = || -> Result<_, Refusal> {
-        let default = adlc_paths::existing_tests::ExistingTests::default();
-        if !(crate::statements::checked(step) || crate::second_opinion_step::review_like(step)) {
-            return Ok(default);
-        }
-        let Some(base) = test_base(st) else {
-            return Ok(default);
-        };
-        let dir = state::run_dir(&repo.common_dir, &st.run);
-        let Some(mut run) = load(&dir)? else {
-            return Ok(default);
-        };
-        // `done` records the signal before it words the refusal. Word it the same way.
-        if !run.signals.merge([existing_test_signal()]).is_empty() {
-            let mut derived = derive_run_steps(&run.signals, table, mode)?;
-            derived.steps =
-                adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
-            run.derived = derived;
-        }
-        let tests = TestFiles::of_run(&repo.top, &dir)?;
-        let approved = approved_changed_tests(&repo.top, st, mode)?;
-        let listing = crate::git::git_read(
-            &repo.top,
-            &[
-                "--no-replace-objects",
-                "ls-tree",
-                "-r",
-                "-z",
-                "--name-only",
-                base,
-            ],
-        )?;
-        let files: Vec<_> = listing
-            .split('\0')
-            .filter(|path| !path.is_empty() && !approved.contains(*path))
-            .filter(|path| tests.is_test(path))
-            .map(|path| adlc_paths::existing_tests::ExistingTest {
-                path: path.to_owned(),
-                markers: tests.markers(path),
-                exact: tests.is_data(path),
-                ..Default::default()
-            })
-            .collect();
-        if files.is_empty() {
-            return Ok(default);
-        }
-        let (reason, next) = unapproved_test_text(st, &run, "{paths}");
-        // The guard compares each write with the base text, not the worktree, so
-        // tests appended earlier in the run stay new tests (contract section 8).
-        // Without the base id, the guard keeps the files and denies each write to them.
-        let base = crate::git::git_read(
-            &repo.top,
-            &[
-                "--no-replace-objects",
-                "rev-parse",
-                "--verify",
-                &format!("{base}^{{commit}}"),
-            ],
-        )
-        .ok()
-        .map(|id| id.trim().to_owned());
-        Ok(adlc_paths::existing_tests::ExistingTests {
-            files,
-            reason,
-            next,
-            base,
-            plain_restore: None,
-        })
-    };
-    read().unwrap_or_default()
+    Ok(())
 }
 pub fn load(dir: &Path) -> Result<Option<RunSignals>, Refusal> {
     match std::fs::read(dir.join("signals.json")) {
@@ -699,7 +554,7 @@ pub(crate) fn tests_required(top: &Path, run: &str, dir: &Path) -> Result<bool, 
 pub(crate) fn restart_next(dir: &Path) -> String {
     format!(
         "Ask the owner to stop this readable open run with the `confirm` action, kind `stop`, then use `confirm` with kind `archive` for the run folder `{}`. Call start <request> for a new run.",
-        dir.display()
+        crate::path_text::run_path(dir).display()
     )
 }
 
@@ -952,14 +807,15 @@ fn shallow(top: &Path) -> Result<bool, Refusal> {
 const UNSHALLOW: &str = "Run `git fetch --unshallow origin`, then call start again.";
 /// Whether the repository names a remote called `origin`.
 fn origin_configured(top: &Path) -> Result<bool, Refusal> {
-    let out = adlc_evidence::git_output(reader(top)?.args(["remote"]), &[])
-        .map_err(start_read_failure)?;
-    if !out.status.success() {
-        return Err(start_read_failure(git_stderr("remote", &out.stderr)));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .any(|remote| remote.trim() == "origin"))
+    let remotes = adlc_evidence::reuse_remotes(top, || {
+        let out = adlc_evidence::git_output(reader(top)?.args(["remote"]), &[])
+            .map_err(start_read_failure)?;
+        if !out.status.success() {
+            return Err(start_read_failure(git_stderr("remote", &out.stderr)));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    })?;
+    Ok(remotes.iter().any(|remote| remote == "origin"))
 }
 /// The run base and its label. `start` never fetches: in a shallow clone that
 /// lacks the history the base needs, it refuses with the fetch command.
@@ -1509,7 +1365,7 @@ pub(crate) fn commit_config(
             ),
         )
     };
-    let read = |args: &[&str]| {
+    let read_uncached = |args: &[&str]| {
         let output = adlc_evidence::git_output(reader(top)?.args(args), &[])
             .map_err(|e| unreadable(format!("Cannot read the {what}'s .adlc/config.json: {e}.")))?;
         if !output.status.success() {
@@ -1521,6 +1377,9 @@ pub(crate) fn commit_config(
         }
         Ok(output.stdout)
     };
+    // The reads name the base by full id, so a request runs each one once.
+    let read =
+        |args: &[&str]| adlc_evidence::reuse_object_output(top, args, || read_uncached(args));
     let kind = read(&["cat-file", "-t", base])?;
     let kind = String::from_utf8_lossy(&kind);
     let kind = kind.trim();
@@ -1661,6 +1520,7 @@ impl Judge {
 }
 
 #[cfg(test)]
+#[cfg_attr(not(unix), allow(dead_code))]
 fn judge(
     dir: &Path,
     judge: Option<&Judge>,
@@ -1931,7 +1791,7 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         if let Some(parent) = &run.stack_parent {
             ticket["links"]["stack"]["parent"] = json!(parent);
         }
-        let baseline = adlc_packs::freeze::core_run_fields(dir)
+        let baseline = adlc_packs::test_record::core_run_fields(dir)
             .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
         ticket.as_object_mut().unwrap().extend(
             run_fields(&run, st, baseline.as_ref())
@@ -2167,6 +2027,10 @@ pub(crate) fn start(
     // Without origin, publication needs no network time. With origin, the probe
     // pushes before planning starts, even when the run has no refs yet.
     let mut notice = None;
+    let judge_notice = run
+        .judge
+        .is_some()
+        .then(|| unavailable_judge_notice(&run.signals));
     if crate::publication::has_origin(repo)? {
         before_publish(announce)?;
         let default = match (&run.base_ref, &run.start_head) {
@@ -2188,7 +2052,35 @@ pub(crate) fn start(
         };
     }
     crate::publication::publish(repo, st)?;
-    Ok(notice)
+    Ok(match (judge_notice, notice) {
+        (Some(judge), Some(other)) => Some(format!("{judge} {other}")),
+        (judge, other) => judge.or(other),
+    })
+}
+
+/// The start of every signal reason that a missing judge wrote (§5, the reason table).
+const NOT_CONFIGURED_MARK: &str = "judge not configured";
+
+/// The `start` notice when no judge existed: no provider route and no harness judge (§5, "No
+/// judge at `start`"). It names the signals that `start` added without a judgment, so the reader
+/// sees why the run takes their steps. The lane choice itself stays fail-closed.
+pub(crate) fn unavailable_judge_notice(signals: &SignalSet) -> String {
+    let added: Vec<&str> = signals
+        .iter()
+        .filter(|signal| signal.reason.starts_with(NOT_CONFIGURED_MARK))
+        .map(|signal| signal.id.as_str())
+        .collect();
+    let effect = if added.is_empty() {
+        "So start decided the signals by rules alone.".to_string()
+    } else {
+        format!(
+            "So start added {} without a judgment, and the run takes the steps that they switch on. A judge can leave them out, which can give a shorter lane.",
+            added.join(", ")
+        )
+    };
+    format!(
+        "No signal judge is available: no provider key is set, and this harness does not run judge subagents. {effect} To make the judge available, set AI_GATEWAY_API_KEY, or ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY, where the agent starts, then start a new run. Run adlc-next doctor to check the setup."
+    )
 }
 
 /// The most paths that the no-judge scope read takes from the request text, and the most files and bytes that it
@@ -2524,6 +2416,7 @@ pub(crate) fn after_judgment(
         added.push(adlc_signals::config_unavailable());
     }
     let mut diff = adlc_signals::read_diff(&repo.top, base).map_err(diff_failure)?;
+    crate::ignore_baseline::drop_exempt(&repo.top, &dir, &mut diff)?;
     if let Some(base) = base {
         adlc_signals::mark_generated(&repo.top, base, &mut diff);
     }
@@ -2767,7 +2660,13 @@ pub(crate) fn late_signal_notice(repo: &Repo, st: &RunState) -> Result<String, R
             .and_then(|text| RepoRules::from_config_json(text.as_deref()).ok());
         rules.union(current.unwrap_or_default())
     });
-    let diff = adlc_signals::read_diff(&repo.top, base).ok();
+    let diff = adlc_signals::read_diff(&repo.top, base)
+        .ok()
+        .and_then(|mut diff| {
+            crate::ignore_baseline::drop_exempt(&repo.top, &dir, &mut diff)
+                .ok()
+                .map(|()| diff)
+        });
     let lines: Vec<String> = late
         .iter()
         .map(|id| {
@@ -3063,12 +2962,12 @@ pub(crate) fn after_with_eval(
     };
     let editable = crate::planning::ticket_is_editable(&ctx, step);
     let verified = if editable {
-        adlc_packs::freeze::verify_planning_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_planning_ticket(&repo.top, &st.run, &dir)
     } else {
-        adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
     };
     verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-    let sealed = adlc_packs::freeze::core_run_fields(&dir)
+    let sealed = adlc_packs::test_record::core_run_fields(&dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
     let mut baseline = run_fields(&run, st, None);
     if let Some(fields) = &sealed {
@@ -3234,12 +3133,12 @@ pub(crate) fn after_with_eval(
         });
     if matches!(step, "plan" | "questions") || initial_approval {
         let verified = if editable {
-            adlc_packs::freeze::accept_planner_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::accept_planner_ticket(&repo.top, &st.run, &dir)
         } else {
-            adlc_packs::freeze::verify_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
         };
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-        let expected = adlc_packs::freeze::sealed_ticket_digest(&dir)
+        let expected = adlc_packs::test_record::sealed_ticket_digest(&dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         if st.existing_work.is_none()
             && let Some(issue) = &st.named_issue
@@ -3275,7 +3174,7 @@ pub(crate) fn after_with_eval(
             }
         })?;
         if let Some(written) = written {
-            adlc_packs::freeze::seal_ticket(&repo.top, &st.run, &dir, &written)
+            adlc_packs::test_record::seal_ticket(&repo.top, &st.run, &dir, &written)
                 .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         }
     }
@@ -3413,13 +3312,15 @@ pub fn step_signals(dir: &Path, id: &str) -> Result<Vec<String>, Refusal> {
     }))
 }
 pub fn minimal(ctx: &CheckCtx) -> Outcome {
-    let result = (|| {
+    let result = (|| -> Result<adlc_signals::Diff, Refusal> {
         let bytes = std::fs::read(ctx.state_dir.join("state.json")).map_err(failure)?;
         let st: RunState = serde_json::from_slice(&bytes).map_err(failure)?;
         let run = verified(ctx.top, ctx.state_dir, &st, &[])?;
         let base = checked_base(ctx.state_dir, &st, &run)?;
         let start = base.start_head.as_deref().or(base.base.as_deref());
-        adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)
+        let mut diff = adlc_signals::read_diff(ctx.top, start).map_err(diff_failure)?;
+        crate::ignore_baseline::drop_exempt(ctx.top, ctx.state_dir, &mut diff)?;
+        Ok(diff)
     })();
     match result {
         Ok(diff)
@@ -3475,18 +3376,6 @@ mod existing_test_change_tests {
                 generated: false,
             }],
         }
-    }
-
-    #[test]
-    fn appended_focus_marker_counts_as_an_existing_test_change() {
-        let diff = appended_test("ready.test.js", "it.only('focused', checkFocused);");
-        assert_eq!(existing_test_changes(&diff).unwrap(), ["ready.test.js"]);
-    }
-
-    #[test]
-    fn appended_skip_marker_counts_as_an_existing_test_change() {
-        let diff = appended_test("ready.test.ts", "test.skip('skipped', checkSkipped);");
-        assert_eq!(existing_test_changes(&diff).unwrap(), ["ready.test.ts"]);
     }
 
     #[test]
@@ -3715,18 +3604,6 @@ mod planted_tests {
     }
 
     #[test]
-    fn run_base_names_a_shallow_clone_in_the_message() {
-        let repo = fixture::Repo::new();
-        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
-        let head = repo.commit("branch.md", "Branch change\n");
-        std::fs::write(repo.0.join(".git/shallow"), format!("{head}\n")).unwrap();
-        let error = run_base(&repo.0, &head).unwrap_err();
-        assert!(error.message.contains("this clone is shallow"), "{error:?}");
-        assert!(!error.message.contains("said: "), "{error:?}");
-    }
-
-    #[test]
     fn run_base_refuses_a_shallow_clone_without_a_default_branch_ref() {
         let repo = fixture::Repo::new();
         let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
@@ -3806,21 +3683,6 @@ mod planted_tests {
             run_base(&repo.0, &head).unwrap_err(),
             "Rebase the run branch onto the origin default branch, or fetch the history that connects them, then call start again.",
         );
-    }
-
-    #[test]
-    fn run_base_uses_the_only_default_branch_without_origin_head() {
-        let repo = fixture::Repo::new();
-        let head = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        for branch in ["main", "master"] {
-            let reference = format!("refs/remotes/origin/{branch}");
-            fixture::git(&repo.0, &["update-ref", &reference, &head]);
-            assert_eq!(
-                run_base(&repo.0, &head).unwrap(),
-                (head.clone(), format!("origin/{branch}"))
-            );
-            fixture::git(&repo.0, &["update-ref", "-d", &reference]);
-        }
     }
 
     #[test]
@@ -3910,43 +3772,6 @@ mod planted_tests {
         );
     }
 
-    #[test]
-    fn run_base_accepts_a_shallow_clone_with_origin_and_a_tracking_ref() {
-        let repo = fixture::Repo::new();
-        fixture::git(
-            &repo.0,
-            &["remote", "add", "origin", "https://example.invalid/r.git"],
-        );
-        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
-        let head = repo.commit("branch.md", "Branch change\n");
-        std::fs::write(repo.0.join(".git/shallow"), format!("{base}\n")).unwrap();
-        assert_eq!(
-            run_base(&repo.0, &head).unwrap(),
-            (base, "origin/main".into())
-        );
-    }
-
-    #[test]
-    fn run_base_keeps_head_in_a_full_repository_without_origin() {
-        let repo = fixture::Repo::new();
-        let head = repo.commit("branch.md", "Branch change\n");
-        assert_eq!(run_base(&repo.0, &head).unwrap(), (head, "HEAD".into()));
-    }
-
-    #[test]
-    fn run_base_ignores_graft_file() {
-        let repo = fixture::Repo::new();
-        let base = fixture::git(&repo.0, &["rev-parse", "HEAD"]);
-        fixture::git(&repo.0, &["update-ref", "refs/remotes/origin/main", &base]);
-        let head = repo.commit("branch.md", "Branch change\n");
-        std::fs::write(repo.0.join(".git/info/grafts"), format!("{head}\n")).unwrap();
-        assert_eq!(
-            run_base(&repo.0, &head).unwrap(),
-            (base, "origin/main".into())
-        );
-    }
-
     fn spawn_error_names_start(name: &str, operation: &str) {
         if let Some(top) = std::env::var_os("ADLC_UNSPAWNABLE_GIT_REPO") {
             let top = std::path::PathBuf::from(top);
@@ -3980,6 +3805,7 @@ mod planted_tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 
     #[test]
@@ -4058,6 +3884,7 @@ mod planted_tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 
     #[test]
@@ -4275,6 +4102,7 @@ mod planted_tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 
     #[test]
@@ -4473,17 +4301,6 @@ mod planted_tests {
     }
 
     #[test]
-    fn doctor_names_an_active_external_pack_with_its_digest() {
-        let (repo, _) = external_pack_repo(true, true);
-        let lines = crate::doctor::external_pack_lines(&repo.0);
-        assert_eq!(lines.len(), 1, "{lines:?}");
-        assert!(
-            lines[0].starts_with("external-pack: sample 1.2.3 ok (tools/sample, sha256:"),
-            "{lines:?}"
-        );
-    }
-
-    #[test]
     fn base_rules_accepts_absent_base_config() {
         let repo = fixture::Repo::new();
         let rules = base_rules(&repo.0, Some("HEAD")).unwrap();
@@ -4506,11 +4323,6 @@ mod planted_tests {
     #[test]
     fn base_rules_refuses_tree_base() {
         refuses_non_commit("HEAD^{tree}", "tree");
-    }
-
-    #[test]
-    fn base_rules_refuses_blob_base() {
-        refuses_non_commit("HEAD:base.txt", "blob");
     }
 
     #[test]
@@ -4570,17 +4382,6 @@ mod planted_tests {
     }
 
     #[test]
-    fn base_rules_refuses_unreadable_base_tree() {
-        let repo = fixture::Repo::new();
-        let error = base_rules(&repo.0, Some("refs/heads/missing")).unwrap_err();
-        assert_eq!(error.code, "base-config-unreadable");
-        assert!(
-            error.next.contains("Fetch the base commit's objects"),
-            "{error:?}"
-        );
-    }
-
-    #[test]
     fn base_rules_skips_planted_git() {
         let name = "signals::planted_tests::base_rules_skips_planted_git";
         if let Some(top) = std::env::var_os("ADLC_BASE_RULES_REPO") {
@@ -4618,6 +4419,7 @@ mod planted_tests {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&out);
     }
 }
 

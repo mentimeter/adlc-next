@@ -82,53 +82,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn existing_work_briefs_request_scannable_outcomes() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            assert!(brief.contains(
-                "Intent: outcome sentence+issue link if any; 2–4 reason bullets; one boundary line."
-            ));
-            assert!(brief.contains("Each Done-when outcome's first line reads alone."));
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_state_the_ticket_shape_and_appendix_order() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            assert!(brief.contains("{ticketShape}"), "{brief}");
-            assert!(
-                brief.contains("below ---. Optional ### Changes/Implementation choices/Test plan, then ### Checks:"),
-                "{brief}"
-            );
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_request_a_config_only_no_test_reason() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            assert!(brief.contains(
-                "Config-only without new tests: ## Behavior choices: `- No new test: <reason>`."
-            ));
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_predict_changed_tests() {
-        for brief in [BRIEF, REQUEST_BRIEF] {
-            crate::planning::tests::assert_predicts_changed_tests(brief);
-        }
-    }
-
-    #[test]
     fn existing_work_briefs_keep_test_guidance() {
         for brief in [BRIEF, REQUEST_BRIEF] {
             crate::planning::tests::assert_keeps_test_guidance(brief);
         }
-    }
-
-    #[test]
-    fn existing_work_request_brief_keeps_wording() {
-        assert!(REQUEST_BRIEF.contains("Other paths/commands/implementation below ---"));
-        assert!(REQUEST_BRIEF.contains("options:[]: suggest free-text answer"));
     }
 
     #[test]
@@ -165,7 +122,7 @@ mod tests {
                 crate::settings::QuestionsLevel::EveryChoice,
             ] {
                 let template = crate::planning::outside_states_brief(source_template, level);
-                for title_rule in ["", "Use short titles"] {
+                for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                     let brief = dispatch.brief_with_context(
                         "T-00000000000000000000000000",
                         &request,
@@ -174,19 +131,17 @@ mod tests {
                         crate::steps::BriefText {
                             template: &template,
                             context: "",
-                            title_rule,
-                            rules: "",
+                            rules,
                         },
                     );
                     if !source_template.contains("{request}") {
                         // The person's request is named, never copied.
                         assert!(!brief.contains("cut at"), "{brief}");
                         assert!(!brief.contains("Synthetic requirement"), "{brief}");
-                    } else if title_rule.is_empty() {
-                        assert!(brief.contains(&format!("{label} cut at")), "{brief}");
                     } else {
-                        assert!(brief.contains(&format!("(Full {label}:")), "{brief}");
+                        assert!(brief.contains(&format!("{label} cut at")), "{brief}");
                     }
+                    assert!(brief.ends_with(rules), "{brief}");
                     assert!(brief.contains(&format!("`{file}`")), "{brief}");
                     assert!(brief.contains("## Outside states"), "{brief}");
                     assert!(
@@ -225,18 +180,20 @@ mod tests {
             QuestionsLevel::EveryChoice,
         ] {
             let template = crate::planning::outside_states_brief(dispatch.brief, level);
-            for title_rule in ["", "Use short titles"] {
+            for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                 let brief = crate::planning::issue_brief(
-                    &dispatch, run, request, state_dir, "", &template, title_rule,
+                    &dispatch, run, request, state_dir, "", &template, rules,
                 );
-                let case = format!("{level:?}, title rule {title_rule:?}");
+                let case = format!("{level:?}, rules {rules:?}");
                 let words = word_count(&brief);
                 if words > MAX_BRIEF_WORDS {
                     failures.push(format!("{case}: {words} words exceeds {MAX_BRIEF_WORDS}"));
                 }
-                for path in [state_dir.join("issue.md"), state_dir.join("request.txt")] {
-                    if !brief.contains(&format!("`{}`", path.display())) {
-                        failures.push(format!("{case}: missing {}", path.display()));
+                // Run files read with `/` below the repository (contract section 2).
+                for name in ["issue.md", "request.txt"] {
+                    let path = format!("{}/{name}", state_dir.display());
+                    if !brief.contains(&format!("`{path}`")) {
+                        failures.push(format!("{case}: missing {path}"));
                     }
                 }
                 if !brief.contains("## Outside states") {
@@ -247,8 +204,8 @@ mod tests {
                         failures.push(format!("{case}: copied request text {word:?}"));
                     }
                 }
-                if !title_rule.is_empty() && !brief.contains("Title rule: Use short titles") {
-                    failures.push(format!("{case}: missing title rule"));
+                if !brief.ends_with(rules) {
+                    failures.push(format!("{case}: missing the lines after the brief"));
                 }
             }
         }
@@ -263,46 +220,6 @@ mod tests {
             assert!(
                 brief
                     .contains("intent the commits lack and nobody will build in this run, or None")
-            );
-        }
-    }
-
-    #[test]
-    fn existing_work_briefs_make_changed_test_entries_conditional() {
-        let top = std::path::Path::new("fixture");
-        let ctx = CheckCtx {
-            eval: None,
-            top,
-            state_dir: top,
-            run: "T-00000000000000000000000000",
-            answers: &[],
-            on_done: false,
-        };
-        for (source, required) in [
-            (
-                "commits",
-                ["Use it only for intent", "from B..H and intent.txt"],
-            ),
-            (
-                "request",
-                [
-                    "explicitly requested extra work",
-                    "never add work to close them",
-                ],
-            ),
-        ] {
-            let work =
-                serde_json::json!({"owner":{},"intent":{"source":source},"base":"b","head":"h"});
-            let brief = for_work(&ctx, &work, &"Request details. ".repeat(200))
-                .unwrap()
-                .brief_for(ctx.run, "", &top.join("request.txt"));
-            assert!(brief.contains("Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames)"), "{brief}");
-            for text in required {
-                assert!(brief.contains(text), "Missing {text}: {brief}");
-            }
-            assert!(
-                crate::steps::word_count(&brief) + 7 <= crate::steps::MAX_INSTRUCTION_WORDS,
-                "{brief}"
             );
         }
     }

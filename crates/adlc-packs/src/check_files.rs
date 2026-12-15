@@ -41,7 +41,7 @@ pub(crate) fn changed_run_files(
             problems.push(problem(
                 check,
                 format!(
-                    "Check {} runs a file that the core cannot name: {why}. The plan approval freezes each repository file that a check runs.",
+                    "Check {} runs a file that the core cannot name: {why}. The review sees each repository file that a check runs and that changed after the approval.",
                     check.number
                 ),
                 format!(
@@ -142,7 +142,7 @@ fn compare(
     Ok(Some(problem(
         check,
         format!(
-            "Check {} runs `{path}`, which {what}. The plan approval freezes each repository file that a check runs.",
+            "Check {} runs `{path}`, which {what}. The review sees each repository file that a check runs and that changed after the approval.",
             check.number
         ),
         next,

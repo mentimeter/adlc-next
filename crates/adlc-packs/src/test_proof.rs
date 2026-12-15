@@ -11,9 +11,9 @@
 //! Each check only refuses. Where the core cannot read the fact, it keeps the exit code.
 use crate::{
     PackError,
-    freeze::FrozenFile,
     manifest::{self, Pack},
     static_commands,
+    test_record::FrozenFile,
 };
 use adlc_mutator::grammar::Sandboxed;
 use std::{
@@ -167,7 +167,15 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
             part => parts.push(part.to_string()),
         }
     }
-    if Path::new(&dir).is_absolute() {
+    // A rooted folder (`/abs`, and on Windows `\abs`) or a drive folder (`C:\abs`, `C:abs`) is
+    // not a folder of the repository, on any platform.
+    let folder = Path::new(&dir);
+    if folder.has_root()
+        || matches!(
+            folder.components().next(),
+            Some(std::path::Component::Prefix(_))
+        )
+    {
         return None;
     }
     parts.push("package.json".into());
@@ -187,6 +195,8 @@ pub(crate) fn script_of(command: &str) -> Option<Script> {
 /// The rule is the one of a static check's script: the text is identical at the run base and
 /// in the working tree. It applies when the `package.json` is a file at the run base and
 /// the script is there. A script that the command names without `run` must also not appear.
+/// A working `package.json` that exists but is no regular file or is not JSON counts as a
+/// change. A leading byte order mark does not count.
 pub(crate) fn scripts_unchanged(
     top: &Path,
     base: &str,
@@ -200,8 +210,22 @@ pub(crate) fn scripts_unchanged(
         else {
             continue;
         };
-        let changed =
-            texts.in_base && texts.base != texts.working && (texts.base.is_some() || script.bare);
+        // A working manifest that cannot be read may hide any script, so it counts as changed.
+        let changed = texts.in_base
+            && (texts.working_unreadable
+                || (texts.base != texts.working && (texts.base.is_some() || script.bare)));
+        if changed && texts.working_unreadable {
+            let Script { file, name, .. } = &script;
+            return Err(PackError::new(
+                format!(
+                    "The test command `{command}` runs the script `{name}` of `{file}`, and `{file}` in the working tree is no regular file or is not JSON, so the core cannot read that script. The script must stay as it is at the run base, so that the test command still runs the frozen tests."
+                ),
+                format!(
+                    "Restore `{file}` to a regular JSON file with the script `{name}` as it is at the run base, then call done."
+                ),
+            )
+            .with_cause("code-changed"));
+        }
         if changed {
             let Script { file, name, .. } = &script;
             return Err(PackError::new(
@@ -403,7 +427,7 @@ fn cargo_lines_with(
     }
     Err(PackError::new(
         format!(
-            "The test output does not show that every frozen test ran:\n- {}",
+            "The test output does not show that every test of test-first ran:\n- {}",
             problems.join("\n- ")
         ),
         next,
@@ -886,6 +910,19 @@ mod tests {
             "npm",
             "npm run",
             "npm install",
+        ] {
+            assert_eq!(script(command), None, "{command}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn script_of_names_no_script_in_a_windows_drive_or_rooted_folder() {
+        for command in [
+            "pnpm --dir C:/abs test",
+            "pnpm --dir C:abs test",
+            r"pnpm --dir '\abs' test",
+            r"pnpm --dir '\\host\share' test",
         ] {
             assert_eq!(script(command), None, "{command}");
         }

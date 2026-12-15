@@ -19,13 +19,45 @@ cargo fetch
 
 The security lint needs no extra tool. It runs inside the core.
 
+### Mutation without a rebuild for each mutant
+
+The pack builds every mutant of a change once, in a private copy of the source. Each mutant is behind a switch, so a
+mutant costs one test run. [`rules.json`](rules.json) holds the text of the switch.
+
+- The copy and its build are in the run's state folder. The pack builds there with `CARGO_TARGET_DIR`, so your own
+  `target` folder and your source files stay as they are.
+- The copy holds the files that Git lists. A test command that needs an ignored file fails on the copy. Then each
+  mutant runs the classic way: the core writes it into your source, rebuilds and restores the source.
+- A mutant that does not compile behind a switch also runs the classic way. An example is a number in an array
+  length.
+- Each mutant runs only the tests that reached it, by their exact names (`-- --exact`). A test that reached the mutant
+  only from a thread or a program that it started runs its whole test target instead.
+- A crate without the standard library has no switch, because the switch reads a file.
+- [Switched build](../../docs/contract.md#mutation-switched-build) in the contract gives the rules.
+
+### Optional: faster mutation
+
+For a mutant without a switch, mutation can run only the test targets that cover its line first. For that, the pack
+needs `llvm-profdata` and `llvm-cov` from the toolchain:
+
+```sh
+rustup component add llvm-tools
+```
+
+- Without the component, mutation still works. Each mutant then runs every test of its test command, and the step
+  summary says so.
+- `adlc-next doctor` does not check the component. The mutation summary names it when it is missing.
+- The measured build uses `RUSTFLAGS=-C instrument-coverage` in a folder of its own. It does not use the flags of a
+  `RUSTFLAGS` variable or of `build.rustflags` in your Cargo configuration.
+- [Covering tests](../../docs/contract.md#mutation-covering-tests) in the contract gives the rules.
+
 ## What the pack checks
 
 | Step | Checks |
 |---|---|
 | `test-first` | `cargo fmt --check`, then Clippy for the nearest package of the changed tests, then the security lint on changed tests |
 | `static-checks` | `cargo fmt --check`, Clippy on the whole project and the security lint, with no exceptions |
-| `mutation` | `cargo check` on the unmutated code, and on each mutant that fails the tests |
+| `mutation` | `cargo check` on the unmutated code, on a switched copy that does not build, and on each mutant that fails the tests the classic way |
 
 When all changed files of a step share one package below the repository root, Clippy at `test-first` and in mutation's
 static checks runs with `--manifest-path <package>/Cargo.toml`. Otherwise it runs on the whole project.
@@ -47,15 +79,15 @@ An inline `#[cfg(test)]` module also counts as a test. `testModules` in [`pack.j
 - Only the exact `#[cfg(test)]` attribute on a module counts. A `#[path]` module does not.
 - Do not change code outside the module at `test-first`. The core compares the tokens outside the module and refuses
   any change with `code-changed`.
-- `test-first` freezes only the exact span of the module: its attributes and its body. Later steps may change the code
-  around it. A change inside the module is refused.
-- The core finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as frozen
+- Later steps may change the module and the code around it. The gate comment names a test that changed after
+  `test-first`.
+- The core finds the module with the shipped grammar. If it cannot parse the file, it treats the whole file as code
   and says so.
 
 The exact rules are in [inline test modules](../../docs/contract.md#inline-test-modules).
 By default, the pack reads test results from exit codes only (`results: null`). A repository can opt in to per-test
-results with `"test": { "results": { "rust": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a frozen
-test did not run, or was skipped or filtered out.
+results with `"test": { "results": { "rust": "junit" } }` in `.adlc/config.json`. Then `build` refuses when a test of
+`test-first` did not run, or was skipped or filtered out.
 
 With [cargo-nextest](https://nexte.st), set `test.command` to a repository script, for example `scripts/ci-test.sh`.
 The script does three things:
@@ -96,10 +128,9 @@ The [lint guide](../../crates/adlc-lint/README.md) gives the syntax and limits. 
 
 ## Write tests during mutation
 
-- Add stronger tests to a test file that this run created at `test-first`, or in **new test files** that match
-  `testFiles`. Keep every line that `test-first` froze. See
-  [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
-- Other frozen files and test files that were on the base stay unchanged.
+- Add or change tests in a test file that this run created at `test-first`, or in **new test files** that match
+  `testFiles`. See [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
+- Test files that were on the base stay unchanged.
 - You cannot add an inline `#[cfg(test)]` module in this step, because implementation files are not writable.
 - Mutation does not mutate the lines of an inline test module.
 - Explain intentional survivors in `.adlc/changes/{run}/mutation.json`.

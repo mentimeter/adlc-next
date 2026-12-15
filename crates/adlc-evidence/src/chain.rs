@@ -195,13 +195,30 @@ pub fn check_chain_entries_delegated(
             }
             let outcome =
                 crate::judge_allowed(&answer, domain, &st.predicate.step, &actor, allowed);
-            let signed_by = delegations
-                .iter()
-                .find(|d| crate::delegable(&outcome) && crate::signed_by(repo, commit, &d.key));
-            let source = match signed_by {
-                Some(_) => sign::approval_source(repo, commit)?,
-                None => None,
+            // Every holding delegation whose key verifies the signature. A run that a newer
+            // remote plan approval delegated again holds the same key more than once, and
+            // only the newer one may still be before its expiry.
+            let verifying: Vec<&crate::Delegation> = if crate::delegable(&outcome) {
+                delegations
+                    .iter()
+                    .filter(|d| crate::signed_by(repo, commit, &d.key))
+                    .collect()
+            } else {
+                Vec::new()
             };
+            let source = if verifying.is_empty() {
+                None
+            } else {
+                sign::approval_source(repo, commit)?
+            };
+            let signed_by = crate::judging_delegation(
+                &verifying,
+                &st.predicate.step,
+                &actor,
+                source,
+                &st.predicate.time,
+                now,
+            );
             let (outcome, by) = crate::delegated_outcome(
                 outcome,
                 signed_by,
@@ -295,6 +312,8 @@ pub fn check_statements(
     let mut eval = None;
     // The step and stored-bytes digest of each earlier not-run statement.
     let mut not_run: Vec<(String, String)> = Vec::new();
+    // Whether a passing plan approval came earlier in the chain.
+    let mut approved = false;
     for (i, bytes) in statements.iter().enumerate() {
         let invalid = |outcome: &str, reason: &str| {
             Error::new(
@@ -337,7 +356,7 @@ pub fn check_statements(
                     .bytes()
                     .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
         };
-        let oid = |text: &str| matches!(text.len(), 40 | 64) && hex(text);
+        let oid = crate::object_id;
         if subjects.len() != 1
             || subjects[0].name != "change"
             || !oid(&subjects[0].digest.git_commit)
@@ -403,6 +422,21 @@ pub fn check_statements(
                 "bad-feedback-round",
                 "a feedback-round must pass, directly follow a certificate and carry one feedback-round evidence entry",
             ));
+        }
+        // A move onto a newer base follows a plan approval and opens no closed chain.
+        if st.predicate.step == crate::BASE_MOVE_STEP
+            && (st.predicate.result != crate::StepResult::Pass
+                || !crate::base_move_evidence(&st.predicate.evidence)
+                || !approved
+                || previous_step.as_deref().is_some_and(closing))
+        {
+            return Err(invalid(
+                "bad-base-move",
+                "a base-move must pass, follow a passing plan-approval, precede no closed chain and carry one base-move evidence entry",
+            ));
+        }
+        if st.predicate.step == "plan-approval" && st.predicate.result == crate::StepResult::Pass {
+            approved = true;
         }
         // Only a feedback round reopens a certificate; it must follow it directly.
         if closing(&st.predicate.step)
@@ -550,10 +584,39 @@ pub fn append_feedback_round(
     {
         return Err(Error::new(
             "Feedback-round statements are only passing real feedback-round statements.",
-            "Ask the owner to run adlc-next reopen in a terminal.",
+            "Ask the owner to say in chat which items to address, so that the agent relays their words, or to confirm kind reopen on the core's page in an OpenCode chat. adlc-next reopen in a terminal is the last route.",
         ));
     }
     append_actor(repo, ticket, st, signer, "person", Some(source), false)
+}
+
+/// Appends a person's `base-move` statement from the terminal (contract 7.1, "Move an
+/// approved run onto a newer base"). It stays local until the run publishes its refs.
+pub fn append_base_move(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+) -> Result<String, Error> {
+    if st.predicate.step != crate::BASE_MOVE_STEP
+        || st.predicate.result != crate::StepResult::Pass
+        || st.predicate.eval
+        || matches!(signer, Signer::Eval { .. })
+    {
+        return Err(Error::new(
+            "Base-move statements are only passing real base-move statements.",
+            "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run adlc-next move in a terminal.",
+        ));
+    }
+    append_actor(
+        repo,
+        ticket,
+        st,
+        signer,
+        "person",
+        Some(ApprovalSource::Terminal),
+        false,
+    )
 }
 
 /// The terminal approval boundary uses `person`; the engine always uses `append`.
@@ -654,8 +717,29 @@ fn append_actor(
     append_actor_by(repo, ticket, st, signer, actor, source, None, publish)
 }
 
+/// One statement is one local write: its git writes share one read of the identity and
+/// signing settings, and it reads the chain's objects through one batch, as a request
+/// does. Inside a request, both scopes are the request's own.
 #[allow(clippy::too_many_arguments)]
 fn append_actor_by(
+    repo: &Path,
+    ticket: &str,
+    st: Statement,
+    signer: &Signer,
+    actor: &str,
+    source: Option<ApprovalSource>,
+    approver: Option<sign::Approver>,
+    publish: bool,
+) -> Result<String, Error> {
+    crate::memo::reuse_writes(|| {
+        crate::reuse_object_reads(|| {
+            append_statement(repo, ticket, st, signer, actor, source, approver, publish)
+        })
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_statement(
     repo: &Path,
     ticket: &str,
     mut st: Statement,
@@ -677,14 +761,21 @@ fn append_actor_by(
     {
         return Err(Error::new(
             "Only a person can waive a not-run step.",
-            "Ask the owner to run adlc-next approve --waive <step> in a terminal.",
+            "Only the owner signs a waiver, with adlc-next approve --waive <step> in their terminal. Their answer continue to the not-run question lets the run go on, but signs nothing, and the gate still reports the step as not run.",
+        ));
+    }
+    // Only a person moves an approved run onto a newer base.
+    if st.predicate.step == crate::BASE_MOVE_STEP && actor != "person" {
+        return Err(Error::new(
+            "Only a person can move an approved run onto a newer base.",
+            "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run adlc-next move in a terminal.",
         ));
     }
     // Only a person reopens a certified run for a feedback round.
     if st.predicate.step == crate::FEEDBACK_ROUND_STEP && actor != "person" {
         return Err(Error::new(
             "Only a person can open a feedback round.",
-            "Ask the owner to run adlc-next reopen in a terminal.",
+            "Ask the owner to say in chat which items to address, so that the agent relays their words, or to confirm kind reopen on the core's page in an OpenCode chat. adlc-next reopen in a terminal is the last route.",
         ));
     }
     let reference = git::reference("cert", ticket)?;

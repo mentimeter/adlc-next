@@ -186,9 +186,17 @@ export async function runWatch(options: Options): Promise<void> {
       if (!(error instanceof GitHubError) || error.status !== 422) throw error;
     }
   }
-  const { workflow_runs: runs } = await request<{ workflow_runs: Run[] }>(
-    `${repoPath}/actions/workflows/ci.yml/runs?branch=main&per_page=30`,
-  );
+  // One list per event that decides main. A fork can name its branch main, so its
+  // pull_request runs share head_branch main; an unfiltered page could hold only those.
+  const runs: Run[] = [];
+  for (const event of ["push", "workflow_dispatch"]) {
+    const { workflow_runs: batch } = await request<{ workflow_runs: Run[] }>(
+      `${repoPath}/actions/workflows/ci.yml/runs?branch=main&event=${event}&per_page=30`,
+    );
+    runs.push(...batch);
+  }
+  // Newest first, as GitHub lists them. A run id grows with each new run.
+  runs.sort((a, b) => b.id - a.id);
   const run = decisiveRun(runs, options.repository);
   if (!run) return;
   async function list<T>(path: string): Promise<T[]> {

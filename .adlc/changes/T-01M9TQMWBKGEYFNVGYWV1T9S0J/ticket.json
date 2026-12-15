@@ -1,0 +1,75 @@
+{
+  "decisions": [
+    {
+      "answer": "Start a second serve process only while the first one runs a request that announced a long limit, and send tool checks, status calls and the guard's undo check there",
+      "by": "owner",
+      "id": "D2",
+      "question": "How should the OpenCode plugin keep quick tool checks and status calls from waiting behind a long done?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Keep usage reports and turn ends on the first serve process, in the order the plugin sends them",
+      "by": "owner",
+      "id": "D3",
+      "question": "The core makes usage reports and turn ends wait for the run lock that a running done holds, so they stall in any serve process. Where should the plugin send them?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Keep the change inside adapters/opencode/ and update only the plugin README",
+      "by": "owner",
+      "id": "D4",
+      "question": "Section 7.3 of docs/contract.md describes one serve process per plugin. Should this change update it?",
+      "specSection": "Out of scope"
+    }
+  ],
+  "id": "T-01M9TQMWBKGEYFNVGYWV1T9S0J",
+  "links": {
+    "issue": "https://github.com/mentimeter/adlc-next/issues/1732",
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "issue",
+      "ref": "mentimeter/adlc-next#1732"
+    },
+    "text": "https://github.com/mentimeter/adlc-next/issues/1732 (running in parallel with #1731 which removes machine_lock outright, so keep changes in adapters/opencode/ without editing serve.rs or adding waitsFor UI)"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "adapters/opencode/undo.mjs",
+    "adapters/opencode/README.md",
+    "adapters/opencode/test/failure-cause.test.mjs",
+    "adapters/opencode/test/phased-budget.test.mjs"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The issue URL provides no details about the requested change, so its behavioral effect cannot be determined from the packet."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "planner: The issue's two-process design would block tool checks behind the run lock for usage and turn ends, and its scope touches the contract; the owner picks the lane design, the lane of usage and "
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Name the stalled request in OpenCode timeouts and keep quick checks off a long done"
+}

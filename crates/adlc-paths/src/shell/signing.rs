@@ -322,6 +322,13 @@ pub(super) struct SigningRead {
     pub(super) stop: bool,
     pub(super) grant: bool,
     pub(super) archive: bool,
+    /// `adlc-next delegate`, whose only form signs the owner's delegation of a run signer.
+    pub(super) delegate: bool,
+    /// `adlc-next countersign`, whose only form signs the owner's countersignature of a
+    /// run's certificate.
+    pub(super) countersign: bool,
+    /// `adlc-next repin`, whose forms accept or sign the owner's re-pin of a run's routes.
+    pub(super) repin: bool,
     pub(super) reopen: bool,
     pub(super) remote_answer: bool,
     pub(super) update: bool,
@@ -377,6 +384,12 @@ pub(super) fn signing_denial_as(command: &str, shell: bool) -> Option<SigningDen
             SigningDenial::GrantVerb
         } else if state.archive {
             SigningDenial::ArchiveVerb
+        } else if state.delegate {
+            SigningDenial::DelegateVerb
+        } else if state.countersign {
+            SigningDenial::CountersignVerb
+        } else if state.repin {
+            SigningDenial::RepinVerb
         } else if state.reopen {
             SigningDenial::ReopenVerb
         } else if state.remote_answer {
@@ -835,6 +848,23 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                     state.archive = true;
                     return true;
                 }
+                // Only a person delegates a run's signer key, in a terminal (contract §7.1).
+                if verb.first().is_some_and(|word| word.text == "delegate") {
+                    state.delegate = true;
+                    return true;
+                }
+                // Only a person countersigns a run's certificate, in a terminal (contract
+                // §7.1).
+                if verb.first().is_some_and(|word| word.text == "countersign") {
+                    state.countersign = true;
+                    return true;
+                }
+                // Only the owner re-pins a run's routes, in a terminal (contract §8,
+                // "Re-pinning a run's routes").
+                if verb.first().is_some_and(|word| word.text == "repin") {
+                    state.repin = true;
+                    return true;
+                }
                 // Only a person reopens a finished run for a feedback round (contract §6).
                 if verb.first().is_some_and(|word| word.text == "reopen") {
                     state.reopen = true;
@@ -874,7 +904,8 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                     state.hook = true;
                     return true;
                 }
-                // Every update form is reserved for the owner; the help form exits above.
+                // The guard lets an update pass; the flag keeps an update out of the
+                // denial for an unreadable verb. The help form exits above.
                 if verb.first().is_some_and(|word| word.text == "update") {
                     state.update = true;
                     return true;
@@ -1020,7 +1051,7 @@ pub(super) fn signing_read(command: &str, shell: bool) -> (bool, SigningRead) {
                             .get(options.used..)
                             .unwrap_or_default()
                             .iter()
-                            .map(|word| format!("'{}'", word.text.replace('\'', "'\\''")))
+                            .map(|word| crate::quote::shell_quote(&word.text))
                             .collect::<Vec<_>>()
                             .join(" ");
                         reserved(

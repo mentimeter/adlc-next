@@ -1,3 +1,4 @@
+#[cfg(unix)]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -178,12 +179,7 @@ fn finishes<T: Send + 'static>(run: impl FnOnce() -> T + Send + 'static) -> T {
 #[test]
 fn a_large_stdin_batch_does_not_stall_with_or_without_a_deadline() {
     let repo = adlc_conformance::fixture::Scratch::temp("git-large-batch");
-    let init = adlc_conformance::test_env::git()
-        .args(["init", "--quiet"])
-        .current_dir(&*repo)
-        .status()
-        .unwrap();
-    assert!(init.success());
+    adlc_conformance::test_env::git_in(&repo, &["init", "--quiet"]).unwrap();
     const LINES: usize = 50_000;
     let mut input = Vec::with_capacity(LINES * 41);
     for n in 0..LINES {

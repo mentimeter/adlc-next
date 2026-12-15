@@ -14,8 +14,9 @@
 //! - read redirects, descriptor copies, and writes to the discard files.
 //!
 //! In the build steps, [`proven_in_build`] also accepts `which`, a bare `env`,
-//! `sleep` with literal durations, `( LIST )` subshells and `while` or `until`
-//! wait loops (contract section 8, "Read-only forms in build steps").
+//! `sleep` with literal durations, `( LIST )` subshells, `while` or `until`
+//! wait loops, `!` before a pipeline and `jq` reads with file globs (contract
+//! section 8, "Read-only forms in build steps").
 //!
 //! The proof never names paths. A line that it accepts writes nothing, so the
 //! caller treats it as a read.
@@ -72,10 +73,11 @@ pub(crate) fn proven(command: &str) -> bool {
     proof(command, false).is_some()
 }
 
-/// True when the proof holds and the line assigns no variable: no assignment
-/// and no `for` loop. The planning steps accept only such lines.
+/// True when the proof holds and the line has no plain assignment such as `x=1`. A `for`
+/// loop is fine: its variable is a plain lower-case name and its body passes the same
+/// proof. The planning steps accept only such lines.
 pub(crate) fn proven_without_assignments(command: &str) -> bool {
-    proof(command, false).is_some_and(|assigned| !assigned)
+    parse(command, false).is_some_and(|parser| !parser.plain_assignment)
 }
 
 /// [`proven`], with the build forms too: `which`, a bare `env`, `sleep`, `( LIST )`
@@ -115,9 +117,11 @@ fn parse(command: &str, build: bool) -> Option<Parser> {
         depth: 0,
         pending: None,
         assigned: false,
+        plain_assignment: false,
         build,
         and_only: true,
         and_separator: false,
+        substitution: None,
     };
     parser.list(Stop::End).ok().map(|()| parser)
 }
@@ -139,6 +143,9 @@ struct Word {
     tilde: bool,
     /// The text before an unquoted `=` is a plain name.
     assignment: Option<String>,
+    /// The word is only `$(…)`, and the substitution is one `git rev-parse` that prints
+    /// object or branch names ([`crate::shell::git_names_revision`]).
+    revision: bool,
 }
 
 impl Word {
@@ -149,6 +156,18 @@ impl Word {
     fn keyword(&self, name: &str) -> bool {
         self.plain && self.literal() && self.text == name
     }
+
+    /// A substitution that prints only revisions, as one word.
+    fn revision_only(&self) -> bool {
+        self.revision && self.text == "$(…)" && !self.glob && !self.tilde
+    }
+}
+
+/// The commands of the innermost `$(…)` that the parser reads.
+#[derive(Debug, Clone, Copy, Default)]
+struct Substitution {
+    commands: usize,
+    revision: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,12 +215,16 @@ struct Parser {
     pending: Option<Token>,
     /// The line assigned a variable or ran a `for` loop.
     assigned: bool,
+    /// The line holds a command made only of assignments, such as `x=1`.
+    plain_assignment: bool,
     /// The build forms are allowed.
     build: bool,
     /// Every separator between top-level commands so far is `&&`.
     and_only: bool,
     /// The last [`Token::Next`] was `&&`.
     and_separator: bool,
+    /// The innermost `$(…)` being read, if any.
+    substitution: Option<Substitution>,
 }
 
 impl Parser {
@@ -261,6 +284,14 @@ impl Parser {
     }
 
     fn pipeline(&mut self) -> Proof<()> {
+        // `!` before a pipeline only inverts its exit status. Only the build forms accept
+        // it, for a wait loop such as `while ! test -s out.log; do sleep 1; done`.
+        if self.build {
+            match self.token()? {
+                Token::Word(word) if word.keyword("!") => {}
+                token => self.push_back(token),
+            }
+        }
         loop {
             self.command()?;
             match self.token()? {
@@ -332,7 +363,8 @@ impl Parser {
     /// `while LIST; do LIST; done` or `until LIST; do LIST; done`, only with the build
     /// forms. The condition and the body follow the same rules as any other list, so a
     /// wait loop that tests a file, sleeps and prints passes. The condition holds at least
-    /// one command. A redirect after `done` is refused, as for `for`.
+    /// one command. After `done`, only a redirect that writes no file may follow, such as
+    /// `2>/dev/null` or `2>&1`.
     fn condition_loop(&mut self) -> Proof<()> {
         if !self.build {
             return Err(());
@@ -345,7 +377,22 @@ impl Parser {
         self.list(Stop::Do)?;
         self.list(Stop::Done)?;
         self.depth -= 1;
-        Ok(())
+        loop {
+            match self.token()? {
+                Token::Redirect(kind) => {
+                    let Token::Word(target) = self.token()? else {
+                        return Err(());
+                    };
+                    if !safe_redirect(kind, &target) {
+                        return Err(());
+                    }
+                }
+                token => {
+                    self.push_back(token);
+                    return Ok(());
+                }
+            }
+        }
     }
 
     /// `( LIST )`, only with the build forms. A redirect after the `)` is refused.
@@ -394,11 +441,19 @@ impl Parser {
         {
             return Err(());
         }
+        // A substitution prints only revisions when its one command does.
+        if let (Some(substitution), Some((program, args))) =
+            (&mut self.substitution, rest.split_first())
+        {
+            substitution.commands += 1;
+            substitution.revision = revision_command(program, args);
+        }
         match rest.split_first() {
             // A bare redirect or an empty command proves nothing.
             None if assignments == 0 => Err(()),
             None => {
                 self.assigned = true;
+                self.plain_assignment = true;
                 Ok(())
             }
             // Assignments before a program reach its environment.
@@ -680,9 +735,13 @@ impl Parser {
                 }
                 self.nest()?;
                 let pending = self.pending.take();
-                self.list(Stop::Close)?;
+                let outer = self.substitution.replace(Substitution::default());
+                let listed = self.list(Stop::Close);
+                let inner = std::mem::replace(&mut self.substitution, outer);
+                listed?;
                 self.pending = pending;
                 self.depth -= 1;
+                word.revision = inner.is_some_and(|inner| inner.commands == 1 && inner.revision);
                 word.text.push_str("(…)");
                 Ok(())
             }
@@ -796,14 +855,16 @@ fn test_reads_a_name(program: &Word, args: &[Word], assigned: bool) -> bool {
     })
 }
 
-/// `which` with literal words, `env` with no word but `-0` or `--null`, or `sleep` with
-/// one or more literal durations. None of them writes or runs another program.
+/// `which` with literal words, `env` with no word but `-0` or `--null`, `sleep` with one
+/// or more literal durations, or a `jq` read form with a file glob. None of them writes or
+/// runs another program.
 fn build_read(program: &Word, args: &[Word]) -> bool {
     if !(program.plain && program.literal()) {
         return false;
     }
     match program.text.as_str() {
         "which" => args.iter().all(Word::literal),
+        "jq" => jq_with_file_glob(args),
         "sleep" => {
             !args.is_empty()
                 && args
@@ -815,6 +876,25 @@ fn build_read(program: &Word, args: &[Word]) -> bool {
             .all(|word| word.literal() && matches!(word.text.as_str(), "-0" | "--null")),
         _ => false,
     }
+}
+
+/// A `jq` read form whose file operands may be globs, such as `jq .step output/*.json`.
+/// Each glob has a literal folder before its first wildcard or brace that does not start
+/// with `-`, so every word it becomes is a file name, not an option.
+fn jq_with_file_glob(args: &[Word]) -> bool {
+    let file_glob = |word: &Word| {
+        let prefix = word
+            .text
+            .split(['*', '?', '[', '{', '}'])
+            .next()
+            .unwrap_or_default();
+        word.glob && !word.dollar && !word.tilde && prefix.contains('/') && !prefix.starts_with('-')
+    };
+    let texts: Option<Vec<&str>> = args
+        .iter()
+        .map(|word| (word.literal() || file_glob(word)).then_some(word.text.as_str()))
+        .collect();
+    args.iter().any(|word| word.glob) && texts.is_some_and(|texts| reads_only("jq", &texts))
 }
 
 /// A plain number of seconds with an optional `s`, `m`, `h` or `d` suffix, such as `5`,
@@ -830,12 +910,69 @@ fn duration(text: &str) -> bool {
         && fraction.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// `git rev-parse` with literal words that prints only revisions.
+fn revision_command(program: &Word, args: &[Word]) -> bool {
+    program.keyword("git")
+        && literal_texts(args).is_some_and(|texts| crate::shell::git_names_revision(&texts))
+}
+
+/// The texts of `words`, when each one is literal.
+fn literal_texts(words: &[Word]) -> Option<Vec<&str>> {
+    words
+        .iter()
+        .map(|word| word.literal().then_some(word.text.as_str()))
+        .collect()
+}
+
+/// `git` with a read-only command ([`crate::shell::git_reads`]). Each word is literal, or a
+/// substitution that prints only revisions, such as `$(git rev-parse HEAD)`. Such output never
+/// holds an option, so the command still only reads.
+fn git_read(args: &[Word]) -> Proof<()> {
+    let texts: Option<Vec<&str>> = args
+        .iter()
+        .map(|word| {
+            if word.literal() {
+                Some(word.text.as_str())
+            } else {
+                word.revision_only().then_some("HEAD")
+            }
+        })
+        .collect();
+    if args.first().is_some_and(Word::literal)
+        && texts.is_some_and(|texts| crate::shell::git_reads(&texts))
+    {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
 fn read_only_program(program: &Word, args: &[Word]) -> Proof<()> {
+    if program.keyword("git") {
+        return git_read(args);
+    }
     let literal = program.plain && !program.dollar && !program.tilde;
     let glob_free = !program.glob || program.text == "[";
     let name = program.text.as_str();
     if !(literal && glob_free && (READ_ONLY.contains(&name) || READ_ONLY_FORMS.contains(&name))) {
         return Err(());
+    }
+    // `rg` names a program only through an option, so its words before a literal `--` must
+    // be literal and pass the read form. The words after `--` are files, and may expand.
+    if name == "rg" {
+        let end = args
+            .iter()
+            .position(|word| word.literal() && word.plain && word.text == "--")
+            .unwrap_or(args.len());
+        let texts: Option<Vec<&str>> = args[..end]
+            .iter()
+            .map(|word| word.literal().then_some(word.text.as_str()))
+            .collect();
+        return if texts.is_some_and(|texts| reads_only("rg", &texts)) {
+            Ok(())
+        } else {
+            Err(())
+        };
     }
     // `date` and `sed` only read in some forms, which need literal arguments.
     if READ_ONLY_FORMS.contains(&name) {
@@ -1005,15 +1142,16 @@ mod tests {
     #[test]
     fn notes_assignments_and_loops() {
         use super::proven_without_assignments;
-        for command in ["echo \"$(pwd)\"", "grep -n x $(ls src) | head"] {
+        // A `for` loop assigns only its own variable, so planning accepts it.
+        for command in [
+            "echo \"$(pwd)\"",
+            "grep -n x $(ls src) | head",
+            "for x in a b; do cat $x; done",
+            "for f in $(ls src); do rg -n foo -- $f; done",
+        ] {
             assert!(proven_without_assignments(command), "{command}");
         }
-        for command in [
-            "n=$(ls | wc -l); echo $n",
-            "for x in a b; do cat $x; done",
-            "echo $(x=1)",
-            "touch a",
-        ] {
+        for command in ["n=$(ls | wc -l); echo $n", "echo $(x=1)", "touch a"] {
             assert!(!proven_without_assignments(command), "{command}");
         }
     }
@@ -1066,6 +1204,38 @@ mod tests {
         }
         assert!(proven_in_build("(x=1; echo $x)"));
         assert!(!proven_in_build_without_assignments("(x=1; echo $x)"));
+    }
+
+    #[test]
+    fn negated_conditions_and_discards_after_done_need_the_build_proof() {
+        use super::proven_in_build;
+        for command in [
+            "while ! test -s out.log; do sleep 1; done; cat out.log",
+            "until [ -s out.log ]; do sleep 1; done 2>/dev/null; cat out.log",
+            "while ! [ -s a ]; do sleep 1; done 2>&1 | head",
+            "! grep -q x a",
+            "jq -r .x out/*.json",
+            "jq . out/{a,b}.json",
+        ] {
+            assert!(proven_in_build(command), "{command}");
+            assert!(!proven(command), "{command}");
+        }
+        for command in [
+            "! ! ls",
+            "ls | ! cat",
+            "while ! touch a; do sleep 1; done",
+            "until test -s a; do sleep 1; done > a",
+            "until test -s a; do sleep 1; done 2> e",
+            "until test -s a; do sleep 1; done x",
+            "jq . *.json",
+            "jq . -*/a.json",
+            "jq . {-i,a}/x",
+            "jq -i . out/*.json",
+            "jq .[] out/a.json",
+            "jq . ~/out/*.json",
+        ] {
+            assert!(!proven_in_build(command), "{command}");
+        }
     }
 
     #[test]

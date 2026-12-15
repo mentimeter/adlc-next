@@ -1,0 +1,98 @@
+{
+  "decisions": [
+    {
+      "answer": "Local Git: after reading origin's latest default branch, merging the branch into it changes nothing",
+      "by": "owner",
+      "id": "D1",
+      "question": "How should the core tell that a branch's pull request is already merged?",
+      "specSection": "Behavior choices"
+    },
+    {
+      "answer": "Never refuse: when the hand-off cannot happen, start a new worktree from origin's default branch and continue",
+      "by": "owner",
+      "id": "D2",
+      "question": "What should start do on a merged branch when the hand-off cannot happen: worktree.mode off, eval mode, a failed hand-off, or a linked worktree outside OpenChamber?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Hand off with no request",
+      "by": "owner",
+      "id": "D3",
+      "question": "What should start with no request do on a merged branch?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Yes, both questions are skipped on a merged branch",
+      "by": "owner",
+      "id": "D4",
+      "question": "Should /adlc-next <request> also treat a merged branch as new work, without the question 'this branch or new work' and without the worktree.mode ask question?",
+      "specSection": "Done when"
+    },
+    {
+      "answer": "Fetch origin's default branch without moving any local ref, with the hand-off's 20-second limit",
+      "by": "owner",
+      "id": "D5",
+      "question": "The local ref of origin's default branch can be stale, as in the run that led to this request. How should start read origin's latest tip for this check?",
+      "specSection": "Behavior choices"
+    }
+  ],
+  "id": "T-01M9Q847QCX1MXCWXSEBYB9PH0",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Go. pr: when start runs on a branch whose pull request is already merged, including a squash merge, the core must not treat that branch's commits as existing work or ask the owner about them. It starts the run from the latest origin default branch in a new session instead, using the session move hand-off, without asking."
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-core/src/existing_work/merged.rs",
+    "crates/adlc-core/src/existing_work/mod.rs",
+    "crates/adlc-core/src/engine/start.rs",
+    "crates/adlc-core/src/engine/adapter.rs",
+    "crates/adlc-core/src/worktree.rs",
+    "crates/adlc-core/tests/it/merged_branch.rs",
+    "crates/adlc-core/tests/it/main.rs",
+    "docs/contract.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "judge: The request changes how start handles branches with already-merged pull requests, including squash merges."
+    },
+    {
+      "from": "request",
+      "id": "outside-dependency",
+      "reason": "The request names an outside dependency or one of its states."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "The planner has open questions or low confidence"
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Start a merged branch's request from the latest default branch"
+}

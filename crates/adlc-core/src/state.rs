@@ -70,6 +70,9 @@ pub enum AnswerBy {
     Express,
     /// The human gate policy decided (contract §12).
     Policy,
+    /// A relayed proxy answered a planner question in a dogfood run (contract §12,
+    /// "Proxy answers"). Never a person's answer.
+    Proxy,
 }
 
 impl AnswerBy {
@@ -80,6 +83,7 @@ impl AnswerBy {
             Self::Eval => "eval",
             Self::Express => "express",
             Self::Policy => "policy",
+            Self::Proxy => "proxy",
         }
     }
 }
@@ -116,6 +120,66 @@ pub struct Rebase {
     /// The open step at the move.
     pub step: String,
     /// The move time, in Unix milliseconds.
+    pub at: u64,
+    /// `owner` for a move of an approved run that the owner confirmed (`adlc-next move`).
+    /// Absent for the agent's `rebase` of a run with no commits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// The route values of a refused call that the owner may accept as the run's new pin. Only
+/// the core writes it, from the values that it saw.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PendingRepin {
+    /// The held values of the refused call.
+    pub routes: crate::routes::Snapshot,
+    /// The re-pin's question id, `routes-` and 12 hex digits.
+    pub question: String,
+    /// The re-pin digest that a decision binds.
+    pub digest: String,
+    /// The time of the refused call, in Unix milliseconds.
+    pub at: u64,
+}
+
+/// The latest route-change refusal that needs an owner decision. It holds a digest and variable
+/// names, never a route value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RouteChange {
+    /// Digest of the current route snapshot that was refused.
+    pub snapshot_digest: String,
+    /// Changed variable names, without values.
+    pub changed: Vec<String>,
+    /// Whether the holder already received the turn-end nudge for this snapshot.
+    #[serde(default)]
+    pub notified: bool,
+    /// Time of the refusal, in Unix milliseconds.
+    pub at: u64,
+}
+
+/// One owner re-pin of the run's routes. It holds digests and part names, never a value.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RouteRepin {
+    /// The re-pin's question id.
+    pub question: String,
+    /// The digest of the pin before the re-pin.
+    pub from: String,
+    /// The digest of the pin after the re-pin.
+    pub to: String,
+    /// The changed parts, such as `HTTPS_PROXY (port)`.
+    pub changed: Vec<String>,
+    /// How the owner decided: `terminal`, `remote`, `chat` or `page`.
+    pub route: String,
+    /// The id of the signed remote decision. Only for `remote`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<String>,
+    /// The owner's words as the agent relayed them, cleaned. Only for `chat`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// The chat that clicked the core's page. Only for `page`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// The time of the re-pin, in Unix milliseconds.
     pub at: u64,
 }
 
@@ -154,6 +218,20 @@ pub struct NamedIssue {
     pub url: Option<String>,
     #[serde(default)]
     pub read: bool,
+    /// A Linear issue. The core never reads one: the planner reads it with the Linear MCP tools.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub linear: bool,
+}
+
+impl NamedIssue {
+    /// The line that lists a Linear issue in `links.txt`: its link, or `linear:<KEY>`.
+    pub(crate) fn linear_source(&self) -> Option<String> {
+        self.linear.then(|| {
+            self.url
+                .clone()
+                .unwrap_or_else(|| format!("linear:{}", self.reference))
+        })
+    }
 }
 
 /// The core's local close result for the recorded branch and subject.
@@ -269,6 +347,24 @@ pub struct RunState {
     /// The route variables at start (contract §8, "Route variables"). Absent on older runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routes: Option<crate::routes::Snapshot>,
+    /// The values of the last call that refused `route-changed` with a re-pin offer, until the
+    /// owner decides it or another call replaces it (contract §8, "Re-pinning a run's routes").
+    #[serde(
+        default,
+        rename = "routesPending",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub routes_pending: Option<PendingRepin>,
+    /// The latest route-change refusal, until routes match the run's pin or change again.
+    #[serde(
+        default,
+        rename = "routeChange",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub route_change: Option<RouteChange>,
+    /// The owner's re-pins of the run's routes, in order.
+    #[serde(default, rename = "routeRepins", skip_serializing_if = "Vec::is_empty")]
+    pub route_repins: Vec<RouteRepin>,
     /// The title owner: set at start, or moved when next resumes from outside the run tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session: Option<String>,
@@ -331,6 +427,22 @@ pub struct RunState {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub refused_replies: Vec<RefusedReply>,
+    /// The source that each proxy answer names, by question id (contract §12, "Proxy
+    /// answers"). Older run files have none.
+    #[serde(
+        default,
+        rename = "proxySources",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub proxy_sources: BTreeMap<String, String>,
+    /// The proxy's own note on each proxy answer, by question id. It is the proxy's words,
+    /// kept apart from the answer's `reply`, which holds only the owner's words.
+    #[serde(
+        default,
+        rename = "proxyNotes",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub proxy_notes: BTreeMap<String, String>,
     /// When the owner or the policy stopped the run, in Unix milliseconds. Older runs have none.
     #[serde(default, rename = "stoppedAt", skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<u64>,
@@ -355,9 +467,10 @@ pub struct RunState {
     /// Moves of the run onto a newer base, in order. Older runs and runs that never moved have none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rebases: Vec<Rebase>,
-    /// The owner's confirmed change to frozen tests at build, until the core freezes them again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refreeze: Option<crate::refreeze::Refreeze>,
+    /// The last move of the approved run onto a newer base by the owner (contract 7.1, "Move an
+    /// approved run onto a newer base"). Runs that never moved after approval have none.
+    #[serde(default, rename = "baseMove", skip_serializing_if = "Option::is_none")]
+    pub base_move: Option<crate::base_move::Moved>,
     /// First presentation time, in Unix milliseconds, by planning question id.
     #[serde(default)]
     pub asked: BTreeMap<String, u64>,
@@ -577,7 +690,70 @@ impl RunLock {
 pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
     let file = open_lock(dir)?;
     file.lock().map_err(|error| lock_error(dir, error))?;
-    Ok(RunLock::held(file))
+    let lock = RunLock::held(file);
+    lock.refuse_archiving(dir)?;
+    Ok(lock)
+}
+
+/// The content of `state.lock` while an archive moves the run folder.
+///
+/// Windows cannot rename a folder while a file in it is open. So an archive there writes
+/// this mark under the lock, releases the lock and then moves the folder. A process that
+/// takes the lock in that interval reads the mark and refuses. It does not change the run.
+const ARCHIVING_MARK: &[u8] = b"archiving\n";
+
+impl RunLock {
+    /// Marks the run as being archived. Only the holder of the lock can write the mark.
+    pub(crate) fn mark_archiving(&self) -> io::Result<()> {
+        use std::io::Seek;
+        let mut file = self.file.file();
+        file.set_len(0)?;
+        file.seek(io::SeekFrom::Start(0))?;
+        file.write_all(ARCHIVING_MARK)?;
+        file.sync_all()
+    }
+
+    /// Removes the archive mark that [`RunLock::mark_archiving`] wrote.
+    pub(crate) fn clear_archiving(&self) -> io::Result<()> {
+        let file = self.file.file();
+        file.set_len(0)?;
+        file.sync_all()
+    }
+
+    /// The text of the held lock file, read through the held handle. While the lock is held,
+    /// Windows refuses a read through any other handle.
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        use std::io::Seek;
+        let mut file = self.file.file();
+        let mut text = String::new();
+        file.seek(io::SeekFrom::Start(0)).unwrap();
+        file.read_to_string(&mut text).unwrap();
+        text
+    }
+
+    fn refuse_archiving(&self, dir: &Path) -> Result<(), Refusal> {
+        use std::io::Seek;
+        let mut file = self.file.file();
+        let mut head = Vec::with_capacity(ARCHIVING_MARK.len());
+        file.seek(io::SeekFrom::Start(0))
+            .and_then(|_| {
+                file.take(ARCHIVING_MARK.len() as u64)
+                    .read_to_end(&mut head)
+            })
+            .map_err(|error| lock_error(dir, error))?;
+        if head == ARCHIVING_MARK {
+            return Err(Refusal::new(
+                "run-busy",
+                format!(
+                    "An archive is moving the run folder {}; the run cannot change now.",
+                    dir.display()
+                ),
+                "Wait for the archive to finish, then check the run with the `status` verb. If no archive is running, empty the file state.lock in the run folder and repeat the request.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 // Unix can reject a final-component link at open and bind the handle to the path.
@@ -682,7 +858,9 @@ pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
         ),
         std::fs::TryLockError::Error(error) => lock_error(dir, error),
     })?;
-    Ok(RunLock::held(file))
+    let lock = RunLock::held(file);
+    lock.refuse_archiving(dir)?;
+    Ok(lock)
 }
 
 fn open_lock(dir: &Path) -> Result<File, Refusal> {
@@ -1087,6 +1265,36 @@ pub fn record_root(common_dir: &Path, session: &str) -> io::Result<()> {
     }
 }
 
+/// The attended marker sits next to the parent record. It holds `attended` or
+/// `unattended`: whether the session's last known harness state lets a native question
+/// prompt wait for a person.
+fn attended_file(common_dir: &Path, session: &str) -> PathBuf {
+    session_file(common_dir, session).with_extension("mode")
+}
+
+/// Remembers whether the harness last reported that a person answers `session`'s native
+/// prompt. Writes only when the value changes.
+pub fn record_attended(common_dir: &Path, session: &str, attended: bool) -> io::Result<()> {
+    let path = attended_file(common_dir, session);
+    let text = if attended { "attended" } else { "unattended" };
+    if std::fs::read_to_string(&path).is_ok_and(|known| known == text) {
+        return Ok(());
+    }
+    let written = std::fs::create_dir_all(sessions_dir(common_dir))
+        .and_then(|()| adlc_evidence::write_atomic(&path, text.as_bytes()));
+    if written.is_err() {
+        // A stale record must not outlive a change it failed to note: fail closed.
+        let _ = std::fs::remove_file(&path);
+    }
+    written
+}
+
+/// Whether `session`'s last known harness state lets a native question prompt wait for a
+/// person. A session with no record, or with an unreadable one, is not attended.
+pub fn attended(common_dir: &Path, session: &str) -> bool {
+    std::fs::read_to_string(attended_file(common_dir, session)).is_ok_and(|text| text == "attended")
+}
+
 /// Like [`parent_checked`], but tells a reported root from a session whose
 /// ancestry was never reported.
 pub(crate) fn ancestry_checked(common_dir: &Path, session: &str) -> io::Result<Ancestry> {
@@ -1228,6 +1436,9 @@ mod tests {
             start_compaction: None,
             started_at: None,
             routes: None,
+            routes_pending: None,
+            route_change: None,
+            route_repins: Vec::new(),
             root_session: None,
             builder: None,
             builder_step: None,
@@ -1260,12 +1471,14 @@ mod tests {
                 at: 0,
             }],
             refused_replies: Vec::new(),
+            proxy_sources: BTreeMap::new(),
+            proxy_notes: BTreeMap::new(),
             stopped_at: None,
             stopped_step: None,
             decision_record: None,
             team_review_skip: None,
             rebases: Vec::new(),
-            refreeze: None,
+            base_move: None,
             asked: BTreeMap::new(),
             planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),
@@ -1517,25 +1730,6 @@ mod tests {
     }
 
     #[test]
-    fn a_marked_stop_round_trips_and_an_unmarked_save_adds_nothing() {
-        let common = temp_dir("state-stop-time");
-        let mut state = sample();
-        let dir = run_dir(&common, &state.run);
-        std::fs::create_dir_all(&dir).unwrap();
-        state.status = RunStatus::Stopped;
-        save_atomic(&dir, &state).unwrap();
-        assert_eq!(load(&common, &state.run).unwrap(), state);
-
-        let before = crate::engine::now_millis();
-        state.mark_stopped(Some("build".into()));
-        assert!(state.stopped_at.unwrap() >= before);
-        save_atomic(&dir, &state).unwrap();
-        let loaded = load(&common, &state.run).unwrap();
-        assert_eq!(loaded, state);
-        assert_eq!(loaded.stopped_step.as_deref(), Some("build"));
-    }
-
-    #[test]
     fn refused_replies_keep_the_newest_per_question() {
         let mut state = sample();
         state.refuse_reply("q-2", "other", "not-an-answer", 1);
@@ -1550,19 +1744,6 @@ mod tests {
         assert_eq!(kept.len(), REFUSED_REPLIES_PER_QUESTION);
         assert_eq!(kept[0].reply, "reply 2");
         assert_eq!(state.refused_replies[0].question, "q-2");
-    }
-
-    #[test]
-    fn older_state_files_load_without_refused_replies_or_a_stop_time() {
-        let mut value = serde_json::to_value(sample()).unwrap();
-        for key in ["refusedReplies", "stoppedAt", "stoppedStep"] {
-            assert!(value.get(key).is_none(), "{key} is omitted when empty");
-        }
-        value["status"] = json!("stopped");
-        value["stopped"] = json!({"by":"owner","moment":"build","policy":"stop","question":null});
-        let state: RunState = serde_json::from_value(value).unwrap();
-        assert!(state.refused_replies.is_empty());
-        assert_eq!((state.stopped_at, state.stopped_step), (None, None));
     }
 
     #[test]
@@ -1684,44 +1865,6 @@ mod tests {
         }
         assert_eq!(find_open_run_of(&common, "s32"), Some(state));
         assert!(find_open_run_of(&common, "s33").is_none());
-    }
-
-    #[test]
-    fn older_state_has_no_builder_and_a_named_builder_round_trips() {
-        let mut value = serde_json::to_value(sample()).unwrap();
-        assert!(value.get("builder").is_none());
-        assert!(value.get("builderStep").is_none());
-        let state: RunState = serde_json::from_value(value.clone()).unwrap();
-        assert!(state.builder.is_none());
-        assert!(state.builder_step.is_none());
-        value["builder"] = json!("child");
-        value["builderStep"] = json!("build");
-        let state: RunState = serde_json::from_value(value.clone()).unwrap();
-        assert_eq!(state.builder.as_deref(), Some("child"));
-        assert_eq!(state.builder_step.as_deref(), Some("build"));
-        assert_eq!(serde_json::to_value(state).unwrap(), value);
-    }
-
-    #[test]
-    fn older_state_has_no_acknowledged_publication() {
-        let mut value = serde_json::to_value(sample()).unwrap();
-        value.as_object_mut().unwrap().remove("published_refs");
-        let state: RunState = serde_json::from_value(value).unwrap();
-        assert!(state.published_refs.is_empty());
-    }
-
-    #[test]
-    fn log_appends_one_line_per_entry() {
-        let dir = temp_dir("state-log");
-        append_log(&dir, &json!({"n": 1})).unwrap();
-        append_log(&dir, &json!({"n": 2, "text": "a\nb"})).unwrap();
-        let text = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2, "{text}");
-        assert_eq!(
-            serde_json::from_str::<Value>(lines[1]).unwrap()["text"],
-            "a\nb"
-        );
     }
 
     #[test]

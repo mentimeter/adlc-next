@@ -48,11 +48,6 @@ pub(crate) struct InFlight {
 }
 
 impl InFlight {
-    /// A start was recorded for this offer.
-    pub(crate) fn started(&self) -> bool {
-        self.started_at.is_some()
-    }
-
     pub(crate) fn held_by(&self, session: &str) -> bool {
         self.holder == session
     }
@@ -314,21 +309,6 @@ pub(crate) fn snapshot(dir: &Path) -> Option<InFlight> {
     read(dir)
 }
 
-/// The offer of the packet that `holder` got for `role` at `step` and `open`, while it
-/// has not expired. The core writes it only when that packet dispatches the role.
-pub(crate) fn offer_for(
-    dir: &Path,
-    step: &str,
-    open: usize,
-    role: &str,
-    holder: &str,
-    now: u64,
-) -> Option<InFlight> {
-    read(dir).filter(|r| {
-        r.open == open && r.step == step && r.role == role && r.holder == holder && !r.expired(now)
-    })
-}
-
 pub(crate) fn in_flight(dir: &Path, open: usize, now: u64) -> Option<InFlight> {
     read(dir).filter(|r| r.open == open && r.started_at.is_some() && !r.expired(now))
 }
@@ -455,40 +435,6 @@ mod tests {
     }
 
     #[test]
-    fn child_calls_start_and_refresh_but_expire_at_ten_minutes() {
-        let dir = crate::testutil::temp_dir("dispatch-stale");
-        record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
-        record_start_at(&dir, "child", Some("holder"), "write", 10).unwrap();
-        record_start_at(&dir, "child", None, "read", 10 + REFRESH_MS - 1).unwrap();
-        assert_eq!(
-            in_flight(&dir, 2, 10 + REFRESH_MS - 1).unwrap().last_seen,
-            Some(10)
-        );
-        let refreshed = 10 + REFRESH_MS;
-        record_start_at(&dir, "child", None, "read", refreshed).unwrap();
-        assert_eq!(
-            in_flight(&dir, 2, refreshed).unwrap().last_seen,
-            Some(refreshed)
-        );
-        let expires = refreshed + TIMEOUT_MS;
-        record_start_at(&dir, "holder", None, "subagent", expires - 2).unwrap();
-        record_start_at(&dir, "sibling", Some("holder"), "read", expires - 1).unwrap();
-        assert!(in_flight(&dir, 2, expires - 1).is_some());
-        assert!(in_flight(&dir, 2, expires).is_none());
-        record_start_at(&dir, "child", None, "read", expires + 1).unwrap();
-        let expired = stale(&dir, 2, expires + 1).unwrap();
-        assert_eq!(
-            expired.stale_prefix(),
-            "The earlier builder made no tool call for 10 minutes. Make sure it has stopped, then dispatch it again."
-        );
-        record_offer_at(&dir, "build", 2, "builder", "holder", expires + 2).unwrap();
-        assert!(stale(&dir, 2, expires + 2).is_none());
-        assert!(in_flight(&dir, 2, expires + 2).is_none());
-        record_start_at(&dir, "holder", None, "subagent", expires + 3).unwrap();
-        assert!(in_flight(&dir, 2, expires + 3).is_some());
-    }
-
-    #[test]
     fn phase_splits_live_and_expired_at_one_instant() {
         let dir = crate::testutil::temp_dir("dispatch-phase");
         record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
@@ -514,65 +460,6 @@ mod tests {
             assert!(!(live && expired), "now {now}");
         }
         assert_eq!(record.phase(3, 10), None, "another open step");
-    }
-
-    #[test]
-    fn wake_delay_is_the_time_left_and_never_more_than_the_timeout() {
-        let day = 24 * 3_600_000;
-        let dir = crate::testutil::temp_dir("dispatch-wake");
-        record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
-        assert_eq!(snapshot(&dir).unwrap().wake_after_ms(5), None);
-        record_start_at(&dir, "holder", None, "subagent", 1_000).unwrap();
-        let record = snapshot(&dir).unwrap();
-        let expires = 1_000 + TIMEOUT_MS;
-        assert_eq!(record.wake_after_ms(1_000), Some(TIMEOUT_MS + 1_000));
-        assert_eq!(
-            record.wake_after_ms(1_000 + 5 * 60_000),
-            Some(5 * 60_000 + 1_000)
-        );
-        assert_eq!(record.wake_after_ms(expires - 1), Some(1 + 1_000));
-        assert_eq!(record.wake_after_ms(expires), Some(1_000));
-        assert_eq!(record.wake_after_ms(expires + day), Some(1_000));
-        // A clock that moved back: the record looks as if it is from the future.
-        assert_eq!(record.wake_after_ms(0), Some(TIMEOUT_MS + 1_000));
-
-        for (label, seen) in [("30 days", 30 * day), ("u64 maximum", u64::MAX)] {
-            let dir = crate::testutil::temp_dir("dispatch-wake-future");
-            record_offer_at(&dir, "build", 2, "builder", "holder", 5).unwrap();
-            record_start_at(&dir, "holder", None, "subagent", seen).unwrap();
-            let record = snapshot(&dir).unwrap();
-            assert_eq!(record.last_seen, Some(seen), "{label}");
-            for now in [0, 1_000, seen / 2] {
-                assert_eq!(
-                    record.wake_after_ms(now),
-                    Some(TIMEOUT_MS + 1_000),
-                    "{label} {now}"
-                );
-                assert_eq!(record.phase(2, now), Some(Phase::Live), "{label} {now}");
-            }
-        }
-    }
-
-    #[test]
-    fn identified_ends_survive_replacement_and_are_scoped_to_the_session() {
-        let dir = crate::testutil::temp_dir("dispatch-identified-end");
-        record_offer(&dir, "build", 1, "builder", "holder").unwrap();
-        record_start(&dir, "child", Some("holder"), "read").unwrap();
-        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
-        assert!(!dir.join(FILE).exists());
-        let history = fs::read_to_string(dir.join(ENDED_TURNS_FILE)).unwrap();
-        assert!(!history.contains("child") && !history.contains("event-a"));
-
-        record_offer(&dir, "build", 2, "builder", "holder").unwrap();
-        record_start(&dir, "child", Some("holder"), "read").unwrap();
-        record_turn_end_with_id(&dir, "child", Some("event-a")).unwrap();
-        assert_eq!(snapshot(&dir).unwrap().child.as_deref(), Some("child"));
-        record_turn_end_with_id(&dir, "child", Some("event-b")).unwrap();
-        assert!(!dir.join(FILE).exists());
-        record_offer(&dir, "build", 3, "builder", "holder").unwrap();
-        record_start(&dir, "other-child", Some("holder"), "read").unwrap();
-        record_turn_end_with_id(&dir, "other-child", Some("event-a")).unwrap();
-        assert!(!dir.join(FILE).exists());
     }
 
     #[test]

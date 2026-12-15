@@ -10,7 +10,7 @@ use crate::ids;
 use crate::refusal::Refusal;
 use crate::settings::Settings;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
-use crate::timing;
+use crate::{timing, worktree};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -507,8 +507,69 @@ impl Engine {
         // owner question must leave the branch and its unchecked work alone.
         let mut screened_work = None;
         let mut relation_work_frame = false;
-        if let Some(text) = request.as_deref() {
-            match crate::existing_work::local::gather(repo) {
+        let work = crate::existing_work::local::gather(repo);
+        let mut merged_here = false;
+        let mut worktree_notice = None;
+        if approved_work.is_none()
+            && let Ok(work) = &work
+        {
+            let head = work["head"].as_str().unwrap();
+            if phased {
+                check_start_git_deadline(phased)?;
+                announce(ReplyBudget::Staged(
+                    worktree::FETCH_LIMIT + Duration::from_secs(10),
+                    "git",
+                ));
+            }
+            let merged = crate::existing_work::merged::merged(repo, head);
+            if phased {
+                check_start_git_deadline(phased)?;
+                announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+            }
+            if let Some(merged) = merged {
+                if git::discover(&repo.top)?.branch != repo.branch
+                    || crate::existing_work::local::read(&repo.top, &["rev-parse", "HEAD"])? != head
+                {
+                    return Err(stale_existing_work_choice());
+                }
+                crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
+                let host = worktree::Host::detect();
+                let move_failed = host == worktree::Host::OpenChamber
+                    && obj
+                        .get("params")
+                        .and_then(|params| params.get(worktree::MOVE_FAILED))
+                        .and_then(Value::as_bool)
+                        == Some(true);
+                if self.eval.is_none() && !move_failed {
+                    match crate::settings::effective_worktree_mode(&repo.top) {
+                        Ok(mode) => match worktree::hand_off_merged(
+                            host,
+                            repo,
+                            merged,
+                            mode,
+                            worktree::now_secs(),
+                        ) {
+                            worktree::Decision::Here(_, notice) => worktree_notice = notice,
+                            decision => {
+                                return Ok(Self::decision_reply(
+                                    decision,
+                                    request.as_deref().unwrap_or(""),
+                                ));
+                            }
+                        },
+                        Err(refusal) => worktree_notice = Some(refusal.message),
+                    }
+                }
+                if request.is_none() {
+                    return Ok(json!({
+                        "ok": true, "waitingFor": "owner", "text": "Ask the owner for the next request.",
+                    }));
+                }
+                merged_here = true;
+            }
+        }
+        if let Some(text) = request.as_deref().filter(|_| !merged_here) {
+            match work {
                 Ok(work) => {
                     if self.table.signal_driven() {
                         crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
@@ -633,22 +694,26 @@ impl Engine {
         // baseline, later checks use the strict rule (#509).
         let ignore_baseline =
             ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
-        let mut existing_work = match crate::existing_work::local::gather(repo) {
-            Ok(work) => Some(work),
-            Err(error)
-                if request.is_some()
-                    && matches!(
-                        error.code,
-                        "no-existing-work"
-                            | "existing-work-has-ticket"
-                            | "existing-work-no-base"
-                            | "existing-work-many-bases"
-                            | "existing-work-on-default-branch"
-                    ) =>
-            {
-                None
+        let mut existing_work = if merged_here {
+            None
+        } else {
+            match crate::existing_work::local::gather(repo) {
+                Ok(work) => Some(work),
+                Err(error)
+                    if request.is_some()
+                        && matches!(
+                            error.code,
+                            "no-existing-work"
+                                | "existing-work-has-ticket"
+                                | "existing-work-no-base"
+                                | "existing-work-many-bases"
+                                | "existing-work-on-default-branch"
+                        ) =>
+                {
+                    None
+                }
+                Err(error) => return Err(report_repair(error)),
             }
-            Err(error) => return Err(report_repair(error)),
         };
         if request.is_some() && screened_work.is_some() && existing_work.is_none() {
             return Err(report_repair(stale_existing_work_choice()));
@@ -741,6 +806,9 @@ impl Engine {
                 start_compaction,
                 started_at,
                 routes: crate::routes::pin_at_start(self.eval.is_some()),
+                routes_pending: None,
+                route_change: None,
+                route_repins: Vec::new(),
                 root_session: Some(session.to_string()),
                 builder: None,
                 builder_step: None,
@@ -761,12 +829,14 @@ impl Engine {
                 questions: Vec::new(),
                 answers: Vec::new(),
                 refused_replies: Vec::new(),
+                proxy_sources: Default::default(),
+                proxy_notes: Default::default(),
                 stopped_at: None,
                 stopped_step: None,
                 decision_record: None,
                 team_review_skip: None,
                 rebases: Vec::new(),
-                refreeze: None,
+                base_move: None,
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
                 capabilities,
@@ -848,6 +918,12 @@ impl Engine {
                     }
                 }
                 st.named_issue = Some(issue);
+            } else if !st.eval
+                && let Some(issue) = crate::named_issue::linear(&st.request)
+            {
+                // The core never reads a Linear issue. links.txt lists it, and the planner
+                // reads it with the Linear MCP tools.
+                st.named_issue = Some(issue);
             }
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
@@ -889,6 +965,16 @@ impl Engine {
             if !st.eval {
                 grant_notice = self.bind_grant(repo, &st, obj)?;
             }
+            // The run key, made and published before the run's first statement, so that
+            // the owner can delegate it for a run without a person's remote plan approval
+            // (contract §9.3, "Delegated run signers").
+            let delegate_elsewhere = if st.eval {
+                None
+            } else {
+                adlc_evidence::with_git_deadline(None, || {
+                    crate::run_signer::offer_at_start(repo, &st)
+                })
+            };
             if let Some(mode) = &self.eval {
                 if phased {
                     // Eval settlement can sign or write refs; do not kill its children.
@@ -908,22 +994,32 @@ impl Engine {
             if st.eval {
                 crate::eval::update_reply(&mut reply, &st);
             }
+            let delegate_notice = delegate_elsewhere
+                .as_ref()
+                .and_then(|elsewhere| elsewhere["text"].as_str().map(str::to_string));
+            if let Some(elsewhere) = delegate_elsewhere {
+                reply["delegateElsewhere"] = elsewhere;
+            }
             let route_notice =
                 crate::remote_decision::no_route_notice(repo, &st, self.cloud_session);
             // A base key that this core does not know: the core is older than the repository.
-            let core_notice = crate::stale_core::start_notice(
-                repo,
-                &st,
-                no_approve_action(&st)
-                    || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok()),
-            );
+            let claude_code = no_approve_action(&st)
+                || crate::claude_code::inside_claude_code(&|name| std::env::var(name).ok());
+            let core_notice = crate::stale_core::start_notice(repo, &st, claude_code);
+            // A core built from another commit than the run's base.
+            let build_notice = crate::stale_core::build_base_notice(repo, &st, claude_code);
             for notice in [
                 base_notice,
                 base_tests_notice,
                 issue_notice,
                 grant_notice,
+                delegate_notice,
                 route_notice,
                 core_notice,
+                build_notice,
+                worktree_notice.map(|why| {
+                    format!("Could not prepare a worktree ({why}). The request runs here.")
+                }),
             ]
             .into_iter()
             .flatten()

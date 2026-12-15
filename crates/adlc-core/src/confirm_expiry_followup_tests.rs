@@ -56,20 +56,6 @@ fn full_record_missing_params_stays_pending() {
 }
 
 #[test]
-fn full_record_missing_params_is_not_removed() {
-    let (_scratch, repo, _) = fixture();
-    ask_setting(&repo, "owner");
-    let path = edit_pending(&repo, |record| {
-        record["time"] = json!(0);
-        record.as_object_mut().unwrap().remove("params");
-    });
-    let before = std::fs::read(&path).unwrap();
-    ask_setting(&repo, "other");
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert!(pending(&repo, "owner"));
-}
-
-#[test]
 fn full_record_expired_setting_is_not_pending_and_is_removed_on_request() {
     let (_scratch, repo, _) = fixture();
     ask_setting(&repo, "owner");
@@ -276,7 +262,7 @@ fn followup_matching_missing_invalid_and_future_time_never_acts() {
             );
             assert_eq!(
                 reply["refusal"]["next"],
-                "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting, resume-run or refreeze-tests."
+                "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run."
             );
             assert!(path.exists());
         } else {

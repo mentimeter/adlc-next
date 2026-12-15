@@ -29,9 +29,6 @@ impl Engine {
             return None;
         }
         let repo = crate::git::discover(self.cwd()).ok()?;
-        if crate::prompt_refreeze::is_refreeze_prompt(questions) {
-            return crate::prompt_refreeze::record_allowed(&repo, session, call, questions);
-        }
         crate::prompt_approval::record_allowed(&repo, session, call, questions)
     }
 
@@ -42,6 +39,9 @@ impl Engine {
     /// the capability belongs to the session.
     pub fn native_answers(&self, session: &str, completed: &Value) -> Option<ask::HookText> {
         let repo = crate::git::discover(self.cwd()).ok()?;
+        if let Some(fields) = completed.as_object() {
+            ask::note_attended(&repo.common_dir, session, fields);
+        }
         let st = state::find_open_run_of(&repo.common_dir, session)?;
         if self.eval.is_some() || !ask::reported(&st) {
             return None;
@@ -52,12 +52,6 @@ impl Engine {
             return Some(crate::prompt_approval::complete(
                 &repo, &st, session, completed,
             ));
-        }
-        // So does a re-freeze prompt.
-        if crate::prompt_refreeze::is_refreeze_prompt(&completed["questions"]) {
-            return Some(ask::HookText::agent(crate::prompt_refreeze::complete(
-                &repo, &st, session, completed,
-            )));
         }
         self.question_answers(&repo, &st, session, completed)
             .map(ask::HookText::agent)
@@ -79,8 +73,14 @@ impl Engine {
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        let request = json!({"op": "answer", "source": "prompt", "session": session, "tool": completed["tool"]});
-        let refuse = |reason: String| -> Option<String> {
+        let request = json!({"op": "answer", "source": "prompt", "session": session, "tool": completed["tool"], "mode": completed["mode"]});
+        // `unattended`: no person may have answered, so the agent asks in chat instead.
+        let refuse_as = |reason: String, unattended: bool| -> Option<String> {
+            let (code, next) = if unattended {
+                ("prompt-unattended", ask::ASK_IN_CHAT)
+            } else {
+                ("prompt-mismatch", ASK_AGAIN)
+            };
             // Only a run that waits on a prompt question keeps the reason for its packet.
             if !waiting.is_empty()
                 && let Ok(_lock) = state::lock(&dir)
@@ -88,15 +88,17 @@ impl Engine {
                 let refused = ask::Refused {
                     reason: reason.clone(),
                     questions: waiting.clone(),
+                    unattended,
                 };
                 let _ = ask::write_refusal(&dir, &refused);
-                let refusal = Refusal::new("prompt-mismatch", reason.clone(), ASK_AGAIN);
+                let refusal = Refusal::new(code, reason.clone(), next);
                 let _ = append_request_log(&dir, &request, &refusal.to_json());
             }
             Some(format!(
-                "adlc-next recorded nothing from this prompt: {reason} {ASK_AGAIN}"
+                "adlc-next recorded nothing from this prompt: {reason} {next}"
             ))
         };
+        let refuse = |reason: String| refuse_as(reason, false);
         if !state::is_self_or_ancestor(&repo.common_dir, &st.session, session) {
             return refuse("This session does not hold the run.".into());
         }
@@ -113,6 +115,11 @@ impl Engine {
             Ok(bound) => bound,
             Err(reason) => return refuse(reason),
         };
+        // Fail closed: only a prompt that a person could answer records an owner answer.
+        // A forged prompt keeps its own reason above.
+        if let Some(reason) = ask::unattended_reason(completed) {
+            return refuse_as(reason, true);
+        }
         let mut recorded = Vec::new();
         let mut failed: Vec<(String, String)> = Vec::new();
         let mut empty = Vec::new();
@@ -175,6 +182,7 @@ impl Engine {
                     .collect::<Vec<_>>()
                     .join(" "),
                 questions: failed.iter().map(|(id, _)| id.clone()).collect(),
+                unattended: false,
             };
             let _ = ask::write_refusal(&dir, &refused);
         }

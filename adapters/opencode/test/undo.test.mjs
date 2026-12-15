@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
-import { sessionTitles, undoReports } from "../undo.mjs";
+import { sessionTitles, taskNames, undoReports } from "../undo.mjs";
 import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
 
@@ -200,6 +200,36 @@ test("a delayed release in another plugin cannot replace the newer title", async
   assert.equal(f.getTitle(), "Run B");
 });
 
+test("two plugin copies that share storage follow every title without a false lock", async () => {
+  const key = "session-title:session";
+  const settle = () => new Promise(setImmediate);
+  for (const row of ["a stale memory", "a live title applied before its record"]) {
+    const f = fixture(), other = sessionTitles(f.ctx, new AbortController().signal);
+    await f.ctx.session.update({ sessionID: "session", title: "Run · plan" });
+    await f.ctx.storage.set(key, { title: "Run · plan", run: "run-a", previous: "Original title", grace: 0 });
+    other.apply("session", "Run · build", "run-a");
+    await settle();
+    if (row === "a stale memory") {
+      f.titles.apply("session", "Run · plan approval", "run-a");
+      await settle();
+    } else {
+      // The first copy changed the live title and has not saved its record yet.
+      await f.ctx.session.update({ sessionID: "session", title: "Run · plan approval" });
+    }
+    other.apply("session", "Run · plan approval", "run-a");
+    await settle();
+    assert.equal((await f.ctx.storage.get(key)).locked, undefined, row);
+    other.apply("session", "Run · PR #1 · certified", "run-a");
+    await settle();
+    assert.equal(f.getTitle(), "Run · PR #1 · certified", row);
+    await f.ctx.session.update({ sessionID: "session", title: "Owner title" });
+    f.titles.apply("session", "Run · later", "run-a");
+    await settle();
+    assert.equal(f.getTitle(), "Owner title", row);
+    assert.equal((await f.ctx.storage.get(key)).locked, true, row);
+  }
+});
+
 test("an old title record without an original uses a neutral title", async () => {
   const f = fixture();
   await f.ctx.session.update({ sessionID: "session", title: "Old run" });
@@ -257,6 +287,20 @@ test("a failed manual-stop notice can be retried", async () => {
   assert.equal(f.notes.length, 1);
 });
 
+test("plugin copies that share storage send one manual-stop notice per session", async () => {
+  // Each row: how the two copies handle the same undo event.
+  for (const row of ["at the same time", "one after the other"]) {
+    const f = fixture(), other = undoReports(f.ctx, f.ask, f.titles);
+    f.answer({ manualStop: "Confirm a stop." });
+    const event = { type: "session.revert.staged", created: 10, data: { sessionID: "session", revert: { messageID: "start" } } };
+    if (row === "at the same time") await Promise.all([f.undo.event(event), other.event(event)]);
+    else { await f.undo.event(event); await new Promise(setImmediate); await other.event(event); }
+    await new Promise(setImmediate);
+    assert.equal(f.requests.length, 2, row);
+    assert.equal(f.notes.length, 1, row);
+  }
+});
+
 test("warns once when the core cannot prove the revert", async () => {
   const f = fixture();
   f.answer({ manualStop: "The undo could not be checked. Confirm a stop to release this run." });
@@ -266,4 +310,51 @@ test("warns once when the core cannot prove the revert", async () => {
   await f.undo.event(event);
   assert.equal(f.notes.length, 1);
   assert.equal(f.notes[0].resume, false);
+});
+
+const AGENT_TOOL = "http://127.0.0.1:9/agent-tool";
+
+// A fake agent tool: it records each call and answers with the given status, or throws.
+function agentTool(answer = () => ({ ok: true })) {
+  const calls = [];
+  const post = async (url, init) => {
+    calls.push({ url, init, body: JSON.parse(init.body) });
+    const reply = answer(calls.length);
+    if (reply instanceof Error) throw reply;
+    return reply;
+  };
+  return { calls, post };
+}
+
+test("task names go to the agent tool once per name, and only with its address", async () => {
+  for (const { env, names, answer, sent } of [
+    // One work.name call per new name; a repeat sends nothing.
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL, OPENCHAMBER_AGENT_TOOL_TOKEN: "t" },
+      names: ["#242 · Export rows", "#242 · Export rows", "#242 · Export rows · PR #470"],
+      sent: ["#242 · Export rows", "#242 · Export rows · PR #470"] },
+    // Outside OpenChamber the agent tool has no address, so nothing is sent.
+    { env: {}, names: ["#242 · Export rows"], sent: [] },
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL }, names: ["#242 · Export rows"], sent: [] },
+    // No name, or an empty one, sends nothing.
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL, OPENCHAMBER_AGENT_TOOL_TOKEN: "t" },
+      names: [undefined, " ", null], sent: [] },
+    // A refused or failed call is tried again with the next reply.
+    { env: { OPENCHAMBER_AGENT_TOOL_URL: AGENT_TOOL, OPENCHAMBER_AGENT_TOOL_TOKEN: "t" },
+      names: ["Export rows", "Export rows", "Export rows", "Export rows"],
+      answer: n => (n === 1 ? { ok: false } : n === 2 ? new Error("offline") : { ok: true }),
+      sent: ["Export rows", "Export rows", "Export rows"] },
+  ]) {
+    const tool = agentTool(answer);
+    const tasks = taskNames(env, tool.post);
+    for (const name of names) await tasks.apply("s-1", name);
+    assert.deepEqual(tool.calls.map(call => call.body.input.title), sent, JSON.stringify({ env, names }));
+    for (const call of tool.calls) {
+      assert.equal(call.url, AGENT_TOOL);
+      assert.equal(call.init.method, "POST");
+      assert.equal(call.init.headers.authorization, "Bearer t");
+      assert.equal(call.body.tool, "openchamber");
+      assert.equal(call.body.sessionID, "s-1");
+      assert.equal(call.body.input.action, "work.name");
+    }
+  }
 });

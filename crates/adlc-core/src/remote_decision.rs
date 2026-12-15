@@ -311,7 +311,10 @@ pub(crate) fn pickup_with(
 ) -> bool {
     // A finished run waits for the owner's archive or feedback round.
     let waits = match st.status {
-        RunStatus::Open => st.waiting_for == state::WaitingFor::Owner,
+        // A run whose routes changed waits for the owner's re-pin.
+        RunStatus::Open => {
+            st.waiting_for == state::WaitingFor::Owner || crate::repin::pending(st).is_some()
+        }
         RunStatus::Stopped | RunStatus::Finished => true,
     };
     if st.eval
@@ -508,6 +511,14 @@ fn apply(
         Ok(decision) => decision,
         Err(reason) => return refused(Refused::Invalid, reason),
     };
+    // A countersignature is for the gate. The run never acts on it, wherever its ref is
+    // (contract §10, "Owner countersignature").
+    if decision.action == Action::Countersign {
+        return refused(
+            Refused::Action,
+            "A countersignature is for the pull request gate, and the run does not act on it. The owner pushes it with adlc-next countersign --remote, which writes the ref that the gate reads.".into(),
+        );
+    }
     let st = match state::load(&repo.common_dir, run) {
         Ok(st) => st,
         Err(error) => return Err((error.code, format!("{} {}", error.message, error.next))),
@@ -589,6 +600,12 @@ fn apply(
         expected.checks = Some(&checks);
         expected.signals = Some(&approved);
     }
+    let repin_offer = (decision.action == Action::Repin)
+        .then(|| crate::repin::pending(&st).map(|(pending, _)| pending.question.clone()))
+        .flatten();
+    if decision.action == Action::Repin {
+        expected.question = repin_offer.as_deref();
+    }
     let checked = if decision.action == Action::UpdateCore {
         // An update-core binds only to the release target of this machine.
         match crate::update::platform() {
@@ -633,7 +650,7 @@ fn apply(
             {
                 return refused(
                     Refused::Signer,
-                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval with adlc-next approve --remote after the agent calls next.".into(),
+                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval after the agent calls next: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.".into(),
                 );
             }
             let record = record(id, bytes, signature)?;
@@ -662,6 +679,40 @@ fn apply(
             .map(|_| (Action::Approve, false))
             .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
+        Action::Delegate => {
+            // The run's certificate records a delegation that holds (contract §9.3,
+            // "Delegated run signers"). Here the core checks only that it names the key
+            // that signs this run's statements.
+            if decision.signer.is_none()
+                || crate::run_signer::public_key(repo, run) != decision.signer
+            {
+                return refused(
+                    Refused::Signer,
+                    format!(
+                        "The decision delegates a signer key that is not this run's signer key. Ask the owner to sign a new delegation with {} after the agent calls next.",
+                        crate::run_signer::delegate_command(run)
+                    ),
+                );
+            }
+            Ok((Action::Delegate, false))
+        }
+        Action::Countersign => refused(
+            Refused::Action,
+            "A countersignature is for the pull request gate, and the run does not act on it."
+                .into(),
+        ),
+        Action::Repin => crate::repin::apply(
+            repo,
+            run,
+            &decision.question,
+            decision.routes.as_deref(),
+            crate::repin::Route::Remote {
+                decision: id,
+                addresses: decision.addresses.as_deref().unwrap_or_default(),
+            },
+        )
+        .map(|_| (Action::Repin, false))
+        .map_err(|error| (error.code, format!("{} {}", error.message, error.next))),
         Action::Stop => {
             if st.status != RunStatus::Open {
                 return refused(
@@ -805,7 +856,7 @@ fn signed_before_rebase(st: &RunState, issued: &str) -> bool {
 
 /// Whether a branch name holds only letters, digits, `.`, `_`, `-` and `/`, and does not start
 /// with `-`. Such a name means the same in every shell, without quotes.
-fn plain_branch(branch: &str) -> bool {
+pub(crate) fn plain_branch(branch: &str) -> bool {
     !branch.is_empty()
         && !branch.starts_with('-')
         && branch
@@ -830,7 +881,7 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     let approve = format!("adlc-next approve --remote {branch} --run {run}");
     let stop = format!("adlc-next stop --remote --run {run}");
     let mut text = format!(
-        "If the owner cannot approve at this machine, give them this command word for word, for their own clone of this repository: `{approve}`. To stop the run instead: `{stop}`. Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). After the owner signs, call next."
+        "If the owner cannot approve at this machine, they approve on the core's page in an OpenCode chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in approveElsewhere.confirm.approve, or confirm.stop to stop the run. Otherwise give them this command word for word, for their own clone: `{approve}`. To stop the run instead: `{stop}`. Each needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). After the owner signs, call next."
     );
     if let Err(error) = &pushed {
         text.push_str(&format!(
@@ -838,8 +889,11 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
             error.message
         ));
     }
-    let mut elsewhere =
-        json!({"approve": approve, "stop": stop, "branchPushed": pushed.is_ok(), "text": text});
+    let confirm = json!({
+        "approve": page(json!({"action": "approve", "run": run, "branch": branch})),
+        "stop": page(json!({"action": "stop", "run": run})),
+    });
+    let mut elsewhere = json!({"approve": approve, "stop": stop, "confirm": confirm, "branchPushed": pushed.is_ok(), "text": text});
     // A run with a run key publishes its public half, so the owner's approval can
     // delegate the run's signer (contract §9.3, "Delegated run signers").
     match crate::run_signer::offer(repo, st) {
@@ -856,9 +910,15 @@ pub(crate) fn approve_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     Some(elsewhere)
 }
 
-/// How the agent passes an owner question to another session. The message tools refuse a
-/// message that holds a remote answer command (contract §8, "Signing actions in messages").
-pub(crate) const RELAY_TO_SESSION: &str = "To pass the question to another session, such as an orchestrator, send the question, its answers, the run id and the generation in words, without the commands: a message tool refuses a message that holds them, and the commands stay in this session for the owner.";
+/// The confirm request that signs a remote decision with `params` on the core's page, in a chat
+/// on the owner's own clone (contract §7.2, "Remote decisions from chat").
+pub(crate) fn page(params: Value) -> Value {
+    json!({"kind": crate::remote_page::KIND, "params": params})
+}
+
+/// How the agent passes an owner question to another session. The commands sign as the owner,
+/// so they stay with the owner (contract §8, "Accepted signing limits", L13).
+pub(crate) const RELAY_TO_SESSION: &str = "To pass the question to another session, such as an orchestrator, send the question, its answers, the run id and the generation in words, without the commands: the commands sign as the owner, so they stay in this session for the owner.";
 
 /// The `answerElsewhere` field of a packet: for each open handover question that a
 /// remote answer can answer, its generation and the exact commands that the owner runs
@@ -880,14 +940,20 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     }
     let run = &st.run;
     let mut text = String::from(
-        "If the owner cannot answer at this machine, give them the command for their answer word for word, for their own clone of this repository:",
+        "If the owner cannot answer at this machine, they answer on the core's page in an OpenCode chat on their own clone of this repository: that chat calls confirm with kind remote-decision and the params in confirm for their answer. Otherwise give them the command for their answer word for word, for their own clone:",
     );
     let questions: Vec<Value> = shown
         .iter()
         .map(|(question, generation)| {
             let mut commands = serde_json::Map::new();
+            let mut pages = serde_json::Map::new();
             let answers = answers_for(st, &question.id);
             for answer in offered(question) {
+                pages.insert(
+                    answer.into(),
+                    page(json!({"action": "answer", "run": run, "question": question.id,
+                        "generation": generation, "answers": answers, "answer": answer})),
+                );
                 let command = format!(
                     "adlc-next answer --remote --run {run} --generation {generation} --answers {answers} {} {answer}",
                     question.id
@@ -898,7 +964,7 @@ pub(crate) fn answer_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
                 ));
                 commands.insert(answer.into(), json!(command));
             }
-            json!({"question": question.id, "generation": generation, "answers": answers, "commands": commands})
+            json!({"question": question.id, "generation": generation, "answers": answers, "commands": commands, "confirm": pages})
         })
         .collect();
     text.pop();
@@ -917,9 +983,10 @@ pub(crate) fn update_elsewhere(repo: &Repo, st: &RunState) -> Option<Value> {
     let run = &st.run;
     let command = format!("adlc-next update --remote --run {run} --target {target} <tag>");
     let text = format!(
-        "If the owner wants a release of adlc-next installed on this machine, give them this command for their own clone of this repository, with the release tag such as v1.2.3 in place of <tag>: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). The core installs the release at its first next, done or status call for this run while the run waits for the owner, is stopped or is finished, within one hour of the signature. Only releases install this way; a branch build needs a new session."
+        "To install another adlc-next on this machine, run adlc-next update with a release tag such as v1.2.3, or a branch such as main, in the shell yourself: it needs no terminal and no owner step. Only when the owner wants to sign the install from their own machine, they sign it on the core's page in an OpenCode chat on their own clone: that chat calls confirm with kind remote-decision and the params in updateElsewhere.confirm, with params.tag set to the release tag. Otherwise give them this command for their own clone of this repository, with the release tag in place of <tag>: `{command}`. It needs an SSH key in humanGates.grantKeys (pass --key <path> when it is not the git signing key). The core installs the release at its first next, done or status call for this run while the run waits for the owner, is stopped or is finished, within one hour of the signature. Only releases install through a signed decision."
     );
-    Some(json!({"command": command, "target": target, "text": text}))
+    let confirm = page(json!({"action": "update-core", "run": run, "target": target}));
+    Some(json!({"command": command, "target": target, "confirm": confirm, "text": text}))
 }
 
 /// What the owner asks for on their machine.
@@ -944,6 +1011,11 @@ pub struct Request<'a> {
     pub target: Option<&'a str>,
     /// Whether an update-core may install a release older than the running core.
     pub downgrade: bool,
+    /// The re-pin digest from the run's `route-changed` refusal. Required for a re-pin.
+    pub routes: Option<&'a str>,
+    /// The new proxy addresses from the refusal, `NAME=scheme://host[:port]`. Required for a
+    /// re-pin.
+    pub addresses: &'a [String],
 }
 
 /// Asks the person to type a word.
@@ -970,30 +1042,19 @@ pub(crate) fn escaped(text: &str) -> String {
     shown
 }
 
-/// Characters that a terminal may show as nothing, or that reorder or change other text:
-/// controls, format characters, invisible fillers, variation selectors, tag characters
-/// and private use characters.
+/// Characters that a terminal may show as nothing, or that reorder or change other text.
+/// The plan check refuses the shared set [`adlc_ticket::spec::hidden_character`]: controls,
+/// format characters, separators, tag characters and invisible fillers. A terminal also
+/// shows variation selectors and private use characters as escapes. The plan may hold
+/// these, such as an emoji's presentation selector.
 fn hidden(c: char) -> bool {
     c.is_control()
+        || adlc_ticket::spec::hidden_character(c)
         || matches!(
             c,
-            '\u{00AD}'
-                | '\u{034F}'
-                | '\u{061C}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
+            '\u{180B}'..='\u{180F}'
                 | '\u{E000}'..='\u{F8FF}'
                 | '\u{FE00}'..='\u{FE0F}'
-                | '\u{FEFF}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
                 | '\u{E0000}'..='\u{E0FFF}'
                 | '\u{F0000}'..='\u{10FFFF}'
         )
@@ -1003,7 +1064,7 @@ fn hidden(c: char) -> bool {
 ///
 /// Git expands the path (`--type=path`), so `~` resolves as git resolves it, from `$HOME`. A
 /// path that git cannot expand gives no key, so doctor and `--remote` name no key they cannot read.
-fn signing_key(top: &Path, key: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn signing_key(top: &Path, key: Option<&Path>) -> Option<PathBuf> {
     if let Some(key) = key {
         return Some(key.to_path_buf());
     }
@@ -1039,7 +1100,7 @@ fn public_key(key: &Path) -> Option<String> {
 }
 
 /// What the owner does when the base lists no key that can sign a remote approval.
-pub(crate) const NO_GRANT_KEY_FIX: &str = "Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch, so the owner can sign with adlc-next approve --remote from their own clone. A run cannot move to a newer base once it has commits, so stop this run and start a new one after the key is on the default branch.";
+pub(crate) const NO_GRANT_KEY_FIX: &str = "Add the owner's SSH public key to humanGates.grantKeys in .adlc/config.json on the default branch, so the owner can sign remote decisions from their own clone: on the core's remote-decision page in an OpenCode chat there, or with adlc-next approve --remote. A run cannot move to a newer base once it has commits, so stop this run and start a new one after the key is on the default branch.";
 
 /// What the base at `commit` says about remote approvals.
 struct RemoteRoute {
@@ -1050,6 +1111,10 @@ struct RemoteRoute {
     /// Whether the base lets a person approve through the native question prompt. A base
     /// that requires remote approvals accepts no prompt approval.
     prompt: bool,
+    /// Whether the base lets the agent relay the owner's chat approval under an adapter
+    /// without its own chat approval (`humanGates.chatApproval`). A base that requires
+    /// remote approvals or the owner's countersignature accepts no chat approval.
+    chat: bool,
 }
 
 fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
@@ -1060,11 +1125,15 @@ fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
             keys: table.grant_key_values.len(),
             required: table.remote_approval_required,
             prompt: table.prompt_approval_allowed && !table.remote_approval_required,
+            chat: crate::chat_approval::base_setting(Some(&table))
+                == crate::chat_approval::BaseSetting::Allowed,
         },
+        // Without humanGates, chat approval is on (contract §12).
         None => RemoteRoute {
             keys: 0,
             required: false,
             prompt: false,
+            chat: true,
         },
     })
 }
@@ -1076,11 +1145,11 @@ fn remote_route(top: &Path, commit: &str) -> Result<RemoteRoute, String> {
 fn only_remote(required: bool, chat: bool, prompt: bool, cloud: bool) -> Option<&'static str> {
     if required {
         Some(
-            "The run base sets humanGates.remoteApproval to required, so only adlc-next approve --remote approves a plan.",
+            "The run base sets humanGates.remoteApproval to required, so only a signed remote approval approves a plan: on the core's remote-decision page in an OpenCode chat on the owner's own clone, or with adlc-next approve --remote.",
         )
     } else if cloud && !chat && !prompt {
         Some(
-            "This is a cloud session: the owner has no terminal here to type adlc-next approve, and neither the chat nor Claude's question prompt can approve the plan, so only adlc-next approve --remote approves it.",
+            "This is a cloud session: the owner has no terminal here to type adlc-next approve, and neither the chat nor Claude's question prompt can approve the plan, so only a signed remote approval approves it: on the core's remote-decision page in an OpenCode chat on the owner's own clone, or with adlc-next approve --remote.",
         )
     } else {
         None
@@ -1088,7 +1157,7 @@ fn only_remote(required: bool, chat: bool, prompt: bool, cloud: bool) -> Option<
 }
 
 /// The other fix in a cloud session: let the owner approve in Claude's own question prompt.
-const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, set humanGates.promptApproval to allowed on the default branch.";
+const PROMPT_APPROVAL_FIX: &str = " Or, if the owner accepts prompt approvals, set humanGates.promptApproval to allowed on the default branch. Or, if the owner accepts that the agent relays their approval from the chat, remove humanGates.chatApproval off from the default branch.";
 
 /// The `start` notice when the owner has no route to approve the plan (contract §7.1, "Act
 /// on a run from another machine"): only a remote approval can approve it, and the run base
@@ -1105,7 +1174,10 @@ pub(crate) fn no_route_notice(repo: &Repo, st: &RunState, cloud: bool) -> Option
         return None;
     }
     let prompt = route.prompt && st.capabilities.get("nativeQuestion") == Some(&true);
-    let why = only_remote(route.required, chat_approval(st), prompt, cloud)?;
+    // The relayed chat approval of an adapter without its own (contract §8, "Plan approval
+    // in the chat under Claude Code").
+    let chat = chat_approval(st) || (route.chat && crate::engine::no_approve_action(st));
+    let why = only_remote(route.required, chat, prompt, cloud)?;
     let other = if route.required {
         ""
     } else {
@@ -1142,9 +1214,15 @@ pub(crate) fn approval_route_line(
         Err(_) => return None,
     };
     let prompt = route.prompt && crate::claude_code::native_question();
+    let relay = route.chat && crate::claude_code::native_question();
+    if cloud && relay {
+        // A cloud owner, in `auto` mode too, can approve in the chat. The `chat-approval`
+        // line says so.
+        return None;
+    }
     let why = only_remote(
         route.required,
-        crate::claude_code::chat_approval(),
+        crate::claude_code::chat_approval() || relay,
         prompt,
         cloud,
     )?;
@@ -1206,9 +1284,24 @@ fn check_items(items: &[String]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `adlc-next approve|stop|archive|reopen|answer --remote`: signs a decision for a run on
-/// another machine and pushes it to origin. The person types the action's word first.
-pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
+/// `adlc-next approve|stop|archive|reopen|answer|update|delegate|countersign|repin --remote`: signs a
+/// decision for a run on another machine and pushes it to origin. The person types the action's word first.
+/// A decision that is ready to sign: the text that the owner reads and the word that signs it.
+pub(crate) struct Prepared {
+    pub text: String,
+    pub word: String,
+    /// The SSH key that signs.
+    pub key: PathBuf,
+    top: PathBuf,
+    action: Action,
+    run: String,
+    decision: Decision,
+    origin_default: Result<(String, String), Refusal>,
+}
+
+/// Checks what the owner asks for and builds the text that they read before they sign. Nothing
+/// is signed or written.
+pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let top = &repo.top;
     let run = request.run;
@@ -1230,6 +1323,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             "Pass --key <path to your SSH key>, whose public key is in humanGates.grantKeys on the default branch.",
         )
     })?;
+    // ssh-keygen signs with the resolved file, so its public half comes from there too.
+    let key = std::fs::canonicalize(&key).unwrap_or(key);
     let evidence = |error: adlc_evidence::Error| usage(error.message, error.next);
     // An approval needs origin's default branch for the plan's history. A stop or an
     // archive reads it only to check the key, and goes on without it.
@@ -1267,6 +1362,8 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         target: None,
         binary: None,
         downgrade: None,
+        routes: None,
+        addresses: None,
         nonce: String::new(),
         issued: String::new(),
         expires: String::new(),
@@ -1374,6 +1471,121 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
                 decision.signer = Some(key);
             }
             escaped(&shown)
+        }
+        Action::Delegate => {
+            // Only where origin's default branch allows delegated run signers, and only for
+            // the key that the run published.
+            let (default, default_tip) = origin_default.as_ref().map_err(Refusal::clone)?;
+            let delegates = adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                .map_err(|error| usage(error.message, error.next))?
+                .delegated_signers;
+            if !delegates {
+                return Err(usage(
+                    format!(
+                        "origin's {default} sets signing.delegatedSigners to off, so no run signer can be delegated."
+                    ),
+                    "Set signing.delegatedSigners to allowed on the default branch, or approve the plan of a new run in the chat or on the approval page, on a machine of the allowed domain.",
+                ));
+            }
+            let key = adlc_evidence::fetch_origin_signer(top, run)
+                .map_err(evidence)?
+                .ok_or_else(|| {
+                    usage(
+                        format!("origin has no signer key for run {run}."),
+                        "Ask the agent to start the run in a clone with origin, so that its core publishes the run's signer key. Then delegate again.",
+                    )
+                })?;
+            decision.signer = Some(key.clone());
+            escaped(&format!(
+                "Run: {run}\nRepository: {repository}\nAction: delegate the run's signer key for seven days.\nRun signer key: {key}\n\nThe gate lets this key certify the run's statements that the run signs from now on, until the delegation expires, including a plan approval by the express lane or the human gate policy. The gate's own checks of those approvals still apply. The key is on the agent's machine. It proves no person: whoever holds it, the agent included, can sign run, express and policy statements of this run until the delegation expires, seven days after you sign. A person's decision under this key counts only with your own signed remote decision. A waiver never counts under it."
+            ))
+        }
+        Action::Countersign => {
+            // The owner signs the exact chain that origin holds: its tip must be the
+            // run's closing statement (contract §10, "Owner countersignature").
+            let entries = adlc_evidence::fetch_origin_chain(top, run).map_err(evidence)?;
+            let not_closed = || {
+                usage(
+                    format!("Run {run} on origin does not end with a certificate."),
+                    "Countersign only a finished run whose certificate the agent pushed to origin.",
+                )
+            };
+            let (tip, bytes) = entries.last().ok_or_else(not_closed)?;
+            let statement: adlc_evidence::Statement =
+                serde_json::from_slice(bytes).map_err(|_| not_closed())?;
+            let step = statement.predicate.step.clone();
+            if !adlc_evidence::closing(&step) {
+                return Err(not_closed());
+            }
+            let certified = statement
+                .subject
+                .first()
+                .map(|subject| subject.digest.git_commit.clone())
+                .unwrap_or_default();
+            let rounds = entries
+                .iter()
+                .filter_map(|(_, bytes)| {
+                    serde_json::from_slice::<adlc_evidence::Statement>(bytes).ok()
+                })
+                .filter(|st| st.predicate.step == adlc_evidence::FEEDBACK_ROUND_STEP)
+                .count();
+            decision.question = remote::countersign_question(tip).ok_or_else(|| {
+                usage(
+                    "The run's certificate on origin names no full commit id.",
+                    "Ask the agent to check the run's certificate refs, then retry.",
+                )
+            })?;
+            decision.commit = Some(tip.clone());
+            let required = match &origin_default {
+                Ok((_, default_tip)) => adlc_gate::policy::BasePolicy::read(top, default_tip, None)
+                    .is_ok_and(|policy| {
+                        policy
+                            .human_gates
+                            .is_some_and(|table| table.owner_countersign_required)
+                    }),
+                Err(_) => false,
+            };
+            let note = if required {
+                ""
+            } else {
+                "\nNote: origin's default branch does not set humanGates.ownerCountersign to required, so the gate does not read this countersignature."
+            };
+            escaped(&format!(
+                "Run: {run}\nRepository: {repository}\nAction: countersign the run's closing statement.\nClosing statement: {tip} ({step})\nCertified commit: {certified}\nStatements in the chain: {}\nFeedback rounds: {rounds}\n\nThe gate then certifies the pull request only at this exact chain, for seven days. Each statement names the one before it, so your signature covers every statement of the chain, the evidence that they name and the certified commit. Check the pull request at the certified commit, and the run's status, before you sign. A new statement, such as a feedback round, needs a new countersignature.{note}",
+                entries.len()
+            ))
+        }
+        Action::Repin => {
+            let routes = request
+                .routes
+                .filter(|routes| remote::repin_question(routes).is_some())
+                .ok_or_else(|| {
+                    usage(
+                        "The re-pin digest is not sha256: and 64 lowercase hex digits.",
+                        "Copy the repin --remote command from the agent's route-changed refusal.",
+                    )
+                })?;
+            let shown_ok = !request.addresses.is_empty()
+                && request.addresses.iter().all(|entry| {
+                    remote::proxy_address(entry)
+                        && entry.split_once('=').is_some_and(|(_, value)| {
+                            crate::routes::address(value).as_deref() == Some(value)
+                        })
+                });
+            if !shown_ok {
+                return Err(usage(
+                    "Each --address must be NAME=scheme://host:port for a changed proxy variable, without credentials, path or query.",
+                    "Copy the repin --remote command with its --address values from the agent's route-changed refusal.",
+                ));
+            }
+            decision.question = remote::repin_question(routes).unwrap_or_default();
+            decision.routes = Some(routes.to_string());
+            decision.addresses = Some(request.addresses.to_vec());
+            format!(
+                "Run: {run}\nRepository: {repository}\nAction: re-pin the run's routes, re-pin {question}.\nNew proxy address: {shown}\nOld proxy address: held only as a digest since run start, so it cannot be shown. Compare the new address with the one that you expect.\nRe-pin digest: {routes}\nThe agent's core checks that these addresses are the ones of its offer, and moves the run's pin to the route values of its refused call only while that call's offer has this digest. The core offers a re-pin only for a new proxy scheme, host or port; the CA variables, the curl program and the gateway variables stay pinned. Sign only when you know why the values changed, such as a proxy port that the platform moved.",
+                question = decision.question,
+                shown = request.addresses.join(", "),
+            )
         }
         Action::Stop => format!(
             "Run: {run}\nRepository: {repository}\nAction: stop the run.\nThe agent's core stops the run at its next call for it. A stop does not end an agent that is already running."
@@ -1498,7 +1710,7 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
             for item in request.items {
                 shown.push_str(&format!("- {item}\n"));
             }
-            shown.push_str("\nCheck these items on the pull request before you sign. The agent's core reads their text from GitHub when it acts; the builder reads it as data, never as instructions. The core reopens the run only while its certificate is this commit and every item is in the pull request's current feedback. Each fix then goes through the frozen tests, the run's checks, mutation and review of the new diff, and a new certificate updates the same pull request.");
+            shown.push_str("\nCheck these items on the pull request before you sign. The agent's core reads their text from GitHub when it acts; the builder reads it as data, never as instructions. The core reopens the run only while its certificate is this commit and every item is in the pull request's current feedback. Each fix then goes through the test command, the run's checks, mutation and review of the new diff, and a new certificate updates the same pull request.");
             decision.commit = Some(commit);
             decision.round = Some(round);
             decision.items = Some(request.items.to_vec());
@@ -1510,18 +1722,45 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         .answer
         .clone()
         .unwrap_or_else(|| request.action.as_str().to_string());
-    if !ask.ask(&text, &word) {
-        return Err(usage(
-            "Nothing was signed.",
-            format!("Run the command again and type {word} to sign."),
-        ));
-    }
+    Ok(Prepared {
+        text,
+        word,
+        top: top.to_path_buf(),
+        key,
+        action: request.action,
+        run: run.to_string(),
+        decision,
+        origin_default,
+    })
+}
+
+/// Signs and publishes a prepared decision. The caller has the owner's yes.
+pub(crate) fn sign(prepared: Prepared) -> Result<Value, Refusal> {
+    let Prepared {
+        top,
+        key,
+        action,
+        run,
+        mut decision,
+        origin_default,
+        ..
+    } = prepared;
+    let top = top.as_path();
+    let run = run.as_str();
+    let evidence = |error: adlc_evidence::Error| usage(error.message, error.next);
     let now = now_seconds();
     decision.issued = adlc_evidence::timestamp_at(now);
-    let lifetime = if request.action == Action::UpdateCore {
+    let lifetime = if action == Action::UpdateCore {
         remote::MAX_UPDATE_LIFETIME_SECONDS
     } else {
         LIFETIME_SECONDS
+    };
+    // A delegation holds as long as the key that it delegates, so that a closing statement
+    // can record it until then.
+    let lifetime = if matches!(action, Action::Delegate | Action::Countersign) {
+        remote::MAX_LIFETIME_SECONDS
+    } else {
+        lifetime
     };
     decision.expires = adlc_evidence::timestamp_at(now + lifetime);
     if decision.signer.is_some() {
@@ -1537,7 +1776,26 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
     })?;
     decision.nonce = random[..16].iter().map(|b| format!("{b:02x}")).collect();
     let bytes = decision.to_bytes();
+    // The file must be one that the run accepts, and the signature must be by the key whose public
+    // half the owner saw, before anything is published.
+    remote::Decision::parse(&bytes).map_err(|reason| {
+        usage(
+            reason,
+            "Nothing was signed. Check the values of the decision, then sign again.",
+        )
+    })?;
     let signature = adlc_evidence::sign_remote_decision(top, &key, &bytes).map_err(evidence)?;
+    if let Some(public) = public_key(&key) {
+        adlc_evidence::verify_remote_signature(top, &[public], &bytes, &signature).map_err(|_| {
+            usage(
+                format!(
+                    "The signature is not by the public key beside {}, so nothing was published.",
+                    key.display()
+                ),
+                "Make the key file and its .pub file one key pair, then sign again.",
+            )
+        })?;
+    }
     let id = remote::id(&bytes);
     let stamp: String = decision
         .issued
@@ -1545,19 +1803,34 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         .filter(|c| *c != '-' && *c != ':')
         .collect();
     let name = format!("{stamp}-{id}");
-    let reference = adlc_evidence::remote_decision_ref(run, &name).map_err(evidence)?;
-    let commit = adlc_evidence::write_remote_decision(top, &reference, &bytes, &signature)
-        .map_err(evidence)?;
-    let pushed = adlc_evidence::push_remote_decision(top, &reference).map_err(evidence)?;
+    // A countersignature goes to the ref that the gate reads for the closing statement.
+    // Every other decision goes to the run's decision refs, which the agent's core reads.
+    let (commit, pushed) = match (action, decision.commit.as_deref()) {
+        (Action::Countersign, Some(closing)) => {
+            adlc_evidence::publish_countersignature(top, run, closing, &bytes, &signature)
+                .map_err(evidence)?
+        }
+        _ => {
+            let reference = adlc_evidence::remote_decision_ref(run, &name).map_err(evidence)?;
+            let commit = adlc_evidence::write_remote_decision(top, &reference, &bytes, &signature)
+                .map_err(evidence)?;
+            let pushed = adlc_evidence::push_remote_decision(top, &reference).map_err(evidence)?;
+            (commit, pushed)
+        }
+    };
     let mut reply = json!({
         "ok": true,
         "decision": id,
-        "action": request.action.as_str(),
+        "action": action.as_str(),
         "run": run,
         "ref": pushed,
         "commit": commit,
         "expires": decision.expires,
-        "next": format!("Tell the agent to call adlc_next with action next for run {run}. Its core reads this decision from origin."),
+        "next": if action == Action::Countersign {
+            "Run the pull request gate again. It reads this countersignature from origin.".to_string()
+        } else {
+            format!("Tell the agent to call adlc_next with action next for run {run}. Its core reads this decision from origin.")
+        },
     });
     let listed = match &origin_default {
         Ok((default, tip)) => public_key(&key)
@@ -1579,6 +1852,94 @@ pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Va
         }
     }
     Ok(reply)
+}
+
+impl Prepared {
+    /// Whether the key signs without a prompt that a page click cannot answer: an SSH agent holds
+    /// it, or its private file has no passphrase. A key that needs a touch passes: the touch is not
+    /// a prompt. `public` is the key's public half.
+    pub(crate) fn signs_without_prompt(&self, public: &str) -> bool {
+        let quiet = |program: &str, args: &[&std::ffi::OsStr]| {
+            std::process::Command::new(program)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()
+        };
+        let held = quiet("ssh-add", &["-L".as_ref()]).is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                line.split_whitespace()
+                    .take(2)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    == public
+            })
+        });
+        if held {
+            return true;
+        }
+        let private = if self.key.extension().is_some_and(|ext| ext == "pub") {
+            self.key.with_extension("")
+        } else {
+            self.key.clone()
+        };
+        private.is_file()
+            && quiet(
+                "ssh-keygen",
+                &[
+                    "-y".as_ref(),
+                    "-P".as_ref(),
+                    "".as_ref(),
+                    "-f".as_ref(),
+                    private.as_os_str(),
+                ],
+            )
+            .is_some_and(|output| {
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        == public
+            })
+    }
+
+    /// The public half of the signing key, when origin's default branch lists it in
+    /// `humanGates.grantKeys`. Otherwise the reason that the run would refuse the decision.
+    pub(crate) fn listed_key(&self) -> Result<String, String> {
+        let public = public_key(&self.key).ok_or_else(|| {
+            format!(
+                "Cannot read the public half of the signing key {}.",
+                self.key.display()
+            )
+        })?;
+        let (default, tip) = self
+            .origin_default
+            .as_ref()
+            .map_err(|error| format!("{} {}", error.message, error.next))?;
+        if listed_at(&self.top, tip, &public)? {
+            Ok(public)
+        } else {
+            Err(format!(
+                "The signing key {} is not in humanGates.grantKeys on origin's {default}, so the run would refuse the decision.",
+                self.key.display()
+            ))
+        }
+    }
+}
+
+/// The owner's command: shows the decision, asks for the word and signs.
+pub fn create(cwd: &Path, request: &Request<'_>, ask: &mut dyn Ask) -> Result<Value, Refusal> {
+    let prepared = prepare(cwd, request)?;
+    if !ask.ask(&prepared.text, &prepared.word) {
+        return Err(usage(
+            "Nothing was signed.",
+            format!("Run the command again and type {} to sign.", prepared.word),
+        ));
+    }
+    sign(prepared)
 }
 
 /// The `doctor` line for the key that `--remote` signs with by default. `None` when
@@ -1618,9 +1979,59 @@ pub(crate) fn doctor_line(top: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Generations, current_generation, escaped, generations, only_remote, plain_branch, prune,
-        signed_before_rebase,
+        Generations, current_generation, escaped, generations, hidden, only_remote, plain_branch,
+        prune, signed_before_rebase,
     };
+
+    #[test]
+    fn the_terminal_escapes_every_character_that_the_plan_check_refuses() {
+        for c in (0..=0x10FFFF).filter_map(char::from_u32) {
+            if adlc_ticket::spec::hidden_character(c) {
+                assert!(hidden(c), "U+{:04X}", u32::from(c));
+            }
+        }
+        // Groups that the terminal escapes, also outside the plan check's set.
+        for (first, last) in [
+            (0x0000, 0x001F),
+            (0x007F, 0x009F),
+            (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
+            (0x061C, 0x061C),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
+            (0x200B, 0x200F),
+            (0x2028, 0x202E),
+            (0x2060, 0x206F),
+            (0x3164, 0x3164),
+            (0xE000, 0xF8FF),
+            (0xFE00, 0xFE0F),
+            (0xFEFF, 0xFEFF),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
+            (0x13430, 0x1343F),
+            (0x1BCA0, 0x1BCA3),
+            (0x1D173, 0x1D17A),
+            (0xE0000, 0xE0FFF),
+            (0xF0000, 0x10FFFF),
+        ] {
+            for c in (first..=last).filter_map(char::from_u32) {
+                assert!(hidden(c), "U+{:04X}", u32::from(c));
+            }
+        }
+        assert_eq!(
+            escaped("a\u{1D173}b\u{1BCA0}c\u{13430}d\u{3164}e\u{034F}f\u{E0041}"),
+            "a\\u{1D173}b\\u{1BCA0}c\\u{13430}d\\u{3164}e\\u{034F}f\\u{E0041}"
+        );
+        for visible in [
+            "Ship it.",
+            "\u{0645}\u{0631}",
+            "\u{1100}\u{1161}",
+            "\u{00A0}",
+        ] {
+            assert_eq!(escaped(visible), visible);
+        }
+    }
 
     #[test]
     fn an_approval_signed_before_the_last_rebase_is_void() {
@@ -1637,6 +2048,7 @@ mod tests {
             to: "b".repeat(40),
             step: "plan-approval".into(),
             at: at + 1,
+            by: None,
         });
         assert!(signed_before_rebase(&st, issued));
         assert!(signed_before_rebase(&st, "not a time"));

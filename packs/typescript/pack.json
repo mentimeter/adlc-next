@@ -7,19 +7,34 @@
   "mutation": {
     "addedTestNames": ["*.test.*", "*.spec.*"],
     "addedTestForbiddenDirs": ["__mocks__"],
+    "parallel": { "shared": { "dir": "node_modules", "nextTo": "package.json", "ownDirs": [".cache", ".vite", ".vitest"] } },
     "relatedPrefixes": [
-      ["node"], ["npx"], ["npx", "--no-install"], ["bunx"],
-      ["npm", "exec", "--"], ["pnpm", "exec"], ["pnpm", "exec", "--"],
+      ["node"], ["npx"], ["npx", "--no-install"], ["bunx"], ["bunx", "--no-install"],
+      ["npm", "exec", "--"], ["npm", "exec", "--no", "--"], ["npm", "-w", "{dir}", "exec", "--no", "--"],
+      ["pnpm", "exec"], ["pnpm", "exec", "--"],
       ["pnpm", "--dir", "{dir}", "exec"], ["pnpm", "--dir", "{dir}", "exec", "--"],
       ["pnpm", "-C", "{dir}", "exec"], ["pnpm", "-C", "{dir}", "exec", "--"],
-      ["yarn", "exec"], ["yarn", "exec", "--"]
+      ["yarn", "exec"], ["yarn", "exec", "--"], ["yarn", "workspace", "{workspace}", "exec", "--", "--"],
+      ["yarn", "workspace", "{workspace}", "exec"]
     ],
     "related": [
       {
         "endsWith": ["vitest", "run"], "args": ["related", "{file}", "--run", "--bail=1", "--isolate"], "requireTest": true,
-        "recheck": { "args": ["run", "{file}", "--isolate"], "project": ["--project", "{project}"] }
+        "scriptOptions": ["--passWithNoTests", "--silent", "--no-color"],
+        "recheck": { "args": ["run", "{file}", "--isolate"], "project": ["--project", "{project}"] },
+        "switch": {
+          "files": ["run", "{files}", "--isolate"],
+          "check": { "command": "node node_modules/typescript/bin/tsc --noEmit", "args": ["--pretty", "false"], "error": ": error TS" }
+        }
       },
-      { "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true }
+      {
+        "endsWith": ["jest"], "args": ["--findRelatedTests", "{file}", "--bail"], "requireTest": true,
+        "scriptOptions": ["--passWithNoTests", "--silent", "--ci", "--colors"],
+        "switch": {
+          "files": ["--runTestsByPath", "{files}"],
+          "check": { "command": "node node_modules/typescript/bin/tsc --noEmit", "args": ["--pretty", "false"], "error": ": error TS" }
+        }
+      }
     ]
   },
   "test": {
@@ -91,6 +106,14 @@
     "packageFile": "package.json",
     "dependencies": "node_modules"
   },
+  "versionChecks": [
+    {
+      "program": "node",
+      "missing": "Node 24 or newer",
+      "fix": "Install Node 24 or newer and put it first on PATH.",
+      "minimumMajor": 24
+    }
+  ],
   "grammars": [
     { "files": ["**/*.tsx"], "wasm": "tsx.wasm" },
     { "files": ["**/*.ts"], "wasm": "typescript.wasm" }

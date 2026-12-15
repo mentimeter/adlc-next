@@ -1,0 +1,15 @@
+{
+  "schema": "adlc.premortem-cover/1",
+  "items": [
+    {
+      "item": 1,
+      "status": "dismissed",
+      "reason": "The owner chose to keep the second process open after its first use. The adapter README clarifies that new requests return to the first process after the extended request ends and the second queue drains."
+    },
+    {
+      "item": 2,
+      "status": "dismissed",
+      "reason": "The quick undo snapshot only reads tracking state. Status can read a running check without the run lock, and tool-check dispatch writes use their own dispatch lock. Usage, turn ends, and undo events remain on the first process."
+    }
+  ]
+}

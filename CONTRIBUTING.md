@@ -1,11 +1,16 @@
 # Contributing
 
-This project is maintainer-led. Issues and discussions are open to everyone.
+This project is maintainer-led. Issues are open to everyone.
 
 ## Report a bug
 
 Use the [bug report form](.github/ISSUE_TEMPLATE/bug_report.yml). Say what happened, what you expected and how to
-reproduce it. The form adds the `bug` label.
+reproduce it. The form adds the `needs-triage` label. A maintainer triages the report first and then
+replaces that label with `bug`.
+
+## Report a security problem
+
+Do not open a public issue. Follow [SECURITY.md](SECURITY.md) to report it privately.
 
 ## Propose a feature
 
@@ -27,17 +32,29 @@ issue. Comment `/recheck-intake` on a pull request to check it again.
 
 - **One change per pull request.** Start from an issue with a short plan and its done-when checks.
 - **The owner merges.** Do not merge a pull request yourself.
-- **Protected areas need the owner's approval.** They are tests and rule vectors, CI workflows, certificate and gate
-  code, release configuration and `docs/contract.md`.
 - **Never weaken a test, a check or a vector to make a build pass.** If a check is wrong, say so in the pull request
   and leave it failing.
-- **A contract change comes with its conformance tests,** in the same pull request.
+- **A contract change comes with its vector or behaviour test,** in the same pull request.
+- **Tests check behaviour, not words.** See [writing tests](#writing-tests).
 - **While `main` is red, stop merging unrelated changes.** See [a red main](#a-red-main).
 - **Write as if the repository were public,** including commit messages, issues and pull requests:
   - no names of internal repositories, people, channels, tickets or customers;
   - no credentials, tokens or keys of any kind, and no credential-shaped test strings in committed files; build such
     strings at run time in tests;
   - synthetic test data only.
+
+### Writing tests
+
+nextest runs each test in its own process. A test costs its setup every time, so add as few as the change needs.
+
+- A test checks a result: a decision, a refusal code, a file or a field. It never checks the words of a document or
+  that another test exists.
+- A new case for an existing function is a new vector line or a new row in a table-driven test, not a new `#[test]`.
+  Each row has a name that the failure message shows.
+- A fix adds one regression test or one row for the bug.
+- Checks that need the same slow setup share one test. A `OnceLock` does not share a result between tests, because
+  each test runs in a new process.
+- Check the wording of a message in one test. Other tests check its code.
 
 ### Pull request titles
 
@@ -88,14 +105,28 @@ The scope is one of: `core`, `gate`, `evidence`, `lint`, `review`, `paths`, `sig
   generous, well above the expected time, and well below the time of the failure it catches.
 - A test starts git through `test_env::git()` in [test_env.rs](crates/adlc-conformance/src/test_env.rs). It keeps the
   global and system git config and inherited `GIT_*` variables out of the test. The `scripts` job runs
-  [test-git-starts.ts](.github/scripts/test-git-starts.ts), which rejects `Command::new("git")` in test code.
+  [test-git-starts.ts](.github/scripts/test-git-starts.ts), which rejects `Command::new("git")` in test code, in any
+  spelling, and a shell that runs git. It also rejects a test start of a program that is not a string literal,
+  unless the program is the test binary, a cargo-built binary, or an entry in its `PROGRAM_ALLOWED` list.
 - A core test builds its fixture repository with `crate::testutil::git` in
   [testutil.rs](crates/adlc-core/src/testutil.rs), not with the product helper `crate::git::git`. The product helper
-  runs git with the person's config. The same script rejects the product helper in test code.
+  runs git with the person's config. The same script rejects the product helper and its siblings `git_input`,
+  `git_read` and `git_read_raw` in test code, also through `use super::*` from a parent that imports them.
+- A unit test in another crate builds its fixture with `test_env::git_in`, or `test_env::git_in_with_input` when git
+  reads standard input. A unit test does not write its own git helper function or closure around `test_env::git()`.
+  It calls `test_env::git()` directly in the test function only when it needs the raw command. The same script
+  rejects a local git helper in unit-test code.
 - A test whose code under test runs git in the test process starts with `test_env::in_git_isolated_child()`.
+- Run the tests with `cargo nextest run`. It is the supported test runner. Its setup script
+  [test-git-env.sh](scripts/test-git-env.sh) gives every test process a git environment with no global or system
+  config, ignore or attributes file. Product code that a test calls in its own process runs git with that environment.
+- Plain `cargo test` does not run the setup script. Its test processes are not isolated, so a global ignore or
+  attributes file on your computer can change a test.
+- A test that needs a global git config sets its own `GIT_CONFIG_GLOBAL` on the command or child process.
 - The test shards run with the global git config of
-  [hostile-git-config.sh](scripts/hostile-git-config.sh): a failing hooks path, signing on and an identity only from
-  config. A test that reads the global git config fails there.
+  [hostile-git-config.sh](scripts/hostile-git-config.sh): a failing hooks path, signing on, an identity only from
+  config, and a global ignore and attributes file, also in `~/.config/git`. A test that reads the global git setup
+  fails there.
 
 ## A red main
 

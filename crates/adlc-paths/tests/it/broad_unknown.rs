@@ -1,0 +1,617 @@
+//! Broad steps scan unknown shell commands for `.git` folders and link commands. A path
+//! outside the worktree is allowed.
+//! The cases that need links on disk are vectors in
+//! `conformance/vectors/path-rules/tool-before.jsonl` (`tool-before.broad-unknown-*`).
+
+use crate::table::{DENY, Want, expect, next, report};
+use adlc_paths::decide::{Decision, StepContext, decide};
+use adlc_paths::shell::{ShellTargets, targets};
+use serde_json::{Value, json};
+
+/// The denial of a risky unknown command in a broad step.
+const SEPARATELY: Want = Want::Deny {
+    reason: &["never writes in `.git`"],
+    next: &["Run the commands separately, or without bash -c."],
+};
+
+/// The denial of a call by a tool that the guard does not map, when its command names a
+/// `.git` folder.
+const TOOL_CALL: Want = Want::Deny {
+    reason: &["names a `.git` folder"],
+    next: &["Leave `.git` folders as they are."],
+};
+
+#[test]
+fn broad_steps_check_unknown_commands_and_tools() {
+    let broad = context();
+    let mut claude = context();
+    claude.harness = "claude-code".into();
+    let mut any_file = context();
+    any_file.may_write = vec!["**/*".into()];
+    let mut rows: Vec<(&str, &StepContext, &str, Value, Want)> = Vec::new();
+    let mut shell = |group: &'static str, commands: &[&str], want: Want| {
+        for command in commands {
+            rows.push((group, &broad, "bash", json!({ "command": command }), want));
+        }
+    };
+    shell(
+        "wrapped copies and moves name the unwrapped next action",
+        &[
+            "env cp -a src/a/b top",
+            r"find src -exec cp -a src/a/b top \;",
+            "nice -n 5 mv src/a/b top",
+            "command cp -a src/a top",
+            "sudo -u root cp -a src/a top",
+            "xcrun -sdk macosx cp -a src/a top",
+            "timeout -s TERM 5 cp -a src/a top",
+            "nohup cp -a src/a top",
+            "exec cp -a src/a top",
+            "time cp -a src/a top",
+            "xargs -n 1 cp -a src/a top",
+        ],
+        next(&[
+            "Run cp or mv on its own line, without a wrapper, so the core can check the links it copies.",
+        ]),
+    );
+    shell(
+        "plain wrapped copies and command lookups stay allowed",
+        &["make cp", "make mv"],
+        Want::Allow,
+    );
+    shell(
+        "ANSI path escapes have their own next action",
+        &[r"cargo test $'\x2ftmp'"],
+        next(&["Write the path out without `$'…'` escapes."]),
+    );
+    shell(
+        "ANSI escapes without a path stay allowed",
+        &[r"make $'\n'", r"IFS=$'\n' make", r"cargo test $'\n'"],
+        Want::Allow,
+    );
+    shell(
+        "parameter defaults and nested commands get broad checks",
+        &[r"find src -exec grep link {} \;", "find src -name ditto"],
+        Want::Allow,
+    );
+    shell(
+        "braces, quotes and shell prefixes cannot hide risks",
+        &[
+            "nice link a b",
+            "while link a b; do :; done",
+            "until link a b; do :; done",
+            "if true; then link a b; else link a b; fi",
+        ],
+        DENY,
+    );
+    shell(
+        "glued options and expanded paths may name places outside the worktree",
+        &[
+            "python3 gen.py --out:${OUT:-x}/y",
+            "python3 gen.py --out:{/outside,x}/y",
+            r"python3 gen.py ${OUT:-x}\y",
+        ],
+        Want::Allow,
+    );
+    shell(
+        "glued options and expanded paths cannot hide risks",
+        &[
+            "python3 gen.py --out:{.git,x}/y",
+            "bash -c 'link a b'",
+            "command link a b; python3 -c 1",
+            "env link a b; python3 -c 1",
+            "sudo link a b; python3 -c 1",
+            "xargs link a b",
+            "exec link a b; python3 -c 1",
+            "time link a b; python3 -c 1",
+            "nohup link a b; python3 -c 1",
+        ],
+        DENY,
+    );
+    let mut env_copies = Vec::new();
+    for option in [
+        "-r",
+        "-R",
+        "-a",
+        "--recursive",
+        "--archive",
+        "-P",
+        "-d",
+        "-l",
+        "-s",
+        "--no-dereference",
+        "--preserve=links",
+        "--link",
+        "--symbolic-link",
+    ] {
+        env_copies.push(format!("env cp {option} a b"));
+    }
+    for command in &env_copies {
+        rows.push((
+            "a wrapped copy that may keep links",
+            &broad,
+            "bash",
+            json!({ "command": command }),
+            DENY,
+        ));
+    }
+    let separately: &[&str] = &[
+        "echo hi > ${1:-.git/x}",
+        "python3 gen.py ${X:-.git/x}",
+        r"find src -exec ditto {} top \;",
+        r"find src -execdir ditto {} top \;",
+        r"find src -ok link a top \;",
+        r"find src -okdir link a top \;",
+        "xcrun ditto src/a/b top",
+    ];
+    for command in separately.iter().chain(RISKY) {
+        for tool in ["bash", "shell"] {
+            rows.push((
+                "risky unknown commands are denied for both shell tools",
+                &broad,
+                tool,
+                json!({ "command": command }),
+                SEPARATELY,
+            ));
+        }
+    }
+    for command in [
+        "echo hi > ${1:-/tmp/x}",
+        "python3 gen.py ${X:=/tmp/x}",
+        "python3 gen.py ${X:-${Y:-/tmp/x}}",
+    ]
+    .iter()
+    .chain(OUTSIDE)
+    {
+        for tool in ["bash", "shell"] {
+            rows.push((
+                "unknown commands may write outside the worktree",
+                &broad,
+                tool,
+                json!({ "command": command }),
+                Want::Allow,
+            ));
+        }
+    }
+    for command in HARMLESS {
+        rows.push((
+            "command arguments and operators are not paths or link commands",
+            &broad,
+            "bash",
+            json!({ "command": command }),
+            Want::Allow,
+        ));
+    }
+    for workdir in ["/outside", "/work/repo2", "../outside", "~/work", "$HOME"] {
+        rows.push((
+            "unknown commands may run outside the worktree",
+            &broad,
+            "bash",
+            json!({"command": "bash -c 'npm test'", "workdir": workdir}),
+            Want::Allow,
+        ));
+    }
+    rows.push((
+        "unknown commands cannot run in a `.git` folder",
+        &broad,
+        "bash",
+        json!({"command": "bash -c 'npm test'", "workdir": "../other/.git"}),
+        SEPARATELY,
+    ));
+    rows.push((
+        "a known test runner may run outside the worktree",
+        &broad,
+        "bash",
+        json!({"command": "npm test", "workdir": "/outside"}),
+        Want::Allow,
+    ));
+    rows.push((
+        "every path pattern gets the same broad guardrail",
+        &any_file,
+        "bash",
+        json!({"command": "python3 gen.py .git/notes.txt"}),
+        SEPARATELY,
+    ));
+    // A tool with no command key keeps the broad-step allow. Its text is not a command.
+    rows.push((
+        "unknown non-shell tools stay allowed",
+        &broad,
+        "custom",
+        json!({"query": "ln -s .. up"}),
+        Want::Allow,
+    ));
+    // Path-like values of an unmapped tool are write targets, which may lie outside the root.
+    rows.push((
+        "an unknown tool with an absolute folder outside the root runs",
+        &broad,
+        "custom",
+        json!({"command": "ln -s .. up", "workdir": "/outside"}),
+        Want::Allow,
+    ));
+    // Contract section 8, "Tools that run what the guard cannot read".
+    for (step, tool, args) in [
+        (&claude, "PowerShell", json!({"command":"rm -rf .git"})),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command":"Remove-Item -Recurse -Force .\\.GIT"}),
+        ),
+        (&broad, "mcp__box__exec", json!({"run":"rm -rf .git"})),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"args":["rm","-rf",".git/hooks"]}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"job":{"steps":[{"cmd":"rm -rf .git"}]}}),
+        ),
+        (
+            &broad,
+            "mcp__py__run",
+            json!({"code":"import shutil; shutil.rmtree('.git')"}),
+        ),
+        (
+            &broad,
+            "mcp__py__run",
+            json!({"code":"p = Path('.') / '.git'; p.unlink()"}),
+        ),
+        (
+            &broad,
+            "mcp__js__run",
+            json!({"code":"fs.rmSync(root+'/.Git.',{recursive:true})"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse -Force .\.g*"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": "Remove-Item -Recurse -Force .`git"}),
+        ),
+        (&broad, "mcp__win__cmd", json!({"command": "rd /s .g^it"})),
+        (
+            &broad,
+            "mcp__py__run",
+            json!({"code": r"shutil.rmtree('\x2egit')"}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"command": "rm -rf ../other/.git"}),
+        ),
+    ] {
+        rows.push((
+            "unknown tools with a command key may not name a `.git` folder",
+            step,
+            tool,
+            args,
+            TOOL_CALL,
+        ));
+    }
+    for (step, tool, args) in [
+        (&broad, "custom", json!({"command":"ln -s .. up"})),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command":"Remove-Item C:\\Windows\\x"}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"args":["sh","-c","echo x > /etc/x"]}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"content":{"script":"cat ~/.ssh/id"}}),
+        ),
+        (
+            &broad,
+            "mcp__js__run",
+            json!({"code":"fs.writeFileSync(\"../x\",\"y\")"}),
+        ),
+        (
+            &broad,
+            "mcp__box__exec",
+            json!({"command":"make","cwd":"$HOME"}),
+        ),
+        (
+            &claude,
+            "PowerShell",
+            json!({"command": r"Remove-Item -Recurse $env:USERPROFILE\x"}),
+        ),
+        (
+            &broad,
+            "mcp__win__cmd",
+            json!({"command": r"del %USERPROFILE%\x"}),
+        ),
+        (
+            &broad,
+            "mcp__py__run",
+            json!({"code": "x".repeat(70 * 1024)}),
+        ),
+    ] {
+        rows.push((
+            "unknown tools with a command key may write outside the worktree",
+            step,
+            tool,
+            args,
+            Want::Allow,
+        ));
+    }
+    for (tool, args) in [
+        (
+            "mcp__box__exec",
+            json!({"command":"cargo test --workspace"}),
+        ),
+        ("mcp__box__exec", json!({"args":["git","status"]})),
+        (
+            "mcp__box__exec",
+            json!({"command":"cat .gitignore src/x.git"}),
+        ),
+        ("mcp__py__run", json!({"code":"print(1 / 2)"})),
+        (
+            "mcp__js__run",
+            json!({"code":"fetch('https://example.com/a')"}),
+        ),
+        ("custom", json!({"command":"  "})),
+        ("mcp__py__run", json!({"code":"x = {k: v for k in y}"})),
+        ("mcp__py__run", json!({"code":"print('%s/%s' % (a, b))"})),
+        ("mcp__py__run", json!({"code": r"print('\n\n'.join(x))"})),
+        ("mcp__rs__run", json!({"code":"std::fs::read(x)"})),
+        (
+            "mcp__js__run",
+            json!({"code":"a.filter(x => x.ok).map(String)"}),
+        ),
+        ("mcp__box__exec", json!({"command":"ls *.txt","cwd":"src"})),
+        (
+            "PowerShell",
+            json!({"command":"$env:PATH += ';x'; Get-ChildItem src"}),
+        ),
+    ] {
+        rows.push((
+            "harmless unknown tool calls stay allowed",
+            &broad,
+            tool,
+            args,
+            Want::Allow,
+        ));
+    }
+
+    let mut failures = Vec::new();
+    for (group, step, tool, args, want) in rows {
+        let mut shown = args.to_string();
+        shown.truncate(160);
+        expect(
+            &mut failures,
+            format!("{group}: {tool} {shown}"),
+            decide(step, tool, &args),
+            want,
+        );
+    }
+    report(failures);
+}
+
+/// Risky commands that the shell reader cannot read: link commands and `.git` paths.
+const RISKY: &[&str] = &[
+    "bash -c 'ln -s ../outside x && echo hi > x/secret'",
+    "command ln -sb .. up",
+    "ln -s .. up; python3 -c 1",
+    "ln -s .. up; echo hi > up/outside/secre[t]",
+    "bash -c 'cp -s src/a b'",
+    "bash -c 'cp -l src/a b'",
+    "bash -c 'mklink up target'",
+    "bash -c 'link a b'",
+    "python3 -c \"import os; os.symlink('a', 'b')\"",
+    "python3 gen.py --out .git/notes.txt",
+    "python3 gen.py --out ../other/.git/config",
+];
+
+/// Commands that the shell reader cannot read, which write outside the worktree.
+const OUTSIDE: &[&str] = &[
+    "python3 gen.py --out ../notes.txt",
+    "python3 gen.py --out /outside/notes.txt",
+    "python3 gen.py --out /work/repo2/x",
+    "python3 gen.py --out /tmp/notes.txt",
+    "python3 gen.py --out ~/notes.txt",
+    "python3 gen.py > $HOME/notes.txt",
+    "python3 gen.py --out=${OUT}/x",
+    "python3 gen.py --out=$TMPDIR/x",
+];
+
+/// Harmless commands that the shell reader cannot read.
+const HARMLESS: &[&str] = &[
+    "make link",
+    "python3 x.py --mode link",
+    "git commit -m \"Fix broken link in docs\"",
+    "cp .env.example .env && python3 -m pytest -sv",
+    "cp a b; make -s",
+    "cp a b && python3 manage.py runserver -l",
+    "python3 -c \"print(10 / 2)\"",
+    "python3 -c \"x = '/'\"",
+    "python3 -c \"print(~5)\"",
+];
+
+#[test]
+fn the_shell_reader_cannot_read_the_broad_scan_cases() {
+    for command in RISKY.iter().chain(OUTSIDE).chain(HARMLESS) {
+        assert!(
+            matches!(targets(command, None), ShellTargets::Unknown { .. }),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn urls_code_slashes_and_shell_braces_stay_allowed() {
+    let (scratch, ctx) = scratch_context();
+    assert!(!scratch.path.join("src").exists());
+    let mut failures = Vec::new();
+    for command in [
+        "python3 fetch.py https://example.com/a",
+        "pip install git+https://github.com/x/y",
+        "python3 -c \"x = 10 // 3\"",
+        "npx prettier --write 'src/**/*.ts'",
+        "awk '{print $1}' a.txt | python3 x.py",
+        "{ ls; }",
+        "python3 gen.py --out {f,g}",
+    ] {
+        assert!(
+            matches!(targets(command, None), ShellTargets::Unknown { .. }),
+            "{command}"
+        );
+        let decision = decide(&ctx, "bash", &json!({"command":command}));
+        if decision != Decision::Allow {
+            failures.push((command, decision));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "denied harmless commands: {failures:?}"
+    );
+    std::fs::create_dir_all(scratch.path.join("src/deep")).unwrap();
+    std::fs::write(scratch.path.join("src/deep/a.ts"), "").unwrap();
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"npx prettier --write 'src/**/*.ts'"})
+        ),
+        Decision::Allow,
+    );
+}
+
+/// A glob walk shares one disk budget; past it the call is denied. One fixture of 1,100
+/// folders serves both forms, as making it is the slow part.
+#[cfg(unix)]
+#[test]
+fn glob_disk_work_is_bounded_and_fails_closed() {
+    use adlc_conformance::fixture::materialise_paths;
+    use adlc_paths::conformance::tool_before_reply;
+    let base = adlc_conformance::target_scratch!("glob-disk-work");
+    let dirs: Vec<_> = (0..1100).map(|i| format!("repo/src/d{i}")).collect();
+    let mut input = json!({
+        "id":"bounded-glob",
+        "fixture":{"dirs":dirs},
+        "context":{"harness":"opencode","step":"build","root":"{fixture}/repo","mayWrite":["**"],"protected":[],"harnessOwned":[]},
+        "request":{"tool":"bash","args":{"command":""}}
+    });
+    let _fixture = materialise_paths(&base, &mut input).unwrap();
+    for (command, reason) in [
+        ("npx prettier --write 'src/**/*.ts'", "glob disk scan limit"),
+        ("python3 gen.py src/d*/x", "limit"),
+    ] {
+        input["request"]["args"]["command"] = json!(command);
+        let reply = tool_before_reply(&input);
+        assert_eq!(reply["decision"], "deny", "{command}: {reply}");
+        assert!(
+            reply["reason"].as_str().unwrap().contains(reason),
+            "{command}: {reply}"
+        );
+    }
+}
+
+fn context() -> StepContext {
+    StepContext {
+        harness: "opencode".into(),
+        root: "/work/repo".into(),
+        step: "build".into(),
+        may_write: vec!["**".into()],
+        protected: vec![],
+        harness_owned: vec![".harness/scratch/**".into()],
+        scratchpad: None,
+    }
+}
+
+fn scratch_context() -> (adlc_conformance::fixture::Scratch, StepContext) {
+    let scratch = adlc_conformance::fixture::Scratch::temp("broad-integration");
+    let canonical = scratch.path.canonicalize().unwrap();
+    assert!(canonical.is_absolute());
+    let mut ctx = context();
+    ctx.root = canonical
+        .to_str()
+        .unwrap()
+        .trim_start_matches(r"\\?\")
+        .replace('\\', "/");
+    (scratch, ctx)
+}
+
+#[test]
+fn harmless_unknown_commands_stay_allowed() {
+    let (scratch, ctx) = scratch_context();
+    std::fs::create_dir_all(scratch.path.join("src")).unwrap();
+    std::fs::create_dir_all(scratch.path.join("a")).unwrap();
+    for command in [
+        "python3 -c 1",
+        "bash -c 'npm test'",
+        "bash -c 'cargo build'",
+        "python3 gen.py --out /work/repo/src/out.rs",
+        "bash -c 'npm test > /dev/null 2>&1'",
+        "git diff HEAD..main | python3 fmt.py",
+        "awk '{print $1}' a.txt | python3 x.py",
+        "python3 -c \"print('a/b')\"",
+        "python3 -c 'print($?)'",
+        "eval \"$SCRIPT\"",
+        "eval \"${SCRIPT}\"",
+    ] {
+        let command = command.replace("/work/repo", &ctx.root);
+        assert!(matches!(
+            targets(&command, None),
+            ShellTargets::Unknown { .. }
+        ));
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
+    for command in ["npm test", "cargo build", "npm test > /dev/null 2>&1"] {
+        assert!(matches!(targets(command, None), ShellTargets::Known(_)));
+        assert_eq!(
+            decide(&ctx, "bash", &json!({"command":command})),
+            Decision::Allow
+        );
+    }
+}
+
+#[test]
+fn narrow_unknown_answers_do_not_change() {
+    let mut ctx = context();
+    ctx.may_write = vec!["src/**".into()];
+    let Decision::Deny { reason, next } = decide(&ctx, "bash", &json!({"command":"python3 -c 1"}))
+    else {
+        panic!("allowed python3 -c 1");
+    };
+    assert!(reason.contains("may write only src/**"));
+    assert!(next.contains("Use write, edit or apply_patch"));
+    // A plain call to an unlisted program gets the broad scan (contract 8, "Unlisted
+    // programs"). A path outside the worktree passes; a `.git` path does not.
+    assert_eq!(
+        decide(
+            &ctx,
+            "bash",
+            &json!({"command":"python3 gen.py --out ../notes.txt"}),
+        ),
+        Decision::Allow
+    );
+    let Decision::Deny { reason, next } = decide(
+        &ctx,
+        "bash",
+        &json!({"command":"python3 gen.py --out .git/notes.txt"}),
+    ) else {
+        panic!("allowed a .git path in a narrow build step");
+    };
+    assert!(reason.contains("Cannot find what this shell command writes"));
+    assert!(reason.contains("`.git` folder"));
+    assert_eq!(next, "Run the commands separately, or without bash -c.");
+    // Protected files no longer make a broad step narrow.
+    let mut ctx = context();
+    ctx.protected = vec!["src/a.rs".into()];
+    assert_eq!(
+        decide(&ctx, "bash", &json!({"command":"python3 -c 1"})),
+        Decision::Allow
+    );
+}

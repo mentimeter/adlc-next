@@ -1,0 +1,140 @@
+//! The command that a step check runs now, for `status` and the dashboard.
+//!
+//! While a run folder is set for the thread ([`super::recording_groups_in`]), each command
+//! that starts writes [`FILE`] in the run folder: the running command and the commands that
+//! the check has finished. The entry of the running command goes when the command ends. The
+//! file goes when the check ends. [`TIMES_FILE`] keeps how long each command text took, so a
+//! later check of the same run can give a reference time (contract §7.2, "`status`: a
+//! running check").
+use super::{Exit, Limits};
+use serde_json::{Map, Value, json};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+/// The running command and the finished commands of the running check.
+pub const FILE: &str = "check-command.json";
+/// The time of the last finished run of each command text in this run.
+pub const TIMES_FILE: &str = "check-command-times.json";
+/// The most finished commands that [`FILE`] keeps. Older ones drop first.
+const FINISHED_LIMIT: usize = 50;
+/// The most command texts that [`TIMES_FILE`] keeps.
+const TIMES_LIMIT: usize = 100;
+
+thread_local! {
+    static FINISHED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Clears the finished commands of an earlier check on this thread.
+pub(super) fn reset() {
+    FINISHED.with(|finished| finished.borrow_mut().clear());
+}
+
+/// Removes [`FILE`] when the check ends.
+pub(super) fn clear(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(FILE));
+    reset();
+}
+
+/// The entry of one running command. [`Entry::end`] moves it to the finished commands.
+pub(super) struct Entry {
+    dir: Option<PathBuf>,
+    id: String,
+    kind: &'static str,
+    command: String,
+    started: Instant,
+}
+
+/// Writes the entry of `command`, which starts now with the time limit of `limits`.
+pub(super) fn begin(command: &str, limits: &Limits) -> Entry {
+    let dir = super::group::run_dir();
+    let entry = Entry {
+        dir,
+        id: limits.id.clone(),
+        kind: limits.kind.as_str(),
+        command: command.to_owned(),
+        started: Instant::now(),
+    };
+    if let Some(dir) = &entry.dir {
+        let started_at = super::group::now_millis();
+        let timeout = u64::try_from(limits.timeout.as_millis()).unwrap_or(u64::MAX);
+        write(
+            dir,
+            json!({
+                "id": entry.id,
+                "kind": entry.kind,
+                "command": entry.command,
+                "startedAt": started_at,
+                "deadlineAt": started_at.saturating_add(timeout),
+                "log": limits.log,
+            }),
+        );
+    }
+    entry
+}
+
+impl Entry {
+    /// Records the result of the command and removes its running entry.
+    pub(super) fn end(self, exit: Exit, took: Option<Duration>) {
+        let Some(dir) = &self.dir else { return };
+        let ms = u64::try_from(took.unwrap_or_else(|| self.started.elapsed()).as_millis())
+            .unwrap_or(u64::MAX);
+        let exit = match exit {
+            Exit::Code(code) => json!(code),
+            Exit::Signal => json!("signal"),
+            Exit::TimedOut => json!("timeout"),
+        };
+        FINISHED.with(|finished| {
+            let mut finished = finished.borrow_mut();
+            if finished.len() == FINISHED_LIMIT {
+                finished.remove(0);
+            }
+            finished.push(json!({"id": self.id, "kind": self.kind, "ms": ms, "exit": exit}));
+        });
+        write(dir, Value::Null);
+        remember(dir, &self.command, ms, &exit);
+    }
+}
+
+/// Best effort: a file that cannot be written leaves `status` without the field.
+fn write(dir: &Path, running: Value) {
+    let finished = FINISHED.with(|finished| finished.borrow().clone());
+    let body = json!({"running": running, "finished": finished});
+    let _ = std::fs::write(dir.join(FILE), format!("{body}\n"));
+}
+
+/// Keeps how long `command` took, under its text, in [`TIMES_FILE`].
+fn remember(dir: &Path, command: &str, ms: u64, exit: &Value) {
+    let path = dir.join(TIMES_FILE);
+    let mut times = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Map<String, Value>>(&bytes).ok())
+        .unwrap_or_default();
+    times.remove(command);
+    while times.len() >= TIMES_LIMIT {
+        let oldest = times
+            .iter()
+            .min_by_key(|(_, time)| time["at"].as_u64().unwrap_or(0))
+            .map(|(text, _)| text.clone());
+        match oldest {
+            Some(text) => times.remove(&text),
+            None => break,
+        };
+    }
+    times.insert(
+        command.to_owned(),
+        json!({"ms": ms, "exit": exit, "at": super::group::now_millis()}),
+    );
+    let _ = std::fs::write(&path, format!("{}\n", Value::Object(times)));
+}
+
+/// How long `command` took when a finished check of this run last ran it: its milliseconds
+/// and its exit.
+pub fn earlier(dir: &Path, command: &str) -> Option<(u64, Value)> {
+    let bytes = std::fs::read(dir.join(TIMES_FILE)).ok()?;
+    let times: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
+    let time = times.get(command)?;
+    Some((time["ms"].as_u64()?, time["exit"].clone()))
+}

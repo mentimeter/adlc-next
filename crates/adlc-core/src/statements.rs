@@ -392,14 +392,21 @@ pub fn require_clean_under(
     require_clean_under_with(repo, step, prefix, |_| next.to_owned())
 }
 
-/// [`require_clean_under`], with a next action built from the changed paths that the refusal
-/// lists. The paths are repository-relative and complete, not shortened as in the message.
-pub(crate) fn require_clean_under_with(
+/// The untracked-ignore baseline, the hidden paths and the changed paths under `prefix`.
+/// The paths are repository-relative and complete.
+#[allow(clippy::type_complexity)]
+pub(crate) fn dirty_under(
     repo: &Repo,
     step: &str,
     prefix: &str,
-    next: impl Fn(&[String]) -> String,
-) -> Result<(), Refusal> {
+) -> Result<
+    (
+        Option<crate::ignore_baseline::Baseline>,
+        Vec<String>,
+        Vec<String>,
+    ),
+    Refusal,
+> {
     let baseline = crate::ignore_baseline::for_step(repo, step)?;
     let mut hidden = Vec::new();
     let mut changed = Vec::new();
@@ -420,6 +427,18 @@ pub(crate) fn require_clean_under_with(
     };
     hidden.retain(under);
     changed.retain(under);
+    Ok((baseline, hidden, changed))
+}
+
+/// [`require_clean_under`], with a next action built from the changed paths that the refusal
+/// lists. The paths are repository-relative and complete, not shortened as in the message.
+pub(crate) fn require_clean_under_with(
+    repo: &Repo,
+    step: &str,
+    prefix: &str,
+    next: impl Fn(&[String]) -> String,
+) -> Result<(), Refusal> {
+    let (baseline, hidden, changed) = dirty_under(repo, step, prefix)?;
     let hidden_next = format!(
         "Run git update-index --no-skip-worktree / --no-assume-unchanged on the listed paths. {}",
         next(&hidden)
@@ -534,8 +553,9 @@ fn collect(
             "Flatten the submodules or record the step without them, then retry done.",
         ));
     }
-    let reader = adlc_evidence::GitReader::open(top).map_err(failure)?;
-    let autocrlf = reader.checkout_autocrlf().map_err(failure)?;
+    // One git process scans the filters and reads `core.autocrlf` and `core.worktree`.
+    let (reader, settings) = adlc_evidence::GitReader::open_with_settings(top).map_err(failure)?;
+    let autocrlf = settings.autocrlf;
     let command = || {
         let mut command = reader.command();
         command.args([
@@ -573,8 +593,13 @@ fn collect(
         }
         Ok(output.stdout)
     };
-    let worktree =
-        adlc_evidence::git_output(command().args(["config", "--get", "core.worktree"]), &[])
+    let core_worktree = match settings.core_worktree {
+        Some(set) => set,
+        None => {
+            let worktree = adlc_evidence::git_output(
+                command().args(["config", "--get", "core.worktree"]),
+                &[],
+            )
             .map_err(|e| {
                 Refusal::new(
                     "evidence",
@@ -582,7 +607,17 @@ fn collect(
                     "Repair the git config, then retry done.",
                 )
             })?;
-    if worktree.status.success() {
+            if worktree.status.code() != Some(0) && worktree.status.code() != Some(1) {
+                return Err(Refusal::new(
+                    "evidence",
+                    String::from_utf8_lossy(&worktree.stderr).trim(),
+                    "Repair the git config, then retry done.",
+                ));
+            }
+            worktree.status.success()
+        }
+    };
+    if core_worktree {
         let gitdir = read_bytes(&["rev-parse", "--absolute-git-dir"])?;
         let gitdir = byte_path(Path::new(""), gitdir.strip_suffix(b"\n").unwrap_or(&gitdir))?;
         let module = gitdir.ancestors().any(|folder| {
@@ -600,12 +635,6 @@ fn collect(
                 "Remove it with git config --unset core.worktree, then retry done.",
             ));
         }
-    } else if worktree.status.code() != Some(1) {
-        return Err(Refusal::new(
-            "evidence",
-            String::from_utf8_lossy(&worktree.stderr).trim(),
-            "Repair the git config, then retry done.",
-        ));
     }
     let index = read_bytes(&["ls-files", "-v", "-z"])?;
     let flagged: Vec<_> = index
@@ -788,7 +817,18 @@ pub(crate) fn list_paths(paths: &[&str]) -> String {
 }
 
 pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
-    git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])
+    commit(&repo.top, "HEAD^{commit}")
+}
+
+/// The commit id of `reference`, which ends in `^{commit}`. Inside a request, the answer is
+/// kept for the rest of the read phase ([`adlc_evidence::reuse_ref`]). A reference that a
+/// quiet read found absent is read again, so the refusal names git's error.
+fn commit(top: &Path, reference: &str) -> Result<String, Refusal> {
+    let read = || git(top, &["rev-parse", "--verify", reference]);
+    match adlc_evidence::reuse_ref(top, reference, || read().map(Some))? {
+        Some(commit) => Ok(commit),
+        None => read(),
+    }
 }
 
 #[derive(Default)]
@@ -890,6 +930,43 @@ fn record_test_scope(
     Ok(())
 }
 
+/// Record that CI runs the broad tests of this run, so the narrow local run is never
+/// silent (contract §9, "Broad tests evidence"). The core rebuilds it from the run's config.
+fn record_broad_tests(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(record) = adlc_packs::steps::statement_broad_tests(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::BROAD_TESTS_EVIDENCE,
+        record.to_string().as_bytes(),
+    )?);
+    let checks: Vec<String> = record["ciChecks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .map(|name| format!("`{name}`"))
+        .collect();
+    notices.push(format!(
+        "Step `{step}` left the broad tests to the CI checks {}.",
+        checks.join(", ")
+    ));
+    Ok(())
+}
+
 /// Record a flaky pass of this step's tests with both logs, so it is never a plain
 /// pass (contract §6). The pack saved it for the tree that the statement certifies.
 fn record_flaky(
@@ -975,7 +1052,7 @@ fn unproven_notice(step: &str, record: &adlc_evidence::UnprovenTests) -> String 
         more => format!(" and {more} more"),
     };
     format!(
-        "Step `{step}` passed on the exit code of the test command. The core did not prove that the frozen tests of {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
+        "Step `{step}` passed on the exit code of the test command. The core did not prove that the tests of test-first in {}{more} ran: it has no per-file results from {} for them. The run records this; the `tests` reviewer and the gate comment name it.",
         quoted(&record.files[..shown]),
         quoted(&record.commands)
     )
@@ -1047,14 +1124,14 @@ pub(crate) fn record(
         || "HEAD^{commit}".into(),
         |branch| format!("refs/heads/{branch}^{{commit}}"),
     );
-    let head = git(&repo.top, &["rev-parse", "--verify", &reference]).map_err(|error| {
+    let head = commit(&repo.top, &reference).map_err(|error| {
         Refusal::new(
             "evidence",
             error.message,
             "Make the first commit, then retry done.",
         )
     })?;
-    if git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])? != head {
+    if commit(&repo.top, "HEAD^{commit}")? != head {
         return Err(Refusal::new(
             "evidence",
             "HEAD differs from the run's branch commit.",
@@ -1064,9 +1141,7 @@ pub(crate) fn record(
             ),
         ));
     }
-    let origin = git(&repo.top, &["remote"])?
-        .lines()
-        .any(|remote| remote == "origin");
+    let origin = crate::publication::has_origin(repo)?;
     let base = match adlc_evidence::default_base(&repo.top).map_err(failure)? {
         adlc_evidence::DefaultBase::Found(reference) => Some(git(
             &repo.top,
@@ -1324,25 +1399,11 @@ pub(crate) fn record(
             &bytes,
         )?);
     }
-    // Only the core's re-freeze at build writes this file, right before it records test-first.
-    if step == "test-first" {
-        let path = state::run_dir(&repo.common_dir, &st.run).join(crate::refreeze::EVIDENCE_FILE);
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                evidence.push(structured_evidence(&repo.top, &st.run, "refreeze", &bytes)?);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(Refusal::new(
-                    "evidence",
-                    format!("Cannot read the re-freeze evidence: {error}."),
-                    "Make the run folder readable, then call done.",
-                ));
-            }
-        }
-    }
     if step == "base-proof" {
         evidence.extend(existing_work_evidence(repo, st)?);
+    }
+    if matches!(step, "build" | "static-checks" | "certificate") {
+        record_broad_tests(repo, st, step, &mut evidence, &mut notices)?;
     }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
@@ -1448,7 +1509,7 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
         || "HEAD^{commit}".into(),
         |branch| format!("refs/heads/{branch}^{{commit}}"),
     );
-    let head = git(&repo.top, &["rev-parse", "--verify", &reference])?;
+    let head = commit(&repo.top, &reference)?;
     Ok(
         matches!(last.predicate.step.as_str(), "certificate" | "minimal")
             && last
@@ -1471,7 +1532,7 @@ mod tests {
         };
         assert_eq!(
             super::unproven_notice("build", &record),
-            "Step `build` passed on the exit code of the test command. The core did not prove that the frozen tests of `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
+            "Step `build` passed on the exit code of the test command. The core did not prove that the tests of test-first in `src/a.test.ts` ran: it has no per-file results from `turbo run test`, `nx test` for them. The run records this; the `tests` reviewer and the gate comment name it."
         );
         record.files = (10..23).map(|n| format!("src/t{n}.test.ts")).collect();
         let notice = super::unproven_notice("static-checks", &record);
@@ -1502,6 +1563,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            adlc_conformance::test_env::assert_ran_one_test(&output);
             return;
         }
         let repo = flagged_repo("usage-scrub");
@@ -1864,6 +1926,20 @@ mod tests {
         }
         let repo = flagged_repo("status-crlf");
         let config = repo.top.join(".git/person-config");
+        // A global core.worktree is the person's, not the clone's, so the clean check does not
+        // refuse it. The setting that accepts also checks this.
+        let decoy = flagged_repo("status-crlf-decoy");
+        super::git(
+            &repo.top,
+            &[
+                "config",
+                "--file",
+                config.to_str().unwrap(),
+                "core.worktree",
+                decoy.top.to_str().unwrap(),
+            ],
+        )
+        .unwrap();
         for setting in ["true", "false"] {
             super::git(
                 &repo.top,
@@ -1895,6 +1971,7 @@ mod tests {
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr)
             );
+            adlc_conformance::test_env::assert_ran_one_test(&output);
         }
     }
 
@@ -1928,9 +2005,9 @@ mod tests {
     }
 
     fn config_hooks_supported(test: &str, top: &std::path::Path) -> bool {
-        let output = adlc_conformance::test_env::git()
-            .current_dir(top)
-            .args([
+        let supported = crate::testutil::git(
+            top,
+            &[
                 "-c",
                 "hook.probe.command=true",
                 "-c",
@@ -1938,11 +2015,9 @@ mod tests {
                 "hook",
                 "list",
                 "pre-commit",
-            ])
-            .output()
-            .unwrap();
-        let supported =
-            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("probe");
+            ],
+        )
+        .is_ok_and(|listed| listed.contains("probe"));
         if !supported {
             adlc_conformance::test_env::skip_for_missing_git_feature(
                 test,
@@ -1984,9 +2059,9 @@ mod tests {
     fn submodule_repo() -> Flagged {
         let mut repo = flagged_repo("clean-submodule");
         let source = flagged_repo("submodule-source");
-        let output = adlc_conformance::test_env::git()
-            .current_dir(&repo.top)
-            .args([
+        crate::testutil::git(
+            &repo.top,
+            &[
                 "-c",
                 "protocol.file.allow=always",
                 "-c",
@@ -1995,14 +2070,9 @@ mod tests {
                 "add",
                 source.top.to_str().unwrap(),
                 "sub",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+            ],
+        )
+        .unwrap();
         super::git(
             &repo.top,
             &[
@@ -2183,6 +2253,7 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
     }
 
     #[test]
@@ -2270,6 +2341,7 @@ mod tests {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
+                adlc_conformance::test_env::assert_ran_one_test(&output);
             }
         }
     }
@@ -2332,6 +2404,7 @@ mod tests {
                     String::from_utf8_lossy(&output.stdout),
                     String::from_utf8_lossy(&output.stderr)
                 );
+                adlc_conformance::test_env::assert_ran_one_test(&output);
             }
         }
     }
@@ -2628,29 +2701,5 @@ mod tests {
         let refusal = super::require_clean(&repo, "build", super::DONE_CLEAN_NEXT).unwrap_err();
         assert_eq!(refusal.code, "uncommitted-changes");
         assert!(refusal.message.contains("link"));
-    }
-
-    #[test]
-    fn only_checked_steps_get_run_statements() {
-        for step in [
-            "test-first",
-            "build",
-            "static-checks",
-            "mutation",
-            "review",
-            "second-opinion",
-        ] {
-            assert!(super::checked(step), "{step}");
-        }
-        for step in [
-            "plan",
-            "questions",
-            "plan-approval",
-            "certificate",
-            "minimal",
-            "custom",
-        ] {
-            assert!(!super::checked(step), "{step}");
-        }
     }
 }

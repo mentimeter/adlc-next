@@ -130,9 +130,9 @@ pub struct Row {
     pub away_answers: Vec<crate::state::Answer>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plan_review: Option<PlanReview>,
-    /// Set while the run waits for the machine-wide lock of heavy steps.
+    /// The `runningCheck` of `status`: what a running `done` call checks now.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub machine_wait: Option<MachineWait>,
+    pub running_check: Option<Value>,
     /// The `mutantLeftover` of `status`: a mutant that a crash left in a source file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutant_leftover: Option<Value>,
@@ -141,11 +141,6 @@ pub struct Row {
     #[serde(serialize_with = "lossy_optional_path")]
     pub folder: Option<PathBuf>,
     pub open: Option<Open>,
-}
-#[derive(Debug, Clone, Serialize)]
-pub struct MachineWait {
-    pub since: u64,
-    pub holder: String,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -524,10 +519,9 @@ pub(crate) fn row(
         plan_review: (!st.eval)
             .then(|| crate::team_review::stored(dir))
             .flatten(),
-        machine_wait: (state == State::Working || state == State::Idle)
-            .then(|| crate::machine_lock::waiting(dir, now))
-            .flatten()
-            .map(|(since, holder)| MachineWait { since, holder }),
+        running_check: (st.status == RunStatus::Open && crate::done_running::lock_busy(dir))
+            .then(|| crate::done_running::running_check(dir, now))
+            .flatten(),
         mutant_leftover: crate::mutant_leftover::status_in(worktrees, st, dir),
         session: Session {
             holder: st.session.clone(),
@@ -567,7 +561,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         questions: vec![],
         away_answers: vec![],
         plan_review: None,
-        machine_wait: None,
+        running_check: None,
         mutant_leftover: None,
         handover: None,
         session: Session {
@@ -598,7 +592,7 @@ pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     for field in out.stdout.split(|b| *b == 0) {
         let field = String::from_utf8_lossy(field);
         if let Some(path) = field.strip_prefix("worktree ") {
-            result.push((crate::git::plain_path(PathBuf::from(path)), None));
+            result.push((crate::git::native_path(path), None));
         }
         if let Some(branch) = field.strip_prefix("branch refs/heads/")
             && let Some((_, b)) = result.last_mut()

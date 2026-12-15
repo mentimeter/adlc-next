@@ -43,6 +43,35 @@ pub fn commit(top: &Path) {
     );
 }
 
+/// Commits `.adlc/config.json`, also its removal. The run's checks read the config from
+/// commits, never from the working tree (contract §6, "The run's config").
+pub fn commit_config(top: &Path) {
+    git(top, &["add", "-A", "--", ".adlc/config.json"]);
+    let staged = adlc_conformance::test_env::git()
+        .args(["diff", "--cached", "--quiet"])
+        .current_dir(top)
+        .status()
+        .unwrap();
+    if staged.success() {
+        return;
+    }
+    git(
+        top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "Config",
+        ],
+    );
+}
+
 pub fn fixture(top: &Path) {
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/packs/rust/test-repo");
@@ -102,6 +131,10 @@ pub fn isolate_cargo(name: &str) -> bool {
         "isolated scenario {name} failed:\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("running 1 test"),
+        "isolated scenario {name} ran no test; pass the full name `<module>::<test>`"
     );
     false
 }
@@ -192,6 +225,7 @@ impl TypeScriptScenario {
             serde_json::json!({"test":{"command":command},"staticChecks":overrides}).to_string(),
         )
         .unwrap();
+        commit_config(&top);
         let result = Self {
             top,
             state,
@@ -201,8 +235,12 @@ impl TypeScriptScenario {
             "node --test test/passing.test.ts",
             "node --test test/strong.test.ts",
         );
-        adlc_packs::freeze::accept_planner_ticket(&result.top, result.ctx().run, &result.state)
-            .unwrap();
+        adlc_packs::test_record::accept_planner_ticket(
+            &result.top,
+            result.ctx().run,
+            &result.state,
+        )
+        .unwrap();
         result
     }
     pub fn ctx(&self) -> adlc_packs::steps::Ctx<'_> {

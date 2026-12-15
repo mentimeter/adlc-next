@@ -25,7 +25,8 @@ adlc-next verify --base origin/main --head HEAD --pr 1 --repo example/project
 The CI job needs:
 
 - the history of both the base and the head.
-- `GITHUB_TOKEN` with `contents: read` and `pull-requests: write`.
+- `GITHUB_TOKEN` with `contents: read`, `pull-requests: write`, `checks: read` and `statuses: read`. The gate reads
+  checks only when CI runs the broad tests ([contract §10](../../docs/contract.md#broad-tests-in-ci-at-the-gate)).
 - `GITHUB_API_URL` only for another host. The default is `https://api.github.com`.
 
 The gate accepts HTTP only on loopback. Offline tests use this.
@@ -78,18 +79,14 @@ See [Finding the policy](../../docs/contract.md#finding-the-policy) in the contr
 The rules for a trusted git program are in
 [Trusted programs](../../docs/contract.md#trusted-programs).
 
-### Frozen tests
+### Tests changed after test-first
 
-- Frozen tests come from the last `test-first` subject commit.
-- Any later edit to a frozen test fails. This includes an edit that is restored before the head.
-- One batched `git diff-tree --stdin` call compares modes and object ids over the ancestry-path commits.
-- Side-branch commits are the commits in `head ^test-first ^base` that are not on the ancestry path. They get two
-  more batched calls. A side-branch commit fails only where a frozen file differs from all of its parents
-  (`diff-tree -c`) and from `test-first`. So a branch that forks before `test-first`, edits a frozen test and
-  restores it before the merge fails. A branch that never touches a frozen test passes.
-- Rust code filters the raw NUL-delimited paths against the frozen set. The set is not passed in argv.
-- A frozen file can become a directory. A child path under it then counts as a change to that frozen file.
-- The gate ignores unrelated paths.
+- The tests of `test-first` come from the last `test-first` subject commit.
+- A later change to one of them never fails the gate. The status comment names each changed test in the line
+  `Tests changed after test-first: …`, so a person reviews it with the change.
+- A test that the run created at `test-first` and that only grew at mutation is not named.
+- `test-first` must still change a test. Without one, the gate reports `No changed test at test-first`.
+- Rust code filters the raw NUL-delimited paths against the tests of `test-first`. The set is not passed in argv.
 
 ### Finding the subject commit
 
@@ -105,7 +102,7 @@ This rule applies to every step.
 - Each diff uses the merge base of that commit with the base.
 - The search takes the first candidate that passes the checks.
 - No recorded patch id, or no match, gives `Wrong subject`.
-- Frozen checks start at the equivalent `test-first` commit.
+- The test checks start at the equivalent `test-first` commit.
 - Hand-resolved conflicts are outside this rule.
 
 The patch id leaves out run data. The exact names, and the symlink and gitlink rules, are in
@@ -148,7 +145,7 @@ cargo test -p adlc-gate
 
 | File | Covers |
 |---|---|
-| [`tests/gate.rs`](tests/gate.rs) | Modes, settings, comments, subjects, run data and chain checks |
-| [`tests/frozen_tests.rs`](tests/frozen_tests.rs) | Which tests `test-first` freezes |
-| [`tests/existing_work.rs`](tests/existing_work.rs) | Runs for existing work |
-| [`tests/readme.rs`](tests/readme.rs) | The git version note in this file |
+| [`tests/it/gate.rs`](tests/it/gate.rs) | Modes, settings, comments, subjects, run data and chain checks |
+| [`tests/it/test_first_tests.rs`](tests/it/test_first_tests.rs) | Which tests `test-first` changed |
+| [`tests/it/existing_work.rs`](tests/it/existing_work.rs) | Runs for existing work |
+| [`tests/it/readme.rs`](tests/it/readme.rs) | The git version note in this file |

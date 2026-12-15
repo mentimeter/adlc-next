@@ -1,5 +1,5 @@
 use super::rule_cases::Text;
-use adlc_lint::{Doc, Grammar, Input, Limits, Linter};
+use adlc_lint::{Doc, Grammar, Input, Limits, Linter, Report};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -74,9 +74,33 @@ fn document() -> Doc {
     }
 }
 
+fn lint_one(linter: &mut Linter, path: &str, bytes: &[u8]) -> Report {
+    let input = Input {
+        renamed_from: None,
+        path: path.into(),
+        bytes: bytes.to_vec(),
+        changed: None,
+        test: false,
+    };
+    linter.lint(&[input], &BTreeSet::new(), &Limits::default())
+}
+
+/// What one linted file must give: an ignore that hides every finding, or one
+/// finding and no ignore.
+enum Outcome {
+    Ignored {
+        target: Option<usize>,
+        reason: &'static str,
+    },
+    NotIgnored(&'static str),
+}
+
+/// The cases of the vector file, then the rule table and the comment ignores. Loading
+/// both TypeScript grammars is the slow part, so the test loads them once.
 #[test]
 fn typescript_cases_match_exactly_on_both_grammars() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
+    let mut linter =
+        Linter::load(vec![document()]).expect("all queries compile on both selected grammars");
     let mut failures = Vec::new();
     for case in cases() {
         assert_eq!(case.section, "11.3");
@@ -118,17 +142,11 @@ fn typescript_cases_match_exactly_on_both_grammars() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-}
-
-#[test]
-fn typescript_rule_ids_severities_grammar_selection_and_coverage() {
-    let doc = document();
-    let data: Value = serde_json::from_str(&doc.text).unwrap();
+    let data: Value = serde_json::from_str(&document().text).unwrap();
     let schema =
         adlc_ticket::schema::Schema::parse(include_str!("../../schema/adlc.lint-1.schema.json"))
             .unwrap();
     assert!(schema.validate(&data).is_empty());
-    let linter = Linter::load(vec![doc]).expect("all queries compile on both selected grammars");
     let ids: BTreeSet<_> = IDS.iter().map(|id| id.to_string()).collect();
     assert_eq!(linter.ids(), ids);
     let advice = [
@@ -176,184 +194,109 @@ fn typescript_rule_ids_severities_grammar_selection_and_coverage() {
         let count = counts.get(*id).expect("cases for every rule");
         assert!(count.0 >= 2 && count.1 >= 2, "{id}: {count:?}");
     }
-}
-
-#[test]
-fn jsx_comment_ignores_target_the_next_element_and_strip_the_closer() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    for opener in ["{/*", "{ /*", "{  /*"] {
-        let report = linter.lint(&[Input {
-            renamed_from: None,
-            path: "src/view.tsx".into(),
-            bytes: format!("const view = <section>\n{opener} adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}}\n<div dangerouslySetInnerHTML={{{{__html: markup}}}} />\n</section>;").into_bytes(),
-            changed: None, test: false,
-        }], &BTreeSet::new(), &Limits::default());
-        assert!(report.findings.is_empty(), "{:?}", report.findings);
-        assert_eq!(report.ignores.len(), 1);
-        let ignore = &report.ignores[0];
-        assert_eq!(ignore.target, 3);
-        assert_eq!(ignore.reason, "This fixture checks trusted server markup");
-        assert!(ignore.used);
-    }
-}
-
-#[test]
-fn braces_without_comment_marks_do_not_create_ignores() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(&[Input {
-        renamed_from: None,
-        path: "src/sample.ts".into(),
-        bytes: b"const note = '{ adlc-lint-ignore code-from-string -- This fixture checks trusted generated code }';\neval(source);".to_vec(),
-        changed: None, test: false,
-    }], &BTreeSet::new(), &Limits::default());
-    assert!(report.ignores.is_empty());
-    assert_eq!(report.findings.len(), 1);
-    assert_eq!(report.findings[0].rule, "code-from-string");
-}
-
-#[test]
-fn backticks_before_braced_comments_do_not_create_ignores() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    for prefix in ["`", "// see `"] {
-        let report = linter.lint(&[Input {
-            renamed_from: None,
-            path: "src/view.tsx".into(),
-            bytes: format!("{prefix}{{/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}}`\nconst view = <div dangerouslySetInnerHTML={{{{__html: markup}}}} />;").into_bytes(),
-            changed: None, test: false,
-        }], &BTreeSet::new(), &Limits::default());
-        assert!(report.ignores.is_empty(), "{:?}", report.ignores);
-        assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
-        assert_eq!(report.findings[0].rule, "raw-html-prop");
-    }
-}
-
-#[test]
-fn element_delimiters_before_braced_comments_still_allow_ignores() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(&[Input {
-        renamed_from: None,
-        path: "src/view.tsx".into(),
-        bytes: b"const view = <div>{/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */}<span dangerouslySetInnerHTML={{__html: markup}} /></div>;".to_vec(),
-        changed: None, test: false,
-    }], &BTreeSet::new(), &Limits::default());
-    assert!(report.findings.is_empty(), "{:?}", report.findings);
-    assert_eq!(report.ignores.len(), 1);
-    assert_eq!(
-        report.ignores[0].reason,
-        "This fixture checks trusted server markup"
-    );
-    assert!(report.ignores[0].used);
-}
-
-#[test]
-fn a_block_comment_between_attributes_targets_the_flagged_attribute_line() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(&[Input {
-        renamed_from: None,
-        path: "src/view.tsx".into(),
-        bytes: b"const view = <div\n/* adlc-lint-ignore raw-html-prop -- This fixture checks trusted server markup */\ndangerouslySetInnerHTML={{__html: markup}}\n/>;".to_vec(),
-        changed: None, test: false,
-    }], &BTreeSet::new(), &Limits::default());
-    assert!(report.findings.is_empty(), "{:?}", report.findings);
-    assert_eq!(report.ignores.len(), 1);
-    assert_eq!(report.ignores[0].target, 3);
-    assert!(report.ignores[0].used);
-}
-
-#[test]
-fn block_comment_reasons_stop_before_following_code() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(&[Input {
-        renamed_from: None,
-        path: "src/run.ts".into(),
-        bytes: b"const fixture = true; /* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ eval(source);".to_vec(),
-        changed: None, test: false,
-    }], &BTreeSet::new(), &Limits::default());
-    assert!(report.findings.is_empty(), "{:?}", report.findings);
-    assert_eq!(report.ignores.len(), 1);
-    assert_eq!(
-        report.ignores[0].reason,
-        "This fixture exercises trusted generated code"
-    );
-    assert!(report.ignores[0].used);
-}
-
-#[test]
-fn inline_braces_do_not_hide_block_comment_ignores() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    for text in [
-        "run({ /* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ a: eval(source) });",
-        "{a}{/* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ eval(source);}",
-        "title={/* adlc-lint-ignore code-from-string -- This fixture exercises trusted generated code */ a: eval(source) };",
-    ] {
-        let report = linter.lint(
-            &[Input {
-                renamed_from: None,
-                path: "src/run.ts".into(),
-                bytes: text.as_bytes().to_vec(),
-                changed: None,
-                test: false,
-            }],
-            &BTreeSet::new(),
-            &Limits::default(),
-        );
-        assert!(report.findings.is_empty(), "{:?}", report.findings);
-        assert_eq!(report.ignores.len(), 1);
-        assert!(report.ignores[0].used);
-        assert_eq!(
-            report.ignores[0].reason,
-            "This fixture exercises trusted generated code"
-        );
-    }
-}
-
-#[test]
-fn line_comment_reasons_keep_glob_text() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(&[Input {
-        renamed_from: None,
-        path: "src/run.ts".into(),
-        bytes: b"// adlc-lint-ignore code-from-string -- Files under src/**/generated contain trusted generated code\neval(source);".to_vec(),
-        changed: None, test: false,
-    }], &BTreeSet::new(), &Limits::default());
-    assert!(report.findings.is_empty(), "{:?}", report.findings);
-    assert_eq!(report.ignores.len(), 1);
-    assert!(report.ignores[0].used);
-    assert_eq!(
-        report.ignores[0].reason,
-        "Files under src/**/generated contain trusted generated code"
-    );
-}
-
-#[test]
-fn repeated_captures_report_one_finding_but_distinct_columns_stay_distinct() {
-    let mut linter = Linter::load(vec![document()]).unwrap();
-    let report = linter.lint(
-        &[Input {
-            renamed_from: None,
-            path: "src/db.ts".into(),
-            bytes:
-                b"db.run(`SELECT id FROM entries WHERE first = ${first} AND second = ${second}`);"
-                    .to_vec(),
-            changed: None,
-            test: false,
-        }],
-        &BTreeSet::new(),
-        &Limits::default(),
+    // A repeated capture gives one finding; findings at distinct columns stay distinct.
+    let report = lint_one(
+        &mut linter,
+        "src/db.ts",
+        b"db.run(`SELECT id FROM entries WHERE first = ${first} AND second = ${second}`);",
     );
     assert_eq!(report.findings.len(), 1, "{:?}", report.findings);
     assert_eq!(report.findings[0].rule, "sql-built-from-values");
-    let report = linter.lint(
-        &[Input {
-            renamed_from: None,
-            path: "src/run.ts".into(),
-            bytes: b"eval(first); eval(second);".to_vec(),
-            changed: None,
-            test: false,
-        }],
-        &BTreeSet::new(),
-        &Limits::default(),
-    );
+    let report = lint_one(&mut linter, "src/run.ts", b"eval(first); eval(second);");
     assert_eq!(report.findings.len(), 2);
     assert_ne!(report.findings[0].column, report.findings[1].column);
+    // Comment ignores follow the comment syntax of each grammar.
+    use Outcome::{Ignored, NotIgnored};
+    const MARKUP: &str = "This fixture checks trusted server markup";
+    const GENERATED: &str = "This fixture exercises trusted generated code";
+    let mut rows: Vec<(String, &str, String, Outcome)> = Vec::new();
+    // A JSX comment targets the next element, whatever the space after the brace.
+    for opener in ["{/*", "{ /*", "{  /*"] {
+        rows.push((
+            format!("JSX comment after `{opener}`"),
+            "src/view.tsx",
+            format!("const view = <section>\n{opener} adlc-lint-ignore raw-html-prop -- {MARKUP} */}}\n<div dangerouslySetInnerHTML={{{{__html: markup}}}} />\n</section>;"),
+            Ignored { target: Some(3), reason: MARKUP },
+        ));
+    }
+    rows.push((
+        "braces without comment marks".into(),
+        "src/sample.ts",
+        "const note = '{ adlc-lint-ignore code-from-string -- This fixture checks trusted generated code }';\neval(source);".into(),
+        NotIgnored("code-from-string"),
+    ));
+    for prefix in ["`", "// see `"] {
+        rows.push((
+            format!("braced comment after `{prefix}`"),
+            "src/view.tsx",
+            format!("{prefix}{{/* adlc-lint-ignore raw-html-prop -- {MARKUP} */}}`\nconst view = <div dangerouslySetInnerHTML={{{{__html: markup}}}} />;"),
+            NotIgnored("raw-html-prop"),
+        ));
+    }
+    rows.push((
+        "element delimiters before a braced comment".into(),
+        "src/view.tsx",
+        format!("const view = <div>{{/* adlc-lint-ignore raw-html-prop -- {MARKUP} */}}<span dangerouslySetInnerHTML={{{{__html: markup}}}} /></div>;"),
+        Ignored { target: None, reason: MARKUP },
+    ));
+    rows.push((
+        "block comment between attributes".into(),
+        "src/view.tsx",
+        format!("const view = <div\n/* adlc-lint-ignore raw-html-prop -- {MARKUP} */\ndangerouslySetInnerHTML={{{{__html: markup}}}}\n/>;"),
+        Ignored { target: Some(3), reason: MARKUP },
+    ));
+    rows.push((
+        "block comment reason before following code".into(),
+        "src/run.ts",
+        format!("const fixture = true; /* adlc-lint-ignore code-from-string -- {GENERATED} */ eval(source);"),
+        Ignored { target: None, reason: GENERATED },
+    ));
+    for text in [
+        format!(
+            "run({{ /* adlc-lint-ignore code-from-string -- {GENERATED} */ a: eval(source) }});"
+        ),
+        format!("{{a}}{{/* adlc-lint-ignore code-from-string -- {GENERATED} */ eval(source);}}"),
+        format!(
+            "title={{/* adlc-lint-ignore code-from-string -- {GENERATED} */ a: eval(source) }};"
+        ),
+    ] {
+        rows.push((
+            format!("inline braces: {text}"),
+            "src/run.ts",
+            text,
+            Ignored {
+                target: None,
+                reason: GENERATED,
+            },
+        ));
+    }
+    rows.push((
+        "line comment reason with glob text".into(),
+        "src/run.ts",
+        "// adlc-lint-ignore code-from-string -- Files under src/**/generated contain trusted generated code\neval(source);".into(),
+        Ignored {
+            target: None,
+            reason: "Files under src/**/generated contain trusted generated code",
+        },
+    ));
+    for (row, path, text, outcome) in rows {
+        let report = lint_one(&mut linter, path, text.as_bytes());
+        match outcome {
+            Ignored { target, reason } => {
+                assert!(report.findings.is_empty(), "{row}: {:?}", report.findings);
+                assert_eq!(report.ignores.len(), 1, "{row}: {:?}", report.ignores);
+                let ignore = &report.ignores[0];
+                if let Some(target) = target {
+                    assert_eq!(ignore.target, target, "{row}");
+                }
+                assert_eq!(ignore.reason, reason, "{row}");
+                assert!(ignore.used, "{row}");
+            }
+            NotIgnored(rule) => {
+                assert!(report.ignores.is_empty(), "{row}: {:?}", report.ignores);
+                assert_eq!(report.findings.len(), 1, "{row}: {:?}", report.findings);
+                assert_eq!(report.findings[0].rule, rule, "{row}");
+            }
+        }
+    }
 }
