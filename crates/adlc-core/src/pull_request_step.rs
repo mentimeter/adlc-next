@@ -62,7 +62,45 @@ pub(crate) fn tail(
     Ok(text)
 }
 
+/// The id of the owner question whether to keep the description of the branch's pull request.
+pub const DESCRIPTION_QUESTION: &str = "pr-description";
+
+/// The instruction before the owner answers whether to keep the pull request description.
+const ASK_DESCRIPTION: &str = "This branch had a pull request before the run. Call done first, without `text` and without editing the pull request: the core asks the owner whether to keep its description as written.";
+
+/// The instruction when the owner kept the description of the branch's pull request.
+const KEPT_DESCRIPTION: &str = "The owner chose to keep the pull request description as written. Do not edit the description. Keep the head at the certified commit and do not merge. Call done without `text` so the core can check the open pull request.";
+
+/// The pull request that the owner read found for existing work, from run state.
+fn earlier_pull_request(state: &Value) -> Option<&Value> {
+    state["existingWork"]["owner"]
+        .get("pullRequest")
+        .filter(|pull| pull["number"].is_u64())
+}
+
+/// The owner's answer to [`DESCRIPTION_QUESTION`]: `Some(true)` keeps the description.
+fn keeps_description(answers: &[crate::state::Answer]) -> Option<bool> {
+    answers
+        .iter()
+        .rev()
+        .find(|answer| answer.question == DESCRIPTION_QUESTION)
+        .map(|answer| answer.text.trim().eq_ignore_ascii_case("keep"))
+}
+
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+    if let Some(state) = std::fs::read(dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        && earlier_pull_request(&state).is_some()
+    {
+        let answers: Vec<crate::state::Answer> =
+            serde_json::from_value(state["answers"].clone()).unwrap_or_default();
+        match keeps_description(&answers) {
+            Some(true) => return KEPT_DESCRIPTION.into(),
+            Some(false) => {}
+            None => return ASK_DESCRIPTION.into(),
+        }
+    }
     let mut text = brief(dir, fallback, draft);
     if let Some(follow_ups) = crate::follow_ups::sentence(
         dir,
@@ -850,6 +888,33 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
+        // Existing work: the owner says once whether to keep the description that the branch's
+        // authors wrote, before the agent edits it (contract §6, "`pull-request`").
+        let kept = match earlier_pull_request(&state) {
+            Some(_) if !pr.body.trim().is_empty() && ctx.eval.is_none() => {
+                match keeps_description(ctx.answers) {
+                    Some(kept) => kept,
+                    None => {
+                        return Ok(Outcome::Ask {
+                            questions: vec![Question {
+                                id: DESCRIPTION_QUESTION.into(),
+                                text: format!(
+                                    "Pull request {} had a description before this run. Keep it as written, or let the run update it?",
+                                    pr.number
+                                ),
+                                options: vec!["update".into(), "keep".into()],
+                                recommended: Some("update".into()),
+                                reason: Some(
+                                    "The run's description links the approved spec and names its checks."
+                                        .into(),
+                                ),
+                            }],
+                        });
+                    }
+                }
+            }
+            _ => false,
+        };
         if pr.body.trim().is_empty() {
             return Ok(not_ready(
                 "The pull request description is empty.",
@@ -894,7 +959,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         }
         let facts = guide::Facts::read(ctx.top, ctx.state_dir, ctx.run);
         let report = body::check(&pr.body, &facts.rules());
-        if !report.refusals.is_empty() {
+        if !kept && !report.refusals.is_empty() {
             return Ok(not_ready(
                 format!(
                     "The pull request description breaks these rules: {}",
@@ -1159,13 +1224,17 @@ mod tests {
         const RUN: &str = "T-0000000000000000000000000A";
 
         fn check(&self) -> Outcome {
+            self.check_answered(&[])
+        }
+
+        fn check_answered(&self, answers: &[crate::state::Answer]) -> Outcome {
             check_with(
                 &CheckCtx {
                     eval: None,
                     top: &self.repo,
                     run: Self::RUN,
                     state_dir: &self.dir,
-                    answers: &[],
+                    answers,
                     on_done: true,
                 },
                 &host(&self.server),
@@ -1447,6 +1516,45 @@ mod tests {
                 Outcome::Refused(ref refusal) if refusal.code == "config"
                     && refusal.message.contains("pullRequest.titlePattern")),
         );
+    }
+
+    #[test]
+    fn an_earlier_pull_request_keeps_its_description_only_when_the_owner_says_so() {
+        let answer = |text: &str| crate::state::Answer {
+            question: DESCRIPTION_QUESTION.into(),
+            text: text.into(),
+            reply: None,
+            by: crate::state::AnswerBy::Owner,
+            at: 1,
+        };
+        // A list lead breaks the `lead` rule of the description check.
+        for (name, answers, expected) in [
+            ("no answer", vec![], "ask"),
+            ("keep", vec![answer("keep")], "pass"),
+            ("update", vec![answer("update")], "refuse"),
+        ] {
+            let pull = PullRun::new(None, "{}", "Update", "- A list first.");
+            std::fs::write(
+                pull.dir.join("state.json"),
+                json!({"branch":"main","answers":answers,"existingWork":{"owner":{"kind":"runner","pullRequest":{"number":7}}}}).to_string(),
+            )
+            .unwrap();
+            let outcome = pull.check_answered(&answers);
+            let got = match &outcome {
+                Outcome::Ask { questions } if questions[0].id == DESCRIPTION_QUESTION => "ask",
+                Outcome::Pass => "pass",
+                Outcome::NotReady { .. } => "refuse",
+                other => panic!("{name}: {other:?}"),
+            };
+            assert_eq!(got, expected, "{name}: {outcome:?}");
+            let text = instruction(&pull.dir, "Write the description.".into(), false);
+            assert_eq!(text == ASK_DESCRIPTION, expected == "ask", "{name}: {text}");
+            assert_eq!(
+                text == KEPT_DESCRIPTION,
+                expected == "pass",
+                "{name}: {text}"
+            );
+        }
     }
 
     #[test]
