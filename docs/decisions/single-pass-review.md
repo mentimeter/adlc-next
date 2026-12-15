@@ -26,8 +26,8 @@ Published work on review rounds points the other way:
 
 ## Decision
 
-- `review` and `second-opinion` run each chosen reviewer once. The verifier confirms or dismisses each medium or
-  higher finding. The fixer fixes the confirmed findings once. Low findings stay follow-ups.
+- `review` and `second-opinion` run each chosen reviewer once. The verifier confirms or dismisses each finding at
+  or above the run's autofix level. The fixer fixes the confirmed findings once. The other findings stay follow-ups.
 - No AI reviewer reads the fix. The quick test rerun checks the fix's diff. Then build runs the full `test.command`,
   and the static checks and mutation run again on the fix's lines.
 - There is no rounds limit and no `another round` question. `review.rounds` stays a valid key and does not change a
@@ -121,3 +121,45 @@ The studies above support this design:
   the change.
 - A finding gets fixed without a new run, and keeps its id in the run's history.
 - A run's own findings use the same round, limits and refusals as GitHub feedback. No new route or setting exists.
+
+## Decision: the `review.autofix` level
+
+### Context
+
+With one pass, the fixer fixed every confirmed medium, high and critical finding, and low findings were never checked
+or fixed. People differ on how much fixer churn they want. Teams want a shared default.
+
+The sources above bear on this choice:
+
+- [Learnings from building AI agents](https://www.cubic.dev/blog/learnings-from-building-ai-agents) reports that
+  small pull requests were flooded with nitpicks and false positives.
+- [More Rounds, More Noise](https://arxiv.org/abs/2603.16244) reports 62% more false positives (8.5 vs 5.2) with more
+  rounds.
+
+So this change keeps one pass. A level lets a team keep minor findings out of the fix, or ask for them, without
+another round.
+
+### Decision
+
+- A setting `review.autofix` names the lowest severity that the verifier checks and the fixer fixes: `high`, `medium`
+  (default) or `low`. Findings below it become follow-ups.
+- At `low`, the verifier also checks low findings. A dismissed low finding follows the rule for every dismissal: it
+  is disputed, and no person is asked mid-run.
+- The repository's `.adlc/config.json` sets the team default. The personal settings file overrides it. `settings`
+  shows the value with its source.
+- `start` fixes the level for the run and records it. A run reads the repository default from the run base, so a
+  change cannot set its own level. A later change of either setting does not change a running run.
+- The `review` and `second-opinion` statements record the level. The gate comment shows it next to the step.
+- Eval runs take the level from their `review` policy, so a person's settings never change an eval.
+
+The exact rules are in [the contract](../contract.md#review-rounds).
+
+### Consequences
+
+- Accepted risk: at `high`, medium findings reach the pull request only as follow-ups that no verifier checked. The
+  human review must read them. The gate comment names the level, so that reader knows.
+- At `low`, a run costs more: the verifier checks more findings, and the fixer changes more code. Each fix still
+  needs the core's checks, and no reviewer reads it (the `fix-review` mark).
+- The level is a personal choice with a team default. An organisation lock on `review.autofix` only advises
+  `settings`, as other locks do: runs do not read it. The gate accepts any level.
+- Runs from an older core record no level. They use `medium`, the behavior that they had.

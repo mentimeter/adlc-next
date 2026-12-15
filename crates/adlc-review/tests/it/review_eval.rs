@@ -276,6 +276,7 @@ fn advance(repo: &Repo, provider: &dyn Provider) -> adlc_review::step::Action {
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
+        autofix: Default::default(),
     })
     .unwrap()
 }
@@ -361,6 +362,7 @@ fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting() {
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(&Costly),
+        autofix: Default::default(),
     })
     .unwrap_err();
     assert!(error.contains("stopped before every trial ran"), "{error}");

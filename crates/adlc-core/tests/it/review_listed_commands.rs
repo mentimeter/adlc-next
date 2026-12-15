@@ -120,6 +120,7 @@ impl Fixture {
                     controls: vec![],
                     rule_actions: vec![],
                     review_eval: None,
+                    autofix: Default::default(),
                 },
                 Kind::for_step(step),
             )

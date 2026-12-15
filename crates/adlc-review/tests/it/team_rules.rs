@@ -252,6 +252,7 @@ fn a_control_lowers_a_correctness_finding_to_a_follow_up_and_records_it() {
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
+        autofix: Default::default(),
     })
     .unwrap();
     assert_eq!(action, Action::Pass);

@@ -232,6 +232,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
 | `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a fresh mutation run [pauses for the owner](contract.md#mutation-runaway-pause). The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants. The core reads this setting from the run base. |
 | `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by the core's checks. |
+| `review.autofix` | The team default of the [`review.autofix`](#personal-settings) level: `high`, `medium` or `low`. A personal value wins over it. The core reads it from the run base. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 5. See [a feedback round](contract.md#pull-request-a-feedback-round). |
@@ -281,6 +282,7 @@ each change.
 | `notify.waiting` | `true`, `false` | `false` | Sends a notification when the run waits for you, and when it finishes. |
 | `planReview.team` | `true`, `false` | `false` | Opens the plan for team review before approval. |
 | `approval.express` | `true`, `false` | `false` | Lets the core approve eligible plans without a person. The gate accepts this only if the repository sets `gate.allowExpress`. |
+| `review.autofix` | `high`, `medium`, `low` | `medium` | Which confirmed review findings the fixer fixes. `high` fixes high and critical findings, `medium` also medium findings, and `low` every finding. Findings below the level become follow-ups. It wins over the repository's `review.autofix`. A run keeps the level it started with. See [review rounds](contract.md#review-rounds). |
 | `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` | The level that your standing grant carries (`adlc-next grant --standing`). Without a standing grant, it loosens no gate. See [run grants](contract.md#run-grants). |
 
 Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
