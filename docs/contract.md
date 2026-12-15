@@ -17146,6 +17146,7 @@ steps:
 5. Reports.
 
 A dependency-only pull request by a listed bot account skips steps 2 to 4 (see "Bot accounts" below).
+A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exempt paths" below).
 
 | Repository mode | A required step is missing |
 |---|---|
@@ -17342,6 +17343,36 @@ The gate reads the host facts through [`Comments::pull_request`](../crates/adlc-
 cannot report them keeps the normal rules. The rule is in [`bots.rs`](../crates/adlc-gate/src/bots.rs). The
 [bot account tests](../crates/adlc-gate/tests/it/bot_accounts.rs) cover a listed bot, an unlisted author, a bot diff with
 another signal, a trust-root path, a commit by a person and a list in the pull request's config.
+
+#### Exempt paths
+
+`gate.exemptPaths` is a list of relative path globs, empty by default. The gate reads it like `gate.botAccounts`, from
+the trusted base config or its trusted-base policy. The policy's list replaces the config's list. A pull request's
+config cannot set it. An entry that is not a relative glob refuses verification.
+
+A pull request passes without a run when all of these hold:
+
+- Every changed path matches an entry. For a rename, the old path must match too.
+- No changed path has a `.adlc` folder in it. So run data and adlc-next configuration never qualify.
+- The signals that the gate computes from the diff hold none of `trust-root-change`, `gate-policy-change`,
+  `ownership-change` and `sensitive-code`.
+
+The verdict is `Pass`. The status comment says:
+
+```text
+Every changed path matches gate.exemptPaths of the trusted base, so the gate required no run. No run checked this change.
+```
+
+When every path matches but another check fails, the gate applies the normal rules. The status comment then says
+why:
+
+```text
+The exempt path rule (gate.exemptPaths) did not apply: <reason>. The normal rules apply.
+```
+
+The rule is in [`exempt.rs`](../crates/adlc-gate/src/exempt.rs). The
+[exempt path tests](../crates/adlc-gate/tests/it/exempt_paths.rs) cover a passing pull request, a path outside the
+globs, a trust root, adlc-next data, a list in the pull request's config and an invalid list.
 
 #### Human gate decisions
 

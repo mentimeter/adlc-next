@@ -16,6 +16,9 @@ pub struct BasePolicy {
     /// `gate.botAccounts`: host logins whose dependency-only pull requests need no run
     /// (contract §10, "Bot accounts").
     pub bot_accounts: Vec<String>,
+    /// `gate.exemptPaths`: path globs whose pull requests need no run (contract §10,
+    /// "Exempt paths").
+    pub exempt_paths: Vec<String>,
     pub mode: Mode,
     pub signing: Settings,
     /// Whether the trusted base allows delegated run signers: neither the base config nor
@@ -74,6 +77,30 @@ fn bot_accounts(value: &Value) -> Result<Option<Vec<String>>, Error> {
             entry
                 .as_str()
                 .filter(|text| login(text))
+                .map(str::to_string)
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
+}
+
+fn exempt_paths(value: &Value) -> Result<Option<Vec<String>>, Error> {
+    let Some(list) = value.get("gate").and_then(|g| g.get("exemptPaths")) else {
+        return Ok(None);
+    };
+    let invalid = || {
+        error(
+            "Set gate.exemptPaths to a list of relative path globs, such as \"docs/**\", in the trusted base config or policy.",
+            HISTORY_NEXT,
+        )
+    };
+    list.as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|entry| {
+            entry
+                .as_str()
+                .filter(|text| adlc_paths::config::relative_pattern(text).is_ok())
                 .map(str::to_string)
                 .ok_or_else(invalid)
         })
@@ -156,6 +183,7 @@ impl BasePolicy {
         let mut eval = gate_boolean(&config, "allowEval")?.unwrap_or(false);
         let mut express = allow_express(&config)?.unwrap_or(false);
         let mut bots = bot_accounts(&config)?.unwrap_or_default();
+        let mut exempt = exempt_paths(&config)?.unwrap_or_default();
         let repository_gates = human_gates(&config, "config")?;
         let mut organisation_gates = None;
         if let Some(policy) = config.get("policy") {
@@ -186,6 +214,7 @@ impl BasePolicy {
             eval = gate_boolean(&org, "allowEval")?.unwrap_or(eval);
             express = allow_express(&org)?.unwrap_or(express);
             bots = bot_accounts(&org)?.unwrap_or(bots);
+            exempt = exempt_paths(&org)?.unwrap_or(exempt);
             organisation_gates = human_gates(&org, "policy")?;
             if org.get("signing").is_some() {
                 signing = signing_settings(&org.to_string())?;
@@ -207,6 +236,7 @@ impl BasePolicy {
             allow_eval: eval,
             allow_express: express,
             bot_accounts: bots,
+            exempt_paths: exempt,
             mode: selected,
             // On by default; `off` in the base config or the organisation policy wins.
             delegated_signers: adlc_evidence::delegated_signers_allowed(&delegated),
