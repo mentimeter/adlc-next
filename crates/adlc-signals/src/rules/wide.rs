@@ -87,10 +87,48 @@ fn changed_lines(file: &FileChange) -> u64 {
                 .zip(new[prefix..].iter().rev())
                 .take_while(|(a, b)| a == b)
                 .count();
-            (old.len() - prefix - suffix + new.len() - prefix - suffix) as u64
+            let old = &old[prefix..old.len() - suffix];
+            let new = &new[prefix..new.len() - suffix];
+            edit_distance(old, new).unwrap_or(old.len() + new.len()) as u64
         }
         _ => 0,
     }
+}
+
+/// The most removed and added lines that `edit_distance` looks for in one file.
+const DIFF_CAP: usize = 2_000;
+
+/// The number of lines to remove from `old` and add to `new` to turn one into the other, which
+/// is `old + new - 2 * LCS`. This is the length of the shortest edit script (Myers). `None`
+/// means it is longer than `DIFF_CAP`; the caller then counts every line of both sides.
+fn edit_distance(old: &[&str], new: &[&str]) -> Option<usize> {
+    let (n, m) = (old.len(), new.len());
+    if n == 0 || m == 0 {
+        return Some(n + m);
+    }
+    let max = (n + m).min(DIFF_CAP);
+    // `reach[k + max + 1]` is the furthest `x` on diagonal `k = x - y`.
+    let mut reach = vec![0usize; 2 * max + 3];
+    let at = |k: isize| (k + max as isize + 1) as usize;
+    for d in 0..=max as isize {
+        for k in (-d..=d).step_by(2) {
+            let mut x = if k == -d || (k != d && reach[at(k - 1)] < reach[at(k + 1)]) {
+                reach[at(k + 1)]
+            } else {
+                reach[at(k - 1)] + 1
+            };
+            let mut y = (x as isize - k) as usize;
+            while x < n && y < m && old[x] == new[y] {
+                x += 1;
+                y += 1;
+            }
+            reach[at(k)] = x;
+            if x >= n && y >= m {
+                return Some(d as usize);
+            }
+        }
+    }
+    None
 }
 
 fn module(path: &str, manifests: &BTreeSet<String>) -> String {
@@ -133,5 +171,38 @@ mod tests {
         let none = BTreeSet::new();
         assert_eq!(module("packages/b/src/x.ts", &none), "packages");
         assert_eq!(module("x.ts", &none), "");
+    }
+
+    fn lines(range: std::ops::Range<usize>) -> Vec<String> {
+        range.map(|i| format!("line {i}")).collect()
+    }
+
+    #[test]
+    fn a_modified_file_counts_only_the_lines_that_differ() {
+        let old = lines(0..512);
+        let mut new = old.clone();
+        new.drain(121..124);
+        new.drain(407..412);
+        let file = |old: &[String], new: &[String]| FileChange {
+            path: "src/a.ts".into(),
+            status: Status::Modified,
+            old: Some(old.join("\n") + "\n"),
+            new: Some(new.join("\n") + "\n"),
+            binary: false,
+            mode_changed: false,
+            symlink_changed: false,
+            old_link: false,
+            new_link: false,
+            generated: false,
+        };
+        assert_eq!(changed_lines(&file(&old, &new)), 8);
+        // Moved and replaced lines count on both sides.
+        let mut swapped = old.clone();
+        swapped.swap(10, 400);
+        assert_eq!(changed_lines(&file(&old, &swapped)), 4);
+        // Past the cap the count is every line between the first and the last change.
+        let big_old = lines(0..3_000);
+        let big_new: Vec<String> = (0..3_000).map(|i| format!("new {i}")).collect();
+        assert_eq!(changed_lines(&file(&big_old, &big_new)), 6_000);
     }
 }

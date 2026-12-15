@@ -1350,8 +1350,9 @@ The core and the gate raise `wide-change` from the diff when it has:
 The core counts this way:
 
 - These do not count: tests (by the packs' `testFiles`), docs, lockfiles, generated files and exempt run data.
-- Changed lines are the removed and added lines of each file's changed region. A binary file without text adds none
-  (see "Binary files").
+- Changed lines are the removed lines plus the added lines of each file. In a modified file, only lines that differ
+  count; unchanged lines between two edits do not. If a file has more than 2000 such lines, the core counts every
+  line between its first and last change. A binary file without text adds none (see "Binary files").
 - A module is the nearest folder that holds a `package.json` or `Cargo.toml`, in the run base or the diff. When only
   the root holds one, the module is the root. Otherwise, the module is the path's first folder.
 - A rename counts both sides.
