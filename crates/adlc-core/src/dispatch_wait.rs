@@ -152,6 +152,41 @@ pub(crate) fn record_issue(
     Ok(Some(offer))
 }
 
+/// The holder's allowed subagent call while a saved counted refusal is open at `step`. No
+/// packet offers that dispatch: the holder starts or resumes a subagent to fix the refusal.
+/// Unless the holder's record for the step is already outstanding, the call starts a new wait
+/// window, so the holder's turn ends while the subagent works are no reminders.
+pub(crate) fn record_refusal_fix(
+    dir: &Path,
+    run: &str,
+    step: &str,
+    open: usize,
+    holder: &str,
+    now: u64,
+) -> io::Result<()> {
+    let _guard = guard(dir)?;
+    let old = read(dir);
+    let same = old
+        .as_ref()
+        .filter(|old| old.holder == holder && old.open == open && old.step == step);
+    if same.is_some_and(|old| old.issued_at.is_some() && !old.returned) {
+        return Ok(());
+    }
+    write(
+        dir,
+        &Wait {
+            step: step.into(),
+            open,
+            role: same.map_or_else(|| "subagent".into(), |old| old.role.clone()),
+            holder: holder.into(),
+            output: output_for(step, run),
+            issued_at: Some(now),
+            told: false,
+            returned: false,
+        },
+    )
+}
+
 /// A turn end of a session that the holder started is the subagent's return. The
 /// session's recorded parent chain, or the chain of the parent that the turn end names,
 /// must reach the holder. A session with no known link to the holder is not the return,
