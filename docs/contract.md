@@ -862,7 +862,7 @@ The starting list of signals:
 | `sensitive-code` | Reviewer `security`, `plan-approval`, `premortem`, `second-opinion` |
 | `contract-change` | Not built yet. Reviewer `contract`, `consumer-list` |
 | `hard-to-undo` | Not built yet. `premortem`, `plan-approval`, `second-opinion`, `rollback-note` |
-| `wide-change` | `premortem`, `review` with reviewer `spec-diff`. Not built yet: `split-offer` joins once built |
+| `wide-change` | `premortem`, `review` with reviewer `spec-diff` |
 | `removal` | `plan`, `build` and `removal-check` |
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
@@ -1614,7 +1614,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
-`visual-check`, `split-offer` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
+`visual-check` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
 records its statement after `static-checks` passes, without a step of its own (§11.2, "Visual-check pack").
 
 #### `removal-check`
