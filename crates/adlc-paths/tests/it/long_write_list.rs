@@ -52,7 +52,13 @@ fn a_refusal_names_the_closest_entry_and_not_the_whole_long_list() {
         reason.contains("`crates/c07/src/new_module.rs`"),
         "{reason}"
     );
-    assert!(reason.contains("files in `crates/c07/src/`"), "{reason}");
+    // A plain-file entry shows as itself, not as its folder: only that file may be
+    // written, not every file beside it.
+    assert!(
+        reason.contains("such as `crates/c07/src/m00.rs`;"),
+        "{reason}"
+    );
+    assert!(!reason.contains("files in"), "{reason}");
     assert!(reason.contains("step packet's write lists"), "{reason}");
     assert!(!reason.contains("crates/c08"), "{reason}");
     assert!(!next.contains("crates/c08"), "{next}");

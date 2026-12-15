@@ -71,7 +71,9 @@ pub fn targets(patch_text: &str) -> Result<Vec<String>, String> {
         } else if looks_like_header(line) {
             return Err(format!(
                 "line {number}: `{}` reads as a header after its leading blanks; \
-                 start a header in the first column, and a context line with one space",
+                 start a header in the first column. A file line that starts with `***` and a \
+                 header word cannot be sent as a context line: send it as a remove-and-add \
+                 pair, a `-` line and then a `+` line, or change the file with the edit tool",
                 line.escape_debug()
             ));
         } else if line.is_empty() || line.starts_with(['+', '-', ' ']) || line.starts_with("@@") {

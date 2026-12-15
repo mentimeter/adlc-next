@@ -115,6 +115,24 @@ fn a_line_that_reads_as_a_header_once_trimmed_cannot_be_read() {
     }
 }
 
+/// The refusal for a context line that reads as a header gives advice that works: such a
+/// line goes as a remove-and-add pair, or through the edit tool. Sent that way, the patch
+/// can be read.
+#[test]
+fn a_line_that_reads_as_a_header_gets_advice_that_works() {
+    let text = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n *** Delete File: notes.md\n-a\n+b\n*** End Patch\n";
+    let error = targets(text).expect_err(text);
+    assert!(
+        error.contains("start a header in the first column"),
+        "{error}"
+    );
+    assert!(error.contains("remove-and-add pair"), "{error}");
+    assert!(error.contains("edit tool"), "{error}");
+    assert!(!error.contains("a context line with one space"), "{error}");
+    let pair = "*** Begin Patch\n*** Update File: src/a.rs\n@@\n-*** Delete File: notes.md\n+*** Delete File: notes.md\n-a\n+b\n*** End Patch\n";
+    assert_eq!(targets(pair).unwrap(), vec!["src/a.rs".to_string()]);
+}
+
 #[test]
 fn a_path_with_an_invisible_or_control_character_cannot_be_read() {
     for c in [

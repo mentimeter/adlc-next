@@ -13563,7 +13563,9 @@ list `protected`.
 - The core parses shell commands and patches.
 - Another reader of a patch can trim more than the core does. So the core denies a patch when a file path in a header
   holds a control, zero-width or byte-order-mark character. It also denies a patch when a line that is not a header in
-  the first column reads as a header after leading blanks and invisible characters are trimmed.
+  the first column reads as a header after leading blanks and invisible characters are trimmed. The denial tells the
+  agent to start a header in the first column. A file line that starts with `***` and a header word cannot be a
+  context line, so the agent sends it as a remove-and-add pair, or changes the file with the edit tool.
 - OpenCode's `write`, `edit` and `multiedit` name their file under `filePath` or `path`. The core denies the call
   when a present key is not a string. It also denies the call when the two keys name different text.
 - The `adlc_next` tool writes nothing itself. The core checks each of its actions. So the guard never reads its
@@ -13616,7 +13618,8 @@ A denial names the step's write limit. When `mayWrite` has more than 8 entries (
 
 - It names the refused path and the closest entry. That is the entry that shares the most leading folders with the
   path. A glob wins a tie, then a shorter entry.
-- A glob shows as itself. A plain path shows as its folder, such as "files in `src/`".
+- The entry shows as written. A glob shows as the glob, such as `src/**`. A plain path shows as that path, such as
+  `src/lib.rs`.
 - It points to the step packet's write lists for the full list: `mayWrite`, and at `test-first` also
   `mayWriteTestModules`. A denial that names no path only points to the packet.
 
