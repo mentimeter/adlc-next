@@ -684,20 +684,6 @@ fn finish(
     } else {
         crate::signals::schedule_feedback_round(repo, st, table)?
     };
-    // The person's round reviews its own diff with a fresh round, not the old limit.
-    for step in queued
-        .iter()
-        .filter(|step| crate::second_opinion_step::review_like(step))
-    {
-        adlc_review::step::grant_feedback_round(&dir, adlc_review::step::Kind::for_step(step))
-            .map_err(|message| {
-                Refusal::new(
-                    "review-state",
-                    message,
-                    "Make the run folder writable, then call next.",
-                )
-            })?;
-    }
     round["build"] = json!(build);
     state::save_json_atomic(&dir, ROUND_FILE, &round).map_err(|error| {
         Refusal::new(

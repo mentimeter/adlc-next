@@ -178,18 +178,6 @@ fn next(engine: &Engine) -> Value {
         engine.handle(&json!({"session":"second-fixture","op":"next"}))
     })
 }
-/// Confirm and fix once per round until the rounds limit (2) hands over.
-fn second_opinion_at_rounds_limit(last_fix: &str) -> (Repo, Engine, String) {
-    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
-    for fix in ["bad fix\n", last_fix] {
-        assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
-        verdict(&repo, &run, "confirmed");
-        assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
-        repo.write("src/a.rs", fix);
-        commit(&repo);
-    }
-    (repo, engine, run)
-}
 fn handover_question(reply: &Value) -> &Value {
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     let question = &reply["questions"][0];
@@ -198,70 +186,46 @@ fn handover_question(reply: &Value) -> &Value {
 }
 
 #[test]
-fn second_opinion_rounds_limit_offers_another_round_and_a_clean_round_passes() {
-    let (repo, engine, run) = second_opinion_at_rounds_limit("good fix\n");
-    let reply = done(&engine);
-    let question = handover_question(&reply);
-    assert_eq!(question["options"], json!(["another round", "stop"]));
-    let reply = answer(&engine, "another round");
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["waitingFor"], "agent", "{reply}");
-    assert!(reply["questions"].is_null(), "{reply}");
-    assert!(next(&engine)["questions"].is_null());
+fn second_opinion_fixes_once_and_passes_without_an_owner_question() {
+    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
+    assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
+    verdict(&repo, &run, "confirmed");
+    assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
+    // The reviewer would still find a bug, but no reviewer reads the fix.
+    repo.write("src/a.rs", "still bad\n");
+    commit(&repo);
     let reply = done(&engine);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(
         !reply.to_string().contains("handover-second-opinion"),
         "{reply}"
     );
-    let chain = adlc_evidence::read_chain(&repo.top, &run).unwrap();
-    let results = chain
-        .iter()
-        .map(|(_, bytes)| serde_json::from_slice::<adlc_evidence::Statement>(bytes).unwrap())
-        .filter(|s| s.predicate.step == "second-opinion")
-        .map(|s| s.predicate.result)
-        .collect::<Vec<_>>();
-    assert_eq!(
-        results,
-        [
-            adlc_evidence::StepResult::NeedsAttention,
-            adlc_evidence::StepResult::Pass
-        ]
+    let statement = statement(&repo, &run);
+    assert_eq!(statement.predicate.result, adlc_evidence::StepResult::Pass);
+    assert!(
+        statement
+            .predicate
+            .missing_capabilities
+            .iter()
+            .any(|value| value == adlc_review::step::FIX_REVIEW)
     );
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_core::second_opinion_step::load(&dir, "second-opinion")
         .unwrap()
         .unwrap();
-    assert_eq!((state.round, state.limit, state.granted_rounds), (3, 3, 1));
+    assert_eq!(state.round, 1);
 }
 
 #[test]
-fn one_another_round_answer_grants_one_second_opinion_round() {
-    let (repo, engine, run) = second_opinion_at_rounds_limit("still bad\n");
-    handover_question(&done(&engine));
-    assert_eq!(answer(&engine, "Another Round")["waitingFor"], "agent");
+fn another_round_refuses_at_a_second_opinion_handover() {
+    let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "confirmed");
-    assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
-    repo.write("src/a.rs", "still bad again\n");
-    commit(&repo);
+    verdict(&repo, &run, "dismissed");
     let reply = done(&engine);
-    let question = handover_question(&reply);
-    assert_eq!(question["options"], json!(["another round", "stop"]));
-    // The first answer is spent: nothing starts a fourth round by itself.
+    assert_eq!(handover_question(&reply)["options"], json!(["stop"]));
+    let refused = answer(&engine, "Another Round");
+    assert_eq!(refused["refusal"]["code"], "not-an-answer", "{refused}");
     handover_question(&next(&engine));
-    assert_eq!(
-        done(&engine)["refusal"]["code"],
-        "waiting-for-owner",
-        "the old answer must not grant this round"
-    );
-    handover_question(&next(&engine));
-    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    let state = adlc_core::second_opinion_step::load(&dir, "second-opinion")
-        .unwrap()
-        .unwrap();
-    assert_eq!((state.round, state.granted_rounds), (3, 1));
-    assert!(state.at_rounds_limit());
     let stopped = answer(&engine, "stop");
     assert!(stopped["step"].is_null(), "{stopped}");
     assert!(
@@ -293,10 +257,11 @@ fn second_opinion_waits_without_redispatching_a_running_verifier() {
 #[test]
 fn second_opinion_waits_for_a_new_verdict_each_round() {
     let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
-    assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
-    verdict(&repo, &run, "confirmed");
-    assert_eq!(done(&engine)["dispatch"]["role"], "fixer");
-    repo.write("src/a.rs", "still bad\n");
+    // The branch already holds a verdict file from an earlier round.
+    repo.write(
+        &format!(".adlc/changes/{run}/second-opinion-verdicts.json"),
+        "{\"verdicts\":[]}",
+    );
     commit(&repo);
     assert_eq!(done(&engine)["dispatch"]["role"], "verifier");
 

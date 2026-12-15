@@ -991,8 +991,8 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
     }
 }
 
-/// A review state that waits for the owner at its rounds limit, or after a dismissed
-/// high finding when `stop_only`.
+/// A review state that waits for the owner after a dismissed high finding when `stop_only`,
+/// or a saved state from an older core that waits at a rounds limit.
 fn review_waits(model: &Model, run: &str, stop_only: bool) {
     let head = git(&model.repo, &["rev-parse", "HEAD"]).trim().to_string();
     let mut review = json!({
@@ -1052,86 +1052,26 @@ fn review_accepted(model: &Model, run: &str) -> bool {
 }
 
 #[test]
-fn rules_then_model_accept_a_review_at_its_rounds_limit_under_a_grant() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("approver-review", ALL_GATES, approver_models(), &stub)
-    else {
-        return;
-    };
-    review_waits(&model, &run, false);
-    let reply = model.one(Call::send("done"));
-    assert!(reply["questions"].is_null(), "{reply}");
-    assert!(review_accepted(&model, &run));
-    assert_eq!(stub.requests().len(), 1);
-    let status = model.one(Call::send("status"));
-    let automated = status["automated"].as_array().unwrap();
-    // The handover's earlier round keeps its own gate and approver.
-    let round = automated
-        .iter()
-        .find(|d| d["answer"] == "another round")
-        .unwrap_or_else(|| panic!("{status}"));
-    assert_eq!(round["gate"], "handover", "{status}");
-    assert_eq!(round["approver"], "rules", "{status}");
-    let decision = automated
-        .iter()
-        .find(|d| d["answer"] == "accept")
-        .unwrap_or_else(|| panic!("{status}"))
-        .clone();
-    assert_eq!(decision["question"], "handover-review", "{status}");
-    assert_eq!(decision["gate"], "reviewDecision", "{status}");
-    assert_eq!(decision["answer"], "accept", "{status}");
-    assert_eq!(decision["approver"], "model", "{status}");
-    assert!(decision["grant"].is_string(), "{status}");
-    assert!(
-        decision["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("rounds limit")),
-        "{status}"
-    );
-}
-
-#[test]
-fn a_stop_only_review_handover_stays_with_a_person() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("approver-review-stop", ALL_GATES, approver_models(), &stub)
-    else {
-        return;
-    };
-    review_waits(&model, &run, true);
-    model.one(Call::send("done"));
-    let status = model.one(Call::send("status"));
-    assert_eq!(status["waitingFor"], "owner", "{status}");
-    assert!(!review_accepted(&model, &run));
-    assert!(stub.requests().is_empty());
-}
-
-#[test]
-fn an_escalated_review_decision_stays_with_a_person() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"escalate"}))]);
-    let Some((mut model, run, _keys)) = granted(
-        "approver-review-escalates",
-        ALL_GATES,
-        approver_models(),
-        &stub,
-    ) else {
-        return;
-    };
-    review_waits(&model, &run, false);
-    model.one(Call::send("done"));
-    let status = model.one(Call::send("status"));
-    assert_eq!(status["waitingFor"], "owner", "{status}");
-    assert!(!review_accepted(&model, &run));
-    let log = model.log(&run);
-    let escalated = log
-        .iter()
-        .find(|e| e["event"] == "policy-escalated")
-        .unwrap();
-    assert_eq!(escalated["gates"], json!(["reviewDecision"]), "{escalated}");
-    // An escalation is final for the question.
-    model.one(Call::send("done"));
-    assert_eq!(stub.requests().len(), 1);
+fn a_review_handover_stays_with_a_person_under_a_grant() {
+    // (name, stop-only handover)
+    for (name, stop_only) in [
+        ("a dismissed high finding", true),
+        ("an older core's rounds limit", false),
+    ] {
+        let stub =
+            adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
+        let Some((mut model, run, _keys)) =
+            granted("approver-review-stop", ALL_GATES, approver_models(), &stub)
+        else {
+            return;
+        };
+        review_waits(&model, &run, stop_only);
+        model.one(Call::send("done"));
+        let status = model.one(Call::send("status"));
+        assert_eq!(status["waitingFor"], "owner", "{name}: {status}");
+        assert!(!review_accepted(&model, &run), "{name}");
+        assert!(stub.requests().is_empty(), "{name}");
+    }
 }
 
 #[test]

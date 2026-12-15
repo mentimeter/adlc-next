@@ -1,6 +1,6 @@
 //! Reviewer answers and verifier verdicts are files in the branch. These tests pin what the
 //! core does about that (contract §6, "Review: proof of reviewer answers and verdicts"), and
-//! the reviewer choice of a fix round ("Review: choosing reviewers").
+//! the reviewer choice of a reopened round ("Review: choosing reviewers").
 use crate::support;
 use adlc_models::{ModelReply, ModelRequest, ModelsConfig, Provider, ProviderError, Usage};
 use adlc_review::{
@@ -247,27 +247,27 @@ fn a_provider_that_cannot_check_a_dismissal_refuses_with_a_retry() {
 }
 
 #[test]
-fn a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses() {
+fn a_reopened_round_adds_the_reviewers_that_its_diff_chooses() {
     let config = ModelsConfig::builtin();
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
     let mut ctx = context(&repo, &config, None);
-    // Round 1 has only the `tests` reviewer, and it raises the confirmed finding.
+    // Round 1 has only the `tests` reviewer, and it passes.
     ctx.reviewers = vec!["tests".into()];
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    answer(&repo, 1, "tests", medium());
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    // The fix changes code and adds a view. No reviewer of round 1 fits these files alone.
-    repo.write("src/a.rs", "fixed change\n");
+    let reopen =
+        |ctx: &Context| step::advance_with_tests(ctx, Kind::Review, true, &|_, _| Ok(())).unwrap();
+    assert_eq!(reopen(&ctx), Action::Continue);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
+    assert_eq!(reopen(&ctx), Action::Pass);
+    // A later change touches code and adds a view. No reviewer of round 1 fits these files alone.
+    repo.write("src/a.rs", "later change\n");
     repo.write("src/view.tsx", "<button />\n");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(reopen(&ctx), Action::Continue);
     let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
     assert_eq!(state.round, 2);
     assert_eq!(state.reviewers, ["accessibility", "correctness", "tests"]);
 
-    // A fix that changes only run data adds no reviewer.
+    // A change of only run data adds no reviewer.
     let docs = adlc_review::choose::for_fix(
         &repo.top,
         &repo.base,
@@ -372,12 +372,12 @@ fn an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer() {
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0]["id"], confirmed.id.as_str());
 
-        // The fix gets its own review round.
+        // The fix passes on the core's checks, with no reviewer round on it.
         repo.write("src/a.rs", "fixed change\nsecond change\n");
-        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
-        assert_eq!(state.round, 2);
-        assert_eq!(state.phase, Phase::Answering);
+        assert_eq!((state.round, state.phase), (1, Phase::Passed));
+        assert!(state.unreviewed_fix);
     }
 }
 

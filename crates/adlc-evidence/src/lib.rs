@@ -129,6 +129,12 @@ pub use signer::{
 };
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};
+/// The evidence of a `review` or `second-opinion` statement that carries the `fix-review`
+/// mark: `{"schema": FIX_REVIEW_SCHEMA, "paths": [...]}`, each repository path that a fix
+/// changed after the last reviewer round.
+pub const FIX_REVIEW_EVIDENCE: &str = "fix-review";
+/// The schema of [`FIX_REVIEW_EVIDENCE`].
+pub const FIX_REVIEW_SCHEMA: &str = "adlc.fix-review/1";
 /// Current statement timestamp in UTC.
 pub fn timestamp() -> String {
     time::now()

@@ -123,10 +123,11 @@ pub fn text_at_base(top: &Path, base: &str) -> Result<Option<String>> {
         }
     })
 }
-/// The review rounds limit for a run: the smaller of the limits in the run base and in the
-/// working tree, so a change cannot raise its own limit.
-pub fn rounds_at(top: &Path, base: &str) -> Result<u8> {
-    Ok(at_tree(top, base, "base")?.rounds.min(rounds(top)?))
+/// Check the review settings in the run base and in the working tree. `review.rounds` stays
+/// a valid key, but it no longer changes a run: review runs one round of reviewers.
+pub fn check_at(top: &Path, base: &str) -> Result<()> {
+    at_tree(top, base, "base")?;
+    rounds(top).map(drop)
 }
 /// Read the exact snapshot and name the place where settings must be repaired.
 pub fn at_tree(top: &Path, tree: &str, place: &str) -> Result<Settings> {
