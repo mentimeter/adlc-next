@@ -2233,8 +2233,8 @@ fn allowed_near(patterns: &[String], path: &str) -> String {
     }
 }
 
-/// The `mayWrite` entry that shares the most leading folders with `path`, as a glob or,
-/// for a plain path, as its folder. Globs win a tie, then shorter entries.
+/// The `mayWrite` entry that shares the most leading folders with `path`, as written.
+/// Globs win a tie, then shorter entries.
 fn closest_entry(patterns: &[String], path: &str) -> Option<String> {
     let shared = |pattern: &str| {
         pattern
@@ -2250,14 +2250,7 @@ fn closest_entry(patterns: &[String], path: &str) -> Option<String> {
             .then_with(|| b.len().cmp(&a.len()))
             .then_with(|| b.cmp(a))
     })?;
-    Some(if best.contains('*') {
-        format!("`{best}`")
-    } else {
-        match best.rsplit_once('/') {
-            Some((folder, _)) => format!("files in `{folder}/`"),
-            None => format!("`{best}`"),
-        }
-    })
+    Some(format!("`{best}`"))
 }
 
 /// The denial for one written path, or `None` when the path may be written.
