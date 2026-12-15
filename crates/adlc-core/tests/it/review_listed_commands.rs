@@ -110,6 +110,7 @@ impl Fixture {
                     not_run_reason: None,
                     resolution_note: None,
                     rounds_limit_from: None,
+                    unreviewed_fix: false,
                     granted_rounds: 0,
                     accepted: false,
                     restart: false,

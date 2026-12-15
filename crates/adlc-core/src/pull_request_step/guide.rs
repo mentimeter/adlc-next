@@ -145,6 +145,9 @@ fn capability_line(value: &str) -> String {
         "reviewer-model-proof" => {
             "A reviewer answer came through the harness route. The core cannot prove which model wrote it."
         }
+        "fix-review" => {
+            "A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it."
+        }
         _ => "",
     };
     let name = adlc_review::scrub::scrub(value);

@@ -44,7 +44,7 @@ Commit the file before you start a run.
   several scopes together cover every changed file, the run uses their commands in turn. Otherwise it uses
   `test.command`. [The contract](contract.md#scoped-test-commands) has the exact rule.
 - A scope can have a `name`. A scope can list in `dependents` the names of other scopes whose tests depend on it.
-  Before re-review, the quick test rerun then also runs those scopes, and their dependents in turn.
+  After a review fix, the quick test rerun then also runs those scopes, and their dependents in turn.
   [The contract](contract.md#repository-test-settings) has the exact rule.
 - The core runs commands without a shell. Shell characters such as `|`, `&`, `;` and `>` are refused.
 - `test.results` is optional. It turns on per-test results for a shipped pack, for example
@@ -231,7 +231,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 | `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. |
 | `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
 | `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a fresh mutation run [pauses for the owner](contract.md#mutation-runaway-pause). The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants. The core reads this setting from the run base. |
-| `review.rounds` | How many review rounds a run gets, from 1 to 5. The default is 2. |
+| `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by the core's checks. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |
 | `pullRequest.skipTokens` | Extra CI-skip markers that a pull request title or description must not contain. |
 | `pullRequest.feedbackRounds` | The most feedback rounds that one run may take, from 1 to 20. The default is 5. See [a feedback round](contract.md#pull-request-a-feedback-round). |

@@ -205,6 +205,10 @@ impl Run {
         if harness {
             missing.push("reviewer-model-proof");
         }
+        // A fix that no reviewer read is marked last.
+        if state.unreviewed_fix {
+            missing.push("fix-review");
+        }
         assert_eq!(statement.predicate.missing_capabilities, missing);
         assert_eq!(
             statement.subject[0].digest,
@@ -808,43 +812,7 @@ fn owner_handoff_writes_one_rich_statement_and_done_retry_is_idempotent() {
 }
 
 #[test]
-fn rounds_limit_statement_retains_confirmed_counts_from_both_rounds() {
-    let run = Run::new(finding, false);
-    run.repo.write("src/a.rs", "changed\n");
-    run.commit();
-    assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
-    for fix in ["first fix\n", "second fix\n"] {
-        let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-        let verdicts = state.verifier_findings().iter().map(|f| json!({"id":f.id,"verdict":"confirmed","reason":"Read the code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
-        run.repo.write(
-            &format!(".adlc/changes/{}/review-verdicts.json", run.id),
-            &json!({"verdicts":verdicts}).to_string(),
-        );
-        run.commit();
-        assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
-        run.repo.write("src/a.rs", fix);
-        run.commit();
-        let reply = run.call("done");
-        if fix == "first fix\n" {
-            assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
-        } else {
-            assert_eq!(reply["waitingFor"], "owner", "{reply}");
-        }
-    }
-    let statement = run.assert_rich(StepResult::NeedsAttention);
-    let correctness = statement
-        .predicate
-        .reviewers
-        .iter()
-        .find(|r| r.id == "correctness")
-        .unwrap();
-    assert_eq!(correctness.confirmed, 2);
-    assert_eq!(correctness.dismissed, 0);
-    assert_eq!(correctness.needs_person, 0);
-}
-
-#[test]
-fn rereview_preserves_committed_verdicts_and_rejects_stale_round_ids() {
+fn a_fixed_round_statement_keeps_its_counts_and_the_fix_review_mark() {
     let run = Run::new(finding, false);
     run.repo.write("src/a.rs", "changed\n");
     run.commit();
@@ -852,13 +820,45 @@ fn rereview_preserves_committed_verdicts_and_rejects_stale_round_ids() {
     run.write_verdicts("confirmed");
     run.commit();
     assert_eq!(run.call("done")["dispatch"]["role"], "fixer");
+    run.repo.write("src/a.rs", "fixed\n");
+    run.commit();
+    let reply = run.call("done");
+    assert_ne!(reply["waitingFor"], "owner", "{reply}");
+    let statement = run.assert_rich(StepResult::Pass);
+    assert_eq!(
+        statement
+            .predicate
+            .missing_capabilities
+            .last()
+            .map(String::as_str),
+        Some("fix-review")
+    );
+    let correctness = statement
+        .predicate
+        .reviewers
+        .iter()
+        .find(|r| r.id == "correctness")
+        .unwrap();
+    assert_eq!(correctness.confirmed, 1);
+    assert_eq!(correctness.dismissed, 0);
+    assert_eq!(correctness.needs_person, 0);
+}
+
+#[test]
+fn a_committed_verdict_file_stays_and_a_stale_one_refuses() {
+    let run = Run::new(finding, false);
+    // The branch already holds a verdict file from an earlier round.
     let path = run
         .repo
         .top
         .join(format!(".adlc/changes/{}/review-verdicts.json", run.id));
-    let reply = std::fs::read(&path).unwrap();
-    run.repo.write("src/a.rs", "fixed\n");
+    run.repo.write(
+        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
+        "{\"verdicts\":[]}",
+    );
+    run.repo.write("src/a.rs", "changed\n");
     run.commit();
+    let reply = std::fs::read(&path).unwrap();
     let packet = run.call("done");
     assert_eq!(packet["dispatch"]["role"], "verifier", "{packet}");
     assert_eq!(std::fs::read(&path).unwrap(), reply);

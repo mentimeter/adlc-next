@@ -185,10 +185,10 @@ fn approved_fixture_edit_selects_tests_even_without_test_signals() {
 }
 
 #[test]
-fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
-    // `expect_tests`: the fix changes an approved test, so the `tests` packet carries its
-    // reason. The `tests` reviewer also runs on every other row, because the diff of each
-    // fix raises `behavior-change`.
+fn reopened_round_runs_tests_when_a_change_changes_an_approved_test() {
+    // `expect_tests`: the later change changes an approved test, so the `tests` packet carries
+    // its reason. The `tests` reviewer also runs on every other row, because the diff of each
+    // change raises `behavior-change`.
     for (changed, operation, has_plan, expect_tests) in [
         ("tests/z.rs", "edit", true, true),
         ("tests/z.rs", "rename", true, true),
@@ -201,29 +201,24 @@ fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
         let mut ctx = context(&repo, &config);
         ctx.may_write = vec!["**".into()];
         let advance = |ctx: &Context<'_>| {
-            if has_plan {
-                step::advance_with_approved_plan(ctx, &approved)
-            } else {
-                step::advance(ctx)
-            }
+            step::advance_with_tests_and_plan(
+                ctx,
+                step::Kind::Review,
+                has_plan.then_some(&approved),
+                true,
+                &|_, _| Ok(()),
+            )
         };
         assert_eq!(advance(&ctx).unwrap(), Action::Continue);
-        answer(
-            &repo,
-            1,
-            "correctness",
-            json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug."}]}),
-        );
+        answer(&repo, 1, "correctness", json!({"findings":[]}));
         assert_eq!(advance(&ctx).unwrap(), Action::Continue);
         answer(&repo, 1, "tests", json!({"findings":[]}));
-        assert_eq!(advance(&ctx).unwrap(), Action::Continue);
-        support::confirm(&repo, "confirmed");
-        assert_eq!(advance(&ctx).unwrap(), Action::Continue);
+        assert_eq!(advance(&ctx).unwrap(), Action::Pass);
         match operation {
             "rename" => {
                 std::fs::rename(repo.top.join(changed), repo.top.join("tests/renamed.rs")).unwrap()
             }
-            _ => repo.write(changed, "fix changes this file\n"),
+            _ => repo.write(changed, "a later change edits this file\n"),
         }
         assert_eq!(advance(&ctx).unwrap(), Action::Continue);
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
@@ -261,7 +256,7 @@ fn rereview_runs_tests_when_a_fix_changes_an_approved_test() {
                 &repo,
                 2,
                 "tests",
-                json!({"findings":[{"severity":"medium","path":"tests/z.rs","line":1,"text":"The fix goes beyond the approved rename."}]}),
+                json!({"findings":[{"severity":"medium","path":"tests/z.rs","line":1,"text":"The change goes beyond the approved rename."}]}),
             );
             assert_eq!(advance(&ctx).unwrap(), Action::Continue);
             assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
@@ -498,21 +493,16 @@ fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
     let config = ModelsConfig::builtin();
     let mut ctx = context(&repo, &config);
     ctx.frozen = vec!["tests/frozen.rs".into()];
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    answer(
-        &repo,
-        1,
-        "correctness",
-        json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
-    );
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let reopen =
+        |ctx: &Context<'_>| step::advance_with_tests(ctx, step::Kind::Review, true, &|_, _| Ok(()));
+    assert_eq!(reopen(&ctx).unwrap(), Action::Continue);
+    answer(&repo, 1, "correctness", json!({"findings":[]}));
+    assert_eq!(reopen(&ctx).unwrap(), Action::Continue);
     answer(&repo, 1, "tests", json!({"findings":[]}));
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    support::confirm(&repo, "confirmed");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
+    assert_eq!(reopen(&ctx).unwrap(), Action::Pass);
+    // A later change reopens one round on its own diff.
     repo.write("src/a.rs", "fixed change\n");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    assert_eq!(reopen(&ctx).unwrap(), Action::Continue);
     let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
     assert!(packet.contains("frozen_regression_test"));
     assert!(packet.contains(adlc_review::findings::EARLIER_RULE));
@@ -523,12 +513,12 @@ fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
         "correctness",
         json!({"findings":[{"severity":"high","path":"tests/frozen.rs","line":1,"text":"Context is not a changed line"}]}),
     );
-    let error = step::advance(&ctx).unwrap_err();
+    let error = reopen(&ctx).unwrap_err();
     assert!(error.contains("does not cite a changed line"), "{error}");
 }
 
 #[test]
-fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness() {
+fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");
     repo.write("src/b.rs", "unrelated initial change\n");
@@ -549,33 +539,15 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness(
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "fixer");
     repo.write("src/a.rs", "fixed change\n");
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(
-        step::dispatch(&repo.dir).unwrap().unwrap().role,
-        "reviewer.correctness"
-    );
-    assert_eq!(
-        step::may_write(&repo.dir, RUN).unwrap(),
-        [format!(".adlc/changes/{RUN}/review-r2-correctness.json")]
-    );
-    let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
-    assert!(packet.contains("fixed change"));
-    assert!(!packet.contains("unrelated initial change"));
-    let missing = step::advance(&ctx).unwrap_err();
-    assert!(
-        missing.contains("has not answered") && missing.contains("review-r2-correctness.json"),
-        "{missing}"
-    );
-    answer(&repo, 2, "correctness", json!({"findings":[]}));
-    // The fix's own diff also chooses the `tests` reviewer.
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-    assert_eq!(
-        step::dispatch(&repo.dir).unwrap().unwrap().role,
-        "reviewer.tests"
-    );
-    answer(&repo, 2, "tests", json!({"findings":[]}));
+    // No reviewer is dispatched for the fix.
     assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
+    assert!(step::dispatch(&repo.dir).unwrap().is_none());
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
+    // The mark comes last, after the family and proof values.
+    assert_eq!(
+        terminal.missing_capabilities.last().map(String::as_str),
+        Some(step::FIX_REVIEW)
+    );
     assert_eq!(
         terminal
             .reviewers

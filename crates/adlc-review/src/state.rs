@@ -18,6 +18,8 @@ pub enum Phase {
 pub struct State {
     pub schema: String,
     pub round: u8,
+    /// Read old run files only: a run no longer has a rounds limit.
+    #[serde(default, skip_serializing)]
     pub limit: u8,
     pub phase: Phase,
     pub from: String,
@@ -50,14 +52,16 @@ pub struct State {
     pub not_run_reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_note: Option<String>,
-    /// Set only while the step waits for the owner at the rounds limit: the
-    /// tree the last fix or recheck started from, so a granted round reviews its diff.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Read old run files only: a run no longer waits for the owner at a rounds limit.
+    #[serde(default, skip_serializing)]
     pub rounds_limit_from: Option<String>,
-    /// Owner grants of another round already applied to this state. Each
-    /// grant counts once, so a stored answer cannot grant a later round.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    /// Read old run files only: the owner no longer grants another round.
+    #[serde(default, skip_serializing)]
     pub granted_rounds: u8,
+    /// A fixer changed code after the last reviewer round, and no reviewer read that fix.
+    /// The deterministic checks prove it. The statement records `fix-review`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unreviewed_fix: bool,
     /// The owner accepted this owner handover. The step passes on the
     /// reviewed tree, and its statement keeps `needs-attention`.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -79,21 +83,10 @@ pub struct State {
 fn is_false(value: &bool) -> bool {
     !*value
 }
-fn is_zero(value: &u8) -> bool {
-    *value == 0
-}
 impl State {
-    /// The step waits for the owner because it reached its rounds limit.
-    pub fn at_rounds_limit(&self) -> bool {
-        self.phase == Phase::Owner && self.rounds_limit_from.is_some()
-    }
     /// The step waits for the owner and the owner has not decided yet.
     pub fn waiting_owner(&self) -> bool {
         self.phase == Phase::Owner && !self.accepted && !self.restart
-    }
-    /// The owner answered `another round` more often than this state applied.
-    pub fn round_grant_pending(&self, granted: usize) -> bool {
-        self.at_rounds_limit() && granted > usize::from(self.granted_rounds)
     }
     pub fn notice(&self) -> Option<String> {
         let accepted = self
