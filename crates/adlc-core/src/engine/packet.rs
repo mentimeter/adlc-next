@@ -522,221 +522,243 @@ impl Engine {
         if let Some(stale) = stale {
             instruction = format!("{} {instruction}", stale.stale_prefix());
         }
-        let mut dispatch = dispatch
-            .as_ref()
-            .map(|d| -> Result<Value, Refusal> {
-                let harness = adapter::parse_harness(st.harness.as_ref())?;
-                let shape = if d.brief.contains("{ticketShape}") {
-                    crate::signals::ticket_shape(&state_dir, st)?
+        let build_dispatch = |d: &crate::steps::Dispatch| -> Result<Value, Refusal> {
+            let harness = adapter::parse_harness(st.harness.as_ref())?;
+            let shape = if d.brief.contains("{ticketShape}") {
+                crate::signals::ticket_shape(&state_dir, st)?
+            } else {
+                String::new()
+            };
+            let template = if d.role == "planner" {
+                let plans_or_questions = matches!(step.as_str(), Some("plan" | "questions"));
+                let level = if plans_or_questions {
+                    settings.questions_level
                 } else {
-                    String::new()
+                    crate::settings::QuestionsLevel::Default
                 };
-                let template = if d.role == "planner" {
-                    let plans_or_questions = matches!(step.as_str(), Some("plan" | "questions"));
-                    let level = if plans_or_questions {
-                        settings.questions_level
-                    } else {
-                        crate::settings::QuestionsLevel::Default
-                    };
-                    if crate::signals::load(&state_dir)?.is_some_and(|run| {
-                        run.signals
-                            .contains(adlc_signals::SignalId::OutsideDependency)
-                    }) {
-                        crate::planning::outside_states_brief(d.brief, level).into()
-                    } else {
-                        crate::planning::personal_brief(d.brief, level)
-                    }
+                if crate::signals::load(&state_dir)?.is_some_and(|run| {
+                    run.signals
+                        .contains(adlc_signals::SignalId::OutsideDependency)
+                }) {
+                    crate::planning::outside_states_brief(d.brief, level).into()
                 } else {
-                    d.brief.into()
-                };
-                let template = if template.contains("{testFiles}") {
-                    template.replace(
-                        "{testFiles}",
-                        &crate::planning::test_file_globs_in_use(&repo.top),
-                    )
-                } else if step == "test-first" {
-                    crate::build_steps::without_missing_formatter(template.into_owned(), &repo.top)
-                } else {
-                    template.into_owned()
-                };
-                let links = if matches!(step.as_str(), Some("plan" | "questions"))
-                    && d.role == "planner"
-                    && !st.eval
-                {
-                    crate::links::brief_context(&state_dir)
-                } else {
-                    String::new()
-                };
-                let brief = if step.as_str() == Some("plan")
-                    && d.role == "planner"
-                    && st.named_issue.as_ref().is_some_and(|issue| !issue.linear)
-                {
-                    crate::planning::issue_brief_with_links(
-                        d,
-                        &st.run,
-                        &st.request,
-                        &state_dir,
-                        &shape,
-                        crate::steps::BriefText {
-                            template: &template,
-                            context: &links,
-                            rules: &team_rules,
-                        },
-                    )
-                } else if let Some(reference) =
-                    (step.as_str() == Some("plan") && d.role == "planner" && st.eval)
-                        .then(|| crate::named_issue::first(&st.request))
-                        .flatten()
-                {
-                    crate::planning::brief_with_issue_context(
-                        d,
-                        &st.run,
-                        &st.request,
-                        &state_dir.join("request.txt"),
-                        &shape,
-                        crate::steps::BriefText {
-                            template: &template,
-                            context: &crate::planning::eval_issue_context(&reference.label()),
-                            rules: &team_rules,
-                        },
-                    )
-                } else if !links.is_empty() {
-                    crate::planning::brief_with_issue_context(
-                        d,
-                        &st.run,
-                        &st.request,
-                        &state_dir.join("request.txt"),
-                        &shape,
-                        crate::steps::BriefText {
-                            template: &template,
-                            context: &links,
-                            rules: &team_rules,
-                        },
-                    )
-                } else {
-                    d.brief_with_context(
-                        &st.run,
-                        &st.request,
-                        &state_dir.join("request.txt"),
-                        &shape,
-                        crate::steps::BriefText {
-                            template: &template,
-                            context: "",
-                            rules: &team_rules,
-                        },
-                    )
-                };
-                if st.capabilities.get("modelPerDispatch") == Some(&true) {
-                    let config = crate::models::load(&repo.top)?;
-                    let role = adlc_models::Role::parse(&d.role).map_err(|message| {
-                        Refusal::new(
-                            "config",
-                            message,
-                            "Use a supported model role for the step dispatch.",
-                        )
-                    })?;
-                    let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
-                    let resolution = if matches!(role, adlc_models::Role::Reviewer(_)) {
-                        adlc_models::resolve_reviewer(&config, &role, &builder)
-                    } else {
-                        adlc_models::resolve(&config, &role)
-                    };
-                    let mut dispatch = resolution.dispatch(&brief, harness.as_ref());
-                    let mut note = resolution.note.clone();
-                    if resolution.strength.is_some()
-                        && dispatch["model"].is_string()
-                        && dispatch["gatewayModel"].is_string()
-                        && let Ok(provider) = adlc_models::GatewayProvider::from_env()
-                        && harness.as_ref().is_some_and(|h| {
-                            h.model_naming == adlc_models::harness::ModelNaming::Gateway
-                                || (h.model_naming
-                                    == adlc_models::harness::ModelNaming::ProviderPrefix
-                                    && st.harness_base_gateway)
-                        })
-                    {
-                        use adlc_models::Provider;
-                        let listed =
-                            provider.lists_for_dispatch(&resolution.model, catalogue_deadline);
-                        let non_language = listed == Some(true)
-                            && provider.lists_as_non_language_with_deadline(
-                                &resolution.model,
-                                catalogue_deadline,
-                            );
-                        if (listed == Some(false) || non_language)
-                            && let Some(candidate) = adlc_models::call::fallback_candidates(
-                                &config,
-                                &resolution,
-                                Some(&builder.family),
-                                &[],
-                            )
-                            .into_iter()
-                            .find(|candidate| {
-                                adlc_models::call::listed_candidate(
-                                    &provider,
-                                    &candidate.model,
-                                    Some(catalogue_deadline),
-                                )
-                            })
-                            && adlc_models::call::record_dispatch_fallback(
-                                &provider,
-                                &state_dir.join("log.jsonl"),
-                                step.as_str().expect("dispatch step"),
-                                &resolution,
-                                &candidate,
-                            )
-                            .is_ok()
-                        {
-                            dispatch = candidate.dispatch(&brief, harness.as_ref());
-                            let fallback = provider.scrub(&format!(
-                                "Fallback: {} ({} not listed by the gateway catalogue).",
-                                candidate.model.as_str(),
-                                resolution.model.as_str()
-                            ));
-                            note = Some(match note {
-                                Some(note) => format!("{note} {fallback}"),
-                                None => fallback,
-                            });
-                        }
-                    }
-                    if let Some(note) = note {
-                        dispatch["note"] = json!(note);
-                    }
-                    Ok(dispatch)
-                } else {
-                    Ok(adlc_models::harness_dispatch(
-                        harness.as_ref(),
-                        &d.role,
-                        None,
-                        d.effort,
-                        &brief,
-                    ))
+                    crate::planning::personal_brief(d.brief, level)
                 }
-            })
-            .transpose()?;
-        if let Some(dispatch) = dispatch.as_mut() {
-            let role = dispatch["role"].as_str().expect("dispatch role");
+            } else {
+                d.brief.into()
+            };
+            let template = if template.contains("{testFiles}") {
+                template.replace(
+                    "{testFiles}",
+                    &crate::planning::test_file_globs_in_use(&repo.top),
+                )
+            } else if step == "test-first" {
+                crate::build_steps::without_missing_formatter(template.into_owned(), &repo.top)
+            } else {
+                template.into_owned()
+            };
+            let links = if matches!(step.as_str(), Some("plan" | "questions"))
+                && d.role == "planner"
+                && !st.eval
+            {
+                crate::links::brief_context(&state_dir)
+            } else {
+                String::new()
+            };
+            let brief = if step.as_str() == Some("plan")
+                && d.role == "planner"
+                && st.named_issue.as_ref().is_some_and(|issue| !issue.linear)
+            {
+                crate::planning::issue_brief_with_links(
+                    d,
+                    &st.run,
+                    &st.request,
+                    &state_dir,
+                    &shape,
+                    crate::steps::BriefText {
+                        template: &template,
+                        context: &links,
+                        rules: &team_rules,
+                    },
+                )
+            } else if let Some(reference) =
+                (step.as_str() == Some("plan") && d.role == "planner" && st.eval)
+                    .then(|| crate::named_issue::first(&st.request))
+                    .flatten()
+            {
+                crate::planning::brief_with_issue_context(
+                    d,
+                    &st.run,
+                    &st.request,
+                    &state_dir.join("request.txt"),
+                    &shape,
+                    crate::steps::BriefText {
+                        template: &template,
+                        context: &crate::planning::eval_issue_context(&reference.label()),
+                        rules: &team_rules,
+                    },
+                )
+            } else if !links.is_empty() {
+                crate::planning::brief_with_issue_context(
+                    d,
+                    &st.run,
+                    &st.request,
+                    &state_dir.join("request.txt"),
+                    &shape,
+                    crate::steps::BriefText {
+                        template: &template,
+                        context: &links,
+                        rules: &team_rules,
+                    },
+                )
+            } else {
+                d.brief_with_context(
+                    &st.run,
+                    &st.request,
+                    &state_dir.join("request.txt"),
+                    &shape,
+                    crate::steps::BriefText {
+                        template: &template,
+                        context: "",
+                        rules: &team_rules,
+                    },
+                )
+            };
+            if st.capabilities.get("modelPerDispatch") == Some(&true) {
+                let config = crate::models::load(&repo.top)?;
+                let role = adlc_models::Role::parse(&d.role).map_err(|message| {
+                    Refusal::new(
+                        "config",
+                        message,
+                        "Use a supported model role for the step dispatch.",
+                    )
+                })?;
+                let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
+                let resolution = if matches!(role, adlc_models::Role::Reviewer(_)) {
+                    adlc_models::resolve_reviewer(&config, &role, &builder)
+                } else {
+                    adlc_models::resolve(&config, &role)
+                };
+                let mut dispatch = resolution.dispatch(&brief, harness.as_ref());
+                let mut note = resolution.note.clone();
+                if resolution.strength.is_some()
+                    && dispatch["model"].is_string()
+                    && dispatch["gatewayModel"].is_string()
+                    && let Ok(provider) = adlc_models::GatewayProvider::from_env()
+                    && harness.as_ref().is_some_and(|h| {
+                        h.model_naming == adlc_models::harness::ModelNaming::Gateway
+                            || (h.model_naming == adlc_models::harness::ModelNaming::ProviderPrefix
+                                && st.harness_base_gateway)
+                    })
+                {
+                    use adlc_models::Provider;
+                    let listed = provider.lists_for_dispatch(&resolution.model, catalogue_deadline);
+                    let non_language = listed == Some(true)
+                        && provider.lists_as_non_language_with_deadline(
+                            &resolution.model,
+                            catalogue_deadline,
+                        );
+                    if (listed == Some(false) || non_language)
+                        && let Some(candidate) = adlc_models::call::fallback_candidates(
+                            &config,
+                            &resolution,
+                            Some(&builder.family),
+                            &[],
+                        )
+                        .into_iter()
+                        .find(|candidate| {
+                            adlc_models::call::listed_candidate(
+                                &provider,
+                                &candidate.model,
+                                Some(catalogue_deadline),
+                            )
+                        })
+                        && adlc_models::call::record_dispatch_fallback(
+                            &provider,
+                            &state_dir.join("log.jsonl"),
+                            step.as_str().expect("dispatch step"),
+                            &resolution,
+                            &candidate,
+                        )
+                        .is_ok()
+                    {
+                        dispatch = candidate.dispatch(&brief, harness.as_ref());
+                        let fallback = provider.scrub(&format!(
+                            "Fallback: {} ({} not listed by the gateway catalogue).",
+                            candidate.model.as_str(),
+                            resolution.model.as_str()
+                        ));
+                        note = Some(match note {
+                            Some(note) => format!("{note} {fallback}"),
+                            None => fallback,
+                        });
+                    }
+                }
+                if let Some(note) = note {
+                    dispatch["note"] = json!(note);
+                }
+                Ok(dispatch)
+            } else {
+                Ok(adlc_models::harness_dispatch(
+                    harness.as_ref(),
+                    &d.role,
+                    None,
+                    d.effort,
+                    &brief,
+                ))
+            }
+        };
+        // While reviewers answer, the packet names every waiting reviewer at once, so the
+        // agent dispatches them in parallel. `dispatch` is the first of them.
+        let reviewers = match (&dispatch, step.as_str()) {
+            (Some(d), Some(step)) if d.role.starts_with("reviewer.") => {
+                crate::review_step::reviewer_dispatches(&ctx, step)
+            }
+            _ => vec![],
+        };
+        let mut dispatches = if reviewers.is_empty() {
+            dispatch
+                .as_ref()
+                .map(&build_dispatch)
+                .transpose()?
+                .into_iter()
+                .collect()
+        } else {
+            reviewers
+                .iter()
+                .map(&build_dispatch)
+                .collect::<Result<Vec<_>, _>>()?
+        };
+        for dispatch in &mut dispatches {
+            let role = dispatch["role"]
+                .as_str()
+                .expect("dispatch role")
+                .to_string();
             let step = step.as_str().expect("dispatch step");
             let marks = crate::session_title::Marks {
                 try_number: st.flail.get(step).copied().unwrap_or(0) + 1,
                 round: crate::reopen::round_number(&state_dir, st.open),
             };
-            dispatch["title"] = json!(crate::session_title::dispatch_title(step, role, marks));
+            dispatch["title"] = json!(crate::session_title::dispatch_title(step, &role, marks));
+            if let Some(id) = role.strip_prefix("reviewer.") {
+                let model = dispatch["model"]
+                    .as_str()
+                    .and_then(|_| dispatch["gatewayModel"].as_str());
+                adlc_review::step::record_harness_model(&state_dir, id, model).map_err(
+                    |message| {
+                        Refusal::new(
+                            "review-state",
+                            message,
+                            "Make the run folder writable, then call next to dispatch the reviewer again.",
+                        )
+                    },
+                )?;
+            }
         }
-        if let Some(dispatch) = &dispatch
-            && let Some(id) = dispatch["role"]
-                .as_str()
-                .and_then(|role| role.strip_prefix("reviewer."))
-        {
-            let model = dispatch["model"]
-                .as_str()
-                .and_then(|_| dispatch["gatewayModel"].as_str());
-            adlc_review::step::record_harness_model(&state_dir, id, model).map_err(|message| {
-                Refusal::new(
-                    "review-state",
-                    message,
-                    "Make the run folder writable, then call next to dispatch the reviewer again.",
-                )
-            })?;
+        let dispatch = dispatches.first().cloned();
+        let dispatches = (dispatches.len() > 1).then_some(dispatches);
+        if let Some(dispatches) = &dispatches {
+            instruction.push_str(&format!(" Dispatch all {} entries of `dispatches` now, in parallel: one subagent call per entry, each with its own brief and title. `dispatch` is the first entry; do not dispatch it twice. Commit every reviewer answer, then call done once.", dispatches.len()));
         }
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
             instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. The owner's ADLC model config chose it, so it is the owner's explicit model request: do not ask the owner to confirm it. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");
@@ -777,6 +799,9 @@ impl Engine {
             "questions": questions,
             "waitingFor": st.waiting_for,
         });
+        if let Some(dispatches) = dispatches {
+            packet["dispatches"] = json!(dispatches);
+        }
         if !test_modules.is_empty() {
             packet["mayWriteTestModules"] = json!(test_modules);
         }

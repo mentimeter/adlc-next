@@ -694,11 +694,13 @@ impl Engine {
                     crate::dispatch_wait::record_issue(&dir, session, now_millis())
                     && matches!(step.as_str(), "review" | "second-opinion")
                 {
-                    let _ = adlc_review::step::record_dispatch_issued(
-                        &dir,
-                        adlc_review::step::Kind::for_step(&step),
-                        &role,
-                    );
+                    let kind = adlc_review::step::Kind::for_step(&step);
+                    // Reviewers answer in parallel: each call counts for one waiting reviewer.
+                    let _ = if role.starts_with("reviewer.") {
+                        adlc_review::step::record_reviewer_call(&dir, kind, &args.to_string())
+                    } else {
+                        adlc_review::step::record_dispatch_issued(&dir, kind, &role)
+                    };
                 }
                 // A subagent that the holder starts or resumes to fix a saved refusal is
                 // outstanding as well, so the holder's turn ends wait for it (contract §7.2,

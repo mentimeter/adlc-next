@@ -211,7 +211,7 @@ fn reopened_round_runs_tests_when_a_change_changes_an_approved_test() {
         };
         assert_eq!(advance(&ctx).unwrap(), Action::Continue);
         answer(&repo, 1, "correctness", json!({"findings":[]}));
-        assert_eq!(advance(&ctx).unwrap(), Action::Continue);
+        support::waits_for(advance(&ctx), "tests");
         answer(&repo, 1, "tests", json!({"findings":[]}));
         assert_eq!(advance(&ctx).unwrap(), Action::Pass);
         match operation {
@@ -251,7 +251,7 @@ fn reopened_round_runs_tests_when_a_change_changes_an_approved_test() {
                     .any(|file| file["path"] == changed)
             );
             answer(&repo, 2, "correctness", json!({"findings":[]}));
-            assert_eq!(advance(&ctx).unwrap(), Action::Continue);
+            support::waits_for(advance(&ctx), "tests");
             answer(
                 &repo,
                 2,
@@ -295,7 +295,7 @@ fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
         let config = ModelsConfig::builtin();
         let ctx = context(&repo, &config);
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-        for (id, action) in [("correctness", Action::Continue), ("tests", Action::Pass)] {
+        for (id, action) in [("correctness", None), ("tests", Some(Action::Pass))] {
             let packet =
                 std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
             let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
@@ -315,7 +315,10 @@ fn only_tests_reviewer_gets_sorted_base_test_neighbors() {
             assert_eq!(instructions.contains("behavior the change keeps"), new_test);
             assert_eq!(instructions.contains("naming convention"), new_test);
             answer(&repo, 1, id, json!({"findings":[]}));
-            assert_eq!(step::advance(&ctx).unwrap(), action);
+            match action {
+                Some(action) => assert_eq!(step::advance(&ctx).unwrap(), action),
+                None => support::waits_for(step::advance(&ctx), "tests"),
+            }
         }
     }
     let spec = adlc_review::reviewers::all()
@@ -429,9 +432,17 @@ fn keyless_review_dispatches_each_reviewer_and_passes() {
     let ctx = context(&repo, &config);
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     assert!(step::terminal(&repo.dir).unwrap().is_none());
-    for (id, action) in [("correctness", Action::Continue), ("tests", Action::Pass)] {
-        let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
-        assert_eq!(handoff.role, format!("reviewer.{id}"));
+    for (id, action) in [("correctness", None), ("tests", Some(Action::Pass))] {
+        // The round names every reviewer at once, in reviewer order.
+        let handoffs = step::reviewer_dispatches_kind(&repo.dir, step::Kind::Review).unwrap();
+        assert_eq!(
+            handoffs.iter().map(|h| h.role.as_str()).collect::<Vec<_>>(),
+            ["reviewer.correctness", "reviewer.tests"]
+        );
+        let handoff = handoffs
+            .into_iter()
+            .find(|h| h.role == format!("reviewer.{id}"))
+            .unwrap();
         let packet_path = repo.dir.join(format!("review-packet-{id}.txt"));
         let packet = std::fs::read_to_string(&packet_path).unwrap();
         let data = packet
@@ -465,10 +476,16 @@ fn keyless_review_dispatches_each_reviewer_and_passes() {
         assert!(handoff.brief.split_whitespace().count() <= 300);
         assert_eq!(
             step::may_write(&repo.dir, RUN).unwrap(),
-            [format!(".adlc/changes/{RUN}/review-r1-{id}.json")]
+            [
+                format!(".adlc/changes/{RUN}/review-r1-correctness.json"),
+                format!(".adlc/changes/{RUN}/review-r1-tests.json")
+            ]
         );
         answer(&repo, 1, id, json!({"findings":[]}));
-        assert_eq!(step::advance(&ctx).unwrap(), action);
+        match action {
+            Some(action) => assert_eq!(step::advance(&ctx).unwrap(), action),
+            None => support::waits_for(step::advance(&ctx), "tests"),
+        }
     }
     let terminal = step::terminal(&repo.dir).unwrap().unwrap();
     assert_eq!(terminal.result, adlc_evidence::StepResult::Pass);
@@ -497,12 +514,27 @@ fn keyless_rereview_packet_names_frozen_tests_and_refuses_findings_on_them() {
         |ctx: &Context<'_>| step::advance_with_tests(ctx, step::Kind::Review, true, &|_, _| Ok(()));
     assert_eq!(reopen(&ctx).unwrap(), Action::Continue);
     answer(&repo, 1, "correctness", json!({"findings":[]}));
-    assert_eq!(reopen(&ctx).unwrap(), Action::Continue);
+    support::waits_for(reopen(&ctx), "tests");
     answer(&repo, 1, "tests", json!({"findings":[]}));
     assert_eq!(reopen(&ctx).unwrap(), Action::Pass);
     // A later change reopens one round on its own diff.
     repo.write("src/a.rs", "fixed change\n");
     assert_eq!(reopen(&ctx).unwrap(), Action::Continue);
+    // The reopened round names both reviewers at once, and waits for both answers.
+    assert_eq!(
+        step::may_write(&repo.dir, RUN).unwrap(),
+        [
+            format!(".adlc/changes/{RUN}/review-r2-correctness.json"),
+            format!(".adlc/changes/{RUN}/review-r2-tests.json")
+        ]
+    );
+    let missing = support::waiting_message(reopen(&ctx));
+    assert!(
+        missing.contains("reviewer.correctness has not answered in")
+            && missing.contains("review-r2-correctness.json")
+            && missing.contains("review-r2-tests.json"),
+        "{missing}"
+    );
     let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
     assert!(packet.contains("frozen_regression_test"));
     assert!(packet.contains(adlc_review::findings::EARLIER_RULE));
@@ -531,7 +563,7 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
         "correctness",
         json!({"findings":[{"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic bug"}]}),
     );
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    support::waits_for(step::advance(&ctx), "tests");
     answer(&repo, 1, "tests", json!({"findings":[]}));
     assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
@@ -561,19 +593,38 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_the_fix_passes() {
 
 #[test]
 fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
-    for case in ["missing", "invalid", "unchanged", "outside"] {
+    // The round waits for `correctness` and `tests` at once. `refused` lists each reviewer
+    // that the refusal names; `outside` is the path that an outside refusal restores. A row
+    // that leaves `tests` out writes a valid `tests` answer.
+    for (case, refused, outside) in [
+        ("missing", &["correctness", "tests"][..], None),
+        ("partial", &["tests"][..], None),
+        ("invalid", &["correctness"][..], None),
+        ("unchanged", &["correctness"][..], None),
+        ("invalid-and-missing", &["correctness", "tests"][..], None),
+        ("outside", &[][..], Some("extra.md".to_string())),
+        (
+            "extra",
+            &[][..],
+            Some(format!(".adlc/changes/{RUN}/review-r1-security.json")),
+        ),
+    ] {
         let repo = Repo::default();
         repo.write("src/a.rs", "original\nchanged\n");
         let config = ModelsConfig::builtin();
         let ctx = context(&repo, &config);
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
         let before = std::fs::read(repo.dir.join("review.json")).unwrap();
-        match case {
-            "missing" => {}
-            "invalid" => repo.write(
+        let invalid = || {
+            repo.write(
                 &format!(".adlc/changes/{RUN}/review-r1-correctness.json"),
                 "not JSON",
-            ),
+            )
+        };
+        match case {
+            "missing" => {}
+            "partial" => answer(&repo, 1, "correctness", json!({"findings":[]})),
+            "invalid" | "invalid-and-missing" => invalid(),
             "unchanged" => answer(
                 &repo,
                 1,
@@ -584,10 +635,18 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
                 answer(&repo, 1, "correctness", json!({"findings":[]}));
                 repo.write("extra.md", "outside answer\n");
             }
+            // An answer of a reviewer that the round does not wait for.
+            "extra" => {
+                answer(&repo, 1, "correctness", json!({"findings":[]}));
+                answer(&repo, 1, "security", json!({"findings":[]}));
+            }
             _ => unreachable!(),
         }
+        if !refused.contains(&"tests") {
+            answer(&repo, 1, "tests", json!({"findings":[]}));
+        }
         // Outside files get a structured refusal; its next names the restore.
-        let error = if case == "outside" {
+        let error = if let Some(outside) = &outside {
             let Action::Refused { message, next } = step::advance(&ctx).unwrap() else {
                 panic!("{case}: outside files must be refused");
             };
@@ -596,27 +655,52 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
                 .unwrap()
                 .unwrap();
             assert_eq!(restore.source, state.to);
-            assert_eq!(restore.paths, ["extra.md"]);
+            assert_eq!(restore.paths, std::slice::from_ref(outside));
             let command = restore.command().unwrap();
             assert!(next.contains(&format!("Run `{command}`")), "{next}");
+            assert!(
+                message.contains(&format!(
+                    "Files changed outside the reviewer answers: {outside}"
+                )),
+                "{message}"
+            );
+            assert!(
+                next.contains("Keep only the reviewer answers changed"),
+                "{next}"
+            );
             format!("{message} {next}")
+        } else if matches!(case, "missing" | "partial") {
+            // Only missing answers: a wait, not an error.
+            support::waiting_message(step::advance(&ctx))
         } else {
             step::advance(&ctx).unwrap_err()
         };
         assert!(
-            error.contains("review-r1-correctness.json")
-                && error.contains("commit")
-                && error.contains("call done"),
+            error.contains("commit") && error.contains("call done"),
             "{case}: {error}"
         );
-        if case != "outside" {
-            assert!(error.contains("reviewer.correctness"), "{error}");
-        } else {
-            assert!(
-                error.contains("Files changed outside the reviewer answers: extra.md"),
-                "{error}"
+        for id in ["correctness", "tests"] {
+            assert_eq!(
+                error.contains(&format!("reviewer.{id}")),
+                refused.contains(&id),
+                "{case}: {error}"
+            );
+            assert_eq!(
+                error.contains(&format!("review-r1-{id}.json")),
+                refused.contains(&id),
+                "{case}: {error}"
             );
         }
+        // Several problems end with one action that dispatches only those reviewers.
+        if refused.len() > 1 {
+            assert!(
+                error.ends_with(
+                    "Dispatch only reviewer.correctness, reviewer.tests as given, commit their answers, then call done."
+                ),
+                "{case}: {error}"
+            );
+        }
+        // A refused set takes no answer.
         assert_eq!(
             std::fs::read(repo.dir.join("review.json")).unwrap(),
             before,
@@ -788,8 +872,8 @@ fn keyless_review_records_the_family_of_each_harness_model() {
         for id in ["correctness", "tests"] {
             step::record_harness_model(&repo.dir, id, mapped).unwrap();
             answer(&repo, 1, id, json!({"findings":[]}));
-            step::advance(&ctx).unwrap();
         }
+        step::advance(&ctx).unwrap();
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         for result in &state.results {
             let assumed = missing == Some("reviewer-family-proof");
@@ -870,6 +954,7 @@ fn keyless_answers_with_secrets_or_diff_copies_are_refused_unchanged() {
             "correctness",
             json!({"findings":[{"severity":"low","path":"src/a.rs","line":1,"text":text}]}),
         );
+        answer(&repo, 1, "tests", json!({"findings":[]}));
         let path = format!(".adlc/changes/{RUN}/review-r1-correctness.json");
         let bytes = std::fs::read(repo.top.join(&path)).unwrap();
         let error = step::advance(&ctx).unwrap_err();
@@ -902,16 +987,20 @@ fn keyless_final_answer_rechecks_earlier_answers() {
         let config = ModelsConfig::builtin();
         let ctx = context(&repo, &config);
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
-        answer(&repo, 1, "correctness", json!({"findings":[]}));
-        assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
         let before = std::fs::read(repo.dir.join("review.json")).unwrap();
+        answer(&repo, 1, "correctness", json!({"findings":[]}));
+        support::waits_for(step::advance(&ctx), "tests");
         let path = format!(".adlc/changes/{RUN}/review-r1-correctness.json");
         match replacement {
             Some(text) => repo.write(&path, text),
             None => std::fs::remove_file(repo.top.join(&path)).unwrap(),
         }
         answer(&repo, 1, "tests", json!({"findings":[]}));
-        let error = step::advance(&ctx).unwrap_err();
+        // A removed answer is missing: a wait. A changed one is invalid: an error.
+        let error = match replacement {
+            None => support::waiting_message(step::advance(&ctx)),
+            Some(_) => step::advance(&ctx).unwrap_err(),
+        };
         assert!(
             error.contains("reviewer.correctness")
                 && error.contains(&path)
@@ -935,8 +1024,9 @@ fn keyless_answer_cap_includes_exactly_64_kib() {
             &format!(".adlc/changes/{RUN}/review-r1-correctness.json"),
             &format!("{}{}", " ".repeat(64 * 1024 - body.len() + extra), body),
         );
+        answer(&repo, 1, "tests", json!({"findings":[]}));
         if extra == 0 {
-            assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+            assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
         } else {
             assert!(step::advance(&ctx).unwrap_err().contains("64 KiB"));
         }
@@ -953,6 +1043,7 @@ fn keyless_answer_cannot_hide_copied_text_in_duplicate_fields() {
     let before = std::fs::read(repo.dir.join("review.json")).unwrap();
     let path = format!(".adlc/changes/{RUN}/review-r1-correctness.json");
     repo.write(&path, r#"{"findings":[{"severity":"low","path":"src/a.rs","line":1,"text":"\u0064iff --git a/src/a.rs b/src/a.rs","text":"Clean claim"}]}"#);
+    answer(&repo, 1, "tests", json!({"findings":[]}));
     let error = step::advance(&ctx).unwrap_err();
     assert!(
         error.contains("reviewer.correctness")

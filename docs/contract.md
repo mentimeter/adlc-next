@@ -4651,11 +4651,31 @@ The check is `the_review_packet_names_the_visual_changes_with_links_and_no_image
 
 #### Review: routes for reviewers
 
-Without a provider key, review dispatches one fresh-context `reviewer.<id>` through the harness at a time:
+Without a provider key, review dispatches every reviewer of the round through the harness at once. Each is a
+fresh-context `reviewer.<id>` subagent:
 
-1. Each reviewer reads only its prepared packet and writes a strict findings answer.
-2. The main agent commits only the answer paths, then calls `done`.
-3. The core validates the answers before the normal verifier and fixer loop.
+1. The step packet names every reviewer that has not answered in `dispatches` (§7.2, "Packet field: `dispatches`").
+   The main agent dispatches them in parallel, each with its own packet.
+2. Each reviewer reads only its prepared packet and writes a strict findings answer.
+3. The main agent commits only the answer paths, then calls `done`.
+4. The core validates the answers before the verifier and the fixer run.
+
+`done` takes the answers only when every waiting reviewer has a valid answer on disk, in any order:
+
+| Answers on disk | `done` |
+| --- | --- |
+| Every waiting reviewer, each valid | Takes them all and goes on. |
+| Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. |
+| An answer that is invalid, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
+| An answer of a reviewer that the round does not wait for | Refuses as a file outside the reviewer answers (below). |
+
+A partial set is not an error state. The next action dispatches only the reviewers that the refusal names. When one
+reviewer has a problem, the refusal is that reviewer's own message.
+
+A wait for reviewer answers follows the bound of a wait for the verifier (§7.2, "Rules for `done`: waiting for the
+verifier"). The first 10 waits at a step add no tries and move nothing toward a handover. Each further wait refuses with
+`The reviewers have not written all their answers after many checks.` and spends a normal try. A set with an invalid or
+unproven answer is not a wait: it spends a try.
 
 With a key, reviewers run through the provider in parallel. The route stays fixed during a round. `second-opinion` and
 typed judgments have no harness route.
@@ -4679,15 +4699,18 @@ them. The core cannot see who wrote a file. It applies these rules:
 | Rule | Applies | Effect |
 | --- | --- | --- |
 | Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
-| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. |
+| Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. Each reviewer role needs its own call. Parallel calls count the same as serial calls. |
 | Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
 | Owner | A dismissal that no provider checked, or a dismissed high or critical finding | The step hands over to the owner. |
 
 **Subagent call.** The core keeps the call for the round, apart from the wait record
 (§7.2, "Rules for `done`: a dispatched subagent of any role"):
 
-- The call counts for the role that the step waits for when the holder makes it: `reviewer.<id>` for the reviewer
-  whose answer is due, or `verifier`.
+- The call counts for one role that the step waits for when the holder makes it: a `reviewer.<id>` whose answer is
+  due, or `verifier`.
+- While reviewers answer, a call whose arguments name exactly one waiting reviewer's packet file counts for that
+  reviewer. Any other call counts for the first waiting reviewer, in reviewer order, that has no call yet. So each
+  reviewer needs one call, in any order.
 - Only the core writes the record, from the tool hook. It is in the run's state folder, which the path guard denies
   to every agent write (§8).
 - `done` refuses a changed answer or verdict file without that call. The next action is to dispatch the role as given.
@@ -4738,7 +4761,7 @@ The `review` packet instruction follows the phase in `review.json`:
 | --- | --- |
 | No review state | Call `done` to start the review. |
 | `reviewing` | Call `done` to run the round's reviewers. |
-| `answering` | Run the reviewer dispatch. |
+| `answering` | Run the reviewer dispatch. With more than one waiting reviewer, dispatch every entry of `dispatches` in parallel, then call `done` once. |
 | `verifying` | Run the verifier dispatch. |
 | `fixing` | Run the fixer dispatch. |
 | `owner` | Relay the owner question. |
@@ -10306,6 +10329,17 @@ name.
   - When a `harness` report has no `sessionModel`, the entry's reason says that the run records the model as unknown.
     The core never guesses a model.
 
+#### Packet field: `dispatches`
+
+While a `review` or `second-opinion` round waits for more than one reviewer answer, the packet has `dispatches`. It
+is a list of dispatch objects, one for each waiting reviewer, in reviewer order. Otherwise the field is absent.
+
+- Each entry has the same fields and rules as `dispatch`, with its own `role`, `title`, `brief` and model.
+- `dispatch` is the first entry. The agent does not dispatch it twice.
+- The instruction tells the agent to make one subagent call for each entry, in parallel.
+- `mayWrite` lists the answer path of every waiting reviewer.
+- The adapters forward the list as they forward `dispatch`. They add no logic of their own.
+
 #### Running planners and builders
 
 The core records each planner or builder offer apart from run state. An offer alone is not a start.
@@ -11587,7 +11621,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` unless the run has a split signal (§6, "One builder across steps") |
-| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
+| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents in parallel without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
 | `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
