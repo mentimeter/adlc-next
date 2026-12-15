@@ -200,7 +200,7 @@ Add your own specialty with the `specialty` block of an [external rule pack](con
 ```
 
 - `hosts` and `words` match the request. Requests that no rule matches go to the judge with `description`.
-- `brief` is the guide that the specialist planner reads: what to look at and what to write.
+- `guide` is the file that the specialist planner reads: what to look at and what to write.
 - Pin the specialist's model with `models.roles."planner.<id>"`. Without it, the specialist uses the `planner`
   setting:
 

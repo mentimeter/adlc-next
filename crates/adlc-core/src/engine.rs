@@ -1419,7 +1419,14 @@ impl Engine {
             }
         }
         let issue_retry = if id == crate::named_issue::QUESTION && choice != "stop" {
-            self.answer_named_issue(st, repo, text, choice == "retry")?
+            let again = self.answer_named_issue(st, repo, text, choice == "retry")?;
+            // The new request or issue text can match a specialty (contract 11.2, "Specialties").
+            crate::specialty::rematch(
+                &repo.top,
+                &state::run_dir(&repo.common_dir, &st.run),
+                &st.request,
+            )?;
+            again
         } else {
             None
         };
@@ -2050,6 +2057,12 @@ fn team_rules_line(top: &Path, state_dir: &Path) -> Result<String, Refusal> {
             "Check that the run base commit is in the repository, then call next again.",
         )
     })?;
+    // The run folder is named after the run.
+    let run = state_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    crate::specialty::append_briefs(state_dir, &run, &path)?;
     Ok(crate::steps::team_rules_line(&path))
 }
 

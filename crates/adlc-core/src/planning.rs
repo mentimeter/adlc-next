@@ -1454,15 +1454,18 @@ pub(crate) mod tests {
         level: QuestionsLevel,
         outside: bool,
         issue: bool,
+        rules: &str,
     ) -> String {
         let shape = r#"{"schema":"adlc.ticket/1","id":"<run>"}"#;
-        let template: String = if outside {
+        let template: String = if dispatch.role.starts_with("planner.") {
+            crate::specialty::template(dispatch.brief, "design", RUN, state_dir)
+        } else if outside {
             outside_states_brief(dispatch.brief, level)
         } else {
             personal_brief(dispatch.brief, level).into_owned()
         };
         if issue {
-            issue_brief(dispatch, RUN, request, state_dir, shape, &template, "")
+            issue_brief(dispatch, RUN, request, state_dir, shape, &template, rules)
         } else {
             dispatch.brief_with_context(
                 RUN,
@@ -1472,7 +1475,7 @@ pub(crate) mod tests {
                 crate::steps::BriefText {
                     template: &template,
                     context: "",
-                    rules: "",
+                    rules,
                 },
             )
         }
@@ -1498,27 +1501,49 @@ pub(crate) mod tests {
         for request in [short, long.as_str()] {
             // (name, template, input, file that holds the person's words)
             let cases = [
-                ("plan", BRIEF, None, state_dir.join("request.txt")),
+                (
+                    "plan",
+                    "planner",
+                    BRIEF,
+                    None,
+                    state_dir.join("request.txt"),
+                    "",
+                ),
+                (
+                    "specialist",
+                    "planner.design",
+                    crate::specialty::BRIEF,
+                    None,
+                    state_dir.join("request.txt"),
+                    "",
+                ),
                 (
                     "existing-work request",
+                    "planner",
                     planner::REQUEST_BRIEF,
                     input("request", request, state_dir.join("request.txt")),
                     state_dir.join("request.txt"),
+                    "",
                 ),
                 (
                     "owner change",
+                    "planner",
                     CHANGE_BRIEF,
                     input("change", request, change_file.clone()),
                     change_file.clone(),
+                    "",
                 ),
                 (
                     "existing-work owner change",
+                    "planner",
                     EXISTING_CHANGE_BRIEF,
                     input("change", request, change_file.clone()),
                     change_file.clone(),
+                    "",
                 ),
                 (
                     "existing-work commits",
+                    "planner",
                     planner::BRIEF,
                     input(
                         "existing work",
@@ -1526,11 +1551,12 @@ pub(crate) mod tests {
                         state_dir.join("intent.txt"),
                     ),
                     state_dir.join("intent.txt"),
+                    "",
                 ),
             ];
-            for (name, brief, input, file) in cases {
+            for (name, role, brief, input, file, rules) in cases {
                 let dispatch = Dispatch {
-                    role: "planner".into(),
+                    role: role.into(),
                     model: None,
                     effort: None,
                     brief,
@@ -1549,7 +1575,7 @@ pub(crate) mod tests {
                             );
                             let render = |request| {
                                 render_planner_brief(
-                                    &dispatch, request, state_dir, level, outside, issue,
+                                    &dispatch, request, state_dir, level, outside, issue, rules,
                                 )
                             };
                             let brief = render(request);
@@ -1570,8 +1596,11 @@ pub(crate) mod tests {
                             if !brief.contains("request.txt") {
                                 failures.push(format!("{case}: does not name request.txt"));
                             }
-                            if !brief.contains(&format!("New tests only in {}.", test_file_globs()))
-                                || !brief.contains("`**/tests.rs`")
+                            // A specialist plans no tests, so its brief names no test files.
+                            if role == "planner"
+                                && (!brief
+                                    .contains(&format!("New tests only in {}.", test_file_globs()))
+                                    || !brief.contains("`**/tests.rs`"))
                             {
                                 failures.push(format!("{case}: does not name the test-file globs"));
                             }

@@ -447,21 +447,7 @@ impl Engine {
         // The builder's brief also carries the commit subject line. The owner's title rule
         // reaches neither role: it is for the pull request title only.
         let team_rules = match dispatch.as_ref().map(|d| d.role.as_str()) {
-            Some("planner") => {
-                let line = team_rules_line(&repo.top, &state_dir)?;
-                // The main planner plans from the specialist briefs (contract 11.2, "Specialties").
-                let briefs =
-                    if matches!(step.as_str(), Some("plan" | "questions" | "plan-approval")) {
-                        crate::specialty::briefs_line(&state_dir, &st.run)
-                    } else {
-                        String::new()
-                    };
-                if briefs.is_empty() {
-                    line
-                } else {
-                    format!("{line}\n{briefs}")
-                }
-            }
+            Some("planner") => team_rules_line(&repo.top, &state_dir)?,
             Some("builder") => format!(
                 "{}\n{}",
                 crate::pull_request_step::COMMIT_SUBJECT_LINE,

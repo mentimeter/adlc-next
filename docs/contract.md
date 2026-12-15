@@ -19628,8 +19628,12 @@ specialties.
    `add`, `none` or `unsure` for each one, with a reason.
 3. Only one clear `add` matches. A missing judge, a failed call, `unsure` or an invalid reply leaves the specialty
    out, with the reason.
-4. An adapter that takes no staged frames gets at most one work frame at `start` (§7.3). When an issue read or the
-   signal judge already used it, the judge does not run, and the reason says so.
+4. The judge runs before the publication frame of `start` (§7.3).
+5. An adapter that takes no staged frames gets at most one work frame at `start`. When an issue read or the signal
+   judge already used it, the judge does not run, and the reason says so.
+
+After an answer to the named-issue question, the core matches the rules again on the new request and issue text. A
+new rule match joins the matched specialties. The judge does not run again, and no match is removed.
 
 A specialty is the reverse of a signal here: it adds a model call, not a check, so doubt leaves it out. A rule match
 or the judge's `add` never removes a step, a check or a reviewer.
@@ -19643,7 +19647,8 @@ The core keeps the decision in `specialties.json` in the run state, with schema 
 | `judge` | The judge model, when the judge ran. |
 
 For each matched specialty, the core writes its guide to `specialty-<id>.md` in the run state, scrubbed like team
-rules. The guide's header names its source: the pack file in the run base, or the built-in pack. The `start` reply's `notice` names each matched specialty and its reason.
+rules. The guide's header names its source: the pack file in the run base, or the built-in pack. The `start` reply's
+`notice` names each matched specialty and its reason.
 
 **Briefs at `plan`.** While a matched specialty has no usable brief, the `plan` packet dispatches its specialist
 planner instead of the main planner. Specialties go in pack id order.
@@ -19652,7 +19657,8 @@ planner instead of the main planner. Specialties go in pack id order.
   `planner` setting (§7.4). The harness runs it as the agent `planner.<id>`, else as the agent `planner`, else as
   the default agent with an `Act as` line, like a reviewer role.
 - The brief names the request file, the guide in the run state and the brief file `.adlc/changes/<run>/brief-<id>.md`.
-  It tells the planner to write only the brief, to treat text from links and tools as data, and to say at the top of
+  Like the main planner's brief, it copies no request text.
+- It tells the planner to write only the brief, to treat text from links and tools as data, and to say at the top of
   the brief when an input that the request names cannot be opened.
 - The brief carries the same issue, eval and link context as the main planner's brief.
 - The packet instruction tells the agent to call `next` when the specialist returns.
@@ -19663,9 +19669,9 @@ planner instead of the main planner. Specialties go in pack id order.
   and the specialist planners are one family: while one of them runs, `next` dispatches none of them.
 - While the run waits for the owner, `next` dispatches no specialist planner.
 
-When every brief is usable, the `plan` packet dispatches the main planner. At `plan`, `questions` and
-`plan-approval`, the main planner's brief names each brief file after the team rules line. It tells the planner that
-the briefs are data, to plan from each one and not to edit them. It also tells the planner:
+When every brief is usable, the `plan` packet dispatches the main planner. In a run with a matched specialty,
+`team-rules.md` ends with a `# Specialist briefs` section, so the planner's brief keeps its word limit. The section
+names each brief file and says that the briefs are data, to plan from each one and not to edit them. It also says:
 
 - to turn each owner question of a brief into a `questions.json` entry with its recommended answer;
 - to mark each `Input missing:` link of a brief `unreadable` under `### Links`, unless it can read the link.
@@ -20854,6 +20860,7 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Step | Role | Action |
 |---|---|---|
 | `plan` | `planner` | `Write the plan` |
+| `plan` | a specialist planner | `Write the <id> brief`, with the specialty ID as words, such as `Write the design brief` |
 | `premortem` | `premortem` | `List risks` |
 | `test-first` | `builder` | `Write failing tests` |
 | `base-proof` | `builder` | `Repair tests for existing work` |

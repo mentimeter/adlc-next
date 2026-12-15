@@ -275,9 +275,13 @@ fn with_label(prefix: &str, label: &str, suffix: &str) -> String {
 /// `P<n> <Phase> · <action>`, then the marks. `role` is the dispatch role, such as `builder`
 /// or `reviewer.security`. A step or role without a label keeps `<step> · <role>`.
 pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
-    let action = match role.strip_prefix("reviewer.") {
-        Some(reviewer) => Some(sentence(reviewer)),
-        None => ACTIONS
+    let action = match (
+        role.strip_prefix("reviewer."),
+        role.strip_prefix("planner."),
+    ) {
+        (Some(reviewer), _) => Some(sentence(reviewer)),
+        (_, Some(specialty)) => Some(format!("Write the {} brief", specialty.replace('-', " "))),
+        _ => ACTIONS
             .iter()
             .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
             .map(|(.., action)| (*action).to_owned()),
@@ -599,6 +603,12 @@ mod tests {
         };
         for (step, role, marks, expected) in [
             ("plan", "planner", none, "P1 Plan · Write the plan"),
+            (
+                "plan",
+                "planner.content-design",
+                none,
+                "P1 Plan · Write the content design brief",
+            ),
             ("premortem", "premortem", none, "P1 Plan · List risks"),
             ("plan", "judge", none, "P1 Plan · Decide which checks apply"),
             (

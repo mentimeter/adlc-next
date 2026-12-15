@@ -925,6 +925,28 @@ impl Engine {
             }
             // A legacy adapter takes at most one unmarked work frame at start.
             let work_frame = std::cell::Cell::new(issue_budget || relation_work_frame);
+            // The specialties of the request, decided once (contract 11.2, "Specialties"). The
+            // judge frame must come before the publication frame, so a run with `origin`
+            // decides them just before it publishes.
+            let request = st.request.clone();
+            let on_existing_work = st.existing_work.is_some();
+            let decide_specialties =
+                |announce: &mut dyn FnMut(ReplyBudget)| -> Result<Option<String>, Refusal> {
+                    let plans = !on_existing_work
+                        && crate::signals::load(&dir)?
+                            .is_some_and(|run| run.derived.steps.iter().any(|step| step == "plan"));
+                    crate::specialty::start(&repo.top, &dir, &request, plans, &mut |budget| {
+                        match budget {
+                            ReplyBudget::Work(_) if !phased && work_frame.get() => false,
+                            other => {
+                                announce(other);
+                                true
+                            }
+                        }
+                    })
+                };
+            let mut specialty_notice = None;
+            let mut specialties_decided = false;
             let base_notice = crate::signals::start(
                 repo,
                 &mut st,
@@ -948,30 +970,24 @@ impl Engine {
                 harness_judge.as_ref(),
                 |announce| {
                     check_start_git_deadline(phased)?;
+                    specialty_notice = decide_specialties(announce)?;
+                    specialties_decided = true;
+                    check_start_git_deadline(phased)?;
                     announce(ReplyBudget::Publication(HOST_REPLY_LIMIT));
                     Ok(())
                 },
             )?;
             check_start_git_deadline(phased)?;
-            // The specialties of the request, decided once (contract 11.2, "Specialties").
-            let plans = st.existing_work.is_none()
-                && crate::signals::load(&dir)?
-                    .is_some_and(|run| run.derived.steps.iter().any(|step| step == "plan"));
-            let specialty_notice =
-                crate::specialty::start(&repo.top, &dir, &st.request, plans, &mut |budget| {
-                    match budget {
-                        ReplyBudget::Work(limit) if phased => {
-                            announce(ReplyBudget::Staged(limit, "judge"));
-                            true
-                        }
-                        ReplyBudget::Work(_) if work_frame.get() => false,
-                        other => {
-                            work_frame.set(true);
-                            announce(other);
-                            true
-                        }
+            if !specialties_decided {
+                specialty_notice = decide_specialties(&mut |budget| {
+                    if phased && let ReplyBudget::Work(limit) = budget {
+                        announce(ReplyBudget::Staged(limit, "judge"));
+                    } else {
+                        work_frame.set(work_frame.get() || matches!(budget, ReplyBudget::Work(_)));
+                        announce(budget);
                     }
                 })?;
+            }
             check_start_git_deadline(phased)?;
             self.probe(&mut st, repo);
             check_start_git_deadline(phased)?;
