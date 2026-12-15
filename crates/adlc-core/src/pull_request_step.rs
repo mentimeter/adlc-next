@@ -20,6 +20,7 @@ mod planning_host;
 pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
+pub(crate) mod visual_report;
 pub(crate) use team_host::{PlanPull, team_host_error};
 
 /// The line that each planner and builder brief, and the build and `minimal` instructions,
@@ -1040,7 +1041,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             settings.pull_request_artifacts,
             ctx.eval.is_some(),
         )? {
-            record["artifacts"] = json!(artifacts::publish_run_report(
+            record["artifacts"] = json!(artifacts::publish_all(
                 ctx.top,
                 ctx.state_dir,
                 ctx.run,
