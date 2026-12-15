@@ -47,6 +47,8 @@ Each term has one meaning in these docs.
 | **Signal** | A fact about a change that adds steps to its run. Signals only add work. |
 | **Second opinion** | One more review of the change, by a model from another family. |
 | **Spec** | `spec.md`: the plan of a run, in plain prose. The owner approves the part above the `---` line. |
+| **Specialist planner** | An AI subagent that writes one brief for a specialty at `plan`, before the main planner writes the spec. Its role is `planner.<id>`. See [the contract](contract.md#specialties). |
+| **Specialty** | A kind of work that needs planning from one view, such as UI work from a design file. An external pack defines it; rules on the request, then the judge, match it at `start`. See [the contract](contract.md#specialties). |
 | **Statement** | A small record that one step ran on one change, with its result. It is signed with the owner's git key. |
 | **Step** | One unit of work that the core gives to the agent. The core checks it before the next step. |
 | **Switched build** | One build of a private copy of the source that holds every mutant of a change, each behind a switch. A mutant is then one test run with its switch set, without a rebuild. See [the contract](contract.md#mutation-switched-build). |

@@ -209,9 +209,16 @@ pub fn harness_dispatch(
             },
         },
     };
+    // A specialist planner, `planner.<id>`, runs as the harness's planner agent when the
+    // harness has no agent of its own name. Its brief names its specialty.
+    let parent = role.strip_prefix("planner.").map(|_| "planner");
     let agent = harness.and_then(|harness| {
         if harness.agents.iter().any(|agent| agent == role) {
             Some(role)
+        } else if let Some(parent) =
+            parent.filter(|parent| harness.agents.iter().any(|agent| agent == parent))
+        {
+            Some(parent)
         } else {
             harness.default_agent.as_deref()
         }
@@ -230,7 +237,7 @@ pub fn harness_dispatch(
         };
         missing("agent", reason, next);
     }
-    let brief = if agent == Some(role) {
+    let brief = if agent == Some(role) || (parent.is_some() && agent == parent) {
         brief.to_string()
     } else {
         format!("Act as the {role} for this run. {brief}")

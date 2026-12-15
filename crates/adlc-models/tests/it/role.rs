@@ -11,13 +11,23 @@ fn roles_round_trip_and_use_contract_strengths() {
         ("judge", Strength::Cheap, false),
         ("second-opinion", Strength::Frontier, false),
         ("approver", Strength::Mid, false),
+        ("planner.design", Strength::Frontier, true),
     ] {
         let role = Role::parse(name).unwrap();
         assert_eq!(role.as_str(), name);
         assert_eq!(role.default_strength(), strength);
         assert_eq!(role.reads_repo(), reads);
     }
-    for bad in ["advisor", "reviewer.", "reviewer", "unknown", "reviewer. "] {
+    for bad in [
+        "advisor",
+        "reviewer.",
+        "reviewer",
+        "unknown",
+        "reviewer. ",
+        "planner.",
+        "planner.Design",
+        "planner.1x",
+    ] {
         assert!(Role::parse(bad).is_err(), "{bad}");
     }
 }

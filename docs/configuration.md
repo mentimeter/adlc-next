@@ -180,6 +180,38 @@ The core sets these variables for each capture command. You do not set them.
 | `ADLC_VISUAL_OUT` | An empty folder outside the checkout, for the `<shot>.png` files. | Always set. |
 | `ADLC_VISUAL_TARGETS` | A file with one story file or page on each line. | Always set. |
 
+### Specialties
+
+A **specialty** sends planning for one kind of work to a specialist planner on its own model first. The main
+planner then writes the spec from the specialist's brief.
+
+The built-in `design` pack is a specialty for UI work from a design, such as a Figma link. It is opt-in:
+
+```json
+{ "packs": { "use": ["accessibility", "design", "rust-lint", "typescript-lint"] } }
+```
+
+Add your own specialty with the `specialty` block of an [external rule pack](contract.md#external-rule-packs):
+
+```json
+{"schema": "adlc.external-pack/1", "id": "brand", "version": "1.0.0",
+  "specialty": {"description": "Marketing pages that follow the brand book.",
+    "hosts": ["brand.example"], "words": ["landing page"], "brief": "guide.md"}}
+```
+
+- `hosts` and `words` match the request. Requests that no rule matches go to the judge with `description`.
+- `brief` is the guide that the specialist planner reads: what to look at and what to write.
+- Pin the specialist's model with `models.roles."planner.<id>"`. Without it, the specialist uses the `planner`
+  setting:
+
+  ```json
+  { "models": { "roles": { "planner.design": { "model": "acme/design-large" } } } }
+  ```
+
+- A harness that cannot pick a model per dispatch, such as Claude Code, runs the specialist on its session model.
+  The dispatch's `unmapped` entry says so.
+- [Contract §11.2, "Specialties"](contract.md#specialties) has the exact rules.
+
 ### Signals
 
 You can add paths to the `sensitive-code` and `trust-root-change` signals. You cannot remove built-in paths.

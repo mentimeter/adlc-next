@@ -950,6 +950,26 @@ impl Engine {
                 },
             )?;
             check_start_git_deadline(phased)?;
+            // The specialties of the request, decided once (contract 11.2, "Specialties").
+            let plans = st.existing_work.is_none()
+                && crate::signals::load(&dir)?
+                    .is_some_and(|run| run.derived.steps.iter().any(|step| step == "plan"));
+            let specialty_notice =
+                crate::specialty::start(&repo.top, &dir, &st.request, plans, &mut |budget| {
+                    if phased {
+                        match budget {
+                            ReplyBudget::Work(limit) => {
+                                announce(ReplyBudget::Staged(limit, "judge"))
+                            }
+                            other => announce(other),
+                        }
+                    } else if !(issue_budget || relation_work_frame)
+                        || !matches!(budget, ReplyBudget::Work(_))
+                    {
+                        announce(budget);
+                    }
+                })?;
+            check_start_git_deadline(phased)?;
             self.probe(&mut st, repo);
             check_start_git_deadline(phased)?;
             self.refresh_team_review(&st, repo, announce)?;
@@ -1004,6 +1024,7 @@ impl Engine {
             let build_notice = crate::stale_core::build_base_notice(repo, &st, claude_code);
             for notice in [
                 base_notice,
+                specialty_notice,
                 base_tests_notice,
                 issue_notice,
                 grant_notice,

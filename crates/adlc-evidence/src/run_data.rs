@@ -54,6 +54,12 @@ pub fn listed(file: &str) -> bool {
     if NAMES.contains(&file) {
         return true;
     }
+    if let Some(id) = file
+        .strip_prefix("brief-")
+        .and_then(|name| name.strip_suffix(".md"))
+    {
+        return specialty_id(id);
+    }
     let Some((digits, id)) = file
         .strip_prefix("review-r")
         .and_then(|name| name.strip_suffix(".json"))
@@ -76,6 +82,17 @@ pub fn listed(file: &str) -> bool {
             "second-opinion",
         ]
         .contains(&id)
+}
+
+/// Whether `id` can name a specialty: the id rule of external packs, 1 to 32 characters of
+/// `a-z`, `0-9` and `-`, starting with a letter. A specialist planner's brief is
+/// `brief-<id>.md` (contract 11.2, "Specialties").
+fn specialty_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 /// The broader signals-only file-name rule, without a run or mode exemption.

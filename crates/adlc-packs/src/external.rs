@@ -90,6 +90,8 @@ pub struct ExternalPack {
     pub prose: BTreeMap<String, (String, String)>,
     /// The check command, when the pack has one. The first word is a file of the pack.
     pub check: Option<Vec<String>>,
+    /// The pack's specialty, when it has one (§11.2, "Specialties").
+    pub specialty: Option<Box<crate::specialty::Specialty>>,
 }
 
 /// The state of a configured external pack in a run.
@@ -363,7 +365,15 @@ pub fn validate(
         .ok_or_else(|| format!("{MANIFEST} must hold a JSON object."))?;
     only_keys(
         object,
-        &["schema", "id", "version", "rules", "prose", "check"],
+        &[
+            "schema",
+            "id",
+            "version",
+            "rules",
+            "prose",
+            "check",
+            "specialty",
+        ],
         "",
     )?;
     if object.get("schema").and_then(Value::as_str) != Some(SCHEMA) {
@@ -386,26 +396,14 @@ pub fn validate(
         ));
     }
 
-    let prose_fields = object
-        .get("prose")
-        .and_then(Value::as_object)
-        .ok_or_else(|| format!("{MANIFEST} needs a `prose` object."))?;
-    only_keys(prose_fields, &ROLES, "prose.")?;
-    if prose_fields.is_empty() {
-        return Err(format!(
-            "{MANIFEST} prose must name a file for at least one role."
-        ));
-    }
-    let mut prose = BTreeMap::new();
-    for (role, file) in prose_fields {
-        let file = file.as_str().unwrap_or_default();
+    let read_prose = |file: &str, field: &str| -> Result<String, String> {
         if file == MANIFEST || !path_valid(file) {
             return Err(format!(
-                "{MANIFEST} prose.{role} must name a file inside the pack folder."
+                "{MANIFEST} {field} must name a file inside the pack folder."
             ));
         }
         let bytes = files.get(file).ok_or_else(|| {
-            format!("The prose file `{file}` of prose.{role} is not in the pack folder.")
+            format!("The prose file `{file}` of {field} is not in the pack folder.")
         })?;
         if bytes.len() > MAX_PROSE_BYTES {
             return Err(format!(
@@ -419,7 +417,31 @@ pub fn validate(
         if text.trim().is_empty() {
             return Err(format!("The prose file `{file}` is empty."));
         }
-        prose.insert(role.clone(), (file.to_owned(), text.to_owned()));
+        Ok(text.to_owned())
+    };
+    let specialty = object
+        .get("specialty")
+        .map(|block| crate::specialty::parse(block, &read_prose).map(Box::new))
+        .transpose()?;
+    // A pack with a specialty may hold no other rules or prose.
+    let empty = Map::new();
+    let prose_fields = match object.get("prose") {
+        None if specialty.is_some() => &empty,
+        value => value
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{MANIFEST} needs a `prose` object."))?,
+    };
+    only_keys(prose_fields, &ROLES, "prose.")?;
+    if prose_fields.is_empty() && specialty.is_none() {
+        return Err(format!(
+            "{MANIFEST} prose must name a file for at least one role."
+        ));
+    }
+    let mut prose = BTreeMap::new();
+    for (role, file) in prose_fields {
+        let file = file.as_str().unwrap_or_default();
+        let text = read_prose(file, &format!("prose.{role}"))?;
+        prose.insert(role.clone(), (file.to_owned(), text));
     }
 
     let check = match object.get("check") {
@@ -460,11 +482,14 @@ pub fn validate(
         }
     };
 
-    let entries = object
-        .get("rules")
-        .and_then(Value::as_array)
-        .filter(|rules| !rules.is_empty())
-        .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?;
+    let no_rules = Vec::new();
+    let entries = match object.get("rules") {
+        None if specialty.is_some() => &no_rules,
+        value => value
+            .and_then(Value::as_array)
+            .filter(|rules| !rules.is_empty() || specialty.is_some())
+            .ok_or_else(|| format!("{MANIFEST} needs a nonempty `rules` list."))?,
+    };
     let mut rules: Vec<Rule> = Vec::new();
     for entry in entries {
         let fields = entry
@@ -546,6 +571,7 @@ pub fn validate(
         rules,
         prose,
         check,
+        specialty,
     })
 }
 

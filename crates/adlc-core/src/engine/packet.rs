@@ -435,17 +435,33 @@ impl Engine {
         } else {
             dispatch
         };
-        // No planner starts while the run waits for the owner.
+        // No planner or specialist planner starts while the run waits for the owner.
         let owner_waits = st.waiting_for == WaitingFor::Owner;
         let dispatch = dispatch.filter(|d| {
-            !nothing_to_relay && !eval_approved && (!owner_waits || d.role != "planner")
+            !nothing_to_relay
+                && !eval_approved
+                && (!owner_waits || (d.role != "planner" && !d.role.starts_with("planner.")))
         });
         // The planner and the builder get team rules from the run base only. A
         // builder that continues in its own session keeps the file its dispatch named.
         // The builder's brief also carries the commit subject line. The owner's title rule
         // reaches neither role: it is for the pull request title only.
         let team_rules = match dispatch.as_ref().map(|d| d.role.as_str()) {
-            Some("planner") => team_rules_line(&repo.top, &state_dir)?,
+            Some("planner") => {
+                let line = team_rules_line(&repo.top, &state_dir)?;
+                // The main planner plans from the specialist briefs (contract 11.2, "Specialties").
+                let briefs =
+                    if matches!(step.as_str(), Some("plan" | "questions" | "plan-approval")) {
+                        crate::specialty::briefs_line(&state_dir, &st.run)
+                    } else {
+                        String::new()
+                    };
+                if briefs.is_empty() {
+                    line
+                } else {
+                    format!("{line}\n{briefs}")
+                }
+            }
             Some("builder") => format!(
                 "{}\n{}",
                 crate::pull_request_step::COMMIT_SUBJECT_LINE,
@@ -476,7 +492,7 @@ impl Engine {
         }
         let matches_dispatch = |flight: &crate::dispatch_state::InFlight| {
             dispatch.as_ref().is_some_and(|d| {
-                matches!(d.role.as_str(), "planner" | "builder")
+                crate::dispatch_state::tracked(&d.role)
                     && d.role == flight.role
                     && step.as_str() == Some(flight.step.as_str())
             })
@@ -533,6 +549,8 @@ impl Engine {
                     } else {
                         crate::planning::personal_brief(d.brief, level)
                     }
+                } else if let Some(id) = d.role.strip_prefix("planner.") {
+                    crate::specialty::template(d.brief, id, &st.run, &state_dir).into()
                 } else {
                     d.brief.into()
                 };
@@ -708,6 +726,13 @@ impl Engine {
                 round: crate::reopen::round_number(&state_dir, st.open),
             };
             dispatch["title"] = json!(crate::session_title::dispatch_title(step, role, marks));
+        }
+        if dispatch
+            .as_ref()
+            .and_then(|d| d["role"].as_str())
+            .is_some_and(|role| role.starts_with("planner."))
+        {
+            instruction = crate::specialty::INSTRUCTION.replace("{run}", &st.run);
         }
         if let Some(dispatch) = &dispatch
             && let Some(id) = dispatch["role"]

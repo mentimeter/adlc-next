@@ -40,6 +40,21 @@ pub enum Source {
     Config,
 }
 
+impl Choice {
+    /// The packs whose specialties the run matches: each external pack, then each active
+    /// built-in specialty pack, by id (§11.2, "Specialties").
+    pub fn specialty_packs(&self) -> Vec<crate::external::External> {
+        let mut packs = self.external.clone();
+        packs.extend(
+            self.packs
+                .iter()
+                .filter_map(|pack| crate::specialty::builtin(&pack.id)),
+        );
+        packs.sort_by(|a, b| a.config.id.cmp(&b.config.id));
+        packs
+    }
+}
+
 impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -90,6 +105,7 @@ fn asset_error(message: String) -> PackError {
 /// Every built-in rule pack, sorted by id.
 ///
 /// - `accessibility`: the accessibility review prose.
+/// - `design`: the opt-in specialty for UI work from a design (§11.2, "Specialties").
 /// - `<language>-lint`: the lint rule data of each built-in language pack.
 /// - `storybook`: the opt-in story checks.
 /// - `visual-check`: the opt-in screenshot comparison.
@@ -131,6 +147,14 @@ pub fn builtin() -> Result<&'static [RulePack], PackError> {
                 id: storybook::ID.into(),
                 digest: digest(storybook::DATA),
                 rules: storybook::defaults()?.rules.clone(),
+                opt_in: true,
+            });
+            let design = crate::specialty::builtin_files(crate::specialty::DESIGN_ID)
+                .expect("built-in design pack");
+            packs.push(RulePack {
+                id: crate::specialty::DESIGN_ID.into(),
+                digest: crate::external::digest(&design),
+                rules: BTreeSet::new(),
                 opt_in: true,
             });
             packs.push(RulePack {
@@ -819,9 +843,10 @@ mod tests {
         let packs = builtin().unwrap();
         let ids: Vec<_> = packs.iter().map(|pack| pack.id.clone()).collect();
         // The accessibility prose, one `<language>-lint` pack per language pack with lint data,
-        // and the opt-in storybook and visual-check packs.
+        // and the opt-in design, storybook and visual-check packs.
         let mut expected = vec![
             "accessibility".to_owned(),
+            "design".to_owned(),
             "storybook".to_owned(),
             "visual-check".to_owned(),
         ];
@@ -838,12 +863,12 @@ mod tests {
             assert_eq!(pack.digest.len(), "sha256:".len() + 64, "{pack:?}");
             assert_eq!(
                 pack.rules.is_empty(),
-                pack.id == "accessibility",
+                pack.id == "accessibility" || pack.id == "design",
                 "{pack:?}"
             );
             assert_eq!(
                 pack.opt_in,
-                pack.id == "storybook" || pack.id == "visual-check",
+                pack.id == "design" || pack.id == "storybook" || pack.id == "visual-check",
                 "{pack:?}"
             );
         }

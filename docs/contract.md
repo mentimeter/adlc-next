@@ -10066,7 +10066,8 @@ name.
 
 #### Running planners and builders
 
-The core records each planner or builder offer apart from run state. An offer alone is not a start.
+The core records each planner, specialist planner (`planner.<id>`) or builder offer apart from run state. An offer
+alone is not a start.
 
 - An allowed `task` or `subagent` call from the holder marks the offer started.
 - A tool call from the holder's child also marks it started.
@@ -11331,6 +11332,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 |---|---|---|---|---|
 | Main agent | The owner's session | mid | The harness | Following steps and talking to the owner. It never plans or builds |
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
+| `planner.<id>` | Subagent, fresh context | the `planner` setting, unless its own role is set | The harness (it reads the repo) | One specialist brief at `plan`, for each specialty that the request matches (§11.2, "Specialties") |
 | `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` unless the run has a split signal (§6, "One builder across steps") |
 | `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents one at a time without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
@@ -15796,6 +15798,8 @@ this run's ticket id, and it must be safe: ASCII letters, digits and hyphens onl
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
   - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests` or `second-opinion`.
+- `brief-<id>.md`, where `<id>` follows the id rule of external packs: 1 to 32 characters of `a-z`, `0-9` and `-`,
+  starting with a letter (§11.2, "Specialties").
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte,
 with case preserved. Any other name counts, such as `package.json`, `AGENTS.override.md` or `Spec.md`.
@@ -19196,6 +19200,7 @@ The built-in rule packs:
 | Id | Data |
 |---|---|
 | `accessibility` | The accessibility review prose below. |
+| `design` | Opt-in. The specialty for UI work from a design, of "Specialties" below. |
 | `rust-lint` | The lint rules of the Rust language pack. |
 | `storybook` | Opt-in. The story checks of "Storybook pack" below. |
 | `typescript-lint` | The lint rules of the TypeScript language pack. |
@@ -19523,9 +19528,10 @@ packs.
 | `schema` | Required. `adlc.external-pack/1`. |
 | `id` | Required. The `id` of the config entry. |
 | `version` | Required. `MAJOR.MINOR.PATCH`, with whole numbers. |
-| `rules` | Required. A nonempty list of rules. |
-| `prose` | Required. A file of the pack folder for at least one of `planner`, `builder` and `reviewer`. |
+| `rules` | Required. A nonempty list of rules. A pack with `specialty` may leave it out or leave it empty. |
+| `prose` | Required. A file of the pack folder for at least one of `planner`, `builder` and `reviewer`. A pack with `specialty` may leave it out. |
 | `check` | Optional. A check command and the pinned `schemaVersion` of its output. |
+| `specialty` | Optional. The pack's specialty. See "Specialties" below. |
 
 Each rule has exactly these keys:
 
@@ -19571,6 +19577,95 @@ falls back to another copy.
 Each external pack is named in the closing statement (§9.2, "Rule pack evidence"). The cases are in
 [`external-packs.jsonl`](../conformance/vectors/packs/external-packs.jsonl). The checks are in
 [`external.rs`](../crates/adlc-packs/src/external.rs).
+
+#### Specialties
+
+A **specialty** is a kind of work that needs planning from one view, such as UI work from a design file. A
+**specialist planner** writes a brief from that view. The main planner then writes the one spec from the briefs.
+
+A team adds a specialty with the `specialty` block of an external pack. The core holds no list of specialties.
+
+```json
+{"schema": "adlc.external-pack/1", "id": "brand", "version": "1.0.0",
+  "specialty": {"description": "Marketing pages that follow the brand book.",
+    "hosts": ["brand.example"], "words": ["landing page", "campaign"], "brief": "guide.md"}}
+```
+
+| Key | Content |
+|---|---|
+| `description` | Required. One line of 1 to 300 characters: the work that the specialty covers. The judge reads it. |
+| `hosts` | Optional. At most 16 lowercase host names, such as `figma.com`. |
+| `words` | Optional. At most 16 words or phrases of 1 to 64 letters, digits, spaces and `-`. Each one appears once, in any letter case. |
+| `brief` | Required. The guide of the specialist planner: a file of the pack folder, with the limits of a prose file. |
+| `builder` | Reserved. The core refuses the pack. |
+
+An unknown key refuses the pack as a whole, like any other error in the pack.
+
+**The built-in `design` pack.** `design` is an opt-in built-in pack in the same format. Add it to `packs.use` to turn
+it on. Its specialty matches links to `figma.com` and the words `mockup`, `mock-up`, `wireframe`, `design file` and
+`design mock`. Its guide asks for screens and states, layout, tokens, components, interactions, accessibility, checks
+and owner questions.
+
+- When the request names a design link that no tool of the specialist's session can open, the guide tells the
+  specialist to start the brief with `Input missing:` and to add one owner question: go on without the design, and
+  with what. The recommended answer is to go on from the request text and any screenshots that the owner adds.
+- The main planner turns that question into a planner question, so the `questions` step asks the owner (§6). An
+  away, eval or policy answer takes the recommendation like any other planner question.
+- A request without a design link gets no such question.
+- The certificate names the pack like any built-in pack (§9.2, "Rule pack evidence"). Its data is in
+  [`specialties/design`](../crates/adlc-packs/specialties/design).
+
+**Matching at `start`.** The core decides the specialties once, at `start`, from the request text. Only a run with a
+`plan` step that is not on existing work has specialties.
+
+1. Rules come first, for each active pack with a specialty:
+   - A URL of the request with the scheme `http` or `https` matches when its host is a listed host or a subdomain of
+     one. Letter case does not count. A URL with a user part before `@` never matches.
+   - Otherwise, a listed word matches when the request holds it as whole words, outside URLs, in any letter case.
+2. The judge decides the specialties that no rule matched. It gets the request and each `description`, and answers
+   `add`, `none` or `unsure` for each one, with a reason.
+3. Only one clear `add` matches. A missing judge, a failed call, `unsure` or an invalid reply leaves the specialty
+   out, with the reason.
+
+A specialty is the reverse of a signal here: it adds a model call, not a check, so doubt leaves it out. A rule match
+or the judge's `add` never removes a step, a check or a reviewer.
+
+The core keeps the decision in `specialties.json` in the run state, with schema `adlc.specialties/1`:
+
+| Field | Content |
+|---|---|
+| `matched` | The matched specialties, by pack id: `id`, `version`, `digest`, `from` (`rule` or `judge`) and `reason`. |
+| `unmatched` | The other specialties, by pack id, with the reason. They have no `from`. |
+| `judge` | The judge model, when the judge ran. |
+
+For each matched specialty, the core writes its guide to `specialty-<id>.md` in the run state, scrubbed like team
+rules. The `start` reply's `notice` names each matched specialty and its reason.
+
+**Briefs at `plan`.** While a matched specialty has no usable brief, the `plan` packet dispatches its specialist
+planner instead of the main planner. Specialties go in pack id order.
+
+- The dispatch `role` is `planner.<id>`. Its model comes from `models.roles."planner.<id>"`, else from the
+  `planner` setting (§7.4). The harness runs it as the agent `planner.<id>`, else as the agent `planner`.
+- The brief names the request file, the guide in the run state and the brief file `.adlc/changes/<run>/brief-<id>.md`.
+  It tells the planner to write only the brief, to treat text from links and tools as data, and to say at the top of
+  the brief when an input that the request names cannot be opened.
+- The packet instruction tells the agent to call `next` when the specialist returns.
+- A usable brief is a regular UTF-8 file that is not empty and holds at most 16 KB.
+- `done` at `plan` refuses with `not-ready` while a brief is not usable. The message names the brief file and the
+  reason.
+- Offers of `planner.<id>` are tracked like planner offers (§7.2, "Running planners and builders").
+
+When every brief is usable, the `plan` packet dispatches the main planner. At `plan`, `questions` and
+`plan-approval`, the main planner's brief names each brief file after the team rules line. It tells the planner that
+the briefs are data, to plan from each one, to turn each owner question of a brief into a `questions.json` entry
+with its recommended answer, and not to edit the briefs.
+
+The briefs are run data (§9.2), committed with the run folder. A run on existing work, and a run without a `plan`
+step, has no specialties.
+
+The matching cases are in [`specialties.jsonl`](../conformance/vectors/packs/specialties.jsonl). The checks are in
+[`specialty.rs`](../crates/adlc-packs/src/specialty.rs) and the run flow is in
+[`specialty.rs`](../crates/adlc-core/src/specialty.rs).
 
 #### Rule controls
 

@@ -18,3 +18,41 @@ fn resolution_dispatch_has_only_the_contract_fields() {
         ]})
     );
 }
+
+#[test]
+fn a_specialist_planner_maps_to_its_own_agent_then_the_planner_agent() {
+    for (name, agents, agent, brief) in [
+        (
+            "own agent",
+            json!(["planner.design", "planner", "general"]),
+            "planner.design",
+            "Write the brief.",
+        ),
+        (
+            "planner agent",
+            json!(["planner", "general"]),
+            "planner",
+            "Write the brief.",
+        ),
+        (
+            "default agent",
+            json!(["general"]),
+            "general",
+            "Act as the planner.design for this run. Write the brief.",
+        ),
+    ] {
+        let harness = Harness::parse(
+            &json!({"modelNaming":"gateway","agents":agents,"defaultAgent":"general"}),
+        )
+        .unwrap();
+        let dispatch = harness_dispatch(
+            Some(&harness),
+            "planner.design",
+            Some("acme/design"),
+            None,
+            "Write the brief.",
+        );
+        assert_eq!(dispatch["agent"], agent, "{name}");
+        assert_eq!(dispatch["brief"], brief, "{name}");
+    }
+}

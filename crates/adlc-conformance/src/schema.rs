@@ -2965,6 +2965,25 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "packs/specialties.jsonl",
+        id_prefix: "specialties.",
+        fields: &[
+            // The `hosts` and `words` of a pack's specialty block.
+            req("specialty", Ty::Obj),
+            req("request", Ty::Str),
+            // `match`: `host`, `word` or null, and the matched `value`.
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let expect = &v["expect"];
+            match expect["match"].as_str() {
+                Some("host" | "word") if expect["value"].is_string() => Ok(()),
+                None if expect["match"].is_null() && expect.get("value").is_none() => Ok(()),
+                _ => Err("expect.match is host or word with a value, or null".into()),
+            }
+        },
+    },
+    Spec {
         file: "packs/visual-check.jsonl",
         id_prefix: "visual-check.",
         fields: &[

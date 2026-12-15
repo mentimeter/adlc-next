@@ -1,0 +1,11 @@
+{
+  "schema": "adlc.external-pack/1",
+  "id": "design",
+  "version": "1.0.0",
+  "specialty": {
+    "description": "UI work built from a design: a design file, a mock, a wireframe or a screenshot of the target screen.",
+    "hosts": ["figma.com"],
+    "words": ["mockup", "mock-up", "wireframe", "design file", "design mock"],
+    "brief": "guide.md"
+  }
+}

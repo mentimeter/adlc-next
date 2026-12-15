@@ -18,13 +18,10 @@ pub struct Resolution {
 }
 
 pub fn resolve(cfg: &ModelsConfig, role: &Role) -> Resolution {
-    let setting = cfg.roles.get(&role.as_str()).or_else(|| {
-        if matches!(role, Role::Reviewer(_)) {
-            cfg.roles.get("reviewer")
-        } else {
-            None
-        }
-    });
+    let setting = cfg
+        .roles
+        .get(&role.as_str())
+        .or_else(|| role.parent().and_then(|parent| cfg.roles.get(parent)));
     let (model, strength) = match setting.map(|r| &r.choice) {
         Some(Choice::Model(model)) => (model.clone(), None),
         other => {

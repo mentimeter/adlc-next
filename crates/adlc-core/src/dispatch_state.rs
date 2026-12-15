@@ -170,6 +170,12 @@ fn clear(dir: &Path) -> io::Result<()> {
     }
 }
 
+/// Whether the core tracks offers of `role`: the planner, a specialist planner
+/// (`planner.<id>`) and the builder.
+pub(crate) fn tracked(role: &str) -> bool {
+    matches!(role, "planner" | "builder") || role.starts_with("planner.")
+}
+
 pub(crate) fn record_offer(
     dir: &Path,
     step: &str,
@@ -188,7 +194,7 @@ fn record_offer_at(
     holder: &str,
     now: u64,
 ) -> io::Result<()> {
-    if !matches!(role, "planner" | "builder") {
+    if !tracked(role) {
         return Ok(());
     }
     let _lock = lock(dir)?;

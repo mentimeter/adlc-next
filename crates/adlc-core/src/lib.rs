@@ -133,4 +133,5 @@ mod tests {
 }
 pub mod eval;
 pub mod signals;
+mod specialty;
 mod test_command;

@@ -178,7 +178,7 @@ fn invalid_config_errors_name_the_exact_path() {
 
 #[test]
 fn strength_role_and_effort_overrides_apply() {
-    let cfg = ModelsConfig::from_config_json(Some(r#"{"otherSetting":true,"models":{"strengths":{"mid":["acme/m","globex/m"],"frontier":"acme/f"},"roles":{"planner":"mid","reviewer":"frontier","reviewer.security":{"model":"globex/f","effort":"low"},"judge":{"strength":"frontier"}},"effort":{"mid":"medium","frontier":"high"}}}"#)).unwrap();
+    let cfg = ModelsConfig::from_config_json(Some(r#"{"otherSetting":true,"models":{"strengths":{"mid":["acme/m","globex/m"],"frontier":"acme/f"},"roles":{"planner":"mid","reviewer":"frontier","reviewer.security":{"model":"globex/f","effort":"low"},"judge":{"strength":"frontier"},"planner.design":{"model":"globex/design"}},"effort":{"mid":"medium","frontier":"high"}}}"#)).unwrap();
     assert_eq!(resolve(&cfg, &Role::Planner).model.as_str(), "acme/m");
     assert_eq!(
         resolve(&cfg, &Role::Planner).effort.as_deref(),
@@ -195,6 +195,13 @@ fn strength_role_and_effort_overrides_apply() {
     assert_eq!(pinned.model.as_str(), "globex/f");
     assert_eq!(pinned.effort.as_deref(), Some("low"));
     assert_eq!(pinned.strength, None);
+    // A specialist planner takes its own setting, else the planner's.
+    for (role, model) in [
+        (Role::Specialist("design".into()), "globex/design"),
+        (Role::Specialist("data".into()), "acme/m"),
+    ] {
+        assert_eq!(resolve(&cfg, &role).model.as_str(), model, "{role:?}");
+    }
 }
 
 #[test]

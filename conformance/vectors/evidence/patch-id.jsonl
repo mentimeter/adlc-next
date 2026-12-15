@@ -34,3 +34,7 @@
 {"id":"patch-id.head-gitlink-root","section":"9.2","issue":317,"run":"T-1","path":".adlc/changes/T-1/spec.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":true,"headGitlink":"dependency"}
 {"id":"patch-id.head-gitlink-nested","section":"9.2","issue":317,"run":"T-1","path":".adlc/changes/T-1/spec.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":true,"headGitlink":"vendor/dependency"}
 {"id":"patch-id.premortem","section":"9.2","issue":233,"run":"T-1","path":".adlc/changes/T-1/premortem.json","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":true}
+{"id":"patch-id.specialty-brief","section":"9.2","run":"T-1","path":".adlc/changes/T-1/brief-design.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":true}
+{"id":"patch-id.specialty-brief-bad-id","section":"9.2","run":"T-1","path":".adlc/changes/T-1/brief-Design.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}
+{"id":"patch-id.specialty-brief-no-id","section":"9.2","run":"T-1","path":".adlc/changes/T-1/brief-.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}
+{"id":"patch-id.specialty-brief-other-run","section":"9.2","run":"T-1","path":".adlc/changes/T-2/brief-design.md","oldMode":"000000","newMode":"100644","otherPaths":[],"exempt":false}

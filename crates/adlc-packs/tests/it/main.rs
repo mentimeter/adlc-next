@@ -36,6 +36,7 @@ mod process_groups;
 mod rule_pack_vectors;
 mod rust_pack;
 mod snapshot_diff;
+mod specialty_vectors;
 mod static_overlap;
 mod steps;
 mod test_data;

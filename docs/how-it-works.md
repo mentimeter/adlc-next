@@ -159,6 +159,8 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 **Roles that read or change the repository** run inside the harness, as subagents:
 
 - The **planner** writes the ticket and the spec.
+- A **specialist planner** writes a brief from one view, such as design, before the planner starts. A team adds
+  a [specialty](contract.md#specialties) in an external pack; the core matches it to the request.
 - The **builder** writes tests and code.
 - A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer.
 - A **fixer** fixes the confirmed findings.
@@ -277,8 +279,8 @@ A **pack** is a folder of data. It holds no program code. It names the commands 
   The [visual-check](contract.md#visual-check-pack) pack compares screenshots of the base and the change. A stable
   difference is a finding for the reviewer and the owner; a flaky one is a warning.
 - An **external rule pack** is a rule pack in a folder of the repository. The core reads it from the run's base
-  commit, checks it as a whole and names its digest in the certificate. It only adds rules and prose. See
-  [the contract](contract.md#external-rule-packs).
+  commit, checks it as a whole and names its digest in the certificate. It only adds rules, prose and a
+  [specialty](contract.md#specialties). See [the contract](contract.md#external-rule-packs).
 
 ## Settings
 

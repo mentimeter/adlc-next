@@ -50,6 +50,9 @@ pub enum Role {
     Approver,
     /// Process-owned eval role. Deliberately absent from `parse`.
     EvalOwner,
+    /// The specialist planner of one specialty, `planner.<id>` (contract 11.2, "Specialties").
+    /// It writes one brief for the main planner. Without its own setting it uses the planner's.
+    Specialist(String),
 }
 
 impl Role {
@@ -64,6 +67,11 @@ impl Role {
             "premortem" => Ok(Self::Premortem),
             "approver" => Ok(Self::Approver),
             _ => {
+                if let Some(id) = text.strip_prefix("planner.")
+                    && specialty_id(id)
+                {
+                    return Ok(Self::Specialist(id.into()));
+                }
                 if let Some(id) = text.strip_prefix("reviewer.")
                     && !id.is_empty()
                     && id
@@ -72,7 +80,7 @@ impl Role {
                 {
                     return Ok(Self::Reviewer(id.into()));
                 }
-                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion, premortem or approver.".into())
+                Err("Choose planner, builder, reviewer.<id>, verifier, fixer, judge, second-opinion, premortem, approver or planner.<specialty>.".into())
             }
         }
     }
@@ -89,12 +97,13 @@ impl Role {
             Self::Premortem => "premortem".into(),
             Self::Approver => "approver".into(),
             Self::EvalOwner => "eval-owner".into(),
+            Self::Specialist(id) => format!("planner.{id}"),
         }
     }
 
     pub fn default_strength(&self) -> Strength {
         match self {
-            Self::Planner | Self::SecondOpinion => Strength::Frontier,
+            Self::Planner | Self::Specialist(_) | Self::SecondOpinion => Strength::Frontier,
             Self::Judge | Self::Premortem => Strength::Cheap,
             _ => Strength::Mid,
         }
@@ -103,9 +112,28 @@ impl Role {
     pub fn reads_repo(&self) -> bool {
         matches!(
             self,
-            Self::Planner | Self::Builder | Self::Verifier | Self::Fixer
+            Self::Planner | Self::Specialist(_) | Self::Builder | Self::Verifier | Self::Fixer
         )
     }
+
+    /// The role whose setting applies when this role has none of its own.
+    pub fn parent(&self) -> Option<&'static str> {
+        match self {
+            Self::Reviewer(_) => Some("reviewer"),
+            Self::Specialist(_) => Some("planner"),
+            _ => None,
+        }
+    }
+}
+
+/// The id rule of external packs: 1 to 32 characters of `a-z`, `0-9` and `-`, starting with a
+/// letter.
+fn specialty_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

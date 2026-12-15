@@ -116,6 +116,7 @@ mod settings;
 mod signals;
 mod signals_adapter;
 mod signals_harness_judge;
+mod specialty;
 mod start_cleanup;
 mod start_request_relation;
 mod step_table_upgrade;
