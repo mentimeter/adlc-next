@@ -425,7 +425,7 @@ fn builder_hand_back_does_not_record_a_reviewer_dispatch() {
 #[test]
 fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
     let run = Run::new(unavailable, false);
-    let mut reply = run.call("done");
+    let reply = run.call("done");
     let premature = run.call("done");
     assert_eq!(premature["refusal"]["code"], "not-ready", "{premature}");
     assert!(
@@ -435,29 +435,34 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             .contains("has not answered"),
         "{premature}"
     );
-    for id in ["correctness", "security", "tests"] {
+    // One packet names all three reviewers, so the agent dispatches them in parallel.
+    let ids = ["correctness", "security", "tests"];
+    let paths = ids.map(|id| format!(".adlc/changes/{}/review-r1-{id}.json", run.id));
+    let roles = reply["dispatches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["role"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(roles, ids.map(|id| format!("reviewer.{id}")), "{reply}");
+    assert_eq!(reply["dispatch"], reply["dispatches"][0], "{reply}");
+    assert_eq!(reply["mayWrite"], json!(paths), "{reply}");
+    assert!(
+        reply["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("in parallel"),
+        "{reply}"
+    );
+    let root = adlc_core::git::discover(&run.repo.top).unwrap().top;
+    let decide = |tool: &str, args: Value| {
+        run.engine.handle(
+            &json!({"session":"review-statement","op":"tool-before","tool":tool,"args":args}),
+        )
+    };
+    for path in &paths {
         assert_eq!(
-            reply["dispatch"]["role"],
-            format!("reviewer.{id}"),
-            "{reply}"
-        );
-        let path = format!(".adlc/changes/{}/review-r1-{id}.json", run.id);
-        assert_eq!(reply["mayWrite"], json!([path]));
-        let root = adlc_core::git::discover(&run.repo.top).unwrap().top;
-        let decide = |tool: &str, args: Value| {
-            run.engine.handle(
-                &json!({"session":"review-statement","op":"tool-before","tool":tool,"args":args}),
-            )
-        };
-        assert_eq!(
-            decide("write", json!({"filePath":root.join(&path),"content":"{}"}))["decision"],
-            "allow"
-        );
-        assert_eq!(
-            decide(
-                "write",
-                json!({"filePath":root.join("guide.md"),"content":"outside"})
-            )["decision"],
+            decide("write", json!({"filePath":root.join(path),"content":"{}"}))["decision"],
             "allow"
         );
         for command in [
@@ -467,19 +472,41 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             let decision = decide("bash", json!({"command":command,"workdir":root}));
             assert_eq!(decision["decision"], "allow", "{decision}");
         }
-        assert_eq!(
-            decide(
-                "bash",
-                json!({"command":"git commit -m Review -- guide.md","workdir":root})
-            )["decision"],
-            "allow"
-        );
-        run.repo.write(&path, &json!({"findings":[]}).to_string());
-        assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
-        run.commit();
-        reply = run.call("done");
-        assert_eq!(reply["ok"], true, "{reply}");
     }
+    assert_eq!(
+        decide(
+            "write",
+            json!({"filePath":root.join("guide.md"),"content":"outside"})
+        )["decision"],
+        "allow"
+    );
+    assert_eq!(
+        decide(
+            "bash",
+            json!({"command":"git commit -m Review -- guide.md","workdir":root})
+        )["decision"],
+        "allow"
+    );
+    // Answers arrive in any order. A partial set names only the missing reviewer.
+    for path in [&paths[2], &paths[0]] {
+        run.repo.write(path, &json!({"findings":[]}).to_string());
+    }
+    assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
+    run.commit();
+    let partial = run.call("done");
+    assert_eq!(partial["refusal"]["code"], "not-ready", "{partial}");
+    let message = partial["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("reviewer.security has not answered")
+            && !message.contains("reviewer.correctness")
+            && !message.contains("reviewer.tests"),
+        "{partial}"
+    );
+    run.repo
+        .write(&paths[1], &json!({"findings":[]}).to_string());
+    run.commit();
+    let reply = run.call("done");
+    assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
     let statement = run.assert_rich(StepResult::Pass);
     assert!(
@@ -493,13 +520,9 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
 #[test]
 fn keyless_confirmed_finding_goes_to_verifier_fixer_and_harness_rereview() {
     let run = Run::new(unavailable, false);
-    let mut reply = run.call("done");
+    let reply = run.call("done");
+    assert_eq!(reply["dispatches"].as_array().unwrap().len(), 3, "{reply}");
     for id in ["correctness", "security", "tests"] {
-        assert_eq!(
-            reply["dispatch"]["role"],
-            format!("reviewer.{id}"),
-            "{reply}"
-        );
         let findings = if id == "correctness" {
             json!([{"severity":"medium","path":"guide.md","line":1,"text":"Synthetic claim"}])
         } else {
@@ -509,9 +532,9 @@ fn keyless_confirmed_finding_goes_to_verifier_fixer_and_harness_rereview() {
             &format!(".adlc/changes/{}/review-r1-{id}.json", run.id),
             &json!({"findings":findings}).to_string(),
         );
-        run.commit();
-        reply = run.call("done");
     }
+    run.commit();
+    let reply = run.call("done");
     assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
     assert_eq!(
         reply["dispatch"]["title"], "P5 Review · Check findings",

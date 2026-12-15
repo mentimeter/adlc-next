@@ -325,7 +325,10 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     assert_eq!(reply["dispatch"]["model"], expected.model.as_str());
     assert_eq!(
         reply["mayWrite"],
-        json!([format!(".adlc/changes/{run}/review-r1-correctness.json")])
+        json!(
+            ["correctness", "security", "tests"]
+                .map(|id| format!(".adlc/changes/{run}/review-r1-{id}.json"))
+        )
     );
 }
 
@@ -387,31 +390,32 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
-    for (id, words) in [
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    // One packet names every reviewer, each with its own title and model.
+    let dispatches = reply["dispatches"].as_array().unwrap();
+    assert_eq!(dispatches.len(), 3, "{reply}");
+    assert_eq!(reply["dispatch"], dispatches[0], "{reply}");
+    for ((id, words), dispatch) in [
         ("correctness", "Correctness"),
         ("security", "Security"),
         ("tests", "Tests"),
-    ] {
+    ]
+    .into_iter()
+    .zip(dispatches)
+    {
+        assert_eq!(dispatch["role"], format!("reviewer.{id}"), "{reply}");
+        assert_eq!(dispatch["title"], format!("P5 Review · {words}"), "{reply}");
         assert_eq!(
-            reply["dispatch"]["role"],
-            format!("reviewer.{id}"),
-            "{reply}"
-        );
-        assert_eq!(
-            reply["dispatch"]["title"],
-            format!("P5 Review · {words}"),
-            "{reply}"
-        );
-        assert_eq!(
-            reply["dispatch"]["model"].is_null(),
+            dispatch["model"].is_null(),
             expected == "unknown",
             "{reply}"
         );
-        repo.write(reply["mayWrite"][0].as_str().unwrap(), r#"{"findings":[]}"#);
-        commit(&repo);
-        reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
     }
+    for path in reply["mayWrite"].as_array().unwrap() {
+        repo.write(path.as_str().unwrap(), r#"{"findings":[]}"#);
+    }
+    commit(&repo);
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
     assert!(reply["step"].is_null(), "{reply}");
     let chain = adlc_evidence::read_chain(&repo.top, run).unwrap();
     let review = chain
@@ -514,18 +518,17 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
-    let mut reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let dispatches = reply["dispatches"].as_array().unwrap().clone();
+    assert_eq!(dispatches.len(), 3, "{reply}");
+    // The main agent writes every answer itself.
+    for path in reply["mayWrite"].as_array().unwrap() {
+        repo.write(path.as_str().unwrap(), r#"{"findings":[]}"#);
+    }
+    commit(&repo);
+    let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
     for id in ["correctness", "security", "tests"] {
-        assert_eq!(
-            reply["dispatch"]["role"],
-            format!("reviewer.{id}"),
-            "{reply}"
-        );
-        // The main agent writes the answer itself.
-        repo.write(reply["mayWrite"][0].as_str().unwrap(), r#"{"findings":[]}"#);
-        commit(&repo);
-        let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
-        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
         assert!(
             refused["refusal"]["message"]
                 .as_str()
@@ -533,18 +536,39 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
                 .contains(&format!("the core saw no subagent call for reviewer.{id}")),
             "{refused}"
         );
-        assert!(
-            refused["refusal"]["next"]
-                .as_str()
-                .unwrap()
-                .starts_with(&format!("Dispatch reviewer.{id} as given")),
-            "{refused}"
-        );
-        // The holder's subagent call for this reviewer lets the answer count.
-        let call = engine.handle(&json!({"session":"review-fixture","op":"tool-before","parentSession":null,"tool":"task","args":{"prompt":"Review the packet."}}));
-        assert_eq!(call["decision"], "allow", "{call}");
-        reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
     }
+    assert_eq!(
+        refused["refusal"]["next"],
+        "Dispatch only reviewer.correctness, reviewer.security, reviewer.tests as given, commit their answers, then call done.",
+        "{refused}"
+    );
+    // Parallel calls count as serial calls do: each names its own reviewer's packet, in any
+    // order. Two calls leave the third reviewer unproven.
+    let call = |dispatch: &Value| {
+        let brief = dispatch["brief"].as_str().unwrap();
+        let call = engine.handle(&json!({"session":"review-fixture","op":"tool-before","parentSession":null,"tool":"task","args":{"description":dispatch["title"],"prompt":brief}}));
+        assert_eq!(call["decision"], "allow", "{call}");
+    };
+    for dispatch in [&dispatches[2], &dispatches[0]] {
+        call(dispatch);
+    }
+    let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("the core saw no subagent call for reviewer.security")
+            && !message.contains("reviewer.correctness")
+            && !message.contains("reviewer.tests"),
+        "{refused}"
+    );
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Dispatch reviewer.security as given"),
+        "{refused}"
+    );
+    call(&dispatches[1]);
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
     assert!(reply["step"].is_null(), "{reply}");
 }
 

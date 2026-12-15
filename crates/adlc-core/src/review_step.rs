@@ -269,6 +269,31 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         }),
     })
 }
+/// Every reviewer dispatch of the round that waits for answers, for `review` or
+/// `second-opinion`. The agent dispatches them in parallel (contract §6, "Review: routes for
+/// reviewers").
+pub fn reviewer_dispatches(ctx: &CheckCtx, step_id: &str) -> Vec<Dispatch> {
+    let label = if step_id == "second-opinion" {
+        "second-opinion handoff"
+    } else {
+        "review handoff"
+    };
+    step::reviewer_dispatches_kind(ctx.state_dir, step::Kind::for_step(step_id))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|handoff| Dispatch {
+            role: handoff.role,
+            model: None,
+            effort: None,
+            brief: "{request}",
+            input: Some(DispatchInput {
+                label,
+                text: handoff.brief.replace("{run}", ctx.run),
+                file: handoff.file,
+            }),
+        })
+        .collect()
+}
 pub fn may_write(ctx: &CheckCtx) -> Vec<String> {
     step::may_write(ctx.state_dir, ctx.run).unwrap_or_default()
 }

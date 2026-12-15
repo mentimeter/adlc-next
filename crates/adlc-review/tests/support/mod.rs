@@ -160,3 +160,13 @@ impl Provider for FixedReply {
         })
     }
 }
+
+/// A partial set of reviewer answers refuses `done`, names the reviewer that has not
+/// answered and takes no answer.
+pub fn waits_for(result: Result<adlc_review::step::Action, String>, id: &str) {
+    let error = result.unwrap_err();
+    assert!(
+        error.contains(&format!("reviewer.{id} has not answered")),
+        "{error}"
+    );
+}

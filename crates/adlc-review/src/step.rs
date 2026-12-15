@@ -176,18 +176,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         return Ok(None);
     };
     if state.phase == Phase::Answering {
-        let Some(id) = waiting_reviewers(&state).into_iter().next() else {
-            return Ok(None);
-        };
-        let file = dir.join(format!("review-packet-{id}.txt"));
-        return Ok(Some(Handoff {
-            role: format!("reviewer.{id}"),
-            brief: run::HARNESS_BRIEF
-                .replace("{packet}", &file.display().to_string())
-                .replace("{round}", &state.round.to_string())
-                .replace("{id}", &id),
-            file,
-        }));
+        return Ok(reviewer_handoffs(dir, &state).into_iter().next());
     }
     let (role, brief) = match state.phase {
         Phase::Verifying => ("verifier", verify::BRIEF),
@@ -220,15 +209,42 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         file: dir.join(kind.file("-findings.json")),
     }))
 }
+/// Every reviewer dispatch of the round that waits for answers, one handoff each, in
+/// reviewer order. The main agent dispatches them in parallel. Empty in any other phase.
+pub fn reviewer_dispatches_kind(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
+    Ok(match state::load_kind(dir, kind)? {
+        Some(state) if state.phase == Phase::Answering => reviewer_handoffs(dir, &state),
+        _ => vec![],
+    })
+}
+fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
+    waiting_reviewers(state)
+        .into_iter()
+        .map(|id| {
+            let file = dir.join(packet_file(&id));
+            Handoff {
+                role: format!("reviewer.{id}"),
+                brief: run::HARNESS_BRIEF
+                    .replace("{packet}", &file.display().to_string())
+                    .replace("{round}", &state.round.to_string())
+                    .replace("{id}", &id),
+                file,
+            }
+        })
+        .collect()
+}
+fn packet_file(id: &str) -> String {
+    format!("review-packet-{id}.txt")
+}
 pub fn may_write(dir: &Path, run: &str) -> Result<Vec<String>> {
     may_write_kind(dir, run, Kind::Review)
 }
 pub fn may_write_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(match state::load_kind(dir, kind)? {
         Some(state) if state.phase == Phase::Answering => waiting_reviewers(&state)
-            .first()
-            .map(|id| vec![answer_path(run, state.round, id)])
-            .unwrap_or_default(),
+            .iter()
+            .map(|id| answer_path(run, state.round, id))
+            .collect(),
         Some(state) if state.phase == Phase::Fixing => state.may_write,
         Some(state) if state.phase == Phase::Verifying => {
             vec![format!(
@@ -307,8 +323,8 @@ pub fn record_harness_model(dir: &Path, id: &str, model: Option<&str>) -> Result
     };
     if state.phase == Phase::Answering
         && waiting_reviewers(&state)
-            .first()
-            .is_some_and(|current| current == id)
+            .iter()
+            .any(|waiting| waiting == id)
         && crate::reviewers::all().iter().any(|spec| spec.id == id)
     {
         state::write(dir, &model_file(state.round, id), &model)?;
@@ -331,7 +347,7 @@ fn issued_file(kind: Kind, round: u8, role: &str) -> String {
     format!("{}-issued-r{round}-{role}.json", kind.id())
 }
 /// Record that the holder made an allowed subagent call while the step waited for `role`:
-/// `reviewer.<id>` for the reviewer whose answer is due, or `verifier`. The record is kept
+/// `reviewer.<id>` for a reviewer whose answer is due, or `verifier`. The record is kept
 /// for the round. It shows that a subagent call was made. It does not show that the
 /// subagent wrote the file, or which model ran.
 pub fn record_dispatch_issued(dir: &Path, kind: Kind, role: &str) -> Result<()> {
@@ -340,15 +356,42 @@ pub fn record_dispatch_issued(dir: &Path, kind: Kind, role: &str) -> Result<()> 
     };
     let waits_for = match state.phase {
         Phase::Answering => waiting_reviewers(&state)
-            .first()
-            .map(|id| format!("reviewer.{id}")),
-        Phase::Verifying => Some("verifier".to_string()),
-        _ => None,
+            .iter()
+            .any(|id| role.strip_prefix("reviewer.") == Some(id.as_str())),
+        Phase::Verifying => role == "verifier",
+        _ => false,
     };
-    if waits_for.as_deref() == Some(role) {
+    if waits_for {
         state::write(dir, &issued_file(kind, state.round, role), &true)?;
     }
     Ok(())
+}
+/// Record the holder's allowed subagent call while reviewers answer. `call` is the call's
+/// arguments as text. The call counts for the one waiting reviewer whose packet file it
+/// names. A call that names no such packet, or more than one, counts for the first waiting
+/// reviewer that has no call yet. So each reviewer needs its own call, in any order.
+pub fn record_reviewer_call(dir: &Path, kind: Kind, call: &str) -> Result<()> {
+    let Some(state) = state::load_kind(dir, kind)? else {
+        return Ok(());
+    };
+    if state.phase != Phase::Answering {
+        return Ok(());
+    }
+    let waiting = waiting_reviewers(&state);
+    let named = waiting
+        .iter()
+        .filter(|id| call.contains(&packet_file(id)))
+        .collect::<Vec<_>>();
+    let id = match named.as_slice() {
+        [id] => Some(*id),
+        _ => waiting
+            .iter()
+            .find(|id| !issued_record(dir, kind, state.round, &format!("reviewer.{id}"))),
+    };
+    match id {
+        Some(id) => record_dispatch_issued(dir, kind, &format!("reviewer.{id}")),
+        None => Ok(()),
+    }
 }
 /// Forget an earlier call for `role` in this round, when the step starts to wait for it. So
 /// a call from before an owner restart does not count for the new round.
@@ -364,11 +407,13 @@ fn clear_dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> Result<()>
 /// Whether the step may take the file that `role` writes in this round. A record that is
 /// missing, unreadable or not the value that the core wrote never counts as present.
 fn dispatch_issued(ctx: &StepContext, round: u8, role: &str) -> bool {
-    !ctx.dispatch_proof
-        || std::fs::read(ctx.run_dir.join(issued_file(ctx.kind, round, role)))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
-            == Some(true)
+    !ctx.dispatch_proof || issued_record(ctx.run_dir, ctx.kind, round, role)
+}
+fn issued_record(dir: &Path, kind: Kind, round: u8, role: &str) -> bool {
+    std::fs::read(dir.join(issued_file(kind, round, role)))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+        == Some(true)
 }
 fn verdict_file(ctx: &StepContext) -> PathBuf {
     ctx.top.join(format!(
@@ -913,12 +958,9 @@ fn start_harness(
         })
         .collect::<Result<Vec<_>>>()?;
     for (id, packet) in ids.iter().zip(packets) {
-        std::fs::write(ctx.run_dir.join(format!("review-packet-{id}.txt")), packet).map_err(
-            |_| {
-                "Cannot write reviewer packet. Make the run folder writable and retry done."
-                    .to_string()
-            },
-        )?;
+        std::fs::write(ctx.run_dir.join(packet_file(id)), packet).map_err(|_| {
+            "Cannot write reviewer packet. Make the run folder writable and retry done.".to_string()
+        })?;
     }
     for id in ids {
         clear_dispatch_issued(ctx, state.round, &format!("reviewer.{id}"))?;
@@ -932,7 +974,7 @@ fn outside_answers(
     ctx: &StepContext,
     state: &State,
     outside: &[String],
-    current_path: &str,
+    keep: &str,
 ) -> Result<Action> {
     let message = format!(
         "Files changed outside the reviewer answers: {}.",
@@ -955,7 +997,7 @@ fn outside_answers(
         return Ok(Action::Refused {
             message,
             next: format!(
-                "Ask the owner to restore these files to the reviewed tree and commit them. Keep only {current_path} changed, commit it, then call done."
+                "Ask the owner to restore these files to the reviewed tree and commit them. Keep only {keep}, then call done."
             ),
         });
     };
@@ -973,7 +1015,7 @@ fn outside_answers(
     Ok(Action::Refused {
         message,
         next: format!(
-            "Run `{command}` alone from the repository root. Keep only {current_path} changed, commit it, then call done."
+            "Run `{command}` alone from the repository root. Keep only {keep}, then call done."
         ),
     })
 }
@@ -1016,14 +1058,25 @@ fn restore_for(
     };
     Ok(restore.command().map(|command| (restore, command)))
 }
+/// Takes the answers of every waiting reviewer at once, in any order. A missing, unproven or
+/// invalid answer refuses `done`, names each such reviewer and takes no answer.
 fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
     let waiting = waiting_reviewers(state);
-    let current = waiting.first().ok_or_else(|| {
-        "No reviewer is waiting. Restore the saved review state, then call done.".to_string()
-    })?;
-    let current_path = answer_path(ctx.run, state.round, current);
+    let keep = match waiting.as_slice() {
+        [] => {
+            return Err(
+                "No reviewer is waiting. Restore the saved review state, then call done."
+                    .to_string(),
+            );
+        }
+        [id] => format!(
+            "{} changed, commit it",
+            answer_path(ctx.run, state.round, id)
+        ),
+        _ => "the reviewer answers changed, commit them".to_string(),
+    };
     let allowed = state
         .reviewers
         .iter()
@@ -1035,7 +1088,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .cloned()
         .collect::<Vec<_>>();
     if !outside.is_empty() {
-        return outside_answers(ctx, state, &outside, &current_path);
+        return outside_answers(ctx, state, &outside, &keep);
     }
     clear_restore(ctx.run_dir, ctx.kind)?;
     let packet = Packet::between(
@@ -1048,26 +1101,54 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         &state.documents_from,
     )?;
     let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
-    let mut accepted = false;
+    // Check every waiting answer before taking any, so the refusal names each problem.
+    let mut problems = Vec::new();
+    let mut answers = Vec::new();
     for id in waiting {
         let path = answer_path(ctx.run, state.round, &id);
         if !changed.contains(&path) {
-            if !accepted {
-                return Err(format!(
+            problems.push(Problem {
+                reason: format!("reviewer.{id} has not answered in {path}"),
+                error: format!(
                     "reviewer.{id} has not answered. Dispatch it as given, commit {path}, then call done."
-                ));
-            }
-            return Ok(Action::Continue);
+                ),
+                id,
+            });
+            continue;
         }
         if !dispatch_issued(ctx, state.round, &format!("reviewer.{id}")) {
-            if accepted {
-                return Ok(Action::Continue);
-            }
-            return Err(format!(
-                "{path} changed, but the core saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
-            ));
+            problems.push(Problem {
+                reason: format!("the core saw no subagent call for reviewer.{id}, which writes {path}"),
+                error: format!(
+                    "{path} changed, but the core saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
+                ),
+                id,
+            });
+            continue;
         }
-        let findings = read_answer(ctx, state.round, &packet, &id)?;
+        match read_answer(ctx, state.round, &packet, &id) {
+            Ok(findings) => answers.push((id, findings)),
+            Err(error) => problems.push(Problem {
+                // Each answer error names its problem first, then its own recovery action.
+                reason: format!(
+                    "{} in {path}",
+                    error
+                        .split(&format!(" Dispatch reviewer.{id} "))
+                        .next()
+                        .unwrap_or(&error)
+                        .trim_end_matches('.')
+                ),
+                error,
+                id,
+            }),
+        }
+    }
+    match problems.as_slice() {
+        [] => {}
+        [problem] => return Err(problem.error.clone()),
+        _ => return Err(incomplete_answers(&problems)),
+    }
+    for (id, findings) in answers {
         let model = harness_model(ctx.run_dir, state.round, &id)?;
         let same_family = model.as_ref().is_none_or(|model| {
             !model.contains('/') || ctx.config.family_of(model) == builder.family
@@ -1088,9 +1169,8 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             error: None,
             harness: true,
         });
-        accepted = true;
     }
-    // Earlier answers may have changed since their dispatch was accepted. Bind
+    // Answers from an earlier round state may have changed since they were taken. Bind
     // every result to the final answer files before advancing the reviewed tree.
     for result in &mut state.results {
         result.findings = read_answer(ctx, state.round, &packet, &result.id)?;
@@ -1099,6 +1179,32 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     state.to = after.clone();
     pin_snapshot(ctx, state, &after)?;
     conclude(ctx, state)
+}
+/// A reviewer answer that `done` cannot take.
+struct Problem {
+    id: String,
+    /// The problem alone, for a refusal that names several reviewers.
+    reason: String,
+    /// The full refusal when this is the only problem.
+    error: String,
+}
+/// One refusal for several reviewer answers that `done` cannot take. It names each
+/// reviewer and its problem, and its last sentence dispatches only those reviewers.
+fn incomplete_answers(problems: &[Problem]) -> String {
+    let reasons = problems
+        .iter()
+        .map(|problem| problem.reason.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    let roles = problems
+        .iter()
+        .map(|problem| format!("reviewer.{}", problem.id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} reviewer answers cannot be taken: {reasons}. Dispatch only {roles} as given, commit their answers, then call done.",
+        problems.len()
+    )
 }
 fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Vec<Finding>> {
     let path = answer_path(ctx.run, round, id);
