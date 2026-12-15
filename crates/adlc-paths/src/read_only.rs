@@ -176,8 +176,10 @@ enum Redirect {
     Write,
     /// `>&`: the next word is written unless it names a descriptor.
     Duplicate,
-    /// Nothing is written.
+    /// Nothing is written. The next word names a file that is opened for reading.
     Read,
+    /// `<<<`: the next word is a value for standard input. No file is opened.
+    HereString,
 }
 
 #[derive(Debug)]
@@ -608,7 +610,7 @@ impl Parser {
                         // A here-document.
                         return Err(());
                     }
-                    Redirect::Read
+                    Redirect::HereString
                 } else if self.take_if('>') {
                     // `<>` opens the file for writing too.
                     Redirect::Write
@@ -823,6 +825,8 @@ fn safe_redirect(kind: Redirect, target: &Word) -> bool {
             (target.literal() && !crate::shell::network_device(&target.text))
                 || process_pipe(target)
         }
+        // A here-string opens no file, so its value may hold an expansion.
+        Redirect::HereString => !crate::shell::network_device(&target.text),
         Redirect::Write => discard,
         Redirect::Duplicate => {
             discard
@@ -1076,6 +1080,9 @@ mod tests {
             "awk -F: 'NR>1 {print $1}' a.txt | head",
             "cat < input.txt",
             "wc -l < 'a b.txt'",
+            "grep x <<< \"$v\"",
+            "cat <<< $x",
+            "head -1 <<< \"${v}\"",
         ] {
             assert!(proven(command), "should be proven read-only: {command}");
         }
