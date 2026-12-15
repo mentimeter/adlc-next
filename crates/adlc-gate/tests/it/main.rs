@@ -8,6 +8,7 @@ mod support;
 mod bot_accounts;
 mod config_only;
 mod duplicate_keys;
+mod exempt_paths;
 mod existing_work;
 mod gate;
 mod publication;

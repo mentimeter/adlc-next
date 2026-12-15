@@ -7,6 +7,7 @@ mod capabilities;
 mod checks;
 pub mod cli;
 pub mod comment;
+mod exempt;
 mod existing_work;
 mod flaky;
 pub mod git;
@@ -107,6 +108,8 @@ fn verify_scoped(
     let mut stacked = None;
     let mut bot = None;
     let mut bot_note = None;
+    let mut exempted = false;
+    let mut exempt_note = None;
     let mut broad_tests = None;
     let checked = (|| {
         let merge = git::merge_base(&view.path, &view.base, &view.head)?;
@@ -126,6 +129,15 @@ fn verify_scoped(
             }
             bots::Outcome::NotApplied(reason) => bot_note = Some(reason),
             bots::Outcome::Skipped => {}
+        }
+        // A pull request that changes only exempt paths needs no run (contract §10).
+        match exempt::check(&view, &diff, &policy) {
+            exempt::Outcome::Passed => {
+                exempted = true;
+                return Ok(checks::Checked::default());
+            }
+            exempt::Outcome::NotApplied(reason) => exempt_note = Some(reason),
+            exempt::Outcome::Skipped => {}
         }
         let ticket::Found {
             id,
@@ -251,6 +263,16 @@ fn verify_scoped(
     if let Some(reason) = &bot_note {
         text.push_str(&format!(
             "The bot account rule (gate.botAccounts) did not apply: {}. The normal rules apply.\n",
+            // Reasons are fixed text with names already quoted by report::name.
+            reason.trim_end_matches('.')
+        ));
+    }
+    if exempted {
+        text.push_str("Every changed path matches gate.exemptPaths of the trusted base, so the gate required no run. No run checked this change.\n");
+    }
+    if let Some(reason) = &exempt_note {
+        text.push_str(&format!(
+            "The exempt path rule (gate.exemptPaths) did not apply: {}. The normal rules apply.\n",
             // Reasons are fixed text with names already quoted by report::name.
             reason.trim_end_matches('.')
         ));
