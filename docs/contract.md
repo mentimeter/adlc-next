@@ -5437,28 +5437,42 @@ With `pullRequest.artifacts` on, a run can also publish `adlc-architecture-tour`
 structure of the code, and a short code tour. A model writes the explanation. The core checks it and draws the page.
 
 The run wants a tour when it has `behavior-change` or `wide-change`, or changes more than one file outside `.adlc/`.
-While the run wants one and keeps none for the certified tree:
+The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. The core keeps an
+accepted tour by the tree of that commit.
 
-1. The `pull-request` packet carries a `tour` dispatch. The `tour` role is a fresh-context harness subagent at `mid`
-   strength. It reads a packet in the run folder, the diff from the run base to the certified commit and the code
-   around it. It writes no file.
-2. The instruction asks the agent to run it before the description, and to call `done` with `text` set to its answer.
-3. At `pull-request`, a `done` whose `text` is a JSON object with `"schema": "adlc.architecture-tour/1"` is that
-   answer, not a description.
+The core asks for a tour twice at most, each time only while it keeps none for the current tree:
+
+| When | Packet | Commit |
+|---|---|---|
+| After build | `static-checks`, next to the checks, when no other dispatch is open | `HEAD` |
+| Before the description | `pull-request` | The certified commit |
+
+So a review or a mutation step that keeps the tree reuses the tour from after build. One that changes the tree gets a
+new tour at `pull-request`.
+
+1. The packet carries a `tour` dispatch. The `tour` role is a fresh-context harness subagent at `mid` strength. It
+   reads a packet in the run folder, the diff from the run base to the commit and the code around it. It writes no
+   file.
+2. The instruction asks the agent to run it, and to call `done` with `text` set to its answer.
+3. At `static-checks` and `pull-request`, a `done` whose `text` is a JSON object with
+   `"schema": "adlc.architecture-tour/1"` is that answer. The core checks it and runs no other check for that call.
 
 The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The core refuses it with
 `architecture-tour` and lists each problem when:
 
 - a field is unknown, missing, too long or of the wrong kind;
 - a module id is not unique, or a flow or a note names an unknown module;
-- a module path is neither in the diff nor at the certified commit, or it is absolute or holds `..`;
-- a tour stop names no file at the certified commit, or lines outside it.
+- a module path is neither in the diff nor at the commit, or it is absolute or holds `..`;
+- a tour stop names no file at the commit, or lines outside it.
 
 The limits are 600 characters of summary, 24 modules of up to 8 paths, 48 flows, 8 notes and 12 stops.
 
-After the second refused answer for one tree, the run goes on without a tour. The core keeps an accepted answer in the
-run folder by the certified tree. A feedback round with a new tree asks again. When the pull request is already
-recorded, the core publishes the tour at once; otherwise the `pull-request` check publishes it with the other
+After the second refused answer for one tree, the run goes on without a tour for that tree. A feedback round with a new
+tree asks again.
+
+When a pull request is already open, the core publishes an accepted tour at once. On the recorded pull request of the
+same commit, the tour is tied to that commit. On an earlier one, such as team review's, it is tied to no commit, because
+the commit may not be on the host yet. The `pull-request` check publishes the tour of the certified tree with the other
 artifacts, tied to the certified commit.
 
 The core draws the page itself, as HTML and inline SVG. Modules sit in a grid, flows that the change adds or removes
