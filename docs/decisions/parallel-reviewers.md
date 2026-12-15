@@ -30,6 +30,8 @@ Research on LLM code review supports independent reviews over sequential ones:
 - `done` takes the answers only when every waiting reviewer has a valid answer on disk, in any order. A missing,
   invalid or unproven answer refuses and takes none. The refusal names each such reviewer, and the next action
   dispatches only those.
+- A set where answers are only missing is a wait, not an error. Like a wait for the verifier, the first 10 waits at
+  the step add no try. An invalid or unproven answer spends a try.
 - Where the harness reports `toolHook` and `subagents`, each reviewer still needs its own allowed subagent call. A call
   counts for the reviewer whose packet file it names, else for the first waiting reviewer without a call. Parallel
   calls count the same as serial calls.
@@ -43,6 +45,6 @@ Research on LLM code review supports independent reviews over sequential ones:
   last reviewer answers.
 - The turn-end wait record still follows one dispatch. The first reviewer that returns ends the wait while others may
   still run. A `done` call then names the reviewers that still run, and the agent waits for them or dispatches them
-  again.
+  again. That early `done` adds no try for the first 10 waits.
 - The subagent-call proof shows that a call was made for each reviewer. It does not show which subagent wrote which
   answer, as before.

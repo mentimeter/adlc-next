@@ -2237,3 +2237,105 @@ fn why_reviewer_contract_names_the_path_rule() {
         engine.handle(&json!({"session":"review-fixture","op":"why","step":"reviewer.unknown"}));
     assert_eq!(unknown["refusal"]["code"], "unknown-reviewer");
 }
+
+/// A keyless review whose round waits for `correctness`, `security` and `tests`.
+fn keyless_round(repo: &Repo) -> (Engine, Value) {
+    repo.write(
+        ".adlc/config.json",
+        &json!({"signing":{"mode":"unsigned"}}).to_string(),
+    );
+    let engine = Engine::new(
+        repo.top.clone(),
+        StepTable::new(vec![Step {
+            check: |ctx| adlc_core::review_step::check_with_provider(ctx, None),
+            ..adlc_core::review_step::step()
+        }])
+        .unwrap(),
+    );
+    start(repo, &engine);
+    repo.write("src/a.rs", "changed\n");
+    commit(repo);
+    let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    assert_eq!(reply["dispatches"].as_array().unwrap().len(), 3, "{reply}");
+    (engine, reply)
+}
+
+/// While reviewers answer in parallel, a `done` on a partial set is a wait, not an error
+/// (contract §6, "Review: routes for reviewers"). It adds no try until the wait limit. A set
+/// with an invalid answer is an error and adds a try.
+#[test]
+fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
+    // `answers` maps a reviewer to its answer; the others have not answered. `tries` is the
+    // try count after `dones` calls of `done`.
+    let empty = r#"{"findings":[]}"#;
+    for (case, answers, dones, tries, names) in [
+        (
+            "none",
+            &[][..],
+            1,
+            0,
+            "reviewer.correctness, reviewer.security, reviewer.tests",
+        ),
+        (
+            "two of three",
+            &[("tests", empty), ("correctness", empty)][..],
+            1,
+            0,
+            "reviewer.security has not answered",
+        ),
+        (
+            "two of three, at the wait limit",
+            &[("tests", empty), ("correctness", empty)][..],
+            10,
+            0,
+            "reviewer.security has not answered",
+        ),
+        (
+            "two of three, past the wait limit",
+            &[("tests", empty), ("correctness", empty)][..],
+            11,
+            1,
+            "The reviewers have not written all their answers after many checks.",
+        ),
+        (
+            "an invalid answer",
+            &[("tests", empty), ("correctness", "not JSON")][..],
+            1,
+            1,
+            "reviewer.correctness wrote invalid JSON",
+        ),
+    ] {
+        let repo = Repo::default();
+        let (engine, packet) = keyless_round(&repo);
+        for (id, text) in answers {
+            let path = packet["mayWrite"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|path| path.as_str().unwrap())
+                .find(|path| path.ends_with(&format!("-{id}.json")))
+                .unwrap();
+            repo.write(path, text);
+        }
+        if !answers.is_empty() {
+            commit(&repo);
+        }
+        let mut reply = Value::Null;
+        for _ in 0..dones {
+            reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{case}: {reply}");
+        }
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(names),
+            "{case}: {reply}"
+        );
+        assert_eq!(ask(&engine, "status")["flail"]["count"], tries, "{case}");
+        // No answer was taken: the round still waits for every reviewer.
+        let next = ask(&engine, "next");
+        assert_eq!(next["waitingFor"], "agent", "{case}: {next}");
+        assert_eq!(next["dispatches"].as_array().unwrap().len(), 3, "{case}");
+    }
+}

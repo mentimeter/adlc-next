@@ -548,17 +548,33 @@ impl Engine {
             let count = waits.get(open.id).copied().unwrap_or(0).saturating_add(1);
             st.waits.insert(open.id.to_string(), count);
             if count > WAIT_LIMIT {
+                // The wait is for reviewer answers or for the verifier's verdict file.
+                let reviewers = crate::second_opinion_step::review_like(open.id)
+                    && adlc_review::state::load_kind(
+                        &dir,
+                        adlc_review::step::Kind::for_step(open.id),
+                    )
+                    .ok()
+                    .flatten()
+                    .is_some_and(|review| review.phase == adlc_review::state::Phase::Answering);
                 let next = if st.builder.as_deref() == Some(st.session.as_str()) {
                     crate::build_steps::HAND_BACK
+                } else if reviewers {
+                    "If reviewers are still running, wait for them to return, commit their answers, then call done. If one ended without writing, call next to see its dispatch again."
                 } else {
                     "If the verifier is still running, wait for it to return, commit its file, then call done. If it ended without writing, call next to see its dispatch again."
+                };
+                let message = if reviewers {
+                    "The reviewers have not written all their answers after many checks."
+                } else {
+                    "The verifier has not written its verdict file after many checks."
                 };
                 return Err(self.flail(
                     st,
                     repo,
                     open.id,
                     "not-ready",
-                    "The verifier has not written its verdict file after many checks.".into(),
+                    message.into(),
                     next.into(),
                 ));
             }

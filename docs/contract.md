@@ -4620,12 +4620,17 @@ fresh-context `reviewer.<id>` subagent:
 | Answers on disk | `done` |
 | --- | --- |
 | Every waiting reviewer, each valid | Takes them all and goes on. |
-| Some reviewers missing | Refuses and takes none. The refusal names each reviewer that has not answered. |
+| Some reviewers missing, every answer on disk valid | A wait: refuses with `not-ready` and takes none. The refusal names each reviewer that has not answered. |
 | An answer that is invalid, or that has no subagent call | Refuses and takes none. The refusal names each such reviewer and its answer path. |
 | An answer of a reviewer that the round does not wait for | Refuses as a file outside the reviewer answers (below). |
 
 A partial set is not an error state. The next action dispatches only the reviewers that the refusal names. When one
 reviewer has a problem, the refusal is that reviewer's own message.
+
+A wait for reviewer answers follows the bound of a wait for the verifier (§7.2, "Rules for `done`: waiting for the
+verifier"). The first 10 waits at a step add no tries and move nothing toward a handover. Each further wait refuses with
+`The reviewers have not written all their answers after many checks.` and spends a normal try. A set with an invalid or
+unproven answer is not a wait: it spends a try.
 
 With a key, reviewers run through the provider in parallel. The route stays fixed during a round. `second-opinion` and
 typed judgments have no harness route.

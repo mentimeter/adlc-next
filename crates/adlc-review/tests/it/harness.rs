@@ -582,7 +582,7 @@ fn keyless_medium_finding_goes_to_verifier_then_fixer_and_rereview_uses_harness(
     let packet = std::fs::read_to_string(repo.dir.join("review-packet-correctness.txt")).unwrap();
     assert!(packet.contains("fixed change"));
     assert!(!packet.contains("unrelated initial change"));
-    let missing = step::advance(&ctx).unwrap_err();
+    let missing = support::waiting_message(step::advance(&ctx));
     assert!(
         missing.contains("reviewer.correctness has not answered in")
             && missing.contains("review-r2-correctness.json")
@@ -683,6 +683,9 @@ fn keyless_missing_invalid_or_outside_answers_are_refused_with_next_action() {
                 "{next}"
             );
             format!("{message} {next}")
+        } else if matches!(case, "missing" | "partial") {
+            // Only missing answers: a wait, not an error.
+            support::waiting_message(step::advance(&ctx))
         } else {
             step::advance(&ctx).unwrap_err()
         };
@@ -1007,7 +1010,11 @@ fn keyless_final_answer_rechecks_earlier_answers() {
             None => std::fs::remove_file(repo.top.join(&path)).unwrap(),
         }
         answer(&repo, 1, "tests", json!({"findings":[]}));
-        let error = step::advance(&ctx).unwrap_err();
+        // A removed answer is missing: a wait. A changed one is invalid: an error.
+        let error = match replacement {
+            None => support::waiting_message(step::advance(&ctx)),
+            Some(_) => step::advance(&ctx).unwrap_err(),
+        };
         assert!(
             error.contains("reviewer.correctness")
                 && error.contains(&path)

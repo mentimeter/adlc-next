@@ -145,6 +145,12 @@ pub enum Action {
         message: String,
         next: String,
     },
+    /// Some waiting reviewers have not answered, and every answer on disk is valid. `done`
+    /// refuses with this message and next action, as a wait: it takes no answer.
+    WaitingForReviewers {
+        message: String,
+        next: String,
+    },
     /// `done` refuses with this message and this next action.
     Refused {
         message: String,
@@ -1108,6 +1114,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         let path = answer_path(ctx.run, state.round, &id);
         if !changed.contains(&path) {
             problems.push(Problem {
+                missing: true,
                 reason: format!("reviewer.{id} has not answered in {path}"),
                 error: format!(
                     "reviewer.{id} has not answered. Dispatch it as given, commit {path}, then call done."
@@ -1118,6 +1125,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         }
         if !dispatch_issued(ctx, state.round, &format!("reviewer.{id}")) {
             problems.push(Problem {
+                missing: false,
                 reason: format!("the core saw no subagent call for reviewer.{id}, which writes {path}"),
                 error: format!(
                     "{path} changed, but the core saw no subagent call for reviewer.{id}. Dispatch reviewer.{id} as given so that it writes {path}, commit it, then call done."
@@ -1129,6 +1137,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         match read_answer(ctx, state.round, &packet, &id) {
             Ok(findings) => answers.push((id, findings)),
             Err(error) => problems.push(Problem {
+                missing: false,
                 // Each answer error names its problem first, then its own recovery action.
                 reason: format!(
                     "{} in {path}",
@@ -1143,10 +1152,20 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
             }),
         }
     }
-    match problems.as_slice() {
-        [] => {}
-        [problem] => return Err(problem.error.clone()),
-        _ => return Err(incomplete_answers(&problems)),
+    let refusal = match problems.as_slice() {
+        [] => None,
+        [problem] => Some(problem.error.clone()),
+        _ => Some(incomplete_answers(&problems)),
+    };
+    if let Some(refusal) = refusal {
+        // A partial set is a wait, not an error: the other reviewers may still run.
+        if problems.iter().all(|problem| problem.missing) {
+            return Ok(Action::WaitingForReviewers {
+                next: refusal_action(&refusal),
+                message: refusal,
+            });
+        }
+        return Err(refusal);
     }
     for (id, findings) in answers {
         let model = harness_model(ctx.run_dir, state.round, &id)?;
@@ -1183,10 +1202,19 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
 /// A reviewer answer that `done` cannot take.
 struct Problem {
     id: String,
+    /// The reviewer has not answered. Every other problem is an invalid or unproven answer.
+    missing: bool,
     /// The problem alone, for a refusal that names several reviewers.
     reason: String,
     /// The full refusal when this is the only problem.
     error: String,
+}
+/// The recovery action of a refusal: its last sentence.
+fn refusal_action(message: &str) -> String {
+    let body = message.strip_suffix('.').unwrap_or(message);
+    body.rfind(". ")
+        .map_or(message, |at| &message[at + 2..])
+        .to_string()
 }
 /// One refusal for several reviewer answers that `done` cannot take. It names each
 /// reviewer and its problem, and its last sentence dispatches only those reviewers.
