@@ -210,11 +210,19 @@ impl Run {
             missing.push("fix-review");
         }
         assert_eq!(statement.predicate.missing_capabilities, missing);
+        // A finish that leaves findings unfixed commits the decision record on top of the checked
+        // head. The statement keeps the commit before it.
+        let message = git(&self.repo.top, &["log", "-1", "--format=%s", "HEAD"]);
+        let checked = if message.trim() == adlc_core::decision_record::COMMIT_MESSAGE {
+            "HEAD^"
+        } else {
+            "HEAD"
+        };
         assert_eq!(
             statement.subject[0].digest,
             adlc_evidence::subject(
                 &self.repo.top,
-                "HEAD",
+                checked,
                 Some(adlc_evidence::Change {
                     base: &self.base,
                     run: &self.id

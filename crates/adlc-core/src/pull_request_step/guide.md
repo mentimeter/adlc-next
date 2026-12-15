@@ -69,9 +69,9 @@ Say what is proven and what is open:
 - Put a command that CI does not run in a folded "Test commands" block, for a person who wants to run it again.
 - Under Unknowns, write only what a reviewer must do, decide or watch, and each caveat in "Caveats this run recorded".
   Write each caveat in plain words, outside a folded block. When there is nothing, write "None known."
-- When the caveats name review findings that the run did not fix, list each one outside a folded block, under its
-  group name: Not fixed, Disputed or Follow-ups. Give its id, severity, path and line, and for a disputed finding the
-  verifier's reason. Leave out an empty group. A reviewer can then name a finding by its id.
+- When the caveats name review findings that the run did not fix, do not list them. The core adds them to the
+  description, in the sections "ADLC: not fixed", "ADLC: disputed" and "ADLC follow-ups". The length rules skip these
+  sections. Never write a section with one of these titles.
 
 ## Artifacts
 
@@ -117,7 +117,8 @@ These rules refuse the description:
 | `unclosed-details` | A `<details>` block that never closes. |
 | `test-command` | A visible test command. |
 | `test-file-list` | More than two test file names under Testing or Evidence. A line with a review finding id does not count. |
-| `review-findings` | A review finding that the run did not fix, whose id no visible line names. |
+| `review-findings` | A review finding that the run did not fix, whose id no visible line names. The core's sections name them. |
+| `core-sections` | A section with the title of one of the core's follow-up sections in your text. |
 
 These rules give a notice only:
 

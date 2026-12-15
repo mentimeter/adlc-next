@@ -5571,7 +5571,28 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");
-    assert_eq!(tip.subject[0].digest.git_commit, fixed);
+    // The round's finish commits the decision record again, with the findings that stay open and
+    // without the picked one. The certificate holds that commit, on top of the fixed head.
+    assert_eq!(record_parent(&run), fixed);
+    assert_eq!(
+        tip.subject[0].digest.git_commit,
+        git(&run.repo.0, &["rev-parse", "HEAD"])
+    );
+    let committed: Value = serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!("HEAD:{}", adlc_core::decision_record::path(&run.id)),
+        ],
+    ))
+    .unwrap();
+    let kept: Vec<_> = committed["followUps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, [follow_up.as_str()], "{committed}");
     let review = &chain
         .iter()
         .rfind(|(_, st)| st.predicate.step == "review")

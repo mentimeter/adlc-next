@@ -67,7 +67,11 @@ impl Engine {
         repo: &Repo,
         dir: &Path,
     ) -> Result<Option<crate::decision_record::Commit>, Refusal> {
-        if st.eval || !crate::decision_record::has_entries(st) {
+        if st.eval {
+            return Ok(None);
+        }
+        crate::decision_record::refresh_follow_ups(st, dir, true);
+        if !crate::decision_record::has_entries(st) {
             return Ok(None);
         }
         let made = match crate::decision_record::write(&repo.top, st) {

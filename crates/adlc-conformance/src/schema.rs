@@ -648,8 +648,12 @@ pub const SPECS: &[Spec] = &[
             opt("rebases", Ty::List),
             // The run state's `decisionRecord`: the record that the core last wrote.
             opt("decisionRecord", Ty::Obj),
+            // The review findings that the run does not fix, as run state keeps them for the record.
+            opt("followUps", Ty::List),
             // The record's `decisions` list.
             req("expect", Ty::List),
+            // The record's `followUps` list. Absent when the record has no `followUps` key.
+            opt("expectFollowUps", Ty::List),
             // The `sha256:` digest of the record's exact bytes, as `decisionRecord` keeps it.
             opt("sha256", Ty::NonEmptyStr),
             // The tip of the run branch when the run stops.
