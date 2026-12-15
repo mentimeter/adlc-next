@@ -397,6 +397,25 @@ fn open(
         host.post_plan_comment(pull.number, &body)?;
     }
     host.request_plan_reviewers(pull.number, &review.reviewers)?;
+    // The run report shows the plan on the draft too, best effort (contract §6,
+    // "`pull-request`: artifacts"). It never fails team review.
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let personal = Settings::load_for_run(st.eval)
+        .ok()
+        .and_then(|settings| settings.pull_request_artifacts);
+    if crate::pull_request_step::artifacts::enabled(&repo.top, &dir, personal, st.eval)
+        .unwrap_or(false)
+        && let Some(url) = review.url.clone()
+    {
+        crate::pull_request_step::artifacts::publish_run_report(
+            &repo.top,
+            &dir,
+            &st.run,
+            &host,
+            (pull.number, &url),
+            head,
+        );
+    }
     review.opened_at = Some(now_millis());
     review.error = None;
     Ok(())

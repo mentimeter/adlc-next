@@ -11,12 +11,14 @@ use adlc_evidence::Secret;
 use adlc_paths::config::normalize_skip_text;
 use serde_json::{Value, json};
 use std::path::Path;
+pub(crate) mod artifacts;
 pub(crate) mod body;
 mod feedback_host;
 pub(crate) mod follow_ups;
 pub(crate) mod guide;
 pub(crate) mod issue_comment;
 mod planning_host;
+pub(crate) mod run_report;
 pub(crate) mod screenshots;
 mod team_host;
 pub(crate) use team_host::{PlanPull, team_host_error};
@@ -166,6 +168,12 @@ pub trait PullRequests {
     fn post_comment(&self, _number: u64, _body: &str) -> Result<(), Refusal> {
         Err(host_error("This host cannot post comments."))
     }
+    /// Create or update the artifact `name` on pull request `number` with the JSON `body`.
+    fn put_artifact(&self, _number: u64, _name: &str, _body: &Value) -> Result<Value, Refusal> {
+        Err(host_error(
+            "This host cannot publish pull request artifacts.",
+        ))
+    }
 }
 pub struct GitHubPullRequests(GitHub);
 fn host_error(message: impl Into<String>) -> Refusal {
@@ -212,6 +220,11 @@ impl PullRequests for GitHubPullRequests {
     }
     fn post_comment(&self, number: u64, body: &str) -> Result<(), Refusal> {
         screenshots::post_comment(&self.0, number, body)
+    }
+    fn put_artifact(&self, number: u64, name: &str, body: &Value) -> Result<Value, Refusal> {
+        self.0
+            .put_pull_request_artifact(number, name, body)
+            .map_err(|error| host_error(error.message))
     }
     fn for_commit(&self, sha: &str) -> Result<Vec<PullRequest>, Refusal> {
         if !valid_commit(sha) {
@@ -1008,11 +1021,35 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 }
             }
         }
-        let record = json!({"schema":"adlc.pull-request/1","number":pr.number,"url":pr.url,"headRef":pr.head_ref,"headSha":pr.head_sha});
-        let recorded = std::fs::read(ctx.state_dir.join("pull-request.json"))
+        let mut record = json!({"schema":"adlc.pull-request/1","number":pr.number,"url":pr.url,"headRef":pr.head_ref,"headSha":pr.head_sha});
+        let old = std::fs::read(ctx.state_dir.join("pull-request.json"))
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|old| old["number"] == pr.number && old["headSha"] == pr.head_sha);
+            .filter(|old| old["number"] == pr.number && old["headSha"] == pr.head_sha);
+        let recorded = old.is_some();
+        // Artifacts: once per certified head, best effort (contract §6, "`pull-request`:
+        // artifacts"). A refused publish keeps the page and never blocks the step.
+        let earlier = old
+            .as_ref()
+            .and_then(|old| old["artifacts"].as_array().cloned())
+            .filter(|list| list.iter().all(|a| a["status"] == "published"));
+        if let Some(list) = earlier {
+            record["artifacts"] = json!(list);
+        } else if artifacts::enabled(
+            ctx.top,
+            ctx.state_dir,
+            settings.pull_request_artifacts,
+            ctx.eval.is_some(),
+        )? {
+            record["artifacts"] = json!(artifacts::publish_run_report(
+                ctx.top,
+                ctx.state_dir,
+                ctx.run,
+                host,
+                (pr.number, &pr.url),
+                certified,
+            ));
+        }
         // The log line comes first: a record on disk always has its log line.
         if !recorded {
             state::append_log(
@@ -1608,6 +1645,106 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check(&on), Outcome::Pass);
+    }
+
+    #[test]
+    fn the_run_report_is_published_once_per_head_and_a_refusal_never_blocks() {
+        const PUT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
+        // (name, base config, personal, put status, puts, published)
+        for (name, base, personal, status, puts, published) in [
+            ("off by default", "{}", None, 201, false, false),
+            ("personal on", "{}", Some(true), 201, true, true),
+            (
+                "repository on",
+                r#"{"pullRequest":{"artifacts":true}}"#,
+                None,
+                200,
+                true,
+                true,
+            ),
+            (
+                "personal off wins",
+                r#"{"pullRequest":{"artifacts":true}}"#,
+                Some(false),
+                201,
+                false,
+                false,
+            ),
+            ("preview off", "{}", Some(true), 404, true, false),
+        ] {
+            let pull = PullRun::new(Some(base), "{}", "Update", "Synthetic change");
+            pull.server
+                .respond_path(PUT, status, json!({"number": 3, "name": "adlc-run-report"}));
+            let settings = Settings {
+                pull_request_artifacts: personal,
+                ..Settings::default()
+            };
+            let check = || {
+                check_with(
+                    &CheckCtx {
+                        eval: None,
+                        top: &pull.repo,
+                        run: PullRun::RUN,
+                        state_dir: &pull.dir,
+                        answers: &[],
+                        on_done: true,
+                    },
+                    &host(&pull.server),
+                    &settings,
+                )
+            };
+            assert_eq!(check(), Outcome::Pass, "{name}");
+            let put_count = || {
+                pull.server
+                    .requests
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|line| line.starts_with(PUT))
+                    .count()
+            };
+            assert_eq!(put_count(), usize::from(puts), "{name}");
+            let records = artifacts::recorded(&pull.dir);
+            assert_eq!(records.len(), usize::from(puts), "{name}");
+            if !puts {
+                continue;
+            }
+            let sha = read_git(&pull.repo, &["rev-parse", "HEAD"]).unwrap();
+            let body = pull.server.bodies.lock().unwrap()[0].clone();
+            assert_eq!(body["type"], "embedded_html", "{name}");
+            assert_eq!(body["commit_oid"], sha.as_str(), "{name}");
+            assert!(
+                body["body"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("<!doctype html>")
+            );
+            let record = &records[0];
+            // The page stays in the run folder either way.
+            assert!(
+                pull.dir.join("artifacts/adlc-run-report.html").is_file(),
+                "{name}"
+            );
+            if published {
+                assert_eq!(record["status"], "published", "{name}");
+                assert_eq!(
+                    record["url"],
+                    "https://github.com/example/project/pull/7/artifacts/3"
+                );
+            } else {
+                assert_eq!(record["status"], "saved", "{name}");
+                assert!(
+                    record["command"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("gh pr-artifact publish https://github.com/example/project/pull/7 --name adlc-run-report"),
+                    "{name}: {record}"
+                );
+            }
+            // A second done on the same head publishes again only after a refusal.
+            assert_eq!(check(), Outcome::Pass, "{name}");
+            assert_eq!(put_count(), if published { 1 } else { 2 }, "{name}");
+        }
     }
 
     #[test]

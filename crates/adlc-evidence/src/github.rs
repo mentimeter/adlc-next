@@ -68,6 +68,27 @@ fn rate_limited(body: &str) -> bool {
         .is_some_and(|message| message.contains("rate limit"))
 }
 
+/// The REST API version of every call except pull request artifacts.
+const API_VERSION: &str = "2022-11-28";
+/// The REST API version of the pull request artifact endpoints, which are in preview.
+const ARTIFACT_API_VERSION: &str = "2026-03-10";
+/// The most bytes of an answer.
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+/// The most bytes of an artifact answer, which echoes the artifact's content.
+const MAX_ARTIFACT_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Whether `name` is an artifact name that the core may put in a request path: 1 to 64
+/// lowercase ASCII letters, digits and `-`, starting with a letter. GitHub accepts more, and
+/// reads a name of digits only as an artifact number.
+pub fn valid_artifact_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name.starts_with(|c: char| c.is_ascii_lowercase())
+        && !name.ends_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 fn invalid(message: &str) -> Error {
     Error::new(
         message,
@@ -86,7 +107,43 @@ impl GitHub {
         path: &str,
         body: Option<&serde_json::Value>,
     ) -> Result<serde_json::Value, Error> {
-        if !["GET", "POST", "PATCH", "DELETE"].contains(&method)
+        if method == "PUT" {
+            return Err(invalid("Invalid GitHub API operation."));
+        }
+        self.send(method, path, body, API_VERSION, MAX_RESPONSE_BYTES)
+    }
+
+    /// Create or update the caller's pull request artifact `name` on pull request `number`
+    /// (`PUT /repos/{repo}/pulls/{number}/artifacts/{name}`). `body` is the JSON request:
+    /// `type`, `body` and `commit_oid`. The answer echoes the content, so it may be larger
+    /// than other answers. GitHub answers 201 for a new artifact and 200 for an update.
+    pub fn put_pull_request_artifact(
+        &self,
+        number: u64,
+        name: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, Error> {
+        if number == 0 || !valid_artifact_name(name) {
+            return Err(invalid("Invalid pull request artifact."));
+        }
+        self.send(
+            "PUT",
+            &format!("/repos/{}/pulls/{number}/artifacts/{name}", self.repo),
+            Some(body),
+            ARTIFACT_API_VERSION,
+            MAX_ARTIFACT_RESPONSE_BYTES,
+        )
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&serde_json::Value>,
+        version: &str,
+        max_bytes: usize,
+    ) -> Result<serde_json::Value, Error> {
+        if !["GET", "POST", "PATCH", "DELETE", "PUT"].contains(&method)
             || !path.starts_with('/')
             || !path
                 .split('?')
@@ -105,7 +162,7 @@ impl GitHub {
         let url = format!("{}{path}", self.api);
         let quote = |text: &str| serde_json::to_string(text).expect("JSON string");
         let mut config = format!(
-            "header = {}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: 2022-11-28\"\n",
+            "header = {}\nheader = \"Accept: application/vnd.github+json\"\nheader = \"X-GitHub-Api-Version: {version}\"\n",
             quote(&format!("Authorization: Bearer {}", self.token.0))
         );
         if let Some(body) = body {
@@ -115,7 +172,7 @@ impl GitHub {
             ));
         } else {
             config = format!(
-                "Authorization: Bearer {}\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: 2022-11-28\n",
+                "Authorization: Bearer {}\nAccept: application/vnd.github+json\nX-GitHub-Api-Version: {version}\n",
                 self.token.0
             );
         }
@@ -124,6 +181,7 @@ impl GitHub {
         let cwd = std::env::current_dir()
             .map_err(|_| invalid("Cannot locate the working directory; run from the clone."))?;
         let executable = crate::program::trusted_program("curl", &cwd)?;
+        let max_bytes = max_bytes.to_string();
         let mut child = Command::new(executable.executable)
             .args([
                 "-q",
@@ -132,7 +190,7 @@ impl GitHub {
                 "--max-time",
                 "30",
                 "--max-filesize",
-                "1048576",
+                &max_bytes,
                 "--proto",
                 "=https,http",
                 if body.is_some() {
@@ -169,13 +227,15 @@ impl GitHub {
         let (body, status) = text
             .rsplit_once('\n')
             .ok_or_else(|| invalid("GitHub returned no HTTP status."))?;
-        let expected = match method {
-            "POST" => "201",
+        let expected: &[&str] = match method {
+            "POST" => &["201"],
             // A delete answers 204 with no body.
-            "DELETE" => "204",
-            _ => "200",
+            "DELETE" => &["204"],
+            // A put creates (201) or replaces (200).
+            "PUT" => &["200", "201"],
+            _ => &["200"],
         };
-        if status != expected {
+        if !expected.contains(&status) {
             // Keep only numeric status, never an untrusted body excerpt.
             let status = status.parse::<u16>().unwrap_or_default();
             if matches!(status, 403 | 429) && rate_limited(body) {
@@ -288,7 +348,26 @@ impl HostVerifier for GitHub {
 
 #[cfg(test)]
 mod tests {
-    use super::{contains_secret, rate_limited};
+    use super::{contains_secret, rate_limited, valid_artifact_name};
+
+    #[test]
+    fn an_artifact_name_is_plain_enough_for_a_request_path() {
+        for (name, valid) in [
+            ("adlc-run-report", true),
+            ("a1", true),
+            ("", false),
+            ("123", false),
+            ("-report", false),
+            ("report-", false),
+            ("Run-Report", false),
+            ("run report", false),
+            ("run/report", false),
+            ("run%2freport", false),
+        ] {
+            assert_eq!(valid_artifact_name(name), valid, "{name}");
+        }
+        assert!(!valid_artifact_name(&"a".repeat(65)));
+    }
 
     #[test]
     fn only_a_rate_limit_message_is_a_rate_limit() {
