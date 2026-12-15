@@ -781,6 +781,10 @@ impl GitReader {
     }
 
     fn open_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
+        crate::memo::reader_scan(repo, checkout, || Self::scan_config(repo, checkout))
+    }
+
+    fn scan_config(repo: &Path, checkout: bool) -> Result<(Self, CheckoutSettings), Error> {
         let trusted = trusted_program("git", repo)?;
         let mut command = base_read_command(repo, &trusted);
         if checkout {
@@ -1616,12 +1620,21 @@ impl Publisher {
         ))
     }
 
+    /// Whether the clone has a remote named `origin`, from the remote list of this read
+    /// phase ([`crate::reuse_remotes`]).
+    pub(crate) fn has_origin(&self) -> Result<bool, Error> {
+        Ok(crate::reuse_remotes(&self.repo, || self.text(&["remote"]))?
+            .iter()
+            .any(|remote| remote == "origin"))
+    }
+
     pub(crate) fn text(&self, args: &[&str]) -> Result<String, Error> {
         let mut command = self.command();
         command.args(args);
         let output = if matches!(args.first(), Some(&"remote" | &"symbolic-ref")) {
             crate::git_output(&mut command, &[])
         } else {
+            let _refs = crate::git_runs(&command);
             command.output()
         }
         .map_err(|e| {

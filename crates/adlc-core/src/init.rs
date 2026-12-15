@@ -551,12 +551,20 @@ fn initialize(
         lines.push(format!("{dependency}: warning: no {dependency} dependency found. Fix: add {dependency} to devDependencies with your package manager."));
     }
     let mut additions = Vec::new();
-    if object.contains_key("test") {
+    if let Some(test) = object.get("test") {
         lines.push("test: kept".into());
+        lines.extend(kept_broad_tests_lines(&repo.top, test));
     } else if found.tests.len() == 1 {
         let command = &found.tests[0];
-        additions.push(("test", json!({"command": command})));
+        let ci = crate::ci_tests::detect(&repo.top, Some(command));
+        let mut test = json!({"command": command});
+        if !ci.checks.is_empty() {
+            test["broadTests"] = json!("ci");
+            test["ciChecks"] = json!(ci.checks);
+        }
+        additions.push(("test", test));
         lines.push(format!("test: added ({command})"));
+        lines.extend(added_broad_tests_lines(&ci));
     } else if found.tests.len() > 1 {
         lines.push(format!(
             "test: skipped (choose {} or {}; set test.command in .adlc/config.json)",
@@ -731,6 +739,41 @@ fn initialize(
         "next: {first}review {review}, then type /adlc-next <request> in OpenCode"
     ));
     Ok(lines)
+}
+
+/// The `broad tests` lines when `init` adds `test`: the CI checks it wrote, or why it wrote none.
+fn added_broad_tests_lines(ci: &crate::ci_tests::Found) -> Vec<String> {
+    let mut lines = vec![if ci.checks.is_empty() {
+        "broad tests: local (no CI job surely runs the tests on each pull request)".to_string()
+    } else {
+        format!(
+            "broad tests: ci (CI checks: {}). build runs only the changed tests, and these checks must pass in CI. To turn it off, remove test.broadTests and test.ciChecks from .adlc/config.json",
+            ci.checks.join(", ")
+        )
+    }];
+    lines.extend(not_counted(ci));
+    lines
+}
+
+/// The `broad tests` lines when `test` is kept. `init` never changes a kept key.
+fn kept_broad_tests_lines(top: &Path, test: &Value) -> Vec<String> {
+    if test.get("broadTests").is_some() {
+        return vec!["broad tests: kept".into()];
+    }
+    let ci = crate::ci_tests::detect(top, test["command"].as_str());
+    if ci.checks.is_empty() {
+        return Vec::new();
+    }
+    vec![format!(
+        "broad tests: local (test is kept). CI runs the tests in {}; adlc-next doctor shows the lines to add",
+        ci.checks.join(", ")
+    )]
+}
+
+pub(crate) fn not_counted(ci: &crate::ci_tests::Found) -> impl Iterator<Item = String> + '_ {
+    ci.skipped
+        .iter()
+        .map(|why| format!("broad tests: not counted: {why}"))
 }
 
 fn append(original: &str, has_members: bool, additions: &[(&str, Value)]) -> String {

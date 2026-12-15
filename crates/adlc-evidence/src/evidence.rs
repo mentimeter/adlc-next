@@ -572,11 +572,13 @@ pub fn in_branch_mirror(branch: &str) -> bool {
     branch == "adlc" || branch.starts_with("adlc/")
 }
 
-/// Reads the run's existing publication refs and their local object ids.
+/// Reads the run's existing publication refs and their local object ids, live. Callers
+/// compare two snapshots to find refs that another process created, so a kept ref answer
+/// ([`crate::reuse_ref`]) must not stand in.
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
     let mut local = Vec::new();
     for reference in refs(ticket)? {
-        if let Some(oid) = git::resolve(repo, &reference)? {
+        if let Some(oid) = git::resolve_live(repo, &reference)? {
             local.push((reference, oid));
         }
     }
@@ -681,7 +683,7 @@ pub(crate) fn publish_with(
     namespace: Namespace,
     publisher: &crate::program::Publisher,
 ) -> Result<bool, PublishError> {
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(false);
     }
     let local = local_refs(repo, ticket)?;
@@ -934,7 +936,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
         .ok()
         .as_deref()
         != Some(&reference)
-        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+        || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(refused(
             "HEAD is detached, moved, or is not on the run branch.",
@@ -975,7 +977,7 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
 /// other ref. `Ok(false)` without origin, or when every push URL already holds `head`.
 pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
@@ -985,7 +987,7 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Er
         .as_deref()
         .map(str::trim)
         != Some(reference.as_str())
-        || git::resolve(repo, "HEAD")?.as_deref() != Some(head)
+        || git::resolve_live(repo, "HEAD")?.as_deref() != Some(head)
     {
         return Err(Error::new(
             "HEAD is detached, moved, or is not on the run branch, so the core did not push it.",
@@ -1332,7 +1334,7 @@ fn probe_publication_inner(
     tips: &mut Vec<String>,
 ) -> Result<PublicationProbe, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
-    if !publisher.text(&["remote"])?.lines().any(|r| r == "origin") {
+    if !publisher.has_origin()? {
         return Ok(PublicationProbe::NoOrigin);
     }
     let Some(head) = git::resolve(repo, "HEAD")? else {

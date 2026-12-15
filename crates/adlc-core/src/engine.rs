@@ -381,7 +381,9 @@ impl Engine {
     ) -> Value {
         // One request reads each statement object once, by full object id.
         // Without replace objects or grafts, those bytes cannot change.
-        // Refs are resolved again on every read.
+        // A ref's answer is kept until the read phase ends: a ref change by this
+        // thread, a check boundary or the request's end (contract §7.3, "Ref reads within a
+        // request").
         timing::scope(|| {
             adlc_evidence::reuse_object_reads(|| {
                 let phased = req["op"] == "start"

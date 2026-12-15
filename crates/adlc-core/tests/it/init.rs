@@ -576,6 +576,81 @@ fn rust_crate_workspace_and_ambiguous_commands() {
 }
 
 #[test]
+fn init_turns_on_ci_broad_tests_only_for_a_pull_request_test_job() {
+    const TESTS: &str = "on:\n  pull_request:\n  merge_group:\njobs:\n  tests:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, macos-latest]\n    steps:\n      - run: cargo test\n";
+    const PUSH_ONLY: &str = "on:\n  push:\njobs:\n  tests:\n    steps:\n      - run: cargo test\n";
+    // Config before init, workflow, expected ciChecks (None: no broadTests key), output part.
+    type Row<'a> = (
+        Option<&'a str>,
+        Option<&'a str>,
+        Option<&'a [&'a str]>,
+        &'a str,
+    );
+    let rows: [Row; 5] = [
+        (
+            None,
+            Some(TESTS),
+            Some(&["tests (ubuntu-latest)", "tests (macos-latest)"]),
+            "broad tests: ci (CI checks: tests (ubuntu-latest), tests (macos-latest)). build runs only the changed tests, and these checks must pass in CI. To turn it off, remove test.broadTests and test.ciChecks from .adlc/config.json",
+        ),
+        (
+            None,
+            None,
+            None,
+            "broad tests: local (no CI job surely runs the tests on each pull request)",
+        ),
+        (
+            None,
+            Some(PUSH_ONLY),
+            None,
+            "broad tests: not counted: .github/workflows/ci.yml job tests: the workflow runs on push only, not on pull_request or merge_group",
+        ),
+        (
+            Some(r#"{"test":{"command":"cargo test"}}"#),
+            Some(TESTS),
+            None,
+            "broad tests: local (test is kept). CI runs the tests in tests (ubuntu-latest), tests (macos-latest); adlc-next doctor shows the lines to add",
+        ),
+        (
+            Some(r#"{"test":{"command":"cargo test","broadTests":"local"}}"#),
+            Some(TESTS),
+            None,
+            "broad tests: kept",
+        ),
+    ];
+    for (config, workflow, checks, line) in rows {
+        let r = Repo::new();
+        r.put("Cargo.toml", "[package]\nname = \"fixture\"\n");
+        if let Some(config) = config {
+            r.put(".adlc/config.json", config);
+        }
+        if let Some(workflow) = workflow {
+            r.put(".github/workflows/ci.yml", workflow);
+        }
+        let text = r.success();
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        match checks {
+            Some(checks) => {
+                assert_eq!(v["test"]["broadTests"], "ci", "{text}");
+                assert_eq!(v["test"]["ciChecks"], serde_json::json!(checks), "{text}");
+            }
+            None => assert_eq!(
+                v["test"].get("broadTests").cloned(),
+                config.and_then(|c| serde_json::from_str::<Value>(c).unwrap()["test"]
+                    .get("broadTests")
+                    .cloned()),
+                "{text}"
+            ),
+        }
+        assert_eq!(
+            adlc_packs::config::ci_checks_from(&r.config()).unwrap(),
+            checks.map(|checks| checks.iter().map(|c| c.to_string()).collect())
+        );
+    }
+}
+
+#[test]
 fn init_from_a_subfolder_detects_the_repository_root() {
     let r = Repo::new();
     r.put(

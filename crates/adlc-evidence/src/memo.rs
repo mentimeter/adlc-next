@@ -43,7 +43,13 @@ struct Memo {
     /// Open [`reuse_writes`] scopes.
     write_depth: usize,
     writers: HashMap<PathBuf, std::rc::Rc<crate::program::Writer>>,
+    /// Filter and hook scans of this read phase, for each repository and scan form.
+    readers: HashMap<(PathBuf, bool), ReaderScan>,
+    /// `git remote` lists of this read phase, for each repository.
+    remotes: HashMap<PathBuf, Vec<String>>,
 }
+
+type ReaderScan = (crate::program::GitReader, crate::program::CheckoutSettings);
 
 thread_local! {
     static MEMO: RefCell<Memo> = RefCell::new(Memo::default());
@@ -69,6 +75,9 @@ impl Drop for Scope {
                 memo.ancestry.clear();
                 memo.merge_bases.clear();
                 memo.done.clear();
+                memo.readers.clear();
+                memo.remotes.clear();
+                crate::refs::clear();
                 if memo.write_depth == 0 {
                     memo.writers.clear();
                 }
@@ -85,6 +94,7 @@ pub fn reuse_object_reads<T>(f: impl FnOnce() -> T) -> T {
 
 /// End the read phase before running code that can change the repository.
 pub fn reset_request_reads() {
+    crate::batch::trace(serde_json::json!({"event":"adlc_read_phase_ended"}));
     MEMO.with_borrow_mut(|memo| {
         memo.batches.clear();
         memo.reads.clear();
@@ -96,6 +106,9 @@ pub fn reset_request_reads() {
         memo.ancestry.clear();
         memo.merge_bases.clear();
         memo.done.clear();
+        memo.readers.clear();
+        memo.remotes.clear();
+        crate::refs::clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
     });
@@ -150,6 +163,53 @@ pub(crate) fn publisher(
             .insert(repo.to_path_buf(), publisher.clone());
         Ok(publisher)
     })
+}
+
+/// The filter and hook scan of `repo` in one form: `checkout` adds the checkout settings.
+/// Like [`publisher`], it is a snapshot for one read phase of a request, because the
+/// person's check can change config: check boundaries discard it. Outside a request each
+/// call scans again. A failed scan is never kept.
+pub(crate) fn reader_scan(
+    repo: &Path,
+    checkout: bool,
+    scan: impl FnOnce() -> Result<ReaderScan, crate::Error>,
+) -> Result<ReaderScan, crate::Error> {
+    if !active() {
+        return scan();
+    }
+    let key = (repo.to_path_buf(), checkout);
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.readers.get(&key).cloned()) {
+        return Ok(kept);
+    }
+    let fresh = scan()?;
+    MEMO.with_borrow_mut(|memo| memo.readers.insert(key, fresh.clone()));
+    Ok(fresh)
+}
+
+/// The names of the remotes of `repo`, as `git remote` lists them. Inside a request, the
+/// list is a snapshot for one read phase, like [`reader_scan`]: check boundaries discard
+/// it, because the person's check can add or remove a remote. Outside a request, `read`
+/// runs on every call. `read` runs git and returns its output. A failure is never kept.
+pub fn reuse_remotes<E>(
+    repo: &Path,
+    read: impl FnOnce() -> Result<String, E>,
+) -> Result<Vec<String>, E> {
+    let list = |text: String| {
+        text.lines()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+    if !active() {
+        return read().map(list);
+    }
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.remotes.get(repo).cloned()) {
+        return Ok(kept);
+    }
+    let names = list(read()?);
+    MEMO.with_borrow_mut(|memo| memo.remotes.insert(repo.to_path_buf(), names.clone()));
+    Ok(names)
 }
 
 /// Run `f` as one local write, such as one statement or one evidence entry. Its git
@@ -702,6 +762,72 @@ mod tests {
         })
         .unwrap();
         ran
+    }
+
+    /// The filter and hook scan and the remote list are snapshots for one read phase. A
+    /// config change, such as one that a person's check makes, shows after a check boundary
+    /// and in the next request.
+    #[test]
+    fn config_snapshots_last_until_the_next_check_boundary() {
+        let repo = crate::git::fixtures::Repo::new();
+        let top = repo.0.as_path();
+        let blanks_filter = |form: bool| {
+            let reader = if form {
+                crate::program::GitReader::open_with_settings(top)
+                    .unwrap()
+                    .0
+            } else {
+                crate::program::GitReader::open(top).unwrap()
+            };
+            reader
+                .command()
+                .get_envs()
+                .any(|(_, value)| value.is_some_and(|v| v == "filter.synthetic.clean"))
+        };
+        let remotes = || {
+            reuse_remotes(top, || {
+                Ok::<_, ()>(crate::git::fixtures::git(top, &["remote"]))
+            })
+            .unwrap()
+        };
+        let change = |n: usize| {
+            crate::git::fixtures::git(top, &["config", "filter.synthetic.clean", "cat"]);
+            crate::git::fixtures::git(
+                top,
+                &[
+                    "remote",
+                    "add",
+                    &format!("r{n}"),
+                    "https://example.invalid/r.git",
+                ],
+            );
+        };
+        reuse_object_reads(|| {
+            for form in [false, true] {
+                assert!(!blanks_filter(form));
+            }
+            assert!(remotes().is_empty());
+            change(1);
+            for form in [false, true] {
+                assert!(!blanks_filter(form), "one read phase keeps its scan");
+            }
+            assert!(remotes().is_empty(), "one read phase keeps its remote list");
+            check_boundary(|| {
+                assert!(blanks_filter(false) && blanks_filter(true));
+                assert_eq!(remotes(), ["r1"]);
+                change(2);
+            });
+            for form in [false, true] {
+                assert!(blanks_filter(form), "a check boundary scans again");
+            }
+            assert_eq!(remotes(), ["r1", "r2"], "a check boundary lists again");
+        });
+        change(3);
+        assert_eq!(
+            remotes(),
+            ["r1", "r2", "r3"],
+            "outside a request each call reads"
+        );
     }
 
     #[test]

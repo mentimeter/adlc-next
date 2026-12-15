@@ -67,6 +67,14 @@ Commit the file before you start a run.
   such as `build`. The value is a whole number from 300 to 3600. The default is 1500.
   The run reads it from the base branch only, so a change cannot raise its own limit.
   [The contract](contract.md#time-limits-for-start-and-done) has the exact rule.
+- `test.broadTests` is optional. With `"ci"`, `build` runs only the test targets of the changed tests and the
+  done-when checks, and leaves the broad tests to CI. It needs `test.ciChecks`, the names of the CI checks that run
+  the broad tests, such as `"ciChecks": ["tests (ubuntu-latest)"]`. The run's statements record them. The gate does
+  not check them, so make them required checks on the branch. The default, `"local"`, runs the test commands as
+  configured.
+  When `adlc-next init` adds `test` and finds a CI job that runs the tests on each pull request, it sets both keys.
+  `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
+  [The contract](contract.md#broad-tests-in-ci) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 

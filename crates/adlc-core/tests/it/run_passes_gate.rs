@@ -1680,6 +1680,61 @@ fn several_scoped_test_commands_are_named_in_test_first_and_build_statements() {
 }
 
 #[test]
+fn build_records_that_ci_runs_the_broad_tests() {
+    if fixture::isolated("run_passes_gate::build_records_that_ci_runs_the_broad_tests") {
+        return;
+    }
+    let run = Run::open_with(
+        true,
+        json!({"command":"cargo test --offline","broadTests":"ci","ciChecks":["tests (ubuntu-latest)"]}),
+        Run::default_static_checks(),
+        |_| {},
+    );
+    run.repo.commit(
+        "tests/expected.rs",
+        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    );
+    let red = run.call(&["done"]);
+    assert_eq!(red["step"], "build", "{red}");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
+    let built = run.call(&["done"]);
+    assert_eq!(built["step"], "static-checks", "{built}");
+    assert!(
+        built["notice"].as_str().unwrap().contains(
+            "Step `build` left the broad tests to the CI checks `tests (ubuntu-latest)`."
+        ),
+        "{built}"
+    );
+    let chain = run.chain();
+    for (step, recorded) in [("test-first", false), ("build", true)] {
+        let statement = &chain
+            .iter()
+            .find(|(_, st)| st.predicate.step == step)
+            .unwrap()
+            .1;
+        let entry = statement
+            .predicate
+            .evidence
+            .iter()
+            .find(|entry| entry.name == adlc_evidence::BROAD_TESTS_EVIDENCE);
+        assert_eq!(entry.is_some(), recorded, "{step}");
+        if let Some(entry) = entry {
+            let record: Value = serde_json::from_slice(
+                &adlc_evidence::read_evidence(&run.repo.0, &run.id, entry)
+                    .unwrap()
+                    .expect("the evidence ref holds the record"),
+            )
+            .unwrap();
+            assert_eq!(
+                record,
+                json!({"schema":"adlc.broad-tests/1","broadTests":"ci","ciChecks":["tests (ubuntu-latest)"]})
+            );
+        }
+    }
+}
+
+#[test]
 fn static_checks_record_the_scope_selected_after_the_build_tree_changes() {
     if fixture::isolated(
         "run_passes_gate::static_checks_record_the_scope_selected_after_the_build_tree_changes",
@@ -2043,6 +2098,48 @@ fn settings_read(args: &[Value]) -> bool {
         && ((has("--includes") && has("core.autocrlf")) || has("core.worktree"))
 }
 
+/// Each read phase of `events` starts at most one filter and hook scan for each repository
+/// and scan form, and at most one `git remote`. A read phase ends where the core drops its
+/// request reads, such as at a check boundary or before a person's program starts.
+fn assert_config_reads_once_per_phase(events: &[Value], label: &str) {
+    let mut seen = std::collections::BTreeSet::new();
+    for event in events {
+        if matches!(
+            event["event"].as_str(),
+            Some("adlc_read_phase_ended" | "adlc_check_finished")
+        ) {
+            seen.clear();
+            continue;
+        }
+        if event["event"] != "start" {
+            continue;
+        }
+        let args: Vec<&str> = event["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let read = if args.last() == Some(&"remote") {
+            "remote".to_string()
+        } else if args.iter().any(|arg| arg.starts_with("^(filter\\.")) {
+            let repo = args
+                .iter()
+                .find(|arg| arg.starts_with("safe.directory="))
+                .copied()
+                .unwrap_or_default();
+            let form = args.contains(&"--show-scope");
+            format!("scan {repo} {form}")
+        } else {
+            continue;
+        };
+        assert!(
+            seen.insert(read.clone()),
+            "{label}: one read phase repeats {read}: {args:?}"
+        );
+    }
+}
+
 /// The git work of a checked `done`, as GIT_TRACE2 shows it: what it reads once, how often
 /// it checks the tree, and what it does before and after the person's check command.
 #[test]
@@ -2082,6 +2179,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         0,
         "build: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
+    assert_config_reads_once_per_phase(&events, "build");
     // A person's check command never inherits a live batch.
     let mut open = 0;
     let mut commands = 0;
@@ -2140,6 +2238,7 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         0,
         "static-checks: the clean check reads core.autocrlf and core.worktree with its filter scan"
     );
+    assert_config_reads_once_per_phase(&events, "static-checks");
     assert_eq!(
         starts(&events, |args| {
             args.iter().any(|arg| arg == "config") && args.iter().any(|arg| arg == "--list")

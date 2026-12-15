@@ -817,7 +817,18 @@ pub(crate) fn list_paths(paths: &[&str]) -> String {
 }
 
 pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
-    git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])
+    commit(&repo.top, "HEAD^{commit}")
+}
+
+/// The commit id of `reference`, which ends in `^{commit}`. Inside a request, the answer is
+/// kept for the rest of the read phase ([`adlc_evidence::reuse_ref`]). A reference that a
+/// quiet read found absent is read again, so the refusal names git's error.
+fn commit(top: &Path, reference: &str) -> Result<String, Refusal> {
+    let read = || git(top, &["rev-parse", "--verify", reference]);
+    match adlc_evidence::reuse_ref(top, reference, || read().map(Some))? {
+        Some(commit) => Ok(commit),
+        None => read(),
+    }
 }
 
 #[derive(Default)]
@@ -915,6 +926,43 @@ fn record_test_scope(
     let command = scope["command"].as_str().expect("selected test command");
     notices.push(format!(
         "Step `{step}` ran the scoped test command `{command}`."
+    ));
+    Ok(())
+}
+
+/// Record that CI runs the broad tests of this run, so the narrow local run is never
+/// silent (contract §9, "Broad tests evidence"). The core rebuilds it from the run's config.
+fn record_broad_tests(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<(), Refusal> {
+    let Some(record) = adlc_packs::steps::statement_broad_tests(
+        &repo.top,
+        &state::run_dir(&repo.common_dir, &st.run),
+    )
+    .map_err(|e| Refusal::new("evidence", e.message, e.next))?
+    else {
+        return Ok(());
+    };
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        adlc_evidence::BROAD_TESTS_EVIDENCE,
+        record.to_string().as_bytes(),
+    )?);
+    let checks: Vec<String> = record["ciChecks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .map(|name| format!("`{name}`"))
+        .collect();
+    notices.push(format!(
+        "Step `{step}` left the broad tests to the CI checks {}.",
+        checks.join(", ")
     ));
     Ok(())
 }
@@ -1076,14 +1124,14 @@ pub(crate) fn record(
         || "HEAD^{commit}".into(),
         |branch| format!("refs/heads/{branch}^{{commit}}"),
     );
-    let head = git(&repo.top, &["rev-parse", "--verify", &reference]).map_err(|error| {
+    let head = commit(&repo.top, &reference).map_err(|error| {
         Refusal::new(
             "evidence",
             error.message,
             "Make the first commit, then retry done.",
         )
     })?;
-    if git(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])? != head {
+    if commit(&repo.top, "HEAD^{commit}")? != head {
         return Err(Refusal::new(
             "evidence",
             "HEAD differs from the run's branch commit.",
@@ -1093,9 +1141,7 @@ pub(crate) fn record(
             ),
         ));
     }
-    let origin = git(&repo.top, &["remote"])?
-        .lines()
-        .any(|remote| remote == "origin");
+    let origin = crate::publication::has_origin(repo)?;
     let base = match adlc_evidence::default_base(&repo.top).map_err(failure)? {
         adlc_evidence::DefaultBase::Found(reference) => Some(git(
             &repo.top,
@@ -1356,6 +1402,9 @@ pub(crate) fn record(
     if step == "base-proof" {
         evidence.extend(existing_work_evidence(repo, st)?);
     }
+    if matches!(step, "build" | "static-checks" | "certificate") {
+        record_broad_tests(repo, st, step, &mut evidence, &mut notices)?;
+    }
     let notice = (!notices.is_empty()).then(|| notices.join(" "));
     let mutation = mutation.filter(|_| step == "mutation" && result == StepResult::Pass);
     let entries = adlc_evidence::read_chain(&repo.top, &st.run).map_err(failure)?;
@@ -1460,7 +1509,7 @@ pub fn closed(repo: &Repo, st: &RunState) -> Result<bool, Refusal> {
         || "HEAD^{commit}".into(),
         |branch| format!("refs/heads/{branch}^{{commit}}"),
     );
-    let head = git(&repo.top, &["rev-parse", "--verify", &reference])?;
+    let head = commit(&repo.top, &reference)?;
     Ok(
         matches!(last.predicate.step.as_str(), "certificate" | "minimal")
             && last

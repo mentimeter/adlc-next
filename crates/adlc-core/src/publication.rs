@@ -292,9 +292,11 @@ pub(crate) fn publish_plan(repo: &Repo, st: &RunState, head: &str) -> Result<Str
 }
 
 pub(crate) fn has_origin(repo: &Repo) -> Result<bool, Refusal> {
-    Ok(git::git(&repo.top, &["remote"])?
-        .lines()
-        .any(|remote| remote == "origin"))
+    Ok(
+        adlc_evidence::reuse_remotes(&repo.top, || git::git(&repo.top, &["remote"]))?
+            .iter()
+            .any(|remote| remote == "origin"),
+    )
 }
 
 /// Call only after publication succeeded. A local-only run remains pending so

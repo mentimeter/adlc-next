@@ -276,7 +276,7 @@ fn test_first_check(
     }
     let selected = selected_test(ctx.top, ctx.run_dir, &files)?;
     // At HEAD only the new tests need to fail, so Cargo runs just their targets.
-    let at_head = crate::test_targets::for_test_first(ctx.top, &selected, &tests);
+    let at_head = crate::test_targets::for_changed_tests(ctx.top, &selected, &tests);
     // A command that edits the tests it runs cannot prove them.
     let frozen = test_record::freeze(ctx.top, &tests)?;
     let proof = match base {
@@ -2169,6 +2169,55 @@ pub fn statement_unproven(
     Ok(Some(bytes))
 }
 
+/// With `test.broadTests` set to `ci`, `build` runs only the test targets of the changed
+/// tests and of the tests of test-first. CI runs the broad tests (contract §11, "Broad
+/// tests in CI"). A command that the pack cannot limit runs as configured.
+fn narrow_for_ci(
+    ctx: &Ctx,
+    selected: config::SelectedTest,
+    changed: &[String],
+    frozen: &Record,
+) -> Result<config::SelectedTest, PackError> {
+    if config::ci_checks(ctx.top, config::At::Run(ctx.run_dir))?.is_none() {
+        return Ok(selected);
+    }
+    let packs = manifest::builtin()?;
+    let data = test_data_at_run_base(ctx)?;
+    let mut tests: Vec<String> = changed
+        .iter()
+        .filter(|path| {
+            ctx.top.join(path).is_file() && crate::test_data::is_test_or_data(packs, &data, path)
+        })
+        .cloned()
+        .collect();
+    for path in frozen.existing_paths(ctx.top) {
+        if !tests.contains(&path) {
+            tests.push(path);
+        }
+    }
+    tests.sort();
+    Ok(crate::test_targets::for_changed_tests(
+        ctx.top, &selected, &tests,
+    ))
+}
+
+/// The statement evidence of a run whose broad tests CI runs: the CI checks of the run's
+/// config (contract §9, "Broad tests evidence"). `None` when the broad tests run locally.
+pub fn statement_broad_tests(
+    top: &Path,
+    run_dir: &Path,
+) -> Result<Option<serde_json::Value>, PackError> {
+    Ok(
+        config::ci_checks(top, config::At::Run(run_dir))?.map(|checks| {
+            serde_json::json!({
+                "schema": adlc_evidence::BROAD_TESTS_SCHEMA,
+                "broadTests": "ci",
+                "ciChecks": checks,
+            })
+        }),
+    )
+}
+
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
     step: &str,
@@ -2184,6 +2233,7 @@ fn build_checked<'a>(
         ctx.run_dir,
         if full { &[] } else { &changed.paths },
     )?;
+    let selected = narrow_for_ci(ctx, selected, &changed.paths, &frozen)?;
     // The script behind a test command must be the script at the run base.
     crate::test_proof::scripts_unchanged(
         ctx.top,

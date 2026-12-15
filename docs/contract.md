@@ -5077,6 +5077,17 @@ reads them from the root manifests and the git identity.
     [`init.rs`](../crates/adlc-core/tests/it/init.rs), and `the_newest_release_with_the_archive_and_sums_is_pinned` in
     [`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
 
+When `init` adds `test`, it also looks for CI jobs that run the tests on each pull request (§11.1, "Detect broad
+tests in CI"):
+
+- When it finds at least one, it writes `test.broadTests: "ci"` and `test.ciChecks` with the check names. Its
+  `broad tests: ci (CI checks: …)` line names the checks and says how to turn the setting off.
+- When it finds none, it writes neither key and prints `broad tests: local (…)`.
+- It prints one `broad tests: not counted: <file> job <id>: <why>` line for each workflow file or test job that does
+  not count.
+- When `test` is kept, `init` does not change it. When `test` has no `broadTests` and checks are found, `init` names
+  them and points to doctor.
+
 When git ignores files under `.adlc/changes/`, `init` repairs the root `.gitignore`:
 
 - It appends the fewest lines that un-ignore them: `!/.adlc/changes/` and `!/.adlc/changes/**`.
@@ -5167,8 +5178,24 @@ present and passes the safety check. See "The learn job in CI" below.
 | `learn-ci: absent (…). To propose learnings every week: adlc-next init --learn-ci` | The file is not there. The job is opt-in, so this is not a missing prerequisite. |
 | `learn-ci: warning: … is present, but <rule> (<code>). Fix: …` | The file breaks a rule of the check. |
 
+**Broad tests.** In a repository, doctor prints a `broad-tests` line after the `learn-ci` line. It reads
+`.adlc/config.json` and the workflows by the rule of §11.1, "Detect broad tests in CI".
+
+| Line | When |
+|---|---|
+| `broad-tests: ok (CI runs the broad tests in …)` | `test.broadTests` is `ci`, and a workflow job gives each name of `test.ciChecks`, with any trigger. |
+| `broad-tests: warning: test.ciChecks names …, which no workflow job produces… Fix: …` | A name of `test.ciChecks` comes from no job. |
+| `broad-tests: warning: <refusal> Fix: <fix>` | `test.broadTests` or `test.ciChecks` is invalid. |
+| `broad-tests: local (set by test.broadTests)` | `test.broadTests` is `local`. |
+| `broad-tests: note: CI runs the tests on each pull request in …. To run only the changed tests locally, add …` | `test.broadTests` is absent, and checks are found. The line gives the JSON to add. |
+| `broad-tests: local (no CI job surely runs the tests on each pull request)` | `test.broadTests` is absent, and no check is found. |
+
+After the `warning`, `note` and second `local` lines, doctor prints a `broad-tests: not counted: …` line for each
+workflow file or test job that does not count. None of these lines fails doctor. The checks are in
+[`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs).
+
 **Verify job.** When `.github/workflows/adlc-verify.yml` is present, doctor prints one `verify-ci` line after the
-`learn-ci` line. It reads the single `ADLC_NEXT_VERSION` value of the file and lists the releases as `init --verify-ci`
+`broad-tests` lines. It reads the single `ADLC_NEXT_VERSION` value of the file and lists the releases as `init --verify-ci`
 does (§7.1). A missing file prints no line. The conformance check is
 `doctor_names_a_workflow_whose_release_cannot_be_installed` in
 [`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
@@ -11115,6 +11142,13 @@ The readers apply these rules:
 
 - For each filter driver, `clean`, `smudge` and `process` become empty, and `required` becomes false.
 - Each working-tree reader scans the driver names once and reuses its commands.
+- Inside a request, the scan is a snapshot for one read phase. A read phase ends before and after each of the
+  person's check commands, because such a command can change config. In one read phase, each repository gets at most
+  one scan of each form: the plain scan, and the scan with the checkout settings. Outside a request, each reader scans
+  again.
+- The list of remote names (`git remote`) follows the same rule. In one read phase, each repository gets at most one
+  list, which every check for a remote named `origin` reuses. The helper is `reuse_remotes` in
+  [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
 - The scan uses trusted git and runs no clone program.
 - Working-tree readers also disable config-defined hooks (`hook.<name>`), hook files and `core.fsmonitor`.
 - The clean check and the review snapshot pin the stat settings. They take `core.autocrlf` from the person's system or
@@ -11149,6 +11183,38 @@ Each request first finds its repository in [`git.rs`](../crates/adlc-core/src/gi
 - `tool-before` is the one exception. When no folder from the working folder upward has a `.git` entry of any kind,
   and neither `GIT_DIR` nor `GIT_COMMON_DIR` is set, it allows the call. No run can exist there, and the adapters let
   the same calls pass when the core is down ("When the core cannot start"). Eval mode still refuses.
+
+#### Ref reads within a request
+
+A **read phase** is the part of a request between two points where refs can change. The core keeps the answer of a
+ref read for the rest of its read phase, in [`refs.rs`](../crates/adlc-evidence/src/refs.rs). The key is the
+repository and the exact ref text, such as `HEAD^{commit}` or `refs/adlc/cert/<run>`.
+
+A read phase ends, and every kept answer drops, at these points:
+
+- The request's thread starts a git command that can change refs, such as `update-ref`, `commit`, `fetch`, `push` or
+  `checkout`. The answers drop again when that command ends. Every git runner of the core marks its commands with
+  `git_runs`.
+- A check boundary starts or ends, because the person's check can change refs.
+- The request ends.
+
+Rules for kept answers:
+
+- A git command counts as a ref change unless it is on a short list of known reads, such as `rev-parse`, `cat-file`,
+  `ls-tree`, `diff`, `status` and `config`. An unknown command or an alias is a ref change.
+- A failed read is not kept. A missing ref is kept as missing.
+- A ref write keeps its compare-and-swap old value. A ref that another process moved still fails the write.
+- These reads stay live, because their decision must see a ref that another process may move during the request:
+  - the check that `HEAD` is still the run's branch commit, before a push;
+  - the check that a fetched ref still names the object that `ls-remote` listed;
+  - the snapshots of a run's evidence refs that a failed `start` or `done` compares, to find and remove the refs that
+    it created.
+
+Limits:
+
+- A ref that another process moves inside one read phase is not seen until the phase ends.
+- The kept answers belong to one thread, like the rest of the request's reads. A ref change on another thread counts
+  as a change by another process.
 
 #### Known limits
 
@@ -15845,6 +15911,21 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
 - Post-review full builds and their static checks have no `test-scope` entry.
 
+#### Broad tests evidence
+
+A `build`, `static-checks` or `certificate` statement of a run whose broad tests CI runs (§11.1, "Broad tests in CI")
+has one `broad-tests` evidence entry.
+
+- Its digest pins raw JSON with the fields `schema` (`adlc.broad-tests/1`), `broadTests` (`ci`) and `ciChecks`, the
+  list of `test.ciChecks` in config order.
+- The core rebuilds it from the run's config (§6, "The run's config"), not from a saved choice.
+- The core gives a notice that names the step and each CI check.
+- A run whose broad tests run locally has no entry and no notice. Its statements stay unchanged.
+- The gate does not read this entry. A repository that uses `ci` makes the named CI checks required on its branch.
+
+The check is `build_records_that_ci_runs_the_broad_tests` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
 #### Replaced check evidence
 
 A `static-checks` statement has one evidence entry named `replaced:<pack>/<check-id>` for each check that ran with a
@@ -18553,6 +18634,80 @@ The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
 
+#### Broad tests in CI
+
+Repository `test.broadTests` sets where the broad tests run. The value is `local`, the default, or `ci`.
+
+- `local`: `build` runs the selected test commands as configured ("Scoped test commands").
+- `ci`: `build` limits each selected Cargo command to the test targets of the changed tests, by the rule of "Cargo test
+  targets at `test-first`". The changed tests are the changed test and test data files and the tests of test-first.
+- A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
+  an inline test module or a test data file.
+- `build` still runs every done-when check. `test-first` is the same in both modes.
+- The limit holds for each `build` run: the first one, the full build after review, and the build checks that
+  `static-checks` runs on a moved tree. The base proof and mutation run their commands as before.
+
+`ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
+nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a
+missing list with `ci`.
+
+The run reads both keys from its config (§6, "The run's config"). The `build`, `static-checks` and `certificate`
+statements then record `broad-tests` evidence (§9), which names the CI checks.
+
+The check is `build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
+
+#### Detect broad tests in CI
+
+`init` and doctor look for the GitHub Actions checks that run the tests on each pull request. The rule never guesses.
+A file, a job or a check name that it cannot read exactly does not count, and the output says why.
+
+**Files.** The reader reads `.github/workflows/*.yml` and `*.yaml`. It reads only block YAML. It does not read a
+file that has any of these:
+
+- an anchor, an alias, a tag, a merge key or a flow mapping other than `{}`;
+- a `[ ]` list over more than one line, or a list in a list;
+- a tab indent, a repeated key, or a plain value over more than one line;
+- an escape in double quotes other than `\\`, `\"`, `\/`, `\n` and `\t`.
+
+**Test jobs.** A job runs the tests when a `run:` script of one of its steps holds one of these word sequences:
+`cargo test`, `cargo nextest`, `vitest`, `jest`, `npm test`, `pnpm test`, `yarn test`, `bun test`, the same with
+`run test`, `turbo run test`, `turbo test`, or the repository's `test.command`. Words split at spaces and at
+`; | & ( )` and backticks. A `+toolchain` word is skipped.
+
+A test job counts only when all of these hold:
+
+- The workflow runs on `pull_request` or `merge_group`. `pull_request_target`, `push`, `schedule` and the other
+  events do not count.
+- The `pull_request` trigger has no `paths` or `paths-ignore` filter. When it has `types`, they include
+  `synchronize`.
+- The job and its test step have no `if:` and no `continue-on-error` other than `false`.
+- Each check name of the job is known.
+
+**Reusable workflows.** A job with `uses:` counts only when it calls a local file `./.github/workflows/<file>` that
+the reader can read, and has no `strategy`. Its check names are `<caller> / <called job>` for each called job that
+runs the tests. A call to another repository, a missing file or a nested call does not count. A workflow that runs only
+on `workflow_call` gives checks only through its callers.
+
+**Check names.** The check name is the job `name`, or the job id. With `strategy.matrix`, there is one name for each
+combination:
+
+- The combinations are the product of the matrix keys in their order, less `exclude`, plus `include` by GitHub's rule.
+  An `include` entry adds its other keys to each combination whose matrix keys it matches. When it matches none, it
+  is a new combination.
+- When the name has no `${{ }}`, GitHub appends the values: `<name> (<value>, <value>)`.
+- When the name has `${{ matrix.<key> }}`, the value replaces it and nothing is appended. Any other expression is not
+  known.
+- A matrix, `include` or `exclude` from an expression is not known. So is a matrix value that is not one plain or
+  quoted word, and a plain number that YAML shows another way, such as `3.10`.
+
+The names are kept in file and job order, without repeats. More than 16 names count as none, because `test.ciChecks`
+holds at most 16.
+
+The check is `detection_counts_only_checks_that_surely_run_the_tests_on_each_pull_request` in
+[`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs). The init check is
+`init_turns_on_ci_broad_tests_only_for_a_pull_request_test_job` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
+
 #### Optional Cargo test wrapper
 
 `ADLC_NEXT_CARGO_TEST_WRAPPER` is an optional process setting. It must be an absolute UTF-8 path to one executable.
@@ -19917,10 +20072,13 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
   skips the signing settings and gives a fix.
 - Default models are pinned and checked against the configuration of this repository.
 - `packs` gets `use` with the recommended set of rule packs (§11.2). `init` reports it as `rule packs`.
+- When `init` adds `test` and finds CI checks that run the tests on each pull request, `test` also gets
+  `broadTests: "ci"` and `ciChecks` (§11.1, "Detect broad tests in CI").
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles` and `budgetSeconds`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `broadTests` and
+`ciChecks`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -19942,6 +20100,9 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 `test.dataFiles` is the fourth key of `test`. It lists the test data globs. See "Test data files" in §6.
 
 `test.budgetSeconds` is the fifth key of `test`. It sets the step budget. See "Time limits for `start` and `done`".
+
+`test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
+"Broad tests in CI" in §11.1.
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

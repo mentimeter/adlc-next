@@ -22,6 +22,7 @@ mod object_id;
 #[cfg(unix)]
 mod private_group;
 mod program;
+mod refs;
 mod remote;
 pub mod run_data;
 mod scrub;
@@ -65,6 +66,11 @@ pub use evidence::{
     usage_bytes_safe,
 };
 pub use existing_work::{existing_work_bytes, existing_work_digest};
+/// The evidence name of a statement whose broad tests CI runs (contract §9, "Broad tests
+/// evidence").
+pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";
+/// The schema of the `broad-tests` evidence.
+pub const BROAD_TESTS_SCHEMA: &str = "adlc.broad-tests/1";
 pub use flagged::crlf_checkout;
 pub use flaky::{
     FLAKY_EVIDENCE, FLAKY_LOG_BYTES, FLAKY_SCHEMA, FlakyEvidence, FlakyRerun, flaky_log,
@@ -87,13 +93,14 @@ pub use memo::request_resource_counts;
 /// Reuses successful immutable object reads within this thread's request scope.
 pub use memo::{
     check_boundary, once_per_request, reset_request_reads, reuse_ancestry, reuse_blob_bytes,
-    reuse_commit, reuse_merge_base, reuse_object_output, reuse_object_reads,
+    reuse_commit, reuse_merge_base, reuse_object_output, reuse_object_reads, reuse_remotes,
 };
 pub use program::{
     CheckoutSettings, GitReader, gh_auth_command, gh_read_command, git_checkout_command,
     git_publish_command, git_read_command, git_write_command, local_url, owner_only_group,
     publication_programs, signing_programs,
 };
+pub use refs::{GitRun, git_runs, reuse_ref};
 pub use remote::{
     DECISION_FILE, ListedDecision, RemoteLearnRefs, SIGNATURE_FILE, countersign_ref,
     fetch_origin_branch, fetch_origin_chain, fetch_remote_decisions, list_remote_decisions,
