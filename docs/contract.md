@@ -5288,6 +5288,8 @@ The core reads the record and the images only from the run's evidence ref, and c
 images as `data:` URIs. A page inlines at most 3 MiB of PNG files. Over that budget, the page leaves out the images of
 the later shots and names their evidence links instead. A run where every shot is `same` publishes no visual diff.
 
+A run can also publish `adlc-architecture-tour` (see "`pull-request`: architecture tour").
+
 The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifacts/<name>`, type `embedded_html`:
 
 - At `pull-request`, after the pull request check passes, tied to the certified commit. Each certified head publishes
@@ -5315,6 +5317,42 @@ The core never edits the pull request description for an artifact. The tests are
 [visual_report.rs](../crates/adlc-core/src/pull_request_step/visual_report.rs),
 [visual_step.rs](../crates/adlc-core/src/visual_step.rs) and
 [plan_review.rs](../crates/adlc-core/tests/it/plan_review.rs).
+
+#### `pull-request`: architecture tour
+
+With `pullRequest.artifacts` on, a run can also publish `adlc-architecture-tour`: a picture of how the change alters the
+structure of the code, and a short code tour. A model writes the explanation. The core checks it and draws the page.
+
+The run wants a tour when it has `behavior-change` or `wide-change`, or changes more than one file outside `.adlc/`.
+While the run wants one and keeps none for the certified tree:
+
+1. The `pull-request` packet carries a `tour` dispatch. The `tour` role is a fresh-context harness subagent at `mid`
+   strength. It reads a packet in the run folder, the diff from the run base to the certified commit and the code
+   around it. It writes no file.
+2. The instruction asks the agent to run it before the description, and to call `done` with `text` set to its answer.
+3. At `pull-request`, a `done` whose `text` is a JSON object with `"schema": "adlc.architecture-tour/1"` is that
+   answer, not a description.
+
+The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The core refuses it with
+`architecture-tour` and lists each problem when:
+
+- a field is unknown, missing, too long or of the wrong kind;
+- a module id is not unique, or a flow or a note names an unknown module;
+- a module path is neither in the diff nor at the certified commit, or it is absolute or holds `..`;
+- a tour stop names no file at the certified commit, or lines outside it.
+
+The limits are 600 characters of summary, 24 modules of up to 8 paths, 48 flows, 8 notes and 12 stops.
+
+After the second refused answer for one tree, the run goes on without a tour. The core keeps an accepted answer in the
+run folder by the certified tree. A feedback round with a new tree asks again. When the pull request is already
+recorded, the core publishes the tour at once; otherwise the `pull-request` check publishes it with the other
+artifacts, tied to the certified commit.
+
+The core draws the page itself, as HTML and inline SVG. Modules sit in a grid, flows that the change adds or removes
+have their own marks, and modules with a coupling warning are shaded. Each tour stop links to its lines at the certified
+commit. The page says that a model wrote the explanation and that the core did not verify it. It escapes every value
+and loads nothing from outside. The tests are in [tour.rs](../crates/adlc-core/src/pull_request_step/tour.rs) and
+[pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs).
 
 #### `pull-request`: finishing the run
 
@@ -8399,7 +8437,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). On the command line, `done --description <text>` sends it. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -12041,6 +12079,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
 | `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
+| `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
 | `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
@@ -21807,7 +21846,7 @@ A file that parses with an invalid `signing` section is refused.
 #### Models
 
 The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`, `second-opinion`, `premortem`,
-`approver` and `judge`.
+`approver`, `tour` and `judge`.
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.

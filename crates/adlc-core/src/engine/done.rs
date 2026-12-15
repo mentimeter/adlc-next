@@ -224,6 +224,20 @@ impl Engine {
             packet["notice"] = json!(notice);
             return Ok(packet);
         }
+        // A JSON object whose `schema` names the architecture tour is the tour subagent's
+        // answer (contract §6, "`pull-request`: architecture tour").
+        if open.id == "pull-request"
+            && obj.get("question").is_none_or(Value::is_null)
+            && let Some(graph) = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(crate::pull_request_step::tour::parse)
+        {
+            let notice = crate::pull_request_step::tour::submit(&repo.top, &dir, &st.run, &graph)?;
+            let mut packet = self.packet(st, repo)?;
+            packet["notice"] = json!(notice);
+            return Ok(packet);
+        }
         if open.id == "pull-request"
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(text) = description(obj)?
