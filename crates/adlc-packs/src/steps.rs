@@ -577,6 +577,8 @@ pub(crate) fn test_file_checks(
         })
         .filter(|(_, files)| !files.is_empty())
         .collect::<Vec<_>>();
+    // The checkout snapshot that the next guarded check may start from.
+    let mut kept = None;
     for format in [true, false] {
         for (pack, files) in &files_by_pack {
             for check in pack
@@ -592,16 +594,17 @@ pub(crate) fn test_file_checks(
                     .flatten();
                 let command = scoped.as_deref().unwrap_or(resolved.command.as_ref());
                 if check.lint.is_none() || resolved.source != Source::Pack {
-                    let (ran, limit) = guard_test_file_check(ctx, frozen, format, || {
-                        let mut limit = limits(ctx, "test-first", &id)?;
-                        if !format {
-                            limit.kind = Kind::Static;
-                        }
-                        let ran = crate::trace::without_causes(|| {
-                            command::run_args(ctx.top, command, files, &limit)
-                        });
-                        Ok((ran, limit))
-                    })?;
+                    let (ran, limit) =
+                        guard_test_file_check(ctx, frozen, format, &mut kept, || {
+                            let mut limit = limits(ctx, "test-first", &id)?;
+                            if !format {
+                                limit.kind = Kind::Static;
+                            }
+                            let ran = crate::trace::without_causes(|| {
+                                command::run_args(ctx.top, command, files, &limit)
+                            });
+                            Ok((ran, limit))
+                        })?;
                     let checked = Checked {
                         check,
                         key: &key,
@@ -612,7 +615,7 @@ pub(crate) fn test_file_checks(
                     check_test_file_output(ctx, &checked, files, &limit, ran)?;
                 }
                 if let Some(file) = &check.lint {
-                    let report = guard_test_file_check(ctx, frozen, format, || {
+                    let report = guard_test_file_check(ctx, frozen, format, &mut kept, || {
                         limits(ctx, "test-first", &id)?;
                         let mut changed =
                             changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
@@ -645,10 +648,16 @@ pub(crate) fn test_lint_docs(
     }
 }
 
+/// Run one test-first check between two snapshots of the checkout, and refuse a check that
+/// changed it. `kept` carries a snapshot from one guarded check to the next one in
+/// [`test_file_checks`]: the snapshot after a check that changed nothing, so the core removed
+/// no check output either. Between two guarded checks the core only reads, so that snapshot
+/// is the next check's snapshot before. A check that changed something keeps none.
 fn guard_test_file_check<T>(
     ctx: &Ctx,
     frozen: &test_record::Frozen,
     format: bool,
+    kept: &mut Option<serde_json::Value>,
     run: impl FnOnce() -> Result<T, PackError>,
 ) -> Result<T, PackError> {
     let label = if format {
@@ -656,10 +665,15 @@ fn guard_test_file_check<T>(
     } else {
         "static check"
     };
-    let before = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let before = match kept.take() {
+        Some(before) => before,
+        None => changes::snapshot(ctx.top, ctx.run_dir)?,
+    };
     let result = run();
-    let paths = changes::differ(&before, &changes::snapshot(ctx.top, ctx.run_dir)?);
-    let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, paths)?;
+    let after = changes::snapshot(ctx.top, ctx.run_dir)?;
+    let changed = changes::differ(&before, &after);
+    let unchanged = changed.is_empty();
+    let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, changed)?;
     if !paths.is_empty() {
         return Err(code_changed(&format!("A {label}"), &paths));
     }
@@ -668,6 +682,9 @@ fn guard_test_file_check<T>(
             format!("Test files or config changed while a {label} ran."),
             "Restore the tests and config, remove the self-editing behaviour, then call done again.",
         ).with_cause("tests-changed"));
+    }
+    if unchanged {
+        *kept = Some(after);
     }
     result
 }

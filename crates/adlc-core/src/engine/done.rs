@@ -810,24 +810,28 @@ impl Engine {
                     // The core's own run-field write must not refuse a plan that was clean
                     // before. The core commits `ticket.json` itself; a plan-approval ticket
                     // is locked for the owner and is never committed here.
-                    if plan_clean_before
-                        && open.id != "plan-approval"
-                        && crate::statements::require_clean_under_with(
+                    let first = (plan_clean_before && open.id != "plan-approval").then(|| {
+                        crate::statements::require_clean_under_with(
                             repo,
                             open.id,
                             &prefix,
                             commit_next,
                         )
-                        .is_err()
-                    {
+                    });
+                    if first.as_ref().is_some_and(Result::is_err) {
                         crate::planning::commit_run_fields(repo, open.id, &st.run);
                     }
-                    if let Err(refusal) = crate::statements::require_clean_under_with(
-                        repo,
-                        open.id,
-                        &prefix,
-                        commit_next,
-                    ) {
+                    // A first check that passed is the answer: nothing ran or wrote since.
+                    let plan_clean = match first {
+                        Some(Ok(())) => Ok(()),
+                        _ => crate::statements::require_clean_under_with(
+                            repo,
+                            open.id,
+                            &prefix,
+                            commit_next,
+                        ),
+                    };
+                    if let Err(refusal) = plan_clean {
                         if refusal.code == "uncommitted-changes" {
                             if plan_clean_before {
                                 adlc_packs::trace::cause("run-fields-updated");

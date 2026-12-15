@@ -1447,6 +1447,45 @@ fn test_first_removes_a_declared_output_that_a_check_creates() {
     );
 }
 
+/// Two test-first checks run one after the other: the format check `./check`, then the static
+/// check `./lint`. Whichever check edits a tracked file is refused, also when the check before
+/// it changed nothing. Each row: the two shell bodies and the refusal.
+#[cfg(unix)]
+#[test]
+fn test_first_finds_an_edit_by_either_of_two_checks() {
+    let edit = "printf '// edited\\n' >> src/lib.rs";
+    for (format, lint, refused) in [
+        (edit, "true", "A format check changed the code"),
+        ("true", edit, "A static check changed the code"),
+    ] {
+        let s = output_scenario("two-checks-edit", format);
+        // The base also holds `./lint`; the new test stays the change.
+        let test = s.top.join("tests/new.rs");
+        let body = std::fs::read(&test).unwrap();
+        std::fs::remove_file(&test).unwrap();
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test":{"command":"test -f missing"},
+                "staticChecks":{"rust/format":"./check","rust/clippy":"./lint"}})
+            .to_string(),
+        )
+        .unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("lint"),
+            &format!("#!/bin/sh\n{lint}\n"),
+            0o755,
+        );
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        std::fs::write(&test, body).unwrap();
+        let message = refusal(steps::test_first(&s.ctx()), refused);
+        assert!(
+            message.contains("src/lib.rs"),
+            "{format} / {lint}: {message}"
+        );
+    }
+}
+
 /// A check output is only a new regular file at a declared path. Each row: the check's
 /// shell body, the path that the refusal names, and whether that path existed before.
 #[cfg(unix)]
