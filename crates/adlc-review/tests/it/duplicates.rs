@@ -125,7 +125,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
         ],
     );
     assert!(advance(&repo, &provider).is_err());
-    // Dismiss the `tests` reviewer's own claim: it then re-reviews only as a merged source.
+    // Dismiss the `tests` reviewer's own claim: it stays a merged source of the confirmed finding.
     let mut dismissed = verdict(&findings[2]["id"], path);
     dismissed["verdict"] = json!("dismissed");
     write_verdicts(
@@ -157,8 +157,7 @@ fn identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart() 
     repo.write("src/a.rs", "fixed one\nfixed two\n");
     assert_eq!(advance(&repo, &provider).unwrap(), Action::Pass);
     let systems = provider.systems.lock().unwrap();
-    assert_eq!(systems.len(), 4, "both reviewers re-review the fix");
-    assert!(systems[3].contains("reviewer.tests") || systems[2].contains("reviewer.tests"));
+    assert_eq!(systems.len(), 2, "no reviewer re-reviews the fix");
 }
 
 fn finding(id: &str, reviewer: &str, severity: Severity, line: u32, text: &str) -> Finding {

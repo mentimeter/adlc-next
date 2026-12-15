@@ -6,7 +6,7 @@
 //! the rules settle that gate, or the run's grant opens it (contract §12, "Run grants").
 //! Rules, then model: a decision that the grant opens also needs the model approver's
 //! `approve` ([`crate::approver`]). Under a person's grant, the floor gates that the base
-//! config names also let the policy waive a step and accept a review at its rounds limit.
+//! config names also let the policy waive a step.
 //! Every other question stays with a person.
 use crate::{
     engine::Engine,
@@ -441,7 +441,7 @@ pub(crate) fn gate(question: &str) -> Option<&'static str> {
 }
 
 fn is_retry(text: &str) -> bool {
-    matches!(text, "retry" | crate::second_opinion_step::ANOTHER_ROUND)
+    text == "retry"
 }
 
 /// The decisions the policy made in this run, in order (contract §7.2, `status`). A
@@ -498,7 +498,7 @@ pub(crate) fn decisions(repo: &Repo, st: &RunState) -> Vec<Value> {
         .enumerate()
         .flat_map(|(position, answer)| {
             // The logged decision on this question with this answer, so that a handover's
-            // `another round` and a later `accept` keep their own gates. A question such
+            // `retry` and a later answer keep their own gates. A question such
             // as a review handover can be decided more than once in a run: the n-th such
             // answer takes the n-th such event, or the latest one when the log has fewer.
             let on_question = |(question, ..): &&Logged| *question == answer.question;
@@ -798,40 +798,6 @@ impl PolicySettler<'_> {
         .then_some((gate, target.reason))
     }
 
-    /// The review decision that the rules choose at a review's owner handover: `accept`,
-    /// only at a rounds limit (the options offer `another round`) that the `handover` gate
-    /// no longer settles, and only when the run's grant opens `reviewDecision`. A
-    /// stop-only handover, such as a dismissed high finding, stays with a person. The
-    /// rules never restart a review. Returns the handover's reason and its findings.
-    fn review_accept(&self, repo: &Repo, st: &RunState, q: &Question) -> Option<(String, Value)> {
-        let step = q.id.strip_prefix("handover-")?;
-        if !crate::second_opinion_step::review_like(step)
-            || !q
-                .options
-                .iter()
-                .any(|o| o == crate::second_opinion_step::ANOTHER_ROUND)
-        {
-            return None;
-        }
-        let dir = state::run_dir(&repo.common_dir, &st.run);
-        let review = crate::second_opinion_step::load(&dir, step)
-            .ok()?
-            .filter(adlc_review::state::State::waiting_owner)?;
-        (self.policy.settles_decision(
-            repo,
-            st,
-            adlc_signals::gates::REVIEW_DECISION,
-            &q.id,
-            "accept",
-        ) == Some(Settles::Grant))
-        .then(|| {
-            (
-                review.owner_reason.clone().unwrap_or_default(),
-                json!(review.confirmed),
-            )
-        })
-    }
-
     /// What the rules alone choose for a planner question or a handover.
     fn rules(&self, repo: &Repo, st: &RunState, q: &Question) -> Choice {
         match gate(&q.id) {
@@ -859,16 +825,14 @@ impl PolicySettler<'_> {
                     .answers
                     .iter()
                     .any(|a| a.by == AnswerBy::Policy && a.question == q.id && is_retry(&a.text));
-                match ["retry", crate::second_opinion_step::ANOTHER_ROUND]
-                    .into_iter()
-                    .find(|option| q.options.iter().any(|o| o == option))
-                {
-                    Some(text) if !used => Choice::Answer {
+                if !used && q.options.iter().any(|o| o == "retry") {
+                    Choice::Answer {
                         policy: APPROVER,
-                        text: text.into(),
+                        text: "retry".into(),
                         cause: None,
-                    },
-                    _ => Choice::Leave,
+                    }
+                } else {
+                    Choice::Leave
                 }
             }
             _ => Choice::Leave,
@@ -997,29 +961,6 @@ impl Settler for PolicySettler<'_> {
             return choice;
         }
         let choice = self.rules(repo, st, q);
-        if matches!(choice, Choice::Leave)
-            && let Some((reason, findings)) = self.review_accept(repo, st, q)
-        {
-            let gate = adlc_signals::gates::REVIEW_DECISION;
-            let gates = [gate.to_string()];
-            let mut packet = self.packet(
-                st,
-                q,
-                &gates,
-                json!({"answer": "accept", "reason": reason, "findings": findings}),
-            );
-            self.policy.mark_trust_root(repo, st, &mut packet);
-            let choice = Choice::Answer {
-                policy: APPROVER,
-                text: "accept".into(),
-                cause: None,
-            };
-            let choice = self.after_rules(repo, st, q, &gates, choice, || packet);
-            if matches!(choice, Choice::Answer { .. }) {
-                self.floor = Some((gate, reason));
-            }
-            return choice;
-        }
         match (&choice, gate(&q.id)) {
             (Choice::Answer { text, .. }, Some(gate)) => {
                 let gates = [gate.to_string()];
@@ -1082,23 +1023,11 @@ impl Settler for PolicySettler<'_> {
             // The decision's log line comes first: a signed waiver always has it.
             self.log(repo, st, gate, q, text, grant, Some(&reason))?;
             self.intent = true;
-            if gate == adlc_signals::gates::REVIEW_DECISION {
-                let step = q.id.trim_start_matches(crate::engine::HANDOVER_PREFIX);
-                adlc_review::step::decide_kind(
-                    &state::run_dir(&repo.common_dir, &st.run),
-                    adlc_review::step::Kind::for_step(step),
-                    adlc_review::step::OwnerDecision::Accept,
-                )
-                .map_err(|message| {
-                    Refusal::new("state-unreadable", message, "Call next, then retry.")
-                })?;
-            } else {
-                let step = q.id.trim_start_matches("not-run-");
-                let mut signed = false;
-                let waived = crate::waive::waive_policy(repo, st, step, grant, &mut signed);
-                self.signed = signed;
-                waived?;
-            }
+            let step = q.id.trim_start_matches("not-run-");
+            let mut signed = false;
+            let waived = crate::waive::waive_policy(repo, st, step, grant, &mut signed);
+            self.signed = signed;
+            waived?;
             return Ok(());
         }
         let gate = gate(&q.id).unwrap_or("unknown");
