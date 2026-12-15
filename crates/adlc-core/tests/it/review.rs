@@ -1,7 +1,7 @@
 use crate::review_support as support;
 use adlc_core::{
     engine::Engine,
-    steps::{self, CheckCtx, Outcome, Step, StepTable},
+    steps::{CheckCtx, Outcome, Step, StepTable},
 };
 use serde_json::{Value, json};
 use support::{Repo, StandIn};

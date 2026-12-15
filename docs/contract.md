@@ -15906,6 +15906,10 @@ A `review` or `second-opinion` statement can also hold `fix-review`, last:
 |---|---|
 | `fix-review` | A fixer changed a path outside run data after the last reviewer round. No reviewer read the fix. Build, the static checks and mutation prove it (§6, "Review: fixes") |
 
+A statement with `fix-review` has one evidence entry named `fix-review`: `{"schema": "adlc.fix-review/1", "paths":
+[...]}`. `paths` lists, sorted, each path outside run data that a fix of the step changed. The gate reads it (§10,
+"Tests of test-first at the gate").
+
 #### Stored bytes and the chain
 
 - Stored statements use compact JSON in the field order shown, followed by exactly one newline.
@@ -17766,6 +17770,10 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
   at `test-first`, a built-in pack names it as a test, and the latest passing `mutation` tree holds the same entry as
   the head. Every later commit that touches it holds a regular file with the mode at `F` whose bytes equal the bytes at
   `F` or only add lines to them. The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
+- The line also leaves out each path that a review fix changed. A passing `review` or `second-opinion` statement with
+  the `fix-review` mark lists these paths in its `fix-review` evidence (§9.2). The mark already names them, so the gate
+  shows no second note for them. Evidence that is missing or not readable leaves the line as it is. The table row is in
+  `a_test_edit_after_test_first_passes_and_the_comment_names_it` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 - A chain from an older run can hold a second passing `test-first`, with or without the evidence entry that an older
   version wrote for it. It still passes, and the gate adds no line for that evidence.
 

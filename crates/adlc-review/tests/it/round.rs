@@ -470,6 +470,25 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
             marked,
             "{name}"
         );
+        // The mark's evidence names the fix's paths, so the gate does not report them again.
+        assert_eq!(
+            state.fixed_paths,
+            if marked {
+                vec!["src/a.rs".to_string()]
+            } else {
+                vec![]
+            },
+            "{name}"
+        );
+        assert_eq!(
+            statement
+                .evidence
+                .iter()
+                .filter(|e| e.name == adlc_evidence::FIX_REVIEW_EVIDENCE)
+                .count(),
+            usize::from(marked),
+            "{name}"
+        );
     }
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");

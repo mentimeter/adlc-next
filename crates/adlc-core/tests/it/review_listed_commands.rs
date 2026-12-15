@@ -111,6 +111,7 @@ impl Fixture {
                     resolution_note: None,
                     rounds_limit_from: None,
                     unreviewed_fix: false,
+                    fixed_paths: vec![],
                     granted_rounds: 0,
                     accepted: false,
                     restart: false,

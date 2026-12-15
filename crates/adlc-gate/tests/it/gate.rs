@@ -1350,19 +1350,62 @@ fn a_missing_review_or_a_wrong_subject_fails_enforce_and_warns_in_warn() {
 }
 #[test]
 fn a_test_edit_after_test_first_passes_and_the_comment_names_it() {
-    let mut f = Fixture::standard();
-    f.head = f
-        .repo
-        .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
-    f.chain(None, None, true);
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
-    assert!(
-        r.text
-            .contains("Tests changed after test-first: `tests/behavior.rs`."),
-        "{}",
-        r.text
-    );
+    // A test that a review fix changed is named once, by the `fix-review` mark.
+    // (name, paths in the review's fix-review evidence, the test-first line shows)
+    for (name, fixed, named) in [
+        ("a test edit without a review fix", None, true),
+        (
+            "a review fix of the test",
+            Some(vec!["tests/behavior.rs"]),
+            false,
+        ),
+        (
+            "a review fix of another file",
+            Some(vec!["src/lib.rs"]),
+            true,
+        ),
+    ] {
+        let mut f = Fixture::standard();
+        f.head = f
+            .repo
+            .commit("tests/behavior.rs", "#[test] fn behavior() {}\n");
+        let evidence = fixed.as_ref().map(|paths| {
+            let mut evidence = put_evidence(
+                &f.repo.0,
+                ID,
+                EvidenceKind::TestOutput,
+                json!({"schema":adlc_evidence::FIX_REVIEW_SCHEMA,"paths":paths})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .unwrap();
+            evidence.name = adlc_evidence::FIX_REVIEW_EVIDENCE.into();
+            evidence
+        });
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "review"
+                && let Some(evidence) = &evidence
+            {
+                st.predicate.missing_capabilities = vec!["fix-review".into()];
+                st.predicate.evidence.push(evidence.clone());
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{name}: {}", r.text);
+        assert_eq!(
+            r.text
+                .contains("Tests changed after test-first: `tests/behavior.rs`."),
+            named,
+            "{name}: {}",
+            r.text
+        );
+        assert_eq!(
+            r.text.contains(CAPABILITY_LINES[5]),
+            fixed.is_some(),
+            "{name}: {}",
+            r.text
+        );
+    }
 }
 #[test]
 fn verify_executes_no_pr_file() {
