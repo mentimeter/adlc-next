@@ -457,8 +457,11 @@ impl Drop for View {
 }
 
 pub(crate) fn file(top: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>, Error> {
-    // ls-tree distinguishes absent files from missing/corrupt objects.
-    let entry = run(top, &["ls-tree", "-z", commit, "--", path], &[])?;
+    // ls-tree distinguishes absent files from missing/corrupt objects. A request reads
+    // each entry and blob of a full commit id once.
+    let read =
+        |args: &[&str]| adlc_evidence::reuse_object_output(top, args, || run(top, args, &[]));
+    let entry = read(&["ls-tree", "-z", commit, "--", path])?;
     if entry.is_empty() {
         return Ok(None);
     }
@@ -468,11 +471,11 @@ pub(crate) fn file(top: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8
             "Replace the symlink or submodule with a regular data file, commit it, then retry verify.",
         ));
     }
-    Ok(Some(run(
-        top,
-        &["cat-file", "blob", &format!("{commit}:{path}")],
-        &[],
-    )?))
+    Ok(Some(read(&[
+        "cat-file",
+        "blob",
+        &format!("{commit}:{path}"),
+    ])?))
 }
 
 /// CLI transport. Fetch runs in the clean view, never with clone-local helpers.

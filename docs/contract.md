@@ -11195,6 +11195,17 @@ Limits:
 - The kept answers belong to one thread, like the rest of the request's reads. A ref change on another thread counts
   as a change by another process.
 
+#### Object reads within a request
+
+Some git answers cannot change while a request runs. The core reads each of them once per request, across read
+phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
+
+- The repository lookup reads the top folder, the git folders and the object format with one git process. Later
+  lookups of the same top folder in the request reuse that answer, and no other read asks git for the object format.
+- A read whose output depends only on objects that it names by full object id runs once (`reuse_object_output`). An
+  example is a tree entry or a blob at a path in the run base. A ref name, a short id or a path with pathspec magic
+  reads again each time.
+
 #### Known limits
 
 - With `--separate-git-dir`, nothing on disk points back to the main checkout. Git itself lists the git folder as
