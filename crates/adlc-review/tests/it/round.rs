@@ -519,36 +519,47 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
     let severities = |findings: &[adlc_review::findings::Finding]| {
         findings.iter().map(|f| f.severity).collect::<Vec<_>>()
     };
-    // (name, level, severities the verifier checks and the fixer fixes, follow-ups). After
-    // the fix passes, the core reverts it: the fixed findings become Not fixed at every level,
-    // and only the follow-ups stay Follow-ups.
-    for (name, level, fixed, follow_ups) in [
+    let high = json!({"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic high bug"});
+    let medium =
+        json!({"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic medium bug"});
+    let low = json!({"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"});
+    // (name, level, reviewer findings, severities the verifier checks and the fixer fixes,
+    // follow-ups). A row with a fix passes the fix's checks first. The test then makes a later
+    // check fail, and the core reverts the fix: the fixed findings become Not fixed at every
+    // level, and only the follow-ups stay Follow-ups.
+    for (name, level, reported, fixed, follow_ups) in [
         (
             "no setting: medium",
             Autofix::default(),
+            vec![high.clone(), medium.clone(), low.clone()],
             vec![Severity::High, Severity::Medium],
             vec![Severity::Low],
         ),
         (
             "low",
             Autofix::Low,
+            vec![high.clone(), medium.clone(), low.clone()],
             vec![Severity::High, Severity::Medium, Severity::Low],
             vec![],
         ),
         (
             "high",
             Autofix::High,
+            vec![high.clone(), medium.clone(), low.clone()],
             vec![Severity::High],
+            vec![Severity::Medium, Severity::Low],
+        ),
+        (
+            "high, nothing at or above the level",
+            Autofix::High,
+            vec![medium.clone(), low.clone()],
+            vec![],
             vec![Severity::Medium, Severity::Low],
         ),
     ] {
         let repo = Repo::default();
         repo.write("src/a.rs", "first change\n");
-        let provider = support::FixedReply(json!({"findings":[
-            {"severity":"high","path":"src/a.rs","line":1,"text":"Synthetic high bug"},
-            {"severity":"medium","path":"src/a.rs","line":1,"text":"Synthetic medium bug"},
-            {"severity":"low","path":"src/a.rs","line":1,"text":"Synthetic low nit"}
-        ]}));
+        let provider = support::FixedReply(json!({ "findings": reported }));
         let advance = || {
             step::advance_with_tests(
                 &Context {
@@ -618,6 +629,10 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
             follow_ups.len(),
             "{name}"
         );
+        if fixed.is_empty() {
+            // No fix ran, so there is nothing to revert.
+            continue;
+        }
         // The fix then fails a later check, and the core reverts it.
         let reverted = adlc_review::revert::revert(
             &repo.top,
