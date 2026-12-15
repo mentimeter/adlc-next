@@ -598,6 +598,19 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
         }
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         assert_eq!(severities(&state.follow_ups), follow_ups, "{name}");
+        let unfixed = adlc_review::state::unfixed(&repo.dir);
+        assert_eq!(
+            unfixed
+                .iter()
+                .map(|(_, entry)| entry.finding.severity)
+                .collect::<Vec<_>>(),
+            follow_ups,
+            "{name}"
+        );
+        for (index, (_, entry)) in unfixed.iter().enumerate() {
+            assert_eq!(entry.group, adlc_review::state::Group::FollowUp, "{name}");
+            assert_eq!(entry.id, format!("R{}", index + 1), "{name}");
+        }
         let statement = step::terminal(&repo.dir).unwrap().unwrap();
         assert_eq!(statement.autofix, level, "{name}");
         assert_eq!(
