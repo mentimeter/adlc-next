@@ -16,6 +16,8 @@ use std::{
 };
 
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
+/// The `missingCapabilities` value of a statement whose fix no reviewer read.
+pub const FIX_REVIEW: &str = "fix-review";
 
 #[cfg(test)]
 mod run_data_tests {
@@ -495,11 +497,9 @@ pub fn advance_with_dispatch_proof(
 }
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
     let mut state = match state::load_kind(ctx.run_dir, ctx.kind)? {
-        // An owner restart starts again at round 1 on the current tree. Applied
-        // grants stay counted, so a stored `another round` answer grants nothing.
+        // An owner restart starts again at round 1 on the current tree.
         Some(old) if old.restart => {
             let mut state = fresh(ctx)?;
-            state.granted_rounds = old.granted_rounds;
             state.snapshot_commit = old.snapshot_commit;
             state
         }
@@ -565,6 +565,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
 /// A new review state at round 1 on the current tree.
 fn fresh(ctx: &StepContext) -> Result<State> {
     let tree = crate::snapshot::tree(ctx.top)?;
+    crate::config::check_at(ctx.top, ctx.base)?;
     let chosen = if ctx.kind == Kind::Review {
         let mut choices =
             crate::choose::choose(ctx.top, ctx.base, &tree, &ctx.reviewers, &ctx.signals)?;
@@ -587,7 +588,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
     Ok(State {
         schema: "adlc.review/1".into(),
         round: 1,
-        limit: crate::config::rounds_at(ctx.top, ctx.base)?,
+        limit: 0,
         phase: Phase::Reviewing,
         from: ctx.base.into(),
         to: tree.clone(),
@@ -615,6 +616,8 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         resolution_note: None,
         rounds_limit_from: None,
         granted_rounds: 0,
+        unreviewed_fix: false,
+        fixed_paths: vec![],
         accepted: false,
         restart: false,
         controls: vec![],
@@ -640,19 +643,8 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.to = tree;
         return Ok(Action::Pass);
     }
-    // A reopened round checks a new change, not the previously confirmed findings.
+    // A reopened round checks a new change once, not the previously confirmed findings.
     state.confirmed.clear();
-    if state.round >= state.limit {
-        state.rounds_limit_from = Some(std::mem::replace(&mut state.to, tree));
-        return owner(
-            ctx,
-            state,
-            &format!(
-                "{} reached the configured rounds limit. Ask the owner to inspect the changes made after review before continuing.",
-                ctx.kind.title()
-            ),
-        );
-    }
     reopen_round(state, ctx.kind, tree);
     review(ctx, state)
 }
@@ -1519,18 +1511,6 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 .into(),
         );
     }
-    if state.round >= state.limit {
-        // Keep the fix's starting tree: an owner grant re-reviews this fix.
-        state.rounds_limit_from = Some(std::mem::replace(&mut state.to, after));
-        return owner(
-            ctx,
-            state,
-            &format!(
-                "{} reached the configured rounds limit after the last fix. Ask the owner to inspect the final fix before continuing.",
-                ctx.kind.title()
-            ),
-        );
-    }
     if let Some(check_tests) = ctx.check_tests {
         let paths = crate::snapshot::paths(ctx.top, &state.to, &after)?;
         if let Err(failure) = check_tests(state.round, &paths) {
@@ -1542,8 +1522,39 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }
-    next_round(state, after);
-    review(ctx, state)
+    // No reviewer reads the fix. Build, the static checks and mutation prove it later, on
+    // the final tree. A fix that changed only run data leaves no mark.
+    if adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &after)
+        .map_err(|e| format!("{} {}", e.message, e.next))?
+    {
+        state.unreviewed_fix = true;
+        let run_data = format!(".adlc/changes/{}/", ctx.run);
+        for path in crate::snapshot::paths(ctx.top, &state.to, &after)? {
+            if !path.starts_with(&run_data) && !state.fixed_paths.contains(&path) {
+                state.fixed_paths.push(path);
+            }
+        }
+        state.fixed_paths.sort();
+        let record =
+            json!({"schema": adlc_evidence::FIX_REVIEW_SCHEMA, "paths": state.fixed_paths});
+        let mut evidence = adlc_evidence::put_evidence(
+            ctx.top,
+            ctx.run,
+            adlc_evidence::EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        evidence.name = adlc_evidence::FIX_REVIEW_EVIDENCE.into();
+        // One record per statement: the paths of every fix so far.
+        state
+            .evidence
+            .retain(|e| e.name != adlc_evidence::FIX_REVIEW_EVIDENCE);
+        add_evidence(state, evidence);
+    }
+    state.to = after.clone();
+    pin_snapshot(ctx, state, &after)?;
+    state.phase = Phase::Passed;
+    Ok(Action::Pass)
 }
 /// The file that keeps the core's last failing review test rerun for the fixer.
 fn rerun_file(kind: Kind) -> String {
@@ -1570,20 +1581,6 @@ fn clear_rerun_failure(dir: &Path, kind: Kind) -> Result<()> {
         _ => Ok(()),
     }
 }
-/// Start a re-review of the fix from the reviewed tree to `fixed`, with only
-/// the reviewers that raised confirmed findings.
-fn next_round(state: &mut State, fixed: String) {
-    let reviewers = state
-        .confirmed
-        .iter()
-        .flat_map(Finding::reviewers)
-        .map(String::from)
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    start_round(state, fixed, reviewers);
-}
-
 fn reopen_round(state: &mut State, kind: Kind, tree: String) {
     let reviewers = if kind == Kind::Review && !state.chosen.is_empty() {
         state.chosen.iter().map(|c| c.reviewer.clone()).collect()
@@ -1600,67 +1597,7 @@ fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
     state.history.append(&mut state.results);
     state.phase = Phase::Reviewing;
 }
-/// Apply one owner grant of another round after the rounds limit. `granted`
-/// counts the owner's `another round` answers for this step; a grant already
-/// applied is not applied again. A grant raises the limit by one. The next
-/// `advance` reviews the last fix or the change made after a pass. Returns
-/// whether a grant was applied.
-pub fn grant_round_kind(dir: &Path, kind: Kind, granted: usize) -> Result<bool> {
-    let Some(mut state) = state::load_kind(dir, kind)? else {
-        return Ok(false);
-    };
-    if !state.round_grant_pending(granted) {
-        return Ok(false);
-    }
-    let (Some(limit), Some(grants)) = (
-        state.limit.max(state.round).checked_add(1),
-        state.granted_rounds.checked_add(1),
-    ) else {
-        return Err(format!(
-            "{} cannot grant more rounds. Ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
-            kind.title()
-        ));
-    };
-    let Some(from) = state.rounds_limit_from.take() else {
-        return Ok(false);
-    };
-    state.limit = limit;
-    state.granted_rounds = grants;
-    state.owner_reason = None;
-    let fixed = std::mem::replace(&mut state.to, from);
-    if state.confirmed.is_empty() {
-        reopen_round(&mut state, kind, fixed);
-    } else {
-        next_round(&mut state, fixed);
-    }
-    state::save_kind(dir, &state, kind)?;
-    Ok(true)
-}
-/// A person's feedback round grants a passed step one more round, so the round's
-/// new diff gets its own review instead of an owner handover at the rounds limit.
-/// Returns whether the limit was raised.
-pub fn grant_feedback_round(dir: &Path, kind: Kind) -> Result<bool> {
-    let Some(mut state) = state::load_kind(dir, kind)? else {
-        return Ok(false);
-    };
-    if state.phase != Phase::Passed {
-        return Ok(false);
-    }
-    let Some(limit) = state.round.checked_add(1) else {
-        return Err(format!(
-            "{} cannot grant more rounds. Start a new run for the change that the feedback asks for.",
-            kind.title()
-        ));
-    };
-    if state.limit >= limit {
-        return Ok(false);
-    }
-    state.limit = limit;
-    state::save_kind(dir, &state, kind)?;
-    Ok(true)
-}
-
-/// An owner's answer to an owner handover, other than `another round` or `stop`.
+/// An owner's answer to an owner handover, other than `stop`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnerDecision {
     /// Pass the step on the reviewed tree. The statement keeps `needs-attention`.
@@ -1696,11 +1633,7 @@ pub fn decide_kind(dir: &Path, kind: Kind, decision: OwnerDecision) -> Result<()
             )
         })?;
     match decision {
-        OwnerDecision::Accept => {
-            state.accepted = true;
-            // The owner accepted the last tree; no granted round reviews it.
-            state.rounds_limit_from = None;
-        }
+        OwnerDecision::Accept => state.accepted = true,
         OwnerDecision::Restart => state.restart = true,
     }
     state::save_kind(dir, &state, kind)
@@ -1727,7 +1660,7 @@ fn unfixed_findings(confirmed: &[Finding]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        "The verifier also confirmed findings that are not fixed yet: {names}. If the owner accepts, the fixer fixes them next, and review checks the fix."
+        "The verifier also confirmed findings that are not fixed yet: {names}. If the owner accepts, the fixer fixes them next, and the core's checks prove the fix."
     )
 }
 fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
@@ -1893,6 +1826,10 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     // wrote it, or that a reviewer wrote it.
     if all.iter().any(|r| r.harness) {
         missing_capabilities.push("reviewer-model-proof".into());
+    }
+    // A fix after the last reviewer round has no reviewer behind it, only the core's checks.
+    if state.unreviewed_fix {
+        missing_capabilities.push(FIX_REVIEW.into());
     }
     let notice = state.notice();
     Ok(Some(Terminal {

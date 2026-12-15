@@ -56,7 +56,7 @@ pub fn step() -> Step {
             review_loop!()
         ),
         may_write: &[],
-        why: "Independent reviewers check the change; confirmed findings are fixed and only the fix is re-reviewed.",
+        why: "Independent reviewers check the change once; confirmed findings are fixed and the core's checks prove the fix.",
         check,
         dispatch: Some(dispatch),
     }
@@ -102,7 +102,6 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         let frozen = frozen_paths(ctx.run);
         let may_write = vec!["**".into()];
         let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
-        crate::second_opinion_step::apply_grant(ctx, "review")?;
         let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
         advance(
             ctx,

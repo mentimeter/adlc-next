@@ -240,7 +240,13 @@ pub fn run(
                 "Cannot read the working folder: {e}. Change to the repository."
             ))
         })
-        .and_then(|cwd| initialize(&cwd, learn_ci, verify_ci));
+        .and_then(|cwd| {
+            initialize(
+                &cwd,
+                learn_ci,
+                verify_ci.then_some(&crate::verify_release::GitHubReleases as _),
+            )
+        });
     match result {
         Ok(lines) => {
             for line in lines {
@@ -373,14 +379,13 @@ pub fn verify_workflow(version: &str) -> String {
     VERIFY_TEMPLATE.replace("@VERSION@", version)
 }
 
-/// The verify workflow that this binary writes.
-pub fn current_verify_workflow() -> String {
-    verify_workflow(crate::version())
-}
-
-/// Writes a workflow file when it is missing. It never changes a present file.
-/// Returns whether it wrote the file.
-fn add_workflow(top: &Path, path: &str, flag: &str, text: &str) -> Result<bool, Refusal> {
+/// The workflows folder and the file to write, or none when the file is present.
+/// It refuses a `.github` or `workflows` folder that is a symlink or not a folder.
+fn workflow_target(
+    top: &Path,
+    path: &str,
+    flag: &str,
+) -> Result<Option<(std::path::PathBuf, std::path::PathBuf)>, Refusal> {
     let error = |message: String| {
         Refusal::new(
             "init-config",
@@ -405,10 +410,18 @@ fn add_workflow(top: &Path, path: &str, flag: &str, text: &str) -> Result<bool, 
     }
     let file = top.join(path);
     match fs::symlink_metadata(&file) {
-        Ok(_) => return Ok(false),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(error(format!("Cannot inspect {path}: {e}."))),
+        Ok(_) => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some((folder, file))),
+        Err(e) => Err(error(format!("Cannot inspect {path}: {e}."))),
     }
+}
+
+/// Writes a workflow file when it is missing. It never changes a present file.
+/// Returns whether it wrote the file.
+fn add_workflow(top: &Path, path: &str, flag: &str, text: &str) -> Result<bool, Refusal> {
+    let Some((folder, file)) = workflow_target(top, path, flag)? else {
+        return Ok(false);
+    };
     write_file(&folder, &file, path, None, text)?;
     Ok(true)
 }
@@ -440,18 +453,36 @@ fn learn_ci_line(
     ))
 }
 
-/// Adds the pull request verify workflow when it is missing. It never changes a present file.
-fn verify_ci_line(top: &Path) -> Result<(String, bool), Refusal> {
+/// The release that a new verify workflow pins, or none when the file is present.
+/// It runs before init writes anything, so a refusal leaves the repository unchanged.
+fn verify_ci_version(
+    top: &Path,
+    releases: &dyn crate::verify_release::ReleaseLister,
+) -> Result<Option<String>, Refusal> {
+    if workflow_target(top, VERIFY_WORKFLOW_PATH, "--verify-ci")?.is_none() {
+        return Ok(None);
+    }
+    crate::verify_release::version_to_pin(releases, top).map(Some)
+}
+
+/// Adds the pull request verify workflow that installs `version` when it is missing.
+/// It never changes a present file.
+fn verify_ci_line(top: &Path, version: Option<&str>) -> Result<(String, bool), Refusal> {
     let path = VERIFY_WORKFLOW_PATH;
-    if !add_workflow(top, path, "--verify-ci", &current_verify_workflow())? {
+    let added = match version {
+        Some(version) => add_workflow(top, path, "--verify-ci", &verify_workflow(version))?,
+        None => false,
+    };
+    if !added {
         return Ok((
             format!("verify-ci: kept ({path}). Init never overwrites it"),
             false,
         ));
     }
+    let version = version.unwrap_or_default();
     Ok((
         format!(
-            "verify-ci: added ({path}). It checks the certificate of each pull request. Commit it to the default branch, then make it a required status check"
+            "verify-ci: added ({path}, adlc-next {version}). It checks the certificate of each pull request and installs adlc-next from the public release v{version}. Commit it to the default branch, then make it a required status check"
         ),
         true,
     ))
@@ -460,7 +491,7 @@ fn verify_ci_line(top: &Path) -> Result<(String, bool), Refusal> {
 fn initialize(
     cwd: &Path,
     learn_ci: Option<crate::learn::ci::Signing>,
-    verify_ci: bool,
+    verify_ci: Option<&dyn crate::verify_release::ReleaseLister>,
 ) -> Result<Vec<String>, Refusal> {
     let repo = crate::git::discover(cwd)?;
     let folder = repo.top.join(".adlc");
@@ -483,6 +514,10 @@ fn initialize(
     crate::settings::repository_plan_review(&value)?;
     validate(original.as_deref().unwrap_or("{}"))?;
     let found = detect(&repo.top)?;
+    let verify_version = match verify_ci {
+        Some(releases) => verify_ci_version(&repo.top, releases)?,
+        None => None,
+    };
     let ignore_path = repo.top.join(".gitignore");
     let ignored = crate::run_documents::check(&repo.top)?;
     let ignore_original =
@@ -668,8 +703,8 @@ fn initialize(
             changed.push(crate::learn::ci::WORKFLOW_PATH);
         }
     }
-    if verify_ci {
-        let (line, added) = verify_ci_line(&repo.top)?;
+    if verify_ci.is_some() {
+        let (line, added) = verify_ci_line(&repo.top, verify_version.as_deref())?;
         lines.push(line);
         if added {
             changed.push(VERIFY_WORKFLOW_PATH);

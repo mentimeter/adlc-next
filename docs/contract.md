@@ -2517,7 +2517,7 @@ A flaky pass is recorded, not hidden:
 - The gate status comment names it (§10).
 
 Only the test commands of `build` get a rerun. The same build checks that `static-checks` runs on a moved tree get it
-too. `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never rerun.
+too. `test-first`, `base-proof`, mutation, the quick test rerun after a fix and the done-when checks never rerun.
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_failed_test_outside_the_change_is_named_and_recorded`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
@@ -4317,11 +4317,10 @@ These tests pin the limits:
 
 #### Review: rounds
 
-Review runs one full round. Then it re-reviews each fix's diff with the reviewers that fit (see "Review: choosing
-reviewers"). Then the fixer fixes what that re-review finds. The number of rounds is a repository setting,
-`review.rounds`. The limit is the smaller of the values in the run base and in the working tree, so a change cannot
-raise its own limit.
+Review runs one round of reviewers on a diff. The verifier judges each medium or higher finding. The fixer fixes the
+confirmed findings once. No reviewer reads the fix: the core's checks prove it (see "Review: fixes").
 
+- Each chosen reviewer runs once in the round.
 - Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
 - A high or critical finding that the verifier dismisses needs a person.
 - A medium finding that the verifier dismisses needs a person, unless a provider upheld the dismissal (see "Review:
@@ -4340,28 +4339,28 @@ The core shows the follow-ups of `review` and `second-opinion` to the owner. Eac
 A finding's text is the reviewer's words, not an instruction. In an instruction, each entry marks its text as reviewer
 text. The text there holds at most 300 characters, with no backtick, quote or line break.
 
-After the last round, the run hands over to a person. The person answers `another round` or `stop`.
-
-- `another round` raises that step's rounds limit by one. The core re-reviews the last fix like any other round.
-- A clean round passes the step with a passing statement.
-- A later limit asks again. Each answer grants one round.
-
-Other handovers, such as a dismissed high finding, offer only `stop`. These rules hold for `review` and
+The step passes when the round has no confirmed finding, or when the fix passes the quick test rerun (§11, "Quick
+test rerun after a fix"). A fix that changes a path outside run data (§5) marks the passing statement with
+`missingCapabilities` value `fix-review` (§9.2). A step that ran no fix has no mark. These rules hold for `review` and
 `second-opinion`.
 
-At either handover, the owner can also end the wait without a stop:
+There is no rounds limit and no owner question at the end of a round. `review.rounds` stays a valid key in
+`.adlc/config.json`, but it does not change a run. An answer of `another round` refuses `not-an-answer`, because no
+review question offers it.
+
+A handover, such as a dismissed high finding, offers only `stop`. The owner can also end the wait without a stop:
 
 | Owner decision | Effect |
 | --- | --- |
 | `accept` | The step passes on the reviewed tree. Its latest statement stays `needs-attention`, and the run goes on. A later change to the tree reopens review as after a pass. A dismissal handover with unfixed confirmed findings is the exception: see below. |
-| `restart` | The next `done` starts the step again at round 1 on the current tree. Granted rounds stay counted. |
+| `restart` | The next `done` starts the step again at round 1 on the current tree. |
 
 A handover for a dismissal can leave confirmed findings of the same round unfixed:
 
 - Its reason names each such finding by id, severity, path and line, not by the reviewer's text.
 - `accept` does not pass the step. The fixer gets the confirmed findings, and review goes on as after any fix.
 - The handover question and the confirmation page say this effect of `accept`.
-- The latest statement then comes from the later rounds. The recorded verdicts keep the dismissal.
+- The latest statement then comes from the fix. The recorded verdicts keep the dismissal.
 - If the tree changed after the handover, `done` refuses. The next action is to restore the reviewed tree.
 
 The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findings_to_the_fixer` in
@@ -4371,10 +4370,12 @@ The pinning tests are `an_owner_accept_of_a_dismissal_sends_the_confirmed_findin
 
 Only the owner makes these decisions, on the core's confirmation page (`confirm` kind `review-handover`, §7.2). An
 agent's `answer` of `accept` or `restart` refuses `person-answer-required`. Its next action names the page. The
-question options stay `another round` and `stop`, or `stop`, because the agent can relay only those.
+question options stay `stop`, because the agent can relay only that. The human gate policy never accepts or restarts
+a review (§7.2, "Decisions after the plan").
 
-Under a person's grant that opens `reviewDecision` (§12), the human gate policy can also accept a review at its rounds
-limit. It never accepts a stop-only handover and never restarts a review (§7.2, "Decisions after the plan").
+The pinning tests are `one_round_fixes_once_and_proves_the_fix_by_checks` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs) and `review_fix_reruns_the_checks_on_the_final_head` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 #### Review: duplicate findings
 
@@ -4388,8 +4389,8 @@ counts each run of white space as one space.
 - A finding that differs in path, line or normalized text stays a separate finding.
 
 The verifier gives one verdict under the merged finding's id. The core records a copy of that verdict for each id in
-`merged`, with `mergedInto` set to the judged id. The fixer gets the merged finding with its `merged` list. A later
-round re-runs each reviewer that raised a confirmed finding, including the reviewers in `merged`. The pinning test is
+`merged`, with `mergedInto` set to the judged id. The fixer gets the merged finding with its `merged` list. The pinning
+test is
 `identical_findings_from_two_reviewers_merge_and_near_duplicates_stay_apart` in
 [`duplicates.rs`](../crates/adlc-review/tests/it/duplicates.rs).
 
@@ -4429,37 +4430,33 @@ The choice and the `why` preview name `approved-test` as a reason.
 The core also includes the `tests` reviewer when the last passing `mutation` statement records an explained survivor
 (§6, "Mutation: explained survivors"). The choice and the `why` preview name `mutation-explanation` as a reason.
 
-A later round reviews the diff of the fix. The core chooses its reviewers again, from that diff:
+No reviewer round runs on a fix. A reopened round reviews the code that changed after the step passed, such as the
+diff of a feedback round (§6, "Review: fixes"). It runs the reviewers chosen at start, and adds:
 
-- each reviewer that raised a confirmed finding;
-- each reviewer of a signal that the diff rules (§5) raise on the diff of the fix, or cannot decide without a
-  judgment;
-- each reviewer that a path or size rule chooses for the diff of the fix.
+- each reviewer of a signal that the diff rules (§5) raise on the new diff, or cannot decide without a judgment;
+- each reviewer that a path or size rule chooses for the new diff;
+- the `tests` reviewer, when the new diff changes a listed test or a possible moved destination.
 
-So a fix that changes files outside the confirmed finding's area gets the reviewers of those files. The signal rules
-and the base reviewer rules come from the run's base, so a fix cannot turn them off. A fix that changes only run data
-adds no reviewer.
+The signal rules and the base reviewer rules come from the run's base, so a change cannot turn them off. A diff that
+changes only run data adds no reviewer.
 
-When a fix changes a listed test or a possible moved destination, the `tests` reviewer also runs on that fix. It runs
-even if it raised no confirmed findings.
-
-The pinning test is `a_fix_round_adds_the_reviewers_that_the_diff_of_the_fix_chooses` in
+The pinning test is `a_reopened_round_adds_the_reviewers_that_its_diff_chooses` in
 [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs).
 
 #### Review: the later-round packet
 
-A later-round packet lists, as read-only context, the paths that the run changed since its base, before the fix. It
-also carries earlier diffs, in this order of priority:
+A reopened round's packet lists, as read-only context, the paths that the run changed since its base, before the new
+change. It also carries earlier diffs, in this order of priority:
 
-1. the earlier diff of each file that the fix changes again,
+1. the earlier diff of each file that the new change changes again,
 2. the files that the review protects: the config, the spec and the ticket. A path under `.adlc/` gets no diff.
 
-Findings still cite only the fix's diff. The earlier diffs are capped at 128 KiB of serialized entries. An entry whose
+Findings still cite only the new diff. The earlier diffs are capped at 128 KiB of serialized entries. An entry whose
 diff does not fit keeps only its path, and later entries still get their diff when it fits. Before the context would
 exceed the packet's size cap, entries first drop their diff, then are dropped. The size cap includes the packet's system
 prompt. The core omits `earlier` when it is empty.
 
-The same packet, family rule, verifier, fixer and stop rule apply to every reviewer.
+The same packet, family rule, verifier and fixer rules apply to every reviewer.
 
 #### Review: binary files
 
@@ -4539,8 +4536,8 @@ The `tests` packet lists those paths in `testMoveCandidates`, together with the 
 order. The reviewer uses their reasons from `changedTests`. It treats the paths as candidates, not as proof that a
 destination was approved. An unrelated new test may be included when a source is missing.
 
-In later rounds, earlier context includes a candidate source's earlier diff only when it fits after the fixed and
-protected context. The same size and scrubbing limits apply. The core adds no candidates when every approved source has
+In a reopened round, earlier context includes a candidate source's earlier diff only when it fits after the changed
+and protected context. The same size and scrubbing limits apply. The core adds no candidates when every approved source has
 remained present.
 
 #### `tests` reviewer: `mutationTests`
@@ -4661,7 +4658,7 @@ fresh-context `reviewer.<id>` subagent:
    The main agent dispatches them in parallel, each with its own packet.
 2. Each reviewer reads only its prepared packet and writes a strict findings answer.
 3. The main agent commits only the answer paths, then calls `done`.
-4. The core validates the answers before the normal verifier and fixer loop.
+4. The core validates the answers before the verifier and the fixer run.
 
 `done` takes the answers only when every waiting reviewer has a valid answer on disk, in any order:
 
@@ -4743,16 +4740,18 @@ The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/proven
 
 #### Review: fixes
 
-A failing review test rerun counts as a `not-ready` try and keeps the fixer open.
+The fixer fixes the confirmed findings once. Then the core runs the quick test rerun on the diff of the fix (§11,
+"Quick test rerun after a fix"). A failing rerun counts as a `not-ready` try and keeps the fixer open. A passing rerun
+passes the step on the fixed tree, with no reviewer round on the fix.
 
-After a code-changing review fix passes review, build reopens with the full `test.command`. Then the scheduled static
-checks and mutation run again before certification. The reopened build packet has `dispatch: null`, and the core
-records no builder offer for it. Its instruction tells the agent to call `done` to rerun the checks, and to dispatch
-the builder only if a check fails. Build runs `test.command` itself, also after a quick test rerun that ran it. See
-"Build after the quick test rerun". Review reopens only for code that changes again. It checks only that new diff. A
-reopened round at the limit also needs an owner decision.
+After a code-changing review fix, build reopens with the full `test.command`. Then the scheduled static checks and
+mutation run again on the fix's lines before certification. These checks are the proof of the fix. The reopened build
+packet has `dispatch: null`, and the core records no builder offer for it. Its instruction tells the agent to call
+`done` to rerun the checks, and to dispatch the builder only if a check fails. Build runs `test.command` itself, also
+after a quick test rerun that ran it. See "Build after the quick test rerun".
 
-A fix after the review passed stays on the same pull request. The core reviews it on its own diff.
+Review reopens only for code that changes after the step passed, such as a feedback round. It reviews only that new
+diff, once, by the same rules. A change after the review passed stays on the same pull request.
 
 #### Review: the packet instruction
 
@@ -5145,7 +5144,7 @@ After the person types `reopen`, the core:
 3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
    `pull-request` tail when the schedule held it. The new `build` becomes the open step, and the run is open again.
 4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
-   more round, so the new diff gets its own review instead of a handover at the rounds limit.
+   reopened round, so the new diff gets its own review once (§6, "Review: fixes").
 5. Logs a `feedback-round` event with `source` (`terminal`, `chat` or `remote`), the item ids, the queued steps and
    the statement commit. A remote round's event also has `decision`. A chat page round's event also has `session`,
    the clicking chat, and `kind: reopen`. A relayed round's event also has `session`, the relaying chat,
@@ -5200,10 +5199,22 @@ reads them from the root manifests and the git identity.
 - With `--verify-ci`, it also adds the pull request verify workflow `.github/workflows/adlc-verify.yml`. A present
   file is never changed: `init` prints `verify-ci: kept`. The workflow runs on `pull_request_target`, has empty default
   permissions, gives its job only `contents: read`, `pull-requests: write`, `checks: read` and `statuses: read`, and
-  pins its actions to full commit SHAs. It installs the release of this binary's version after it
-  checks the archive against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit
-  and runs `adlc-next verify --mode warn` (§10). The conformance check is
+  pins its actions to full commit SHAs. It installs the pinned release after it checks the archive against the
+  release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit and runs
+  `adlc-next verify --mode warn` (§10). The conformance check is
   `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
+- The pinned release is the newest published release of `mentimeter/adlc-next` that has the assets
+  `adlc-next-<version>-x86_64-unknown-linux-musl.tar.gz` and `SHA256SUMS`. A draft does not count. Init lists the
+  releases through `GITHUB_API_URL` (default `https://api.github.com`) with the token from `GH_TOKEN`, `GITHUB_TOKEN` or
+  `gh auth token`.
+  - Init lists them before it writes anything, and only when the workflow file is missing.
+  - When the list fails or no release has both assets, init refuses `init-verify-release` and writes nothing. The next
+    action names the fix: publish a public release first, or fix the network or token.
+  - `init` prints `verify-ci: added (<path>, adlc-next <version>)`.
+  - The conformance checks are `init_verify_ci_writes_the_workflow_once_and_never_overwrites_it` and
+    `init_verify_ci_without_an_installable_release_writes_nothing` in
+    [`init.rs`](../crates/adlc-core/tests/it/init.rs), and `the_newest_release_with_the_archive_and_sums_is_pinned` in
+    [`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
 
 When `init` adds `test`, it also looks for CI jobs that run the tests on each pull request (§11.1, "Detect broad
 tests in CI"):
@@ -5321,6 +5332,20 @@ present and passes the safety check. See "The learn job in CI" below.
 After the `warning`, `note` and second `local` lines, doctor prints a `broad-tests: not counted: …` line for each
 workflow file or test job that does not count. None of these lines fails doctor. The checks are in
 [`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs).
+
+**Verify job.** When `.github/workflows/adlc-verify.yml` is present, doctor prints one `verify-ci` line after the
+`broad-tests` lines. It reads the single `ADLC_NEXT_VERSION` value of the file and lists the releases as `init --verify-ci`
+does (§7.1). A missing file prints no line. The conformance check is
+`doctor_names_a_workflow_whose_release_cannot_be_installed` in
+[`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
+
+| Line | When |
+|---|---|
+| `verify-ci: present (…, adlc-next <version>)` | A published release `v<version>` has the Linux archive and `SHA256SUMS`. |
+| `verify-ci: warning: … installs adlc-next <version>, but no published release v<version> has …. Fix: …` | No such release. The job cannot install `adlc-next`. |
+| `verify-ci: note: … installs adlc-next <version>; cannot list the releases …` | The release list failed. |
+| `verify-ci: note: … has no single ADLC_NEXT_VERSION value, …` | The owner changed the install step. |
+| `verify-ci: warning: cannot read …` | The file cannot be read. |
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -6691,17 +6716,21 @@ sorted by id.
 - After the table, a line says how many step runs have an unknown total, when any have. Another line says that the
   core time is a lower bound, when it is.
 - With no visit in any log, it prints `no step has run` in place of the table.
-- A run line follows: the number of finished runs, of the runs with a log, and the median and the 90th percentile of
-  the time from `start` to finish.
+- A run line follows: the number of finished runs, of the runs with a log, then the stopped and the open runs. Then
+  the median and the 90th percentile of the run time of the finished runs.
 - When a run has a log, the run line ends with `start core` and the total core time of those `start` lines, without
   the `machine-wait` phase of older logs. A `+` marks a lower bound: such a line has no `ms`.
-- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. Its time
-  runs from the first accepted `start` to the first such reply. A stopped run is not finished.
-- The run line counts a finished run whose `start` or finishing line has no `ts` as unknown. It counts in no
-  percentile.
+- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. A run is
+  stopped when an accepted `stop` stops it and no later reply opens a step. Any other run is open.
+- The run time is the time the run was open. A window opens at the first accepted `start`. It closes at the first
+  accepted reply that finishes or stops the run. A reply that opens a step after a finish, as in a feedback round,
+  opens a new window. The time between a finish and that reply counts in no window.
+- The run line counts a finished run as unknown when a line that opens or closes a window has no `ts`, or when a
+  window opens without a `start` or a finish before it. It counts in no percentile.
 - `--json` adds `steps` and `runTime`. Each step has `step`, `runs`, `visits`, `wallP50Ms`, `wallP90Ms`,
   `wallUnknown`, `coreMs`, `coreComplete`, `refused`, `causes` (each cause and its count) and `causesUnknown`.
-  `runTime` has `runs`, `finished`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and `startCoreComplete`. A percentile
+  `runTime` has `runs`, `finished`, `stopped`, `open`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and
+  `startCoreComplete`. A percentile
   without a known value is `null`, not 0.
 
 | Field | Value |
@@ -9317,10 +9346,9 @@ uses the same settlement loop as eval mode (§7.5), with `by: policy`.
 | Question | Human gate | What the rules choose when the policy settles the gate |
 |---|---|---|
 | A planner question (`D<n>`) | `questions` | Take the recommendation. Only questions that qualify for away answers qualify |
-| A handover (`handover-<step>`) | `handover` | Answer `retry`, or `another round` at a review rounds limit. Once for each handover id |
+| A handover (`handover-<step>`) | `handover` | Answer `retry`, when the question offers it. Once for each handover id |
 | Plan approval | `planApproval.<signal>` | Approve the plan (§6, "`plan-approval`: human gate policy") |
 | A step that did not run (`not-run-<step>`) | `waiver` or `waiverNotBuilt` | Answer `continue` and waive the step ("Decisions after the plan" below) |
-| A review handover (`handover-review`, `handover-second-opinion`) | `reviewDecision` | Answer `accept` at a rounds limit ("Decisions after the plan" below) |
 
 - Every other question stays with a person. The policy never answers `restart` or `stop`. It answers `accept` and
   waives a step only under a person's grant.
@@ -9397,11 +9425,11 @@ share.
 | Decision | What the rules choose | What the core writes |
 |---|---|---|
 | A waiver | `continue` to `not-run-<step>`, for a waivable step whose latest statement is `not-run` and has no waiver | A `not-run-waiver` statement with `Adlc-Actor: policy` and `Adlc-Approver: model` (§9.3). The log gets `not-run-waived` with `by: "policy"`, `approver` and `grant` |
-| A review decision | `accept` at `handover-review` or `handover-second-opinion`, only at a rounds limit that the `handover` gate no longer settles: its round is used, or it is not `policy` | The step passes as after the owner's `accept` (§6, "Review: rounds") |
 
 - A waiver uses `waiverNotBuilt` only when this version does not build the step and the `not-run` reason is the core's
   own text for it ([`waiver_gate`](../crates/adlc-signals/src/gates.rs)). Every other waiver uses `waiver`.
-- A stop-only review handover, such as a dismissed high finding, stays with a person.
+- Every review handover offers only `stop`, so it stays with a person. The `reviewDecision` gate stays a valid name,
+  but no decision uses it.
 
 #### The model approver
 
@@ -11859,7 +11887,7 @@ reaching that limit stops the run terminally.
 |---|---|
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
-| `handover` (`handover-<step>`) | `retry` answers `retry`, or `another round` at a review rounds limit, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
+| `handover` (`handover-<step>`) | `retry` answers `retry`, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
@@ -15885,7 +15913,7 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - `result` is `pass`, `fail`, `needs-attention` or `not-run`.
 - Only a `not-run` statement carries `reason`. The reason must contain non-whitespace text.
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
-  ran, it has six entries. This includes reviewers that did not run again after a fix.
+  ran, it has six entries.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier,
   `needsPerson` for a dismissed high or critical finding and for a dismissal that no provider checked, and `followUps`
   for low findings (§6, "Review: rounds").
@@ -15909,6 +15937,16 @@ A `review` statement can also hold `reviewer-model-proof`, after the family valu
 | Value | When |
 |---|---|
 | `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it (§6, "Review: proof of reviewer answers and verdicts") |
+
+A `review` or `second-opinion` statement can also hold `fix-review`, last:
+
+| Value | When |
+|---|---|
+| `fix-review` | A fixer changed a path outside run data after the last reviewer round. No reviewer read the fix. Build, the static checks and mutation prove it (§6, "Review: fixes") |
+
+A statement with `fix-review` has one evidence entry named `fix-review`: `{"schema": "adlc.fix-review/1", "paths":
+[...]}`. `paths` lists, sorted, each path outside run data that a fix of the step changed. The gate reads it (§10,
+"Tests of test-first at the gate").
 
 #### Stored bytes and the chain
 
@@ -17187,6 +17225,7 @@ once, even when several statements record the value.
 | `second-opinion-third-family` | The second opinion used a reviewer's model family (`<family>`), so it is not independent of the reviewers. |
 | `second-opinion-family-proof` | Second-opinion independence rests on a virtual model alias. |
 | `reviewer-model-proof` | A reviewer answer came through the harness route. The core cannot prove which model wrote it. |
+| `fix-review` | A fixer changed code after the last reviewer round. No reviewer read the fix; build, the static checks and mutation checked it. |
 | Any other value | Missing capability `<value>`: this gate does not know it. A newer core may have recorded it. |
 
 - `<family>` is the text before the first `/` of each model in the statement's reviewer list. The gate does not know
@@ -17769,6 +17808,10 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
   at `test-first`, a built-in pack names it as a test, and the latest passing `mutation` tree holds the same entry as
   the head. Every later commit that touches it holds a regular file with the mode at `F` whose bytes equal the bytes at
   `F` or only add lines to them. The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
+- The line also leaves out each path that a review fix changed. A passing `review` or `second-opinion` statement with
+  the `fix-review` mark lists these paths in its `fix-review` evidence (§9.2). The mark already names them, so the gate
+  shows no second note for them. Evidence that is missing or not readable leaves the line as it is. The table row is in
+  `a_test_edit_after_test_first_passes_and_the_comment_names_it` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 - A chain from an older run can hold a second passing `test-first`, with or without the evidence entry that an older
   version wrote for it. It still passes, and the gate adds no line for that evidence.
 
@@ -18323,7 +18366,7 @@ So a results file of an earlier run or of another repository is refused.
   first run still prove the tests of test-first. When the whole command runs once more, the core removes the results
   file, asks the command again and reads the results of that run.
 - The same build checks that `static-checks` runs on a moved tree ask the runner too.
-- `test-first`, `base-proof`, mutation, the quick test rerun before re-review and the done-when checks never ask. They
+- `test-first`, `base-proof`, mutation, the quick test rerun after a fix and the done-when checks never ask. They
   run the command as configured.
 
 **Limits.** The runner results do not prove these:
@@ -19019,9 +19062,9 @@ The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_
 `a_command_that_closes_its_output_at_exit_has_no_late_output` in
 [`command.rs`](../crates/adlc-packs/tests/it/command.rs).
 
-#### Quick test rerun before re-review
+#### Quick test rerun after a fix
 
-Before re-review, the core tests the diff of the fix. The diff includes changed tests and deleted paths. It
+After a review fix, the core tests the diff of the fix. The diff includes changed tests and deleted paths. It
 excludes run data under `.adlc/changes/` (§5).
 
 - When any path is uncovered or `.adlc/config.json` changed, the core runs `test.command` once.
@@ -19030,9 +19073,8 @@ excludes run data under `.adlc/changes/` (§5).
 - The core runs the command of each selected scope once, in config order.
 - Without `dependents`, the core runs only the covering scopes.
 
-A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. A fix that
-reaches the rounds limit skips the quick rerun, also when the owner then answers `another round`. The fixer
-brief says so. If review later passes, the final full build covers that fix.
+A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. The final full
+build, the static checks and mutation then cover the fix.
 
 These quick checks are not statement evidence.
 
@@ -20306,7 +20348,7 @@ Each scope accepts two optional keys:
 
 The config reader refuses a `dependents` name that no scope has, a repeated `name`, and dependents that form a cycle.
 A scope that names itself is a cycle. The refusal names the key or the cycle and the action to fix it. Only the quick
-test rerun before re-review reads `dependents` (§11).
+test rerun after a fix reads `dependents` (§11).
 
 Patterns follow the other path settings. A pattern cannot have empty, dot or parent components, a leading slash,
 backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
@@ -20338,7 +20380,7 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - For each limit, the core takes the lower of the base and working limits. An omitted limit uses the built-in value.
 - Settings only add coverage.
 - An absent base config uses defaults. An unreadable or invalid base config refuses. The core does not fall back.
-- These keys do not change `review.rounds`.
+- These keys do not change `review.rounds`. That key stays valid, but it does not change a run (§6, "Review: rounds").
 
 #### Repository `pullRequest.skipTokens`
 
@@ -20501,7 +20543,7 @@ The human gates, in the order of the table, with the value of each level preset:
 | `ownershipChange` | Plan approval for `ownership-change`, a change to CODEOWNERS files only | `person` | `person` | `person` |
 | `trustRoot` | Decisions after the plan in a run that changes the trust root | `person` | `person` | `person` |
 | `waiver` | A waiver of a step that could run | `person` | `person` | `person` |
-| `reviewDecision` | Accepting or restarting a review | `person` | `person` | `person` |
+| `reviewDecision` | Accepting or restarting a review. No policy decision uses it | `person` | `person` | `person` |
 | `policyChange` | A change to the policy itself (`gate-policy-change`) | `person` | `person` | `person` |
 
 The first three rows are the low-risk human gates. The next four are the risky ones. The last six are the floor.

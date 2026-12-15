@@ -1560,50 +1560,24 @@ fn handover_retries_n_times_then_stops() {
 }
 
 #[test]
-fn review_rounds_limit_counts_as_a_retry() {
-    let repo = support::scratch_repo("eval-round-grants");
-    let (e, _, _eval) = engine(
-        &repo,
-        json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":1}}),
-    );
-    let started = start(&e);
-    let run = started["run"].as_str().unwrap();
-    inject(
-        &repo,
-        run,
-        "handover-review",
-        &["another round", "stop"],
-        None,
-    );
-    let reply = ask(&e, "next", json!({}));
-    assert_eq!(reply["waitingFor"], "agent", "{reply}");
-    assert_eq!(saved(&repo, run).answers[0].text, "another round");
-    inject(
-        &repo,
-        run,
-        "handover-review",
-        &["another round", "stop"],
-        None,
-    );
-    assert_eq!(ask(&e, "status", json!({}))["status"], "stopped");
-}
-
-#[test]
 fn stop_only_handover_stops() {
-    let repo = support::scratch_repo("eval-stop-only");
-    let (e, _, _eval) = engine(
-        &repo,
-        json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":10}}),
-    );
-    let started = start(&e);
-    inject(
-        &repo,
-        started["run"].as_str().unwrap(),
-        "handover-review",
-        &["stop"],
-        None,
-    );
-    assert_eq!(ask(&e, "status", json!({}))["status"], "stopped");
+    // The policy never answers `another round`, also when an older core's question offers it.
+    for options in [&["stop"][..], &["another round", "stop"]] {
+        let repo = support::scratch_repo("eval-stop-only");
+        let (e, _, _eval) = engine(
+            &repo,
+            json!({"schema":"adlc.eval/1","handover":{"policy":"retry","retries":10}}),
+        );
+        let started = start(&e);
+        let run = started["run"].as_str().unwrap();
+        inject(&repo, run, "handover-review", options, None);
+        assert_eq!(
+            ask(&e, "status", json!({}))["status"],
+            "stopped",
+            "{options:?}"
+        );
+        assert!(saved(&repo, run).answers.is_empty(), "{options:?}");
+    }
 }
 
 #[test]

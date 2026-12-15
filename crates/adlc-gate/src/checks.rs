@@ -916,6 +916,10 @@ pub(crate) fn check(
         && policy.human_gates.as_ref().is_some_and(|table| {
             !table.keeps_decisions(&ids, &changed, grant.as_ref().map(|(_, grant)| grant))
         });
+    // A test that a review fix changed is already named by the `fix-review` mark. The
+    // gate does not report it a second time as a test changed after test-first.
+    let fixed = fixed_paths(reader, top, id, &statements);
+    changed_tests.retain(|path| !fixed.contains(path));
     Ok(Checked {
         findings,
         existing_work: summary,
@@ -2260,6 +2264,50 @@ struct ConfigProofEvidence {
 
 /// The bytes of the statement's only evidence entry named `name`, read from the run's
 /// evidence ref. The signed statement binds the bytes, not the mutable ref.
+/// The paths that the `fix-review` evidence of each passing `review` or `second-opinion`
+/// statement with the `fix-review` mark lists. Evidence that is missing or not readable
+/// lists none, so the gate then reports every changed test as before.
+fn fixed_paths(
+    reader: &dyn git::GitRead,
+    top: &Path,
+    run: &str,
+    statements: &[Statement],
+) -> Vec<String> {
+    statements
+        .iter()
+        .filter(|statement| {
+            matches!(
+                statement.predicate.step.as_str(),
+                "review" | "second-opinion"
+            ) && statement.predicate.result == StepResult::Pass
+                && statement
+                    .predicate
+                    .missing_capabilities
+                    .iter()
+                    .any(|value| value == adlc_evidence::FIX_REVIEW_EVIDENCE)
+        })
+        .filter_map(|statement| {
+            evidence_blob(
+                reader,
+                top,
+                run,
+                statement,
+                adlc_evidence::FIX_REVIEW_EVIDENCE,
+            )
+        })
+        .filter_map(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(|record| record["schema"] == adlc_evidence::FIX_REVIEW_SCHEMA)
+        .flat_map(|record| {
+            record["paths"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|path| path.as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 pub(crate) fn evidence_blob(
     reader: &dyn git::GitRead,
     top: &Path,
