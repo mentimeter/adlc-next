@@ -405,6 +405,13 @@ pub(crate) fn hash(bytes: &[u8]) -> String {
         adlc_evidence::lower_hex(&Sha256::digest(bytes))
     )
 }
+/// Whether `path` is under `.adlc/` and is not a living spec. A reviewer never reads the diff of
+/// such a path in the earlier-round context: it is configuration or run data. A living spec is a
+/// document, so its diff is as useful as the diff of any other document.
+fn core_file(path: &str) -> bool {
+    path.starts_with(".adlc/") && !adlc_signals::living_spec(path)
+}
+
 fn check_path(path: &str) -> Result<()> {
     if scrub(path) != path {
         return Err("A review path contains text that requires secret redaction. Rename the path to remove secrets, then call done.".into());
@@ -812,7 +819,7 @@ impl Packet {
         {
             check_path(&path)?;
             let frozen = frozen.contains(&path);
-            let include_diff = (frozen || in_fix) && !path.starts_with(".adlc/");
+            let include_diff = (frozen || in_fix) && !core_file(&path);
             let mut entry = Earlier {
                 path,
                 frozen,
@@ -847,9 +854,7 @@ impl Packet {
         if !dropped {
             let sources: BTreeSet<_> = self.test_move_candidates.values().flatten().collect();
             for entry in &mut earlier {
-                if entry.diff.is_some()
-                    || !sources.contains(&entry.path)
-                    || entry.path.starts_with(".adlc/")
+                if entry.diff.is_some() || !sources.contains(&entry.path) || core_file(&entry.path)
                 {
                     continue;
                 }

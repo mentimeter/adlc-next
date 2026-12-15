@@ -259,6 +259,7 @@ fn changed_rules(top: &Path, from: &str, to: &str, run: &str) -> Result<Vec<Stri
         .filter(|path| !path.is_empty())
         .filter(|path| path.split('/').any(|part| part == ".adlc"))
         .filter(|path| !path.starts_with(".adlc/changes/") || path.starts_with(&own))
+        .filter(|path| !adlc_signals::living_spec(path))
         .map(str::to_owned)
         .collect())
 }

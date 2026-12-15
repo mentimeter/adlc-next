@@ -38,7 +38,7 @@ impl Comments for NoHost {
 /// Verifies a pull request with `changes` on a base with `config`.
 fn verify_change(config: &str, changes: &[(&str, &str)]) -> Report {
     let repo = Repo::new();
-    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    std::fs::create_dir_all(repo.0.join(".adlc/specs")).unwrap();
     std::fs::create_dir_all(repo.0.join("docs")).unwrap();
     std::fs::create_dir_all(repo.0.join("src")).unwrap();
     repo.commit(".adlc/config.json", config);
@@ -73,10 +73,21 @@ fn a_pull_request_of_only_exempt_paths_passes_without_a_run_contract() {
 }
 
 #[test]
+fn a_living_spec_is_an_exempt_path_contract() {
+    // A living spec under `.adlc/specs/` is documentation, so it does not void the list.
+    let report = verify_change(
+        r#"{"gate":{"mode":"enforce","exemptPaths":["docs/**",".adlc/specs/**"]}}"#,
+        &[DOCS, (".adlc/specs/auth.md", "# Auth\n")],
+    );
+    assert_eq!(report.verdict, Verdict::Pass, "{}", report.text);
+    assert!(report.text.contains(PASSED), "{}", report.text);
+}
+
+#[test]
 fn other_pull_requests_keep_the_normal_rules_contract() {
     // (name, base config, changes, the rule names why it did not apply)
     type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], bool);
-    let rows: [Row; 5] = [
+    let rows: [Row; 6] = [
         ("no list", r#"{"gate":{"mode":"enforce"}}"#, &[DOCS], false),
         (
             "a path outside the globs",
@@ -94,6 +105,12 @@ fn other_pull_requests_keep_the_normal_rules_contract() {
             "adlc-next data",
             r#"{"gate":{"exemptPaths":["**"]}}"#,
             &[(".adlc/notes.md", "Synthetic\n")],
+            true,
+        ),
+        (
+            "a trust root under the living specs",
+            r#"{"gate":{"exemptPaths":["**"]}}"#,
+            &[(".adlc/specs/AGENTS.md", "Synthetic\n")],
             true,
         ),
         (

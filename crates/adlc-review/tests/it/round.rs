@@ -353,6 +353,30 @@ fn rereview_frozen_diffs_are_scrubbed_and_bounded() {
 }
 
 #[test]
+fn rereview_earlier_context_holds_the_diff_of_a_living_spec_only() {
+    let repo = Repo::default();
+    repo.write("src/a.rs", "first change\n");
+    repo.write(".adlc/specs/auth.md", "# Auth\n");
+    repo.write(".adlc/rules/style.md", "# Style\n");
+    let requests = rereview_with_frozen(
+        &repo,
+        vec![".adlc/specs/auth.md".into(), ".adlc/rules/style.md".into()],
+        "fixed change\n",
+    );
+    let packet: serde_json::Value =
+        serde_json::from_str(requests.last().unwrap().packet.split_once('\n').unwrap().1).unwrap();
+    let earlier = packet["earlier"].as_array().unwrap();
+    let entry = |path: &str| earlier.iter().find(|e| e["path"] == path).unwrap();
+    assert!(
+        entry(".adlc/specs/auth.md")["diff"]
+            .as_str()
+            .unwrap()
+            .contains("+# Auth")
+    );
+    assert!(entry(".adlc/rules/style.md").get("diff").is_none());
+}
+
+#[test]
 fn rereview_path_only_context_stops_at_packet_cap() {
     let repo = Repo::default();
     repo.write("src/a.rs", "first change\n");

@@ -104,7 +104,9 @@ impl Policy {
     fn plans_floor_path(&self, st: &RunState) -> bool {
         let own = format!(".adlc/changes/{}/", st.run);
         self.planned.iter().any(|planned| {
-            (may_overlap(".adlc/**", planned) && !planned.starts_with(&own))
+            (may_overlap(".adlc/**", planned)
+                && !planned.starts_with(&own)
+                && !adlc_signals::living_spec_entry(planned))
                 || self.table.floor_paths.iter().any(|pattern| {
                     may_overlap(pattern, planned)
                         || may_overlap(&format!("{}/**", pattern.trim_end_matches('/')), planned)
@@ -173,7 +175,7 @@ impl Policy {
     fn changes_floor_path(&self, st: &RunState) -> bool {
         let own = format!(".adlc/changes/{}/", st.run);
         self.changed.iter().any(|path| {
-            (path.starts_with(".adlc/") && !path.starts_with(&own))
+            under_adlc(path, &own)
                 || self
                     .table
                     .floor_paths
@@ -397,7 +399,7 @@ pub(crate) fn lapsed(
     }
     let own = format!(".adlc/changes/{}/", st.run);
     if let Some(path) = policy.changed.iter().find(|path| {
-        (path.starts_with(".adlc/") && !path.starts_with(&own))
+        under_adlc(path, &own)
             || policy
                 .table
                 .floor_paths
@@ -410,6 +412,12 @@ pub(crate) fn lapsed(
         ));
     }
     gates.iter().find_map(|gate| policy.decision_lapse(gate))
+}
+
+/// Whether the changed `path` is under `.adlc/`, outside the run's own folder `own` and outside
+/// the living specs. Such a path keeps every decision after the plan with a person.
+fn under_adlc(path: &str, own: &str) -> bool {
+    path.starts_with(".adlc/") && !path.starts_with(own) && !adlc_signals::living_spec(path)
 }
 
 /// The approval notice of a plan approval that reopened because a policy decision no
@@ -2387,5 +2395,30 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_living_spec_is_not_a_floor_path() {
+        let (_top, repo, st) = run("living-spec-floor", json!({"humanGates":{}}));
+        let mut policy = Policy::of_run(&repo, &st).unwrap();
+        // (path or glob, whether it reaches the floor as a changed path, as a planned entry)
+        for (path, changed, planned) in [
+            (".adlc/specs/auth.md", false, false),
+            (".adlc/specs/auth/login.json", false, false),
+            (".adlc/specs/**", false, false),
+            (".adlc/specs/*.md", false, false),
+            (".adlc/specs/", true, false),
+            (".adlc/specs", true, true),
+            (".adlc/specs/../config.json", true, true),
+            (".adlc/specs/**/../config.json", true, true),
+            (".adlc/**", true, true),
+            (".adlc/config.json", true, true),
+            (".adlc/rules/extra.json", true, true),
+        ] {
+            policy.changed = vec![path.into()];
+            policy.planned = vec![path.into()];
+            assert_eq!(policy.changes_floor_path(&st), changed, "changed {path}");
+            assert_eq!(policy.plans_floor_path(&st), planned, "planned {path}");
+        }
     }
 }
