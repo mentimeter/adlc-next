@@ -123,6 +123,7 @@ impl Fixture {
                     pending_fix: None,
                     reverted: vec![],
                     restate: false,
+                    autofix: Default::default(),
                 },
                 Kind::for_step(step),
             )

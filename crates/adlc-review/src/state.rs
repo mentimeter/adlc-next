@@ -103,6 +103,10 @@ pub struct State {
     /// that its statement records the revert.
     #[serde(default, skip_serializing_if = "is_false")]
     pub restate: bool,
+    /// The run's `review.autofix` level. A state written before the setting existed reads
+    /// as `medium`, the level those runs used.
+    #[serde(default)]
+    pub autofix: crate::config::Autofix,
 }
 /// A fix that the core can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -235,11 +239,12 @@ impl State {
             ),
         )
     }
-    /// The findings the verifier judges this round: the merged findings of medium or higher severity.
+    /// The findings the verifier judges this round: the merged findings at or above the
+    /// run's autofix level.
     pub fn verifier_findings(&self) -> Vec<Finding> {
         self.round_findings()
             .into_iter()
-            .filter(|f| f.severity >= crate::findings::Severity::Medium)
+            .filter(|f| self.autofix.covers(f.severity))
             .collect()
     }
 }

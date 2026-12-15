@@ -28,6 +28,7 @@ fn context<'a>(
         signals: vec!["behavior-change".into()],
         config,
         provider,
+        autofix: Default::default(),
     }
 }
 

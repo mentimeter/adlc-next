@@ -4317,14 +4317,40 @@ These tests pin the limits:
 
 #### Review: rounds
 
-Review runs one round of reviewers on a diff. The verifier judges each medium or higher finding. The fixer fixes the
-confirmed findings once. No reviewer reads the fix: the core's checks prove it (see "Review: fixes").
+Review runs one round of reviewers on a diff. The verifier judges each finding at or above the run's autofix level.
+The fixer fixes the confirmed findings once. No reviewer reads the fix: the core's checks prove it (see "Review:
+fixes").
 
 - Each chosen reviewer runs once in the round.
-- Low findings become follow-ups. The verifier does not check them and the fixer does not fix them.
+- Findings below the autofix level become follow-ups. The verifier does not check them and the fixer does not fix
+  them.
 - A finding that the verifier dismisses never waits for a person, whatever its severity. With a provider key, the
   dismissal stands only when the provider upholds it (see "Review: proof of reviewer answers and verdicts").
 - A dismissal that stands makes the finding disputed. The human reviewer of the pull request judges it.
+
+The **autofix level** is the `review.autofix` setting (§12, "Personal settings"). It names the lowest severity that
+the verifier checks and the fixer fixes:
+
+| Level | The verifier checks and the fixer fixes | Follow-ups |
+|---|---|---|
+| `high` | High and critical findings | Medium and low findings |
+| `medium` (default) | Medium, high and critical findings | Low findings |
+| `low` | Every finding | None |
+
+- `start` fixes the level of the run and records it as `reviewAutofix` in the run state. A later change of the
+  personal file or of `.adlc/config.json` does not change the run.
+- The level is the personal `review.autofix`, else the `review.autofix` of the run base's `.adlc/config.json`, else
+  `medium`. The working tree never changes it.
+- An eval run takes the level from its `review` policy (§7.5). Personal settings and the repository default do not
+  change it.
+- A run without a recorded level, such as a run from an older core, uses `medium`.
+- The `review` and `second-opinion` statements record the level (§9.2, "Review autofix evidence"). The gate comment
+  shows it (§10, "Reviews and missing capabilities").
+
+The pinning tests are `autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up` in
+[`round.rs`](../crates/adlc-review/tests/it/round.rs) and
+`review_autofix_prefers_personal_over_repository_and_stays_fixed_for_a_run` in
+[`settings.rs`](../crates/adlc-core/tests/it/settings.rs).
 
 The step passes when the round has no confirmed finding, or when the fix passes the quick test rerun (§11, "Quick
 test rerun after a fix"). A fix that changes a path outside run data (§5) marks the passing statement with
@@ -4371,7 +4397,7 @@ Each finding is in one group:
 | --- | --- | --- |
 | `notFixed` | Not fixed | Confirmed findings that the run did not fix. |
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
-| `followUps` | Follow-ups | Findings below the autofix level: the low findings. |
+| `followUps` | Follow-ups | Findings below the autofix level. |
 
 Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
@@ -4750,7 +4776,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 - The subagent call shows that the holder dispatched a subagent while the step waited for the role. It does not show
   that the subagent wrote the file, that it read its packet, or which model ran.
 - The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
-- The verifier does not check low findings. They are follow-ups for the owner.
+- The verifier does not check findings below the autofix level. They are follow-ups for the owner.
 - Without a provider key, no one checks a dismissal before the human review of the pull request.
 - A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
 
@@ -11931,7 +11957,8 @@ Only the process that starts the core can enable eval mode. That process sets
 The config is strict JSON. It requires `"schema":"adlc.eval/1"`.
 
 - The loader refuses unknown keys, also inside sections.
-- A missing section means `stop`. The exception is `pullRequest`, whose default is `hold`.
+- A missing section means `stop`. The exceptions are `pullRequest`, whose default is `hold`, and `review`, whose
+  default is `autofix` `medium`.
 
 The complete format is:
 
@@ -11944,7 +11971,8 @@ The complete format is:
   "designLoop": {"policy": "accept"},
   "pullRequest": {"policy": "hold"},
   "notRun": {"policy": "stop"},
-  "signing": {"key": "/abs/eval/eval_key"}
+  "signing": {"key": "/abs/eval/eval_key"},
+  "review": {"autofix": "medium"}
 }
 ```
 
@@ -11958,6 +11986,7 @@ The loader supports every policy below.
 | `designLoop` | `accept`, `stop` |
 | `pullRequest` | `hold`, `open` |
 | `notRun` | `continue`, `stop` |
+| `review` | `autofix` is required: `high`, `medium` or `low`. A missing section means `medium`. |
 
 In `questions`, `script` and `owner-model` both accept `otherwise: recommended | stop`. The default is `stop`.
 
@@ -14612,7 +14641,9 @@ reads. A proven line is a read in every step. The proof accepts only these forms
 - `for NAME in WORDS; do LIST; done`, with a separator before `do`;
 - `$NAME`, `${NAME}`, special parameters such as `$?`, and `$(LIST)` in words, also inside double quotes;
 - read redirects, here-strings, descriptor copies such as `2>&1`, and writes to `/dev/null`, `/dev/stdout` or
-  `/dev/stderr`.
+  `/dev/stderr`. A read redirect needs a literal path that is not a network device, such as `/dev/tcp/…`, or a
+  process substitution. A target with an expansion is refused, such as `cat < $f`: its value can name a network
+  device.
 
 The same rules apply to the commands inside each substitution and loop body. The proof also has these limits:
 
@@ -14646,7 +14677,7 @@ accepts these forms:
   such as `5`, `0.5` or `1m`.
 - a subshell `( LIST )` whose commands the proof accepts, such as `(ls src; cat Cargo.toml) | head`.
 - a wait loop `while LIST; do LIST; done` or `until LIST; do LIST; done`. The proof must accept the condition and the
-  body, and the condition holds at least one command. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
+  body, and the condition holds at least one command, also when newlines split it from `do`. So `until [ -s out.log ]; do sleep 5; done; cat out.log` passes.
   After `done`, only a redirect that writes no file may follow, such as `2>/dev/null` or `2>&1`.
 - `!` before a pipeline, such as `while ! test -s out.log; do sleep 1; done`. It only inverts the exit status.
 - a `jq` read form ("Read forms") whose file operands may be globs, such as `jq -r .status output/*.json`. The text
@@ -16074,8 +16105,8 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier, and
-  `followUps` for low findings (§6, "Review: rounds"). The core writes `needsPerson` as 0, because no verdict waits
-  for a person.
+  `followUps` for findings below the autofix level (§6, "Review: rounds"). The core writes `needsPerson` as 0, because
+  no verdict waits for a person.
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
@@ -16286,6 +16317,17 @@ A `review` or `second-opinion` statement has one evidence entry that names the m
   (the host, or `null`).
 - The core takes the route from the run's pinned routes (§8, "Route variables"). It never records a path or a key.
 
+#### Review autofix evidence
+
+A `review` or `second-opinion` statement has one evidence entry that names the autofix level of its step (§6,
+"Review: rounds").
+
+- Its name is `review-autofix:` and the level, such as `review-autofix:medium`.
+- Its digest pins scrubbed JSON with `schema` (`adlc.review-autofix/1`) and `level` (`high`, `medium` or `low`).
+- A statement written before the level existed has no such entry. The gate reads it as no level, not as an error.
+- The pinning test is `a_review_statement_names_its_endpoint_and_autofix_level` in
+  [`review_statements.rs`](../crates/adlc-core/tests/it/review_statements.rs).
+
 #### Test scope evidence
 
 A `test-first`, `build` or `static-checks` statement with a selected scope has one `test-scope` evidence entry.
@@ -16466,7 +16508,7 @@ The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each
 - A **learnable** rule is an `advice` rule of the lint data of a built-in language pack, named
   `<language>-lint/<rule>` as in `packs.off` (§11.2). An `error` rule and a floor rule (§11.2) are never learnable. Nor is
   a rule with a key that a team lint block cannot copy.
-- A low finding without a verdict has no fingerprint. A path with `..` or a control character has none.
+- A finding without a verdict, such as a follow-up below the autofix level, has no fingerprint. A path with `..` or a control character has none.
 - The entry holds no finding text, line, finding id, command or model output.
 - `category`, `bucket` and `check` are at most 200 bytes and have no control character. Each `id` and `outcome` pair
   is unique. The fingerprints are sorted by `kind` (`review` first), then `category`, `bucket`, `outcome`
@@ -17382,6 +17424,8 @@ The "Reviews" section starts with the line `Reviews:`. Then it has one line for 
 
 - The line names the step, then each reviewer of the statement: its id, its model, and its `confirmed`, `dismissed`
   and `needsPerson` counts. It adds `followUps` when that count is more than zero.
+- When the statement has a `review-autofix:` evidence entry (§9.2), the step is followed by its level, such as
+  "At review (autofix `medium`): …". The level is untrusted text, shown like a reviewer id.
 - A statement with no reviewer gives the line "At `<step>`: no reviewer listed."
 - A chain with no passing `review` or `second-opinion` statement has no section.
 
@@ -20035,8 +20079,8 @@ A `REVIEW.md` in the base can hold one rule control block. It is a fenced code b
 - Globs are relative to the folder of the `REVIEW.md`. A glob that starts with `/` or holds `..` or `.` is invalid.
 - Only a `REVIEW.md` holds controls. A block in an imported file is prose only.
 - Controls apply from the root folder down. A later severity rule wins over an earlier one.
-- The order is: severity rules, then `exclude`, then `maxLow`. Then low findings become follow-ups and the others go
-  to the verifier (§6, "Review: rounds").
+- The order is: severity rules, then `exclude`, then `maxLow`. Then findings below the autofix level become
+  follow-ups and the others go to the verifier (§6, "Review: rounds").
 - An invalid block, an unknown key or a second block in one file applies nothing. It gets a notice in `ruleNotices`.
 - The review packet lists the controls that apply, as the core read them, in `ruleControls`. Each entry names its
   `source` file, and its globs are from the repository root.
@@ -20582,6 +20626,8 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - Settings only add coverage.
 - An absent base config uses defaults. An unreadable or invalid base config refuses. The core does not fall back.
 - These keys do not change `review.rounds`. That key stays valid, but it does not change a run (§6, "Review: rounds").
+- `review.autofix` is the team default of the autofix level: `high`, `medium` or `low` (§6, "Review: rounds", and §12,
+  "Repository defaults and organisation locks"). An unknown `review` key refuses with the key and its next action.
 
 #### Repository `pullRequest.skipTokens`
 
@@ -20992,7 +21038,7 @@ Examples for each level:
 
 - Organisation: gate mode, signing, signal paths, locked rule packs. Not built yet: release channel, models per role, allowed models,
   consent guard, spend limit, locked signals.
-- Repository: test commands, signal paths, review rounds, gate mode,
+- Repository: test commands, signal paths, review rounds, the `review.autofix` default, gate mode,
   `signing: { mode: "git" | "unsigned", emailDomain, delegatedSigners }`.
 - Personal: the personal keys below.
 
@@ -21010,22 +21056,30 @@ Examples for each level:
 | `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` |
 | `planReview.team` | boolean | `false` |
 | `approval.express` | boolean | `false` |
+| `review.autofix` | `high`, `medium`, `low` | `medium` |
 
 - `pullRequest.hold`: `true` finishes the run after certification, without a pull request.
 - `worktree.mode`: the core reads it. Not built yet: the behaviour of each mode.
 - `owner.away`: the core takes due planning recommendations.
 - `planReview.team`: the core opens the plan for team review before approval.
 - `approval.express`: the core may approve a plan without risk (§6).
+- `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
+  "Review: rounds"). `start` fixes it for the run.
 
 The settings JSON lists each personal key with title, meaning, labelled and described options, default, current,
 source and `lockedBy`. It lists `pullRequest.hold`, `worktree.mode` and `owner.away` first. Then it lists
-`planReview.team` and `approval.express`, then the more personal keys.
+`planReview.team`, `approval.express` and `review.autofix`, then the more personal keys.
 
 Sources are `default`, `repository`, `personal` and `organisation`, in increasing precedence.
 
 #### Repository defaults and organisation locks
 
 - The working tree's `.adlc/config.json` may set `{"worktree":{"mode":"new"}}`.
+- It may also set `{"review":{"autofix":"<level>"}}`, the team default of `review.autofix`. `settings` shows source
+  `repository` when it is set and no personal value is set. A personal value wins. A run reads the default from the
+  run base, not from the working tree (§6, "Review: rounds").
+- A `review.autofix` that is not `high`, `medium` or `low` refuses `config` with the key and its fix. `settings` refuses
+  for the working tree's config, and `start` and review refuse for the run base's config.
 - Its `policy` key names a repository-relative JSON object. In it, `{"lock":{"worktree.mode":"off"}}` locks that
   choice.
 - `lockedBy` is null or `{"level":"organisation","file":"<policy path>"}`.
@@ -21254,7 +21308,8 @@ The core refuses `settings-invalid`, naming the file and the key to fix, for:
 - a non-object;
 - a non-boolean `pullRequest.hold`;
 - an invalid `worktree.mode`;
-- an invalid `owner.away`.
+- an invalid `owner.away`;
+- an invalid `review.autofix`.
 
 | Case | Refusal | The refusal names |
 |---|---|---|

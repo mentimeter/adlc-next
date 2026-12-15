@@ -17,6 +17,7 @@ fn advance(repo: &Repo, provider: &dyn Provider, reviewers: &[&str]) -> Action {
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
+        autofix: Default::default(),
     })
     .unwrap()
 }
@@ -189,6 +190,7 @@ fn invalid_base_settings_refuse_before_any_provider_call() {
         signals: vec![],
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
+        autofix: Default::default(),
     })
     .unwrap_err();
     assert!(error.contains("review.reviewers.contract.files"), "{error}");

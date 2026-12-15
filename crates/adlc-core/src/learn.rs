@@ -298,7 +298,7 @@ fn lint_advice(dir: &Path) -> Vec<Advice> {
 }
 
 /// The fingerprints of one run folder: verdicts of `review` and `second-opinion`, and the
-/// mutants that survived. Low findings without a verdict are not fingerprinted. `top` is the
+/// mutants that survived. Follow-ups have no verdict and are not fingerprinted. `top` is the
 /// certified working tree, where package manifests name the buckets. A review finding next to
 /// a learnable advice finding of the run's lint report gets that rule as its check.
 pub fn collect(top: &Path, dir: &Path) -> Result<Record, Refusal> {

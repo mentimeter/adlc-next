@@ -5019,9 +5019,23 @@ fn reviews_chain(
     second: &[String],
     listed: bool,
     selected: Option<u64>,
+    autofix: Option<&str>,
     secret: &Secret,
 ) -> Report {
     let f = Fixture::standard();
+    let autofix = autofix.map(|level| {
+        let mut evidence = put_evidence(
+            &f.repo.0,
+            ID,
+            EvidenceKind::TestOutput,
+            json!({"schema":adlc_evidence::AUTOFIX_SCHEMA,"level":level})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        evidence.name = format!("{}{level}", adlc_evidence::AUTOFIX_EVIDENCE);
+        evidence
+    });
     let mutation = selected.map(|selected| {
         let mut evidence = put_evidence(
             &f.repo.0,
@@ -5055,6 +5069,7 @@ fn reviews_chain(
                 ];
             }
             st.predicate.missing_capabilities = review.to_vec();
+            st.predicate.evidence.extend(autofix.clone());
         }
         "second-opinion" => {
             st.predicate.reviewers = vec![reviewer("second-opinion", "acme/huge", [0, 0, 2, 0])];
@@ -5189,7 +5204,14 @@ fn gate_comment_names_reviews_and_missing_capabilities_contract() {
             vec![],
         ),
     ] {
-        let r = reviews_chain(&review, &second, listed, selected, &Secret::new(token.clone()));
+        let r = reviews_chain(
+            &review,
+            &second,
+            listed,
+            selected,
+            None,
+            &Secret::new(token.clone()),
+        );
         assert_eq!(r.verdict, Verdict::Pass, "{name}: {}", r.text);
         assert!(!r.text.contains(&token), "{name}: {}", r.text);
         let second_opinion = "At second-opinion: `second-opinion` on `acme/huge` (0 confirmed, 0 dismissed, 2 need a person).\n";
@@ -5210,6 +5232,43 @@ fn gate_comment_names_reviews_and_missing_capabilities_contract() {
         if !name.starts_with("unknown") {
             assert!(!r.text.contains("Missing capability"), "{name}: {}", r.text);
         }
+    }
+    // The review statement's autofix level shows after its step. It is untrusted text.
+    let leak = format!("leak-{token}");
+    for (name, level, line) in [
+        (
+            "high",
+            "high",
+            "At review (autofix `high`): `correctness` on",
+        ),
+        (
+            "medium",
+            "medium",
+            "At review (autofix `medium`): `correctness` on",
+        ),
+        ("low", "low", "At review (autofix `low`): `correctness` on"),
+        (
+            "a secret",
+            leak.as_str(),
+            "At review (autofix `leak-***`): `correctness` on",
+        ),
+    ] {
+        let r = reviews_chain(
+            &none,
+            &none,
+            true,
+            None,
+            Some(level),
+            &Secret::new(token.clone()),
+        );
+        assert_eq!(r.verdict, Verdict::Pass, "{name}: {}", r.text);
+        assert!(r.text.contains(line), "{name}: {}", r.text);
+        assert!(!r.text.contains(&token), "{name}: {}", r.text);
+        assert!(
+            r.text.contains("\nAt second-opinion: `second-opinion`"),
+            "{name}: {}",
+            r.text
+        );
     }
 }
 

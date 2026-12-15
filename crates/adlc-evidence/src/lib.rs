@@ -135,6 +135,12 @@ pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};
 pub const FIX_REVIEW_EVIDENCE: &str = "fix-review";
 /// The schema of [`FIX_REVIEW_EVIDENCE`].
 pub const FIX_REVIEW_SCHEMA: &str = "adlc.fix-review/1";
+/// The prefix of the evidence name that records a `review` or `second-opinion` statement's
+/// `review.autofix` level, such as `review-autofix:medium`. Its digest pins
+/// `{"schema": AUTOFIX_SCHEMA, "level": "<level>"}`.
+pub const AUTOFIX_EVIDENCE: &str = "review-autofix:";
+/// The schema of [`AUTOFIX_EVIDENCE`].
+pub const AUTOFIX_SCHEMA: &str = "adlc.review-autofix/1";
 /// Current statement timestamp in UTC.
 pub fn timestamp() -> String {
     time::now()
