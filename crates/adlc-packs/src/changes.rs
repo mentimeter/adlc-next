@@ -69,11 +69,16 @@ pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
 /// Identify the current HEAD and Git-visible working files without running checkout filters.
 /// An unreadable snapshot cannot establish that two checkouts match.
 pub fn checkout_fingerprint(top: &Path) -> Option<String> {
-    let head = git(top, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
-    let commit = match head.status.code()? {
-        0 => String::from_utf8(head.stdout).ok()?.trim().to_owned(),
-        1 => String::new(), // An unborn branch has no starting commit.
-        _ => return None,
+    let commit = match adlc_evidence::batched_rev(top, "HEAD") {
+        Some(commit) => commit,
+        None => {
+            let head = git(top, &["rev-parse", "--verify", "--quiet", "HEAD"]).ok()?;
+            match head.status.code()? {
+                0 => String::from_utf8(head.stdout).ok()?.trim().to_owned(),
+                1 => String::new(), // An unborn branch has no starting commit.
+                _ => return None,
+            }
+        }
     };
     let base = if commit.is_empty() {
         empty_tree(top).ok()?
