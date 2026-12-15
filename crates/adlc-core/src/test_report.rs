@@ -63,6 +63,17 @@ pub(crate) fn report_text(
     })
 }
 
+/// The sentence for the `build` handover of tests that failed before the change: whether
+/// the base test run of the run base failed in the same targets (contract §6, "Tests that
+/// failed before the change").
+pub(crate) fn before_change_base_text(repo: &Repo, st: &RunState) -> String {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let untouched = failure_at_head(repo, &dir)
+        .map(|failure| failure.untouched)
+        .unwrap_or_default();
+    crate::base_tests::handover_text(&dir, &untouched)
+}
+
 /// `names` in backticks, joined with commas.
 fn backticked(names: &[String]) -> String {
     names

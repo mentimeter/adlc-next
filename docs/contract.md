@@ -2362,7 +2362,8 @@ vector pins the record entry.
 
 A test outside the change can already fail on the run base, or on this machine. The base test run finds that before a
 run starts, so the owner hears it before any build work. It only reports: it skips no check, and no answer makes
-`build` pass without its checks.
+`build` pass without its checks. A run also finds such tests without it, at `test-first` ("Tests that failed before
+the change").
 
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
@@ -2400,6 +2401,50 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### Tests that failed before the change
+
+`test-first` runs the test command before the change. A test that fails then and that the run did not write was
+already failing. `build` cannot fix such a test, so a `build` failure in only such tests goes to the owner at once.
+The check still fails.
+
+- When the test command of `test-first` fails at `HEAD`, the core reads its failed tests as "`build`: a failed test
+  command" reads them (§11.1, "Rerun of failed tests by name"). It reads them with the configured command, before
+  Cargo is limited to the changed tests.
+- It records each failed test that is not a test of `test-first`, by the kinds of "A test outside the change fails".
+  The record is `failed-before-change.json` in the run folder. It holds each test's name and its integration test
+  target, or `null` for a library or binary target, at most 200 tests.
+- Each `test-first` check removes the old record first. A command whose failed tests the pack cannot name, and a
+  base proof in an exported tree, record none.
+- The `build` instruction names the recorded tests. It says that they failed before the change and that the builder
+  does not change or skip them.
+
+At `build`, the rule applies when each failed command is a test command whose failed tests the pack names, after the
+rerun of "`build`: a failed test command", and all of these hold:
+
+- Each failed test is in the record, with the same name and target.
+- No failed test is a test of `test-first` or a test that the change adds or edits.
+- No other command failed, stopped at its time limit, or did not run, and no setup error happened.
+
+Then the refusal has the cause `test-failed-before-change`, and:
+
+- Its message shows the failure and names the tests. It adds the sentence of "The base test run" about the run base.
+  With no base test run, it says that none is recorded.
+- It adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses with
+  `waiting-for-owner` until the owner answers.
+- Its next action tells the builder not to change code or those tests, and tells the owner to fix the tests on the
+  base branch, or to fix the machine or its setup.
+
+A failure in any other test refuses as "A test outside the change fails" says. So does a failure in a test that
+passed at `test-first`, or in a test that the change adds or edits. The record only names tests: it makes no check
+pass, and the gate does not read it.
+
+The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+`the_before_change_record_reads_back_and_an_odd_entry_voids_it` in
+[`test_failure.rs`](../crates/adlc-packs/src/test_failure.rs), and
+`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the order of the checks
 
@@ -2454,6 +2499,7 @@ file before it starts.
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
+| Fails, or not allowed, in only tests that failed at `test-first` | The refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
 
@@ -2511,7 +2557,7 @@ as "`build`: a failed test command" says.
 
 The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owner` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
-`a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try` in
+`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the failure text
@@ -10585,7 +10631,8 @@ The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
-"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries.
+"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries. The cause
+`test-failed-before-change` does the same (§6, "Tests that failed before the change").
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 

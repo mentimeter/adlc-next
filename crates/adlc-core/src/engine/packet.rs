@@ -760,6 +760,12 @@ impl Engine {
             instruction.push(' ');
             instruction.push_str(&summary);
         }
+        if step == "build"
+            && let Some(before) = adlc_packs::test_failure::before_change_instruction(&state_dir)
+        {
+            instruction.push(' ');
+            instruction.push_str(&before);
+        }
         let mut packet = json!({
             "ok": true,
             "run": st.run,

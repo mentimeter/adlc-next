@@ -957,6 +957,14 @@ impl Engine {
         if let Some((intro, retry)) = Self::immediate_handover(step) {
             // The owner decides at once, and the refusal adds no try.
             st.nudges.remove(step);
+            let message = if adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) {
+                format!(
+                    "{message}\n{}",
+                    crate::test_report::before_change_base_text(repo, st)
+                )
+            } else {
+                message
+            };
             let text = handover::owner_text(intro, &message, &next, retry);
             let (id, text) = Self::open_handover(st, step, text);
             return Refusal::new(code, message, handover::agent_next(&id, &text));
@@ -986,6 +994,10 @@ impl Engine {
             "build" if adlc_packs::trace::noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some((
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
                 "the agent calls done again, and the core runs the build checks again.",
+            )),
+            "build" if adlc_packs::trace::noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some((
+                "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
+                "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "mutation" if adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some((
                 "Mutation stopped before its first mutant so you can decide how to proceed.",
@@ -2627,29 +2639,58 @@ mod tests {
         ))
     }
 
+    fn build_fails_before_the_change(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("test-failed");
+        adlc_packs::trace::cause(adlc_packs::steps::BEFORE_CHANGE_CAUSE);
+        Outcome::Refused(Refusal::new(
+            "not-ready",
+            "Test command (`./cargo test`) failed with exit code 101.\nThe failed tests `lock::tests::free` also failed at test-first, before the change.",
+            "Do not change code or those tests for this.",
+        ))
+    }
+
     #[test]
-    fn a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try() {
-        let top = temp_repo("build-test-timeout");
-        let engine = custom_step(&top, "build", build_times_out);
-        let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
-        let run = started["run"].as_str().unwrap().to_string();
-        let repo = git::discover(&top).unwrap();
-        let reply = ask(&engine, "done", json!({}));
-        assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
-        let next = reply["refusal"]["next"].as_str().unwrap();
-        assert!(next.contains("answer handover-build"), "{next}");
-        assert!(!next.contains("fix every failed check"), "{next}");
-        let st = state::load(&repo.common_dir, &run).unwrap();
-        assert_eq!(st.flail.get("build").copied().unwrap_or(0), 0);
-        assert_eq!(st.waiting_for, WaitingFor::Owner);
-        let question = st
-            .questions
-            .iter()
-            .find(|q| q.id == format!("{HANDOVER_PREFIX}build"))
-            .expect("the build handover is open");
-        assert_eq!(question.options, ["retry", "stop"]);
-        let again = ask(&engine, "done", json!({}));
-        assert_eq!(again["refusal"]["code"], "waiting-for-owner", "{again}");
+    fn a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try() {
+        type Row = (&'static str, fn(&CheckCtx) -> Outcome, &'static str);
+        let rows: [Row; 2] = [
+            (
+                "build-test-timeout",
+                build_times_out,
+                "stopped at its time limit",
+            ),
+            (
+                "build-failed-before-change",
+                build_fails_before_the_change,
+                "`lock::tests::free`",
+            ),
+        ];
+        for (name, check, named) in rows {
+            let top = temp_repo(name);
+            let engine = custom_step(&top, "build", check);
+            let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
+            let run = started["run"].as_str().unwrap().to_string();
+            let repo = git::discover(&top).unwrap();
+            let reply = ask(&engine, "done", json!({}));
+            assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            assert!(next.contains("answer handover-build"), "{name}: {next}");
+            assert!(!next.contains("fix every failed check"), "{name}: {next}");
+            let st = state::load(&repo.common_dir, &run).unwrap();
+            assert_eq!(st.flail.get("build").copied().unwrap_or(0), 0, "{name}");
+            assert_eq!(st.waiting_for, WaitingFor::Owner, "{name}");
+            let question = st
+                .questions
+                .iter()
+                .find(|q| q.id == format!("{HANDOVER_PREFIX}build"))
+                .expect("the build handover is open");
+            assert_eq!(question.options, ["retry", "stop"], "{name}");
+            assert!(question.text.contains(named), "{name}: {}", question.text);
+            let again = ask(&engine, "done", json!({}));
+            assert_eq!(
+                again["refusal"]["code"], "waiting-for-owner",
+                "{name}: {again}"
+            );
+        }
     }
 
     #[test]
