@@ -599,12 +599,12 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
         assert_eq!(
             unfixed
                 .iter()
-                .map(|entry| entry.finding.severity)
+                .map(|(_, entry)| entry.finding.severity)
                 .collect::<Vec<_>>(),
             follow_ups,
             "{name}"
         );
-        for (index, entry) in unfixed.iter().enumerate() {
+        for (index, (_, entry)) in unfixed.iter().enumerate() {
             assert_eq!(entry.group, adlc_review::state::Group::FollowUp, "{name}");
             assert_eq!(entry.id, format!("R{}", index + 1), "{name}");
         }

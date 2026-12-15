@@ -1,7 +1,7 @@
 //! The review state machine. Only explicit `advance` calls perform work.
 use crate::{
     Result,
-    findings::{Finding, Severity},
+    findings::Finding,
     packet::Packet,
     run::{self, Status},
     state::{self, Phase, State},
