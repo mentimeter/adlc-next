@@ -3,12 +3,13 @@ use super::error;
 use crate::PackError;
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-fn git(top: &Path, args: &[&str]) -> Result<Vec<u8>, PackError> {
+fn git<S: AsRef<OsStr>>(top: &Path, args: &[S]) -> Result<Vec<u8>, PackError> {
     let out = adlc_evidence::git_read_command(top)
         .map_err(|e| error(e.message))?
         .args(args)
@@ -152,6 +153,174 @@ pub(super) fn no_links(top: &Path, path: &str) -> Result<(), PackError> {
     safe_path(path)?;
     crate::test_record::no_symlink(top, path)
 }
+// The rules of git check-ref-format, applied in-process to avoid a git start per ref.
+fn valid_ref(name: &[u8]) -> bool {
+    name.starts_with(b"refs/")
+        && !name.ends_with(b".")
+        && !name.windows(2).any(|pair| pair == b".." || pair == b"@{")
+        && !name
+            .iter()
+            .any(|b| b.is_ascii_control() || b" ~^:?*[\\".contains(b))
+        && name
+            .split(|b| *b == b'/')
+            .all(|part| !part.is_empty() && !part.starts_with(b".") && !part.ends_with(b".lock"))
+}
+
+fn ref_path(name: &[u8]) -> Result<OsString, PackError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Ok(OsString::from_vec(name.into()))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(name)
+            .map(OsString::from)
+            .map_err(|_| error("Rename non-UTF-8 remote refs, then retry base-proof."))
+    }
+}
+
+struct RemoteRefs {
+    packed: Vec<u8>,
+    symbolic: Vec<(OsString, OsString)>,
+    expected: Vec<u8>,
+}
+impl RemoteRefs {
+    fn read(top: &Path, object_format: &str) -> Result<Self, PackError> {
+        let out = git(
+            top,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(symref)",
+                "refs/remotes/",
+            ],
+        )?;
+        let invalid = || error("Invalid remote ref; repair the ref, then retry base-proof.");
+        let mut refs = Self {
+            packed: Vec::new(),
+            symbolic: Vec::new(),
+            expected: Vec::new(),
+        };
+        for line in out.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
+            let mut fields = line.split(|b| *b == 0);
+            let (Some(name), Some(oid), Some(target), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return Err(invalid());
+            };
+            let oid_len = if object_format == "sha256" { 64 } else { 40 };
+            if !name.starts_with(b"refs/remotes/")
+                || !valid_ref(name)
+                || oid.len() != oid_len
+                || !oid.iter().all(u8::is_ascii_hexdigit)
+            {
+                return Err(invalid());
+            }
+            refs.expected.extend_from_slice(name);
+            refs.expected.push(0);
+            refs.expected.extend_from_slice(oid);
+            refs.expected.push(0);
+            if !target.is_empty() {
+                let path = ref_path(name)?;
+                // for-each-ref reports the final target; keep each link in a chain.
+                let immediate = git(
+                    top,
+                    &[
+                        OsStr::new("symbolic-ref"),
+                        OsStr::new("--no-recurse"),
+                        path.as_os_str(),
+                    ],
+                )
+                .map_err(|_| {
+                    error(
+                        "Cannot read a symbolic remote ref; check the refs, then retry base-proof.",
+                    )
+                })?;
+                let immediate = immediate.strip_suffix(b"\n").ok_or_else(invalid)?;
+                if immediate.starts_with(b"refs/remotes/") {
+                    if !valid_ref(immediate) {
+                        return Err(invalid());
+                    }
+                    refs.symbolic.push((path, ref_path(immediate)?));
+                    refs.expected.extend_from_slice(b"1\n");
+                    continue;
+                }
+            }
+            // A target outside the remote namespace is not copied. Retain the ID instead.
+            refs.expected.extend_from_slice(b"0\n");
+            refs.packed.extend_from_slice(oid);
+            refs.packed.push(b' ');
+            refs.packed.extend_from_slice(name);
+            refs.packed.push(b'\n');
+        }
+        Ok(refs)
+    }
+    fn write(&self, tree: &Path) -> Result<(), PackError> {
+        std::fs::write(tree.join(".git/packed-refs"), &self.packed).map_err(|e| {
+            error(format!(
+                "Cannot copy remote refs into base-proof: {e}. Check the export folder, then retry."
+            ))
+        })?;
+        for (name, target) in &self.symbolic {
+            git(
+                tree,
+                &[
+                    OsStr::new("symbolic-ref"),
+                    name.as_os_str(),
+                    target.as_os_str(),
+                ],
+            )
+            .map_err(|_| error("Cannot copy a symbolic remote ref; check the refs and export folder, then retry base-proof."))?;
+        }
+        let inconsistent = || {
+            error("Cannot copy remote refs consistently; check the refs, then retry base-proof.")
+        };
+        for (name, target) in &self.symbolic {
+            let actual = git(
+                tree,
+                &[
+                    OsStr::new("symbolic-ref"),
+                    OsStr::new("--no-recurse"),
+                    name.as_os_str(),
+                ],
+            )
+            .map_err(|_| inconsistent())?;
+            if actual.strip_suffix(b"\n") != Some(target.as_encoded_bytes()) {
+                return Err(inconsistent());
+            }
+        }
+        let listed = git(
+            tree,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(symref)",
+                "refs/remotes/",
+            ],
+        )?;
+        let mut actual = Vec::new();
+        for line in listed
+            .split(|b| *b == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            let mut fields = line.split(|b| *b == 0);
+            let (Some(name), Some(oid), Some(target), None) =
+                (fields.next(), fields.next(), fields.next(), fields.next())
+            else {
+                return Err(inconsistent());
+            };
+            actual.extend_from_slice(name);
+            actual.push(0);
+            actual.extend_from_slice(oid);
+            actual.push(0);
+            actual.extend_from_slice(if target.is_empty() { b"0\n" } else { b"1\n" });
+        }
+        if actual != self.expected {
+            return Err(inconsistent());
+        }
+        Ok(())
+    }
+}
+
 pub(crate) struct Tree {
     temp: Temp,
     path: PathBuf,
@@ -161,6 +330,7 @@ pub(crate) struct Tree {
     blobs: BTreeMap<Vec<u8>, Vec<u8>>,
     commit: String,
     object_format: String,
+    remote_refs: RemoteRefs,
 }
 impl Tree {
     pub(crate) fn new(
@@ -179,6 +349,8 @@ impl Tree {
         git(
             top,
             &[
+                "-c",
+                "init.defaultRefFormat=files",
                 "init",
                 "--bare",
                 "--quiet",
@@ -215,6 +387,7 @@ impl Tree {
             .collect();
         let objects = ids.iter().map(|id| (id.clone(), id.clone())).collect();
         let blobs = crate::changes::blob_contents(&view, &objects, &ids)?;
+        let remote_refs = RemoteRefs::read(top, format.trim())?;
         let tree = Self {
             path: temp.0.join("tree"),
             base,
@@ -224,6 +397,7 @@ impl Tree {
             blobs,
             commit: base_commit.into(),
             object_format: format.trim().into(),
+            remote_refs,
         };
         tree.init_tree()?;
         for (path, entry) in &tree.base {
@@ -250,6 +424,8 @@ impl Tree {
         git(
             &self.checkout,
             &[
+                "-c",
+                "init.defaultRefFormat=files",
                 "init",
                 "--quiet",
                 "--template=",
@@ -273,6 +449,7 @@ impl Tree {
         .map_err(|e| error(e.to_string()))?;
         std::fs::write(self.path.join(".git/HEAD"), format!("{}\n", self.commit))
             .map_err(|e| error(e.to_string()))?;
+        self.remote_refs.write(&self.path)?;
         // Populate only the index: checkout would apply attributes and filters.
         git(&self.path, &["read-tree", &self.commit])?;
         Ok(())
