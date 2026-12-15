@@ -415,8 +415,7 @@ fn check_path(path: &str) -> Result<()> {
 }
 pub(crate) fn base_text(top: &Path, base: &str, path: &str) -> Result<Option<String>> {
     snapshot::object(base)?;
-    let listed =
-        snapshot::output(snapshot::command(top)?.args(["ls-tree", "-z", base, "--", path]))?;
+    let listed = snapshot::read(top, &["ls-tree", "-z", base, "--", path])?;
     if listed.is_empty() {
         return Ok(None);
     }

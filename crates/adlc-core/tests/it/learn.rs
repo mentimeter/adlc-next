@@ -460,6 +460,7 @@ fn stats_vectors_pass() {
                 .collect();
             assert_eq!(json!(steps), *want, "{}", case.at());
             let run_time = json!({"runs": run_time.runs, "finished": run_time.finished,
+                "stopped": run_time.stopped, "open": run_time.open,
                 "p50Ms": run_time.p50_ms, "p90Ms": run_time.p90_ms, "unknown": run_time.unknown,
                 "startCoreMs": run_time.start_core_ms,
                 "startCoreComplete": run_time.start_core_complete});
@@ -608,7 +609,9 @@ fn stats_sums_runs_and_archive_and_only_reads() {
         assert!(table.iter().any(|line| line == row), "{row:?}: {out}");
     }
     assert!(
-        out.contains("runs: 1 of 1 finished, start to finish median 12s, p90 12s, start core 1s"),
+        out.contains(
+            "runs: 1 of 1 finished, 0 stopped, 0 open, run time median 12s, p90 12s, start core 1s"
+        ),
         "{out}"
     );
 
@@ -630,7 +633,7 @@ fn stats_sums_runs_and_archive_and_only_reads() {
     );
     assert_eq!(
         reply["runTime"],
-        json!({"runs":1,"finished":1,"p50Ms":12000,"p90Ms":12000,"unknown":0,
+        json!({"runs":1,"finished":1,"stopped":0,"open":0,"p50Ms":12000,"p90Ms":12000,"unknown":0,
             "startCoreMs":1000,"startCoreComplete":true})
     );
     // Read-only: no file under the git folder changed.

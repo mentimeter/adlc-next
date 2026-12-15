@@ -22,9 +22,12 @@ struct Memo {
     /// Outputs of reuse_object_output. Like batch object bytes, they outlive a
     /// check boundary and a program start: they name an object by full id.
     outputs: HashMap<Key, Vec<u8>>,
-    /// The full object id width of each repository that `outputs` keys, or none
-    /// when git could not name the object format.
+    /// The full object id width of each repository in this request, or none when git
+    /// could not name the object format. A repository keeps its object format, so the
+    /// width lasts for the whole request.
     widths: HashMap<PathBuf, Option<usize>>,
+    /// What [`reuse_layout`] kept: the folders of each checkout top, for the whole request.
+    layouts: HashMap<PathBuf, String>,
     /// Blob bytes of reuse_blob_bytes, for each repository and full blob id. They
     /// outlive a check boundary and a program start, as `outputs` do.
     blobs: HashMap<(PathBuf, Vec<u8>), Vec<u8>>,
@@ -65,6 +68,7 @@ impl Drop for Scope {
                 memo.reads.clear();
                 memo.outputs.clear();
                 memo.widths.clear();
+                memo.layouts.clear();
                 memo.blobs.clear();
                 memo.subjects.clear();
                 memo.commits.clear();
@@ -284,11 +288,19 @@ fn from_batch<T>(
     if !active() || !crate::object_id(oid) || crate::git_deadline().is_some() {
         return None;
     }
+    // The batch needs the object id width. Read it before the memo is borrowed.
+    let width = if MEMO.with_borrow(|memo| memo.batches.contains_key(repo)) {
+        None
+    } else {
+        full_width(repo)
+    };
     Some(MEMO.with_borrow_mut(|memo| {
         if !memo.batches.contains_key(repo) {
             let objects = memo.objects.entry(repo.to_path_buf()).or_default().clone();
-            memo.batches
-                .insert(repo.to_path_buf(), crate::batch::Batch::new(repo, objects)?);
+            memo.batches.insert(
+                repo.to_path_buf(),
+                crate::batch::Batch::new(repo, objects, width)?,
+            );
         }
         let result = read(memo.batches.get_mut(repo).expect("opened batch"));
         if result.is_err() {
@@ -511,17 +523,39 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
             .or_else(|| spec.strip_suffix("^{commit}"))
             .map(str::to_owned)
     };
-    let oids: Vec<String> = match args {
-        ["cat-file", "commit" | "blob", oid]
-        | ["ls-tree", "-z", oid]
-        | ["ls-tree", "-r", "-z", oid]
-        | ["--literal-pathspecs", "ls-tree", "-l", "-z", oid, "--", _] => vec![(*oid).into()],
+    // A full id, or a path in the tree of a full id, such as `<id>:.adlc/config.json`.
+    let named = |spec: &str| spec.split_once(':').map_or(spec, |(oid, _)| oid).to_owned();
+    // Options that change how git prints names, not which objects it reads.
+    let mut read = args;
+    let mut literal = false;
+    while let ["-c", "core.quotePath=false", rest @ ..] | ["--literal-pathspecs", rest @ ..] = read
+    {
+        literal |= read[0] == "--literal-pathspecs";
+        read = rest;
+    }
+    // A path names the same entries with and without `--literal-pathspecs`, which the
+    // read command may add, when it has no pathspec magic.
+    let plain = |path: &str| {
+        !path.is_empty()
+            && (literal || !path.starts_with(':') && !path.contains(['*', '?', '[', '\\']))
+    };
+    let oids: Vec<String> = match read {
+        ["cat-file", "commit" | "blob" | "-t", spec] | ["show", spec] => vec![named(spec)],
+        ["ls-tree", options @ .., oid] if listing(options) => vec![(*oid).into()],
+        ["ls-tree", options @ .., oid, "--", path] if listing(options) && plain(path) => {
+            vec![(*oid).into()]
+        }
         ["rev-parse", "--verify", spec] | ["rev-parse", "--verify", "--end-of-options", spec] => {
             vec![peeled(spec)?]
         }
         [diff @ .., from, to, "--"] if *diff == TREE_DIFF => vec![(*from).into(), (*to).into()],
         _ => return None,
     };
+    // `show` of a bare id formats a commit with config such as log options: keep only
+    // a path in a tree.
+    if matches!(read, ["show", spec] if !spec.contains(':')) {
+        return None;
+    }
     // A 40-character id is an abbreviation in a SHA-256 repository, so only
     // the repository's own full width qualifies.
     let width = full_width(repo)?;
@@ -537,10 +571,19 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
     ))
 }
 
+/// Whether `options` of `ls-tree` only choose which entries of the tree it lists and how
+/// it prints them.
+fn listing(options: &[&str]) -> bool {
+    options.contains(&"-z")
+        && options
+            .iter()
+            .all(|option| matches!(*option, "-z" | "-r" | "-l" | "--name-only" | "--full-tree"))
+}
+
 /// The length of a full object id in `repo`: 40 for SHA-1 and 64 for SHA-256.
 /// Git names the object format once per request. Without an answer, no read of
 /// `repo` is kept.
-fn full_width(repo: &Path) -> Option<usize> {
+pub(crate) fn full_width(repo: &Path) -> Option<usize> {
     if let Some(width) = MEMO.with_borrow(|memo| memo.widths.get(repo).copied()) {
         return width;
     }
@@ -548,14 +591,57 @@ fn full_width(repo: &Path) -> Option<usize> {
         let out = crate::git_output(command.args(["rev-parse", "--show-object-format"]), &[])
             .ok()
             .filter(|out| out.status.success())?;
-        match out.stdout.as_slice() {
-            b"sha1\n" => Some(40),
-            b"sha256\n" => Some(64),
-            _ => None,
-        }
+        width_of(out.stdout.strip_suffix(b"\n")?)
     });
-    MEMO.with_borrow_mut(|memo| memo.widths.insert(repo.to_path_buf(), width));
+    if active() {
+        MEMO.with_borrow_mut(|memo| memo.widths.insert(repo.to_path_buf(), width));
+    }
     width
+}
+
+fn width_of(format: &[u8]) -> Option<usize> {
+    match format {
+        b"sha1" => Some(40),
+        b"sha256" => Some(64),
+        _ => None,
+    }
+}
+
+/// The object format of `repo`, `sha1` or `sha256`, as [`full_width`] keeps it. `None`
+/// when git named no format that this tool knows.
+pub(crate) fn object_format(repo: &Path) -> Option<&'static str> {
+    match full_width(repo)? {
+        40 => Some("sha1"),
+        _ => Some("sha256"),
+    }
+}
+
+/// Keeps the object format that git printed for `repo`, such as `sha1`, for the rest of the
+/// request, so that no later read asks git again. A read that already knows the format, such
+/// as the repository lookup, calls it. Outside a request it does nothing.
+pub fn note_object_format(repo: &Path, format: &str) {
+    if active() {
+        let width = width_of(format.as_bytes());
+        MEMO.with_borrow_mut(|memo| {
+            memo.widths.entry(repo.to_path_buf()).or_insert(width);
+        });
+    }
+}
+
+/// Runs `read` once per request for the checkout at `top`, and gives its output to every
+/// later call in the request. Use it only for the layout of a checkout, such as its git
+/// folders: a request does not move them. Outside a request, `read` runs on every call. A
+/// failure is never kept.
+pub fn reuse_layout<E>(top: &Path, read: impl FnOnce() -> Result<String, E>) -> Result<String, E> {
+    if !active() {
+        return read();
+    }
+    if let Some(kept) = MEMO.with_borrow(|memo| memo.layouts.get(top).cloned()) {
+        return Ok(kept);
+    }
+    let text = read()?;
+    MEMO.with_borrow_mut(|memo| memo.layouts.insert(top.to_path_buf(), text.clone()));
+    Ok(text)
 }
 
 /// Runs a git read once per request scope when its output depends only on
@@ -838,5 +924,65 @@ mod tests {
         reuse_object_reads(|| {
             assert!(ran(&missing, &args) && ran(&missing, &args));
         });
+        // A format that the repository lookup noted needs no git.
+        reuse_object_reads(|| {
+            note_object_format(&missing, "sha1");
+            assert!(ran(&missing, &args) && !ran(&missing, &args));
+        });
+    }
+
+    /// A read runs once per request only when its output depends on objects that it names
+    /// by full id.
+    #[test]
+    fn object_reads_by_full_id_run_once_per_request() {
+        let repo = crate::git::fixtures::Repo::empty();
+        let oid = "a".repeat(40);
+        let spec = format!("{oid}:.adlc/config.json");
+        let rows: [(&str, &[&str], bool); 10] = [
+            ("blob at a path", &["cat-file", "blob", &spec], true),
+            ("show of a path", &["show", &spec], true),
+            (
+                "entry at a path",
+                &["ls-tree", "-z", &oid, "--", ".adlc"],
+                true,
+            ),
+            (
+                "quoted listing",
+                &["-c", "core.quotePath=false", "ls-tree", "-r", "-z", &oid],
+                true,
+            ),
+            (
+                "literal pattern",
+                &[
+                    "--literal-pathspecs",
+                    "ls-tree",
+                    "-l",
+                    "-z",
+                    &oid,
+                    "--",
+                    "*.rs",
+                ],
+                true,
+            ),
+            ("pattern", &["ls-tree", "-z", &oid, "--", "*.rs"], false),
+            ("show of a commit", &["show", &oid], false),
+            ("listing without -z", &["ls-tree", &oid], false),
+            (
+                "listing with a format",
+                &["ls-tree", "-z", "--format=%(path)", &oid],
+                false,
+            ),
+            (
+                "a ref",
+                &["cat-file", "blob", "HEAD:.adlc/config.json"],
+                false,
+            ),
+        ];
+        for (name, args, kept) in rows {
+            reuse_object_reads(|| {
+                assert!(ran(&repo.0, args), "{name}: the first read runs");
+                assert_eq!(!ran(&repo.0, args), kept, "{name}");
+            });
+        }
     }
 }

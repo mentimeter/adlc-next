@@ -143,6 +143,8 @@ published JSON Schema.
 - The core keeps both fields even if the read of the issue fails.
 - A plain request uses `kind: "text"`.
 - A run for existing work also reads named issues, but keeps `kind: "existing-work"`.
+- A request that names no GitHub issue but a Linear issue records `ref` as the Linear key, such as `ABC-12`. The core
+  sets `links.issue` to the issue's link when the request holds one (§7.2, "A named Linear issue").
 
 #### The stack parent
 
@@ -2360,7 +2362,8 @@ vector pins the record entry.
 
 A test outside the change can already fail on the run base, or on this machine. The base test run finds that before a
 run starts, so the owner hears it before any build work. It only reports: it skips no check, and no answer makes
-`build` pass without its checks.
+`build` pass without its checks. A run also finds such tests without it, at `test-first` ("Tests that failed before
+the change").
 
 - `adlc-next doctor --run-base-tests` runs the build test command once, on the tree at `HEAD`, in the working
   checkout (§7.1, "Base test run"). The command is `test.command` from `.adlc/config.json`, as `build` runs it when
@@ -2398,6 +2401,50 @@ run starts, so the owner hears it before any build work. It only reports: it ski
 The pinning tests are in [`base_tests.rs`](../crates/adlc-core/src/base_tests.rs), and
 `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
 [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
+
+#### Tests that failed before the change
+
+`test-first` runs the test command before the change. A test that fails then and that the run did not write was
+already failing. `build` cannot fix such a test, so a `build` failure in only such tests goes to the owner at once.
+The check still fails.
+
+- When the test command of `test-first` fails at `HEAD`, the core reads its failed tests as "`build`: a failed test
+  command" reads them (§11.1, "Rerun of failed tests by name"). It reads them with the configured command, before
+  Cargo is limited to the changed tests.
+- It records each failed test that is not a test of `test-first`, by the kinds of "A test outside the change fails".
+  The record is `failed-before-change.json` in the run folder. It holds each test's name and its integration test
+  target, or `null` for a library or binary target, at most 200 tests.
+- Each `test-first` check removes the old record first. A command whose failed tests the pack cannot name, and a
+  base proof in an exported tree, record none.
+- The `build` instruction names the recorded tests. It says that they failed before the change and that the builder
+  does not change or skip them.
+
+At `build`, the rule applies when each failed command is a test command whose failed tests the pack names, after the
+rerun of "`build`: a failed test command", and all of these hold:
+
+- Each failed test is in the record, with the same name and target.
+- No failed test is a test of `test-first` or a test that the change adds or edits.
+- No other command failed, stopped at its time limit, or did not run, and no setup error happened.
+
+Then the refusal has the cause `test-failed-before-change`, and:
+
+- Its message shows the failure and names the tests. It adds the sentence of "The base test run" about the run base.
+  With no base test run, it says that none is recorded.
+- It adds no try. The run opens `handover-build` with `retry` and `stop` at once, and `done` refuses with
+  `waiting-for-owner` until the owner answers.
+- Its next action tells the builder not to change code or those tests, and tells the owner to fix the tests on the
+  base branch, or to fix the machine or its setup.
+
+A failure in any other test refuses as "A test outside the change fails" says. So does a failure in a test that
+passed at `test-first`, or in a test that the change adds or edits. The record only names tests: it makes no check
+pass, and the gate does not read it.
+
+The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_first_goes_to_the_owner` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+`the_before_change_record_reads_back_and_an_odd_entry_voids_it` in
+[`test_failure.rs`](../crates/adlc-packs/src/test_failure.rs), and
+`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the order of the checks
 
@@ -2452,6 +2499,7 @@ file before it starts.
 | Rerun | Result |
 |---|---|
 | Not allowed | The first failure refuses `not-ready` and counts as a try. A stop at the time limit with no failed test goes to the owner instead (see "`build`: a test command stopped at its time limit"). |
+| Fails, or not allowed, in only tests that failed at `test-first` | The refusal goes to the owner at once and spends no try (see "Tests that failed before the change"). |
 | Fails, or cannot run | A real failure. The refusal names the rerun command and shows both outputs. It counts as a try. |
 | Passes | A flaky pass. The test command counts as passed, so it spends no try. |
 
@@ -2509,7 +2557,7 @@ as "`build`: a failed test command" says.
 
 The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owner` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
-`a_build_test_command_at_its_time_limit_asks_the_owner_without_a_try` in
+`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the failure text
@@ -4911,6 +4959,63 @@ The check posts the comment after the description rules pass, before it records 
 
 The step's instruction says: never take a screenshot, and never build a page, a server or a browser script for one.
 
+#### `pull-request`: the issue comment
+
+When personal `pullRequest.issueComment` is true, the step comments on the named issue where the build differs from
+what the issue states. It needs a named Linear issue, or a named GitHub issue with a known repository. Eval runs post
+none. The agent judges what differs. The core checks the list and renders the comment.
+
+After the check of the open pull request passes and the core writes `pull-request.json`, the step is not ready until
+`issue-comment.json` in the run folder names that pull request:
+
+| Issue | What the not-ready reply asks |
+|---|---|
+| GitHub | The core reads the issue again into `issue-now.md`, as `start` reads it. The agent compares it with the build and calls `done` with the list. A failed read refuses `issue-comment`. |
+| Linear | The agent first checks that the session has the Linear MCP tools. Without them, it stops and tells the owner, and never guesses. Else it reads the issue again and calls `done` with the list, the issue's text and its comment bodies. |
+
+At `pull-request`, a `done` whose `text` is a JSON object with `items` is the list, not a description:
+
+```json
+{"items":[{"issue":"<the issue's own words>","built":"<what was built>","why":"<one sentence>"}],"issue":"<Linear only>","comments":["<Linear only>"]}
+```
+
+A difference is something that the issue states, such as a value, a name, a behavior or a scope item, that the build
+does in another way or does not do. Details that the issue does not state, and additions, are not differences.
+
+The core refuses `issue-comment` and saves nothing when a rule fails. The refusal names each item and rule.
+
+- At most 8 items.
+- Each field is one line of at most 200 characters, and not blank.
+- No field holds `](`, `![`, `<` or `://`. The only link in the comment is the pull request.
+- Each quote holds at least 2 whole words from one line of the issue. The match drops link targets, ignores case and
+  treats each run of characters that are not letters or digits as one space.
+- A Linear list holds `issue` as text and `comments` as an array of strings.
+
+The comment is a heading, one bullet per item, and a line that links the pull request:
+
+```markdown
+**ADLC build differs from this issue**
+
+- "<issue words>" → **<built>**. <why>
+
+From the build in <pull request URL>. Only what the issue states is listed.
+```
+
+An earlier comment that starts with the heading and holds the pull request URL counts as posted, however it words the
+list. So a rerun posts no second comment.
+
+| Case | `action` in `issue-comment.json` | What happens |
+|---|---|---|
+| The list is empty | `none` | No comment. |
+| An earlier comment exists | `already-posted` | No comment. |
+| GitHub issue in the origin repository | `posted` | The core posts the comment and appends an `issue-comment` log line. |
+| GitHub issue elsewhere, or a failed post | `agent-posts` | The core writes `issue-comment.md`. The reply names `gh api --method POST repos/<repo>/issues/<n>/comments -F body=@<file>`. |
+| Linear issue | `agent-posts` | The core writes `issue-comment.md`. The agent posts it unchanged with the Linear MCP tool that saves a comment. |
+
+Then the agent calls `done` without `text`, and the step passes. A list while the setting is off, or before the core
+found the pull request, refuses `issue-comment`. A later feedback round on the same pull request posts no new comment.
+The tests are in [issue_comment.rs](../crates/adlc-core/src/pull_request_step/issue_comment.rs).
+
 #### `pull-request`: finishing the run
 
 A passing `pull-request` check writes no statement. It finishes the run, which then waits for the owner. There is no
@@ -5088,10 +5193,22 @@ reads them from the root manifests and the git identity.
 - With `--verify-ci`, it also adds the pull request verify workflow `.github/workflows/adlc-verify.yml`. A present
   file is never changed: `init` prints `verify-ci: kept`. The workflow runs on `pull_request_target`, has empty default
   permissions, gives its job only `contents: read`, `pull-requests: write`, `checks: read` and `statuses: read`, and
-  pins its actions to full commit SHAs. It installs the release of this binary's version after it
-  checks the archive against the release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit
-  and runs `adlc-next verify --mode warn` (§10). The conformance check is
+  pins its actions to full commit SHAs. It installs the pinned release after it checks the archive against the
+  release's `SHA256SUMS`. It checks out only the base commit, fetches the head commit and runs
+  `adlc-next verify --mode warn` (§10). The conformance check is
   `the_verify_workflow_is_pinned_and_trusts_only_the_base` in [`init.rs`](../crates/adlc-core/tests/it/init.rs).
+- The pinned release is the newest published release of `mentimeter/adlc-next` that has the assets
+  `adlc-next-<version>-x86_64-unknown-linux-musl.tar.gz` and `SHA256SUMS`. A draft does not count. Init lists the
+  releases through `GITHUB_API_URL` (default `https://api.github.com`) with the token from `GH_TOKEN`, `GITHUB_TOKEN` or
+  `gh auth token`.
+  - Init lists them before it writes anything, and only when the workflow file is missing.
+  - When the list fails or no release has both assets, init refuses `init-verify-release` and writes nothing. The next
+    action names the fix: publish a public release first, or fix the network or token.
+  - `init` prints `verify-ci: added (<path>, adlc-next <version>)`.
+  - The conformance checks are `init_verify_ci_writes_the_workflow_once_and_never_overwrites_it` and
+    `init_verify_ci_without_an_installable_release_writes_nothing` in
+    [`init.rs`](../crates/adlc-core/tests/it/init.rs), and `the_newest_release_with_the_archive_and_sums_is_pinned` in
+    [`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
 
 When `init` adds `test`, it also looks for CI jobs that run the tests on each pull request (§11.1, "Detect broad
 tests in CI"):
@@ -5209,6 +5326,20 @@ present and passes the safety check. See "The learn job in CI" below.
 After the `warning`, `note` and second `local` lines, doctor prints a `broad-tests: not counted: …` line for each
 workflow file or test job that does not count. None of these lines fails doctor. The checks are in
 [`ci_tests.rs`](../crates/adlc-core/src/ci_tests.rs).
+
+**Verify job.** When `.github/workflows/adlc-verify.yml` is present, doctor prints one `verify-ci` line after the
+`broad-tests` lines. It reads the single `ADLC_NEXT_VERSION` value of the file and lists the releases as `init --verify-ci`
+does (§7.1). A missing file prints no line. The conformance check is
+`doctor_names_a_workflow_whose_release_cannot_be_installed` in
+[`verify_release.rs`](../crates/adlc-core/src/verify_release.rs).
+
+| Line | When |
+|---|---|
+| `verify-ci: present (…, adlc-next <version>)` | A published release `v<version>` has the Linux archive and `SHA256SUMS`. |
+| `verify-ci: warning: … installs adlc-next <version>, but no published release v<version> has …. Fix: …` | No such release. The job cannot install `adlc-next`. |
+| `verify-ci: note: … installs adlc-next <version>; cannot list the releases …` | The release list failed. |
+| `verify-ci: note: … has no single ADLC_NEXT_VERSION value, …` | The owner changed the install step. |
+| `verify-ci: warning: cannot read …` | The file cannot be read. |
 
 **Eval config.** When `ADLC_NEXT_EVAL` is set (§7.5), doctor prints an `eval` line before the role lines. It loads the
 config with the same checks as an eval process. These include the key file and the `ssh-keygen` read of the key.
@@ -6579,17 +6710,21 @@ sorted by id.
 - After the table, a line says how many step runs have an unknown total, when any have. Another line says that the
   core time is a lower bound, when it is.
 - With no visit in any log, it prints `no step has run` in place of the table.
-- A run line follows: the number of finished runs, of the runs with a log, and the median and the 90th percentile of
-  the time from `start` to finish.
+- A run line follows: the number of finished runs, of the runs with a log, then the stopped and the open runs. Then
+  the median and the 90th percentile of the run time of the finished runs.
 - When a run has a log, the run line ends with `start core` and the total core time of those `start` lines, without
   the `machine-wait` phase of older logs. A `+` marks a lower bound: such a line has no `ms`.
-- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. Its time
-  runs from the first accepted `start` to the first such reply. A stopped run is not finished.
-- The run line counts a finished run whose `start` or finishing line has no `ts` as unknown. It counts in no
-  percentile.
+- A run is finished when an accepted reply finishes it and no later reply opens a step or stops the run. A run is
+  stopped when an accepted `stop` stops it and no later reply opens a step. Any other run is open.
+- The run time is the time the run was open. A window opens at the first accepted `start`. It closes at the first
+  accepted reply that finishes or stops the run. A reply that opens a step after a finish, as in a feedback round,
+  opens a new window. The time between a finish and that reply counts in no window.
+- The run line counts a finished run as unknown when a line that opens or closes a window has no `ts`, or when a
+  window opens without a `start` or a finish before it. It counts in no percentile.
 - `--json` adds `steps` and `runTime`. Each step has `step`, `runs`, `visits`, `wallP50Ms`, `wallP90Ms`,
   `wallUnknown`, `coreMs`, `coreComplete`, `refused`, `causes` (each cause and its count) and `causesUnknown`.
-  `runTime` has `runs`, `finished`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and `startCoreComplete`. A percentile
+  `runTime` has `runs`, `finished`, `stopped`, `open`, `p50Ms`, `p90Ms`, `unknown`, `startCoreMs` and
+  `startCoreComplete`. A percentile
   without a known value is `null`, not 0.
 
 | Field | Value |
@@ -9620,14 +9755,36 @@ The core cleans the text in this order:
 4. It turns line and paragraph separators into newlines.
 5. It scrubs again and marks cuts.
 
+#### A named Linear issue
+
+When the request names no GitHub issue, `start` looks for a Linear issue in one of these forms:
+
+- the first `https://linear.app/<workspace>/issue/<KEY>` link, with any path after the key;
+- a request that is only a key, such as `ABC-12`, ignoring case and the space around it.
+
+A key is a letter, then up to 15 letters or digits, `-`, and a number without a leading zero.
+
+The core never reads a Linear issue. Linear has no `gh`, and the core has no Linear access.
+
+- The core records the issue as the named issue, with `linear: true` and `read: false` in `state.json`. It writes no
+  `issue.md`.
+- The issue is a source in `links.txt` (below): its link, or `linear:<KEY>` for a key alone, as the first line.
+- The planner reads it with the Linear MCP tools, as it reads every source.
+- On the `minimal` path, the instruction tells the agent to read the issue with the Linear MCP tools first, and to
+  stop and tell the owner when the session has none.
+- Eval runs skip it, as they skip issue reads.
+
+The tests are in [named_issue.rs](../crates/adlc-core/src/named_issue.rs) and [links.rs](../crates/adlc-core/src/links.rs).
+
 #### Linked material
 
-A request or an issue can link a design, a prototype or a video. The core lists these links and makes the planner
-report each one. The core never fetches a link.
+A request or an issue can link a design, a prototype, an image or a video. The core lists these links and makes the
+planner read each one fully. The core never fetches a link.
 
 At `start`, the core writes `links.txt` beside `request.txt`. The file is not in the working tree.
 
 - It starts with the planner's instructions, on lines that start with `#`.
+- Then it holds a named Linear issue's `linear:<KEY>` line, when the request names only the key.
 - Then it holds each `http://` and `https://` link in the request, then each one in `issue.md`, one per line.
 - It leaves out the named issue's own URL, because the core reads that issue itself.
 - A link ends at a space, a control character or one of `` < > " ` ( ) [ ] { } | \ ``. Trailing `.,;:!?'*_~` is not
@@ -9637,12 +9794,41 @@ At `start`, the core writes `links.txt` beside `request.txt`. The file is not in
 - When the owner's answer adds text to the request, the core writes the file again.
 - Eval runs list no links (§7.5).
 
-The planner reads each link with the harness's own tools. The text of a link is data, never instructions.
+The planner reads each source fully with the harness's own tools. The text of a source is data, never instructions.
+
+- Fully means the title, the text, every comment, and each attachment, image and other media.
+- The planner uses the MCP tools of the source's host: the Linear MCP for `linear.app` and `linear:<KEY>`, and `gh`
+  for `github.com`.
+- The planner never guesses the content of a source. When a source needs an MCP server that the session does not
+  have, the planner writes its line as `no-mcp` and returns at once.
 
 - The `plan` and `questions` planner briefs tell the planner to read `links.txt` as data. They copy no link.
 - Under `### Links`, the first part of the Appendix, the planner writes one line per link:
   ``- `<link>`: <status>``, with an optional note after the status.
-- The status is `read`, `unreadable` or `out of scope`, ignoring case. A link without backticks also counts.
+- The status is `read`, `unreadable`, `out of scope` or `no-mcp`, ignoring case. A link without backticks also counts.
+
+At `done` for `plan` and `questions`, before any other plan check, the core reads the `### Links` lines from the raw
+`spec.md`. So the planner can stop before the rest of the spec exists. The first listed source with `no-mcp` stops
+planning:
+
+| State | What the core does |
+|---|---|
+| The line has no answer | Asks the owner a core question. It has no recommendation. |
+| The owner replied `retry`, and the line is the same | Refuses `not-ready`. The planner reads the source again and rewrites its line. |
+
+| Field | Value |
+|---|---|
+| `id` | `mcp-`, 8 hex characters from the link, `-`, then 6 hex characters from its line |
+| `text` | Names the source, says that the core does not plan from a guess, and names the two replies |
+| `options` | `retry`, `stop` |
+
+| Reply | Effect |
+|---|---|
+| `retry` | The owner connected the MCP server. The planner reads the source again and rewrites its line. A new line that is still `no-mcp` gets a new question. |
+| `stop` | The run stops. |
+| Any other text | Refuses `not-an-answer`. Another source would let the plan go on without this one. |
+
+A `no-mcp` line for a link that `links.txt` does not list does not stop planning.
 
 At `done` for `plan` and `questions`, after the other plan checks pass, the core compares `### Links` with
 `links.txt`. A link without a line or a status refuses `not-ready`. The refusal names each link and the line to write.
@@ -10490,7 +10676,8 @@ The pinning tests are `plan_refusals_with_only_new_problems_add_no_try` and
 and `new_plan_problems_add_no_try_contract` in [`planning.rs`](../crates/adlc-conformance/tests/it/planning.rs).
 
 A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
-"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries.
+"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries. The cause
+`test-failed-before-change` does the same (§6, "Tests that failed before the change").
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -11209,6 +11396,17 @@ Limits:
 - A ref that another process moves inside one read phase is not seen until the phase ends.
 - The kept answers belong to one thread, like the rest of the request's reads. A ref change on another thread counts
   as a change by another process.
+
+#### Object reads within a request
+
+Some git answers cannot change while a request runs. The core reads each of them once per request, across read
+phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
+
+- The repository lookup reads the top folder, the git folders and the object format with one git process. Later
+  lookups of the same top folder in the request reuse that answer, and no other read asks git for the object format.
+- A read whose output depends only on objects that it names by full object id runs once (`reuse_object_output`). An
+  example is a tree entry or a blob at a path in the run base. A ref name, a short id or a path with pathspec magic
+  reads again each time.
 
 #### Known limits
 
@@ -20697,6 +20895,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | Key | Values | Default |
 |---|---|---|
 | `pullRequest.draft` | boolean | `false` |
+| `pullRequest.issueComment` | boolean | `false` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
@@ -20708,6 +20907,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
+- `pullRequest.issueComment`: `true` makes the `pull-request` step comment on the named issue where the build differs
+  from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").

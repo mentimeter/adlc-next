@@ -289,7 +289,7 @@ pub fn has_signature(repo: &Path, commit: &str) -> Result<bool, Error> {
 /// Local approval checks only signature shape. Only the host verifies identity.
 pub fn signature_shaped(repo: &Path, commit: &str) -> Result<bool, Error> {
     let raw = git::commit(repo, commit)?;
-    let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
+    let format = object_format(repo)?;
     let expected = match format.as_str() {
         "sha1" => b"gpgsig".as_slice(),
         "sha256" => b"gpgsig-sha256".as_slice(),
@@ -394,7 +394,7 @@ pub(crate) fn verify(repo: &Path, commit: &str, verify: &Verify) -> Result<(), E
     if let Verify::AllowedSigners(file) = verify {
         let config = format!("gpg.ssh.allowedSignersFile={}", config_path(file));
         let raw = git::commit(repo, commit)?;
-        let format = git::text(repo, &["rev-parse", "--show-object-format"], &[])?;
+        let format = object_format(repo)?;
         let expected = match format.as_str() {
             "sha1" => b"gpgsig".as_slice(),
             "sha256" => b"gpgsig-sha256".as_slice(),
@@ -487,6 +487,15 @@ fn signature_value(raw: &[u8], expected: &[u8]) -> Option<Vec<u8>> {
     }
     let (name, value) = signatures.pop().expect("one signature header");
     (name == expected).then_some(value)
+}
+
+/// The object format of `repo`, read once per request.
+fn object_format(repo: &Path) -> Result<String, Error> {
+    match crate::memo::object_format(repo) {
+        Some(format) => Ok(format.to_string()),
+        // Git names a format that this tool does not know, or none: say what git says.
+        None => git::text(repo, &["rev-parse", "--show-object-format"], &[]),
+    }
 }
 
 #[cfg(test)]
