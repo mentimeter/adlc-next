@@ -23,6 +23,8 @@ struct Run {
 
 thread_local! {
     /// Extra top-level keys of the run base's `.adlc/config.json`, for this test thread.
+    /// The reply that first asked for plan approval in a [`Start::ScopedRoot`] run.
+    static FIRST_APPROVAL: std::cell::RefCell<Option<Value>> = const { std::cell::RefCell::new(None) };
     static EXTRA_CONFIG: std::cell::RefCell<serde_json::Map<String, Value>> =
         std::cell::RefCell::new(serde_json::Map::new());
 }
@@ -50,6 +52,8 @@ enum Start {
     Schema2,
     /// Planned, with a planner question that the owner answered.
     Answered,
+    /// Planned, with a plan whose `scope` names a trust-root file.
+    ScopedRoot,
 }
 
 #[test]
@@ -184,6 +188,16 @@ impl Run {
             Start::Schema2,
         )
     }
+    /// A documentation run at build, whose plan lists `AGENTS.md` in its `scope`.
+    fn scoped_root_open() -> Self {
+        Self::open_with_mode(
+            false,
+            Self::test_config(false, None),
+            Self::default_static_checks(),
+            |_| {},
+            Start::ScopedRoot,
+        )
+    }
     fn behavior_change_open() -> Self {
         Self::open_with_command(true, None)
     }
@@ -259,7 +273,10 @@ impl Run {
         start: Start,
         clone: CloneKind,
     ) -> Self {
-        let minimal = !matches!(start, Start::Planned | Start::Schema2 | Start::Answered);
+        let minimal = !matches!(
+            start,
+            Start::Planned | Start::Schema2 | Start::Answered | Start::ScopedRoot
+        );
         let repo = Repo::new();
         support::signing::signal_repo(&repo.0);
         if behavior_change {
@@ -420,7 +437,9 @@ impl Run {
                 Start::StaticEscalation => {
                     run.repo.commit("README.md", "# Synthetic guide\n");
                 }
-                Start::Planned | Start::Schema2 | Start::Answered => unreachable!(),
+                Start::Planned | Start::Schema2 | Start::Answered | Start::ScopedRoot => {
+                    unreachable!()
+                }
             }
             let mut packet = run.call(&["done"]);
             if start == Start::Deferred {
@@ -442,6 +461,9 @@ impl Run {
         if !behavior_change {
             ticket["signals"] = json!([]);
             ticket["tests"] = json!({"required":false,"skipReason":"Documentation only"});
+        }
+        if start == Start::ScopedRoot {
+            ticket["scope"] = json!(["AGENTS.md"]);
         }
         if start == Start::RepoRule {
             ticket["signals"] = json!([{"id":"behavior-change","from":"request","reason":"The guide controls the expected mode."}]);
@@ -471,7 +493,17 @@ impl Run {
                 ticket["decisions"][0]["noChange"] = json!(true);
                 std::fs::write(path, ticket.to_string()).unwrap();
             }
-            assert_eq!(run.call(&["done"])["step"], "plan-approval");
+            if start == Start::ScopedRoot {
+                // The adapter of this run shows the approval in the harness prompt.
+                let mut state = run.state();
+                state["capabilities"]["approvalPrompt"] = json!(true);
+                std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+            }
+            let asked = run.call(&["done"]);
+            assert_eq!(asked["step"], "plan-approval");
+            if start == Start::ScopedRoot {
+                FIRST_APPROVAL.with(|first| *first.borrow_mut() = Some(asked));
+            }
             if start == Start::Schema2 {
                 approve_with_schema_2(&run);
                 packet = json!({"step":"build"});
@@ -508,6 +540,13 @@ impl Run {
     }
     fn dir(&self) -> std::path::PathBuf {
         self.repo.0.join(".git/adlc-next/runs").join(&self.id)
+    }
+    /// The signals that the run's `signals.json` records.
+    fn saved_signals(&self) -> Vec<Value> {
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(self.dir().join("signals.json")).unwrap())
+                .unwrap();
+        saved["signals"].as_array().cloned().unwrap_or_default()
     }
     fn state(&self) -> Value {
         serde_json::from_slice(&std::fs::read(self.dir().join("state.json")).unwrap()).unwrap()
@@ -2889,6 +2928,56 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
+    if fixture::isolated(
+        "run_passes_gate::a_planned_trust_root_file_is_covered_by_the_first_approval",
+    ) {
+        return;
+    }
+    let run = Run::scoped_root_open();
+    // The plan's scope raised the signal at plan, so the first approval asked about it.
+    let asked = FIRST_APPROVAL
+        .with(|first| first.borrow_mut().take())
+        .expect("the run asked for approval");
+    let prompt = asked["approvalPrompt"]["args"]["questions"][0]["question"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{asked}"));
+    assert!(
+        prompt.contains("This plan edits `AGENTS.md`, a trust-root path. Approving covers that."),
+        "{prompt}"
+    );
+    assert!(
+        run.chain()
+            .iter()
+            .find(|(_, st)| st.predicate.step == "plan-approval")
+            .is_some_and(|(_, st)| st
+                .predicate
+                .signals
+                .iter()
+                .any(|id| id == "trust-root-change")),
+        "the first approval must record trust-root-change"
+    );
+    assert!(
+        run.saved_signals()
+            .iter()
+            .any(|s| s["id"] == "trust-root-change" && s["from"] == "request"),
+        "{:?}",
+        run.saved_signals()
+    );
+    // The build edits the planned file: the approval covers it, so it does not reopen.
+    run.repo.commit("AGENTS.md", "# Synthetic agent notes\n");
+    let packet = run.call(&["done"]);
+    assert_eq!(packet["step"], "static-checks", "{packet}");
+    assert_eq!(
+        run.chain()
+            .iter()
+            .filter(|(_, st)| st.predicate.step == "plan-approval")
+            .count(),
+        1
+    );
 }
 
 /// Checks that HEAD is the core's decision record commit, which changes only the record, and
@@ -5482,7 +5571,28 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");
-    assert_eq!(tip.subject[0].digest.git_commit, fixed);
+    // The round's finish commits the decision record again, with the findings that stay open and
+    // without the picked one. The certificate holds that commit, on top of the fixed head.
+    assert_eq!(record_parent(&run), fixed);
+    assert_eq!(
+        tip.subject[0].digest.git_commit,
+        git(&run.repo.0, &["rev-parse", "HEAD"])
+    );
+    let committed: Value = serde_json::from_str(&git(
+        &run.repo.0,
+        &[
+            "show",
+            &format!("HEAD:{}", adlc_core::decision_record::path(&run.id)),
+        ],
+    ))
+    .unwrap();
+    let kept: Vec<_> = committed["followUps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| entry["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(kept, [follow_up.as_str()], "{committed}");
     let review = &chain
         .iter()
         .rfind(|(_, st)| st.predicate.step == "review")

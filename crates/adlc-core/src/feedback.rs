@@ -414,7 +414,8 @@ pub fn read(cwd: &Path, run_id: Option<&str>) -> Result<Value, Refusal> {
     let snapshot = host
         .feedback_snapshot(number)
         .map_err(|error| host_refusal(error.message))?;
-    let findings = crate::review_findings::groups(&dir).unwrap_or_default();
+    let findings =
+        crate::review_findings::groups_or_record(&repo.top, &dir, &run.run).unwrap_or_default();
     let mut reply = collect(&snapshot, recorded_head, &findings).map_err(host_refusal)?;
     reply["ok"] = json!(true);
     reply["run"] = json!(run.run);

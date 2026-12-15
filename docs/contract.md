@@ -911,6 +911,7 @@ Signals are computed at these points:
 - from the request, at the start;
 - from the covered part of the plan's `spec.md`, at `plan` and `questions`. The covered part is the text above the
   divider that the spec parser recognizes.
+- from the file entries of the plan's `scope`, at `plan` and `questions`.
 - from the diff, after the build;
 - by CI, on the trusted base.
 
@@ -919,6 +920,20 @@ Rules for the spec scan:
 - If the spec cannot be parsed or has no divider, the core scans the whole text.
 - The scan uses only request path rules, without a judge. It ignores paths under `.adlc/changes/`.
 - Path matches record `from: request`.
+
+Rules for the scope scan:
+
+- The scan runs the request path rules, without a judge, over each `scope` entry of `ticket.json` that names one file.
+  So a plan that lists `AGENTS.md` raises `trust-root-change` at `plan`. The first plan approval then records it, and a
+  build that edits that file does not reopen the approval.
+- The scan skips an entry that is empty, `.`, absolute, or has a `..` part. It skips an entry that ends in `/`, that
+  names a folder in the working tree, that holds a glob character (`*`, `?`, `[` or `{`), or that is under
+  `.adlc/changes/`. The diff check keeps all of those: it decides when the build changes a file under them.
+- Path matches record `from: request`, as for the spec scan. The scan adds a signal and never removes one, so a planned
+  file that the build leaves alone keeps its signal.
+- An approval covers a signal, not a path (§9.3). A trust-root file that is not in `scope` still reopens the approval
+  when the run has no recorded `trust-root-change`.
+- The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "scope"` pin these rules.
 
 General rules:
 
@@ -4503,7 +4518,9 @@ verifier's reason. A not-fixed entry whose fix the core reverted also has `reaso
 | Where | What it shows |
 | --- | --- |
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
-| The `pull-request` instruction and guide file | Each entry by group name, with an instruction to list it in the description by id, severity, path and line. An empty group is left out. |
+| The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
+| The pull request description | One section for each group that is not empty, written by the core. |
+| The decision record | `followUps` (§7.2, "The decision record"). |
 | The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
@@ -5082,8 +5099,13 @@ The agent calls `done` with `text` set to the whole description, at most 65536 b
 
 1. checks the text with the rules of "`pull-request`: the description check";
 2. refuses `pull-request-description` when a structure rule fails, names each one, and saves nothing;
-3. else writes the text to `pull-request-body.md` in the run folder, and replies with the step's packet and a `notice`.
-   The notice names the path, the length notices and the command to run next.
+3. else writes the text, with the core's follow-up sections after it, to `pull-request-body.md` in the run folder, and
+   replies with the step's packet and a `notice`. The notice names the path, the length notices and the command to run
+   next.
+
+The core checks the text with its sections added, so the check reads the whole body file. A text that holds a section
+of the core refuses `pull-request-description` with the rule `core-sections`. A body of more than 65536 bytes with the
+sections added refuses with `description-size`.
 
 This `done` adds no try and does not read the host. The agent then runs
 `gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
@@ -5114,7 +5136,8 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `unclosed-details` | A `<details>` block never closes. |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
-| `review-findings` | The run has a review finding that it did not fix, and no visible line names its id as a whole word. A run with no such finding needs no group. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line names its id as a whole word. The core's sections satisfy it. A run with no such finding needs no group. |
+| `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections. Only `done` with `text` runs this rule. |
 
 | Length notice | It reports |
 |---|---|
@@ -5127,6 +5150,63 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 
 The first 50 table words of a section or of the description do not count against its budget. The CI-skip markers have
 their own check.
+
+#### `pull-request`: the follow-up sections
+
+The core, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
+findings the run does not fix"). It adds them after the agent's text when `done` saves the body file, and again each time
+the agent calls `done` with `text`.
+
+Each group that is not empty gets one `##` section, in this order:
+
+| Group | Section title |
+|---|---|
+| Not fixed | `ADLC: not fixed` |
+| Disputed | `ADLC: disputed` |
+| Follow-ups | `ADLC follow-ups` |
+
+The core puts one horizontal rule, `---`, with a blank line on each side, before the first section. It does not put a
+rule between its own sections. The rule has a blank line before it, so it never underlines the last line of the agent's
+text.
+
+A section holds one list item for each finding, then a hint line:
+
+```markdown
+---
+
+## ADLC follow-ups
+
+- **R1** (low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
+
+<small>To act on a follow-up, ask your agent to "fix R1".</small>
+```
+
+- The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
+  digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
+- A path whose file type GitHub renders (`md`, `rst`, `adoc`, `ipynb`, `svg` and `csv`) gets `?plain=1` before `#L`, so
+  the link shows the line.
+- A disputed entry ends with `Verifier reason:` and the reason. A not-fixed entry whose fix the core reverted ends with
+  `Reason:` and the check that the fix failed.
+- The text and the reason are a reviewer's. Each entry is one line of at most 300 characters. The core escapes Markdown
+  and HTML in them, and writes a backtick as an apostrophe.
+- The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
+  The entries, not the hint, name every id.
+- Without a certified commit or a host, an entry has no link.
+
+A finding's line is the line in the tree that the reviewers read. Fix rounds can move it. The core finds the finding's
+file in that tree and in the certified commit, and compares them with a diff with no context lines:
+
+| Case | The entry |
+|---|---|
+| The file is in both, and no hunk touches the line | A link to the moved line: `[path:line]`, where `line` is the line at the certified commit. |
+| A hunk changed the line, the file differs in a way that the diff cannot place, or the finding has no recorded tree | A link to the file with no line, and the words "line N when reviewed; the code changed since". |
+| The file is not in the certified commit, or its path is not a relative path with no `.` or `..` part | The path and line as plain text, and the words "not in the certified commit". |
+
+The review snapshot commit is local to the clone and the core does not push it, so the core never links to it.
+
+The check skips these sections and the rule before them for every rule but `review-findings`. A section runs from its
+heading to the next heading of its level or a higher one. So no length notice counts it, and no link rule reads it. The check of the open pull
+request skips them in the same way.
 
 #### `pull-request`: the title and commit subjects
 
@@ -5334,7 +5414,7 @@ rounds from the owner's words"), `commit`, the certified commit, and `round`, th
 | `review` | A review | It has words, or it requests changes. Pending and dismissed reviews do not count |
 | `review-comment` | A comment on a line of the diff | It has words |
 | `comment` | A comment on the pull request | It has words |
-| `finding` | A review finding of the run, from the core's review records | It is in the Not fixed, Disputed or Follow-ups group (§6, "Review: findings the run does not fix") |
+| `finding` | A review finding of the run, from the core's review records, or from `followUps` in the decision record at `HEAD` when the run folder holds no review records | It is in the Not fixed, Disputed or Follow-ups group (§6, "Review: findings the run does not fix") |
 
 - Each item has a `group`. Checks and statuses are in `ci`.
 - A review, review comment or comment from a bot is in `bot`. Otherwise it is in `review`.
@@ -9913,8 +9993,9 @@ writes it, from the answers in run state.
 - `questions.json` stays the planner's list of questions. The record does not replace it.
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
-The record is a JSON object `{"run":"<run>","decisions":[…]}`. It has one entry for each recorded answer, in the order
-the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
+The record is a JSON object `{"schema":"adlc.decision-record/2","run":"<run>","decisions":[…]}`, with `followUps` when
+the run has findings that it does not fix (see "Follow-ups in the record"). It has one entry for each recorded answer,
+in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. Each entry
 has these fields:
 
@@ -9937,6 +10018,25 @@ has these fields:
 | `retries` | The number of earlier `retry` answers folded into this entry. Only for `handover`, when more than zero |
 | `askedAt` | The first asked time in Unix milliseconds, when the core recorded one |
 | `answeredAt` | The answer time in Unix milliseconds. For `stop`, `stoppedAt`, which older runs do not have |
+
+Follow-ups in the record:
+
+- `followUps` lists each review finding that the run does not fix (§6, "Review: findings the run does not fix"), so a
+  reader in a clone with no run folder can resolve a finding id such as `R1`. It is a list in group order (Not fixed,
+  Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The key is absent when the list is
+  empty.
+- Each entry has `id`, `group` (`notFixed`, `disputed` or `followUps`), `step`, `severity`, `reviewer`, `path`, `line`
+  and `text`, as the groups of `status` have them, and `reason` for a disputed finding or a reverted fix. `line` is the
+  line that the reviewers saw, not a line at the certified commit.
+- The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
+  findings that the run's pending feedback round picked, as that round's certificate does. So the committed record
+  names only the findings that are still open at the certified commit.
+- The record has the key `schema`. Version 2 adds `schema` and `followUps`. A later section joins the record as one more
+  optional key and does not change the version, unless an older reader would read it wrongly. A reader skips a key that
+  it does not know.
+- A run with findings but no decision still gets a record. A run with neither gets none.
+- `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
+  `followUps` of the record at `HEAD`.
 
 Run state keeps what the record folds in:
 
@@ -10896,7 +10996,11 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
   1. `Approve this plan?` and the ticket title.
   2. The first paragraph of the spec's `Intent`, cut at 300 characters.
   3. `Done when:` and up to four checks, each cut at 140 characters, with a last bullet that counts the rest.
-  4. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+  4. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
+     records one. It names the planned files and says what each is, such as
+     ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
+     signal, then counts the rest.
+  5. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
 - The question of a repeat approval has a plain paragraph, bullets and links. It starts with
   `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
   plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as

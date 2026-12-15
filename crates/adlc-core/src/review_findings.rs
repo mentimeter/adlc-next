@@ -28,25 +28,33 @@ fn fixed(dir: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Records each `finding` item of the run's last feedback round as fixed. The core calls it
-/// when it writes a certificate, so a fixed finding leaves the groups at the round's
-/// certificate. The review records keep the finding, so its id is never given again.
-pub(crate) fn mark_fixed(dir: &Path) -> std::io::Result<()> {
+/// The ids of the `finding` items of the run's last feedback round.
+fn round_ids(dir: &Path) -> Vec<String> {
     let Some(round) = std::fs::read(dir.join(crate::reopen::ROUND_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .filter(|round| round["schema"] == crate::reopen::ROUND_SCHEMA)
     else {
-        return Ok(());
+        return Vec::new();
     };
+    round["items"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["kind"] == crate::feedback::FINDING_KIND)
+        .filter_map(|item| item["id"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// Records each `finding` item of the run's last feedback round as fixed. The core calls it
+/// when it writes a certificate, so a fixed finding leaves the groups at the round's
+/// certificate. The review records keep the finding, so its id is never given again.
+pub(crate) fn mark_fixed(dir: &Path) -> std::io::Result<()> {
     let mut ids = fixed(dir);
     let before = ids.len();
-    for item in round["items"].as_array().into_iter().flatten() {
-        if item["kind"] == crate::feedback::FINDING_KIND
-            && let Some(id) = item["id"].as_str()
-            && !ids.iter().any(|known| known == id)
-        {
-            ids.push(id.to_owned());
+    for id in round_ids(dir) {
+        if !ids.contains(&id) {
+            ids.push(id);
         }
     }
     if ids.len() == before {
@@ -61,11 +69,16 @@ pub(crate) fn mark_fixed(dir: &Path) -> std::io::Result<()> {
 
 /// The run's findings in their groups, `review` first in each group. A finding that a
 /// certified feedback round fixed is left out.
-fn grouped(dir: &Path) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
+pub(crate) fn grouped(dir: &Path) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
+    grouped_without(dir, &[])
+}
+
+/// Like [`grouped`], and also without the findings in `leaving`.
+fn grouped_without(dir: &Path, leaving: &[String]) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
     let fixed = fixed(dir);
     let all: Vec<_> = adlc_review::state::unfixed(dir)
         .into_iter()
-        .filter(|(_, entry)| !fixed.contains(&entry.id))
+        .filter(|(_, entry)| !fixed.contains(&entry.id) && !leaving.contains(&entry.id))
         .collect();
     Group::ALL
         .into_iter()
@@ -81,6 +94,64 @@ fn grouped(dir: &Path) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
         .collect()
 }
 
+/// One finding as the view of its group lists it.
+fn view(step: &str, entry: &Unfixed) -> Value {
+    let mut value = json!({
+        "id": entry.id,
+        "step": step,
+        "severity": entry.finding.severity,
+        "reviewer": entry.finding.reviewer,
+        "path": entry.finding.path,
+        "line": entry.finding.line,
+        "text": entry.finding.text,
+    });
+    if let Some(reason) = &entry.reason {
+        value["reason"] = json!(reason);
+    }
+    value
+}
+
+/// The findings that the decision record keeps as `followUps`: one entry for each finding
+/// that the run does not fix, in group order, with its `group` key. With `leaving`, the
+/// findings of the run's pending feedback round are left out, as its certificate will do.
+pub(crate) fn record_entries(dir: &Path, leaving: bool) -> Vec<Value> {
+    let ids = if leaving { round_ids(dir) } else { Vec::new() };
+    grouped_without(dir, &ids)
+        .into_iter()
+        .flat_map(|(group, entries)| {
+            entries.into_iter().map(move |(step, entry)| {
+                let mut value = view(step, &entry);
+                value["group"] = json!(names(group).0);
+                value
+            })
+        })
+        .collect()
+}
+
+/// The groups of `groups` from the record's `followUps` entries, for a run whose folder holds no
+/// review records. `None` when the record holds none.
+pub(crate) fn groups_from_record(entries: &[Value]) -> Option<Value> {
+    let mut out = serde_json::Map::new();
+    for group in Group::ALL {
+        let key = names(group).0;
+        let list: Vec<Value> = entries
+            .iter()
+            .filter(|entry| entry["group"] == key)
+            .map(|entry| {
+                let mut kept = entry.clone();
+                if let Some(object) = kept.as_object_mut() {
+                    object.remove("group");
+                }
+                kept
+            })
+            .collect();
+        if !list.is_empty() {
+            out.insert(key.into(), json!(list));
+        }
+    }
+    (!out.is_empty()).then_some(Value::Object(out))
+}
+
 /// The groups as `{notFixed, disputed, followUps}`, each a list of
 /// `{id, step, severity, reviewer, path, line, text}`, with `reason` on a disputed entry and
 /// on a not-fixed entry whose fix the core reverted.
@@ -93,26 +164,21 @@ pub(crate) fn groups(dir: &Path) -> Option<Value> {
     let mut out = serde_json::Map::new();
     for (group, entries) in groups {
         let list = entries
-            .into_iter()
-            .map(|(step, entry)| {
-                let mut value = json!({
-                    "id": entry.id,
-                    "step": step,
-                    "severity": entry.finding.severity,
-                    "reviewer": entry.finding.reviewer,
-                    "path": entry.finding.path,
-                    "line": entry.finding.line,
-                    "text": entry.finding.text,
-                });
-                if let Some(reason) = entry.reason {
-                    value["reason"] = json!(reason);
-                }
-                value
-            })
+            .iter()
+            .map(|(step, entry)| view(step, entry))
             .collect::<Vec<_>>();
         out.insert(names(group).0.into(), json!(list));
     }
     Some(Value::Object(out))
+}
+
+/// Like [`groups`]. A run folder that holds no review records, such as one made again in another
+/// clone, falls back to the `followUps` of the decision record that `HEAD` holds.
+pub(crate) fn groups_or_record(top: &Path, dir: &Path, run: &str) -> Option<Value> {
+    if adlc_review::state::unfixed(dir).is_empty() {
+        return groups_from_record(&crate::decision_record::committed_follow_ups(top, run));
+    }
+    groups(dir)
 }
 
 /// The stable id of each finding that the run does not fix, in group order.
@@ -297,6 +363,70 @@ pub(crate) mod tests {
             assert_eq!(groups(&dir), *want, "{name}");
             assert_eq!(sentence(&dir, "Lead:").as_deref(), *sentence_want, "{name}");
         }
+    }
+
+    #[test]
+    fn the_record_keeps_each_finding_and_leaves_out_the_pending_round_and_the_fixed() {
+        let dir = crate::testutil::temp_dir("review-findings-record");
+        write_state(
+            &dir,
+            "review",
+            &[
+                ("R1", "follow-up", "low", "Rename it.", None),
+                (
+                    "R2",
+                    "not-fixed",
+                    "high",
+                    "Leak.",
+                    Some("The tests failed."),
+                ),
+                ("R3", "follow-up", "low", "Name it.", None),
+            ],
+        );
+        let ids = |entries: Vec<Value>| -> Vec<String> {
+            entries
+                .iter()
+                .map(|entry| {
+                    format!(
+                        "{}:{}",
+                        entry["id"].as_str().unwrap(),
+                        entry["group"].as_str().unwrap()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            ids(record_entries(&dir, false)),
+            ["R2:notFixed", "R1:followUps", "R3:followUps"]
+        );
+        // The first entry is the whole view, with the reason and no tree.
+        assert_eq!(
+            record_entries(&dir, false)[0],
+            json!({"id":"R2","group":"notFixed","step":"review","severity":"high","reviewer":"review","path":"src/lib.rs","line":3,"text":"Leak.","reason":"The tests failed."})
+        );
+        // A pending round's finding is left out only for the finish that certifies it.
+        let round = json!({"schema": crate::reopen::ROUND_SCHEMA, "items": [
+            {"kind": crate::feedback::FINDING_KIND, "id": "R1"},
+            {"kind": "comment", "id": "R3"},
+        ]});
+        std::fs::write(dir.join(crate::reopen::ROUND_FILE), round.to_string()).unwrap();
+        assert_eq!(
+            ids(record_entries(&dir, true)),
+            ["R2:notFixed", "R3:followUps"]
+        );
+        assert_eq!(ids(record_entries(&dir, false)).len(), 3);
+        // After the certificate marks it fixed, it stays out.
+        mark_fixed(&dir).unwrap();
+        assert_eq!(
+            ids(record_entries(&dir, false)),
+            ["R2:notFixed", "R3:followUps"]
+        );
+        // The record's entries turn back into the groups.
+        assert_eq!(
+            groups_from_record(&record_entries(&dir, false)),
+            groups(&dir)
+        );
+        assert_eq!(groups_from_record(&[]), None);
     }
 
     #[test]

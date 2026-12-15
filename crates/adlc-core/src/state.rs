@@ -461,6 +461,10 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub decision_record: Option<crate::decision_record::Written>,
+    /// The review findings that the run does not fix, as the decision record lists them in
+    /// `followUps`. The core refreshes them before it writes the record (contract 7.2).
+    #[serde(default, rename = "followUps", skip_serializing_if = "Vec::is_empty")]
+    pub follow_ups: Vec<Value>,
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
@@ -1485,6 +1489,7 @@ mod tests {
             stopped_at: None,
             stopped_step: None,
             decision_record: None,
+            follow_ups: Vec::new(),
             team_review_skip: None,
             rebases: Vec::new(),
             base_move: None,
