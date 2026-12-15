@@ -90,6 +90,69 @@ pub fn read_host_with(
     (facts, title, body)
 }
 
+/// Reads the owner of `head` from the host: the record, the pull request title and its body.
+fn read_owner(repo: &Repo, head: &str, branch: &str, patch_id: &Value) -> (Value, String, String) {
+    let (mut facts, title, body) = read_host(repo, head, branch);
+    facts["samePatch"] = json!(same_patch(&repo.top, &facts, head, patch_id));
+    let owner = owner::decide(&facts, head, branch, &adlc_evidence::timestamp());
+    (owner, title, body)
+}
+
+/// Reads the owner again after the core moved the run's commits, when it read the owner before.
+/// Intent stays as it was read.
+pub(crate) fn reread_owner(repo: &Repo, st: &mut RunState) {
+    let branch = st.branch.clone().unwrap_or_default();
+    let Some(work) = st.existing_work.as_mut() else {
+        return;
+    };
+    if work.get("owner").is_none() {
+        return;
+    }
+    let head = work["head"].as_str().unwrap_or_default().to_owned();
+    work["owner"] = read_owner(repo, &head, &branch, &work["patchId"]).0;
+}
+
+/// The approved commits other than `head` whose own work has the run's patch id. A commit
+/// that is not in the local object store, or that has no single merge-base, never counts.
+fn same_patch(top: &std::path::Path, facts: &Value, head: &str, patch_id: &Value) -> Vec<String> {
+    let Some(patch_id) = patch_id.as_str() else {
+        return Vec::new();
+    };
+    let mut commits: Vec<&str> = facts["reviews"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|review| review["state"] == "APPROVED")
+        .filter_map(|review| review["commit"].as_str())
+        .filter(|commit| *commit != head && is_object_id(commit))
+        .collect();
+    commits.sort_unstable();
+    commits.dedup();
+    commits
+        .into_iter()
+        .filter(|commit| {
+            let bases = local::merge_bases(top, commit).unwrap_or_default();
+            let [base] = bases.as_slice() else {
+                return false;
+            };
+            adlc_evidence::subject(
+                top,
+                commit,
+                Some(adlc_evidence::Change {
+                    base,
+                    run: "existing-work",
+                }),
+            )
+            .is_ok_and(|digest| digest.patch_id.as_deref() == Some(patch_id))
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_object_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 pub(crate) fn first_done(
     repo: &Repo,
     st: &mut RunState,
@@ -104,13 +167,8 @@ pub(crate) fn first_done(
     let head = work["head"].as_str().unwrap();
     let base = work["base"].as_str().unwrap();
     before_read();
-    let (facts, title, body) = read_host(repo, head, st.branch.as_deref().unwrap_or_default());
-    let owner = owner::decide(
-        &facts,
-        head,
-        st.branch.as_deref().unwrap_or_default(),
-        &adlc_evidence::timestamp(),
-    );
+    let branch = st.branch.as_deref().unwrap_or_default();
+    let (owner, title, body) = read_owner(repo, head, branch, &work["patchId"]);
     let hashes = local::read(
         &repo.top,
         &[

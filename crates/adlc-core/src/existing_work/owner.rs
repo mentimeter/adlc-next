@@ -13,6 +13,7 @@ fn login_valid(login: &str) -> bool {
 }
 
 /// Decides only from read facts. Network and response parsing are outside this function.
+/// `host.samePatch` lists reviewed commits that carry the same patch as `head`.
 pub fn decide(host: &Value, head: &str, branch: &str, read_at: &str) -> Value {
     let mut result = json!({"kind":"runner", "head":head, "readAt":read_at});
     let early = if host["token"] != true {
@@ -99,6 +100,9 @@ pub fn decide(host: &Value, head: &str, branch: &str, read_at: &str) -> Value {
             latest.insert(key, review);
         }
     }
+    // Commits whose own patch from their merge-base equals the run's patch id: a clean
+    // rebase of the approved work. The caller fills this from local objects only.
+    let same_patch: &[Value] = host["samePatch"].as_array().map_or(&[], Vec::as_slice);
     let mut approvers = Vec::new();
     let mut stale = Vec::new();
     let mut changes = Vec::new();
@@ -108,7 +112,7 @@ pub fn decide(host: &Value, head: &str, branch: &str, read_at: &str) -> Value {
         if review["state"] == "CHANGES_REQUESTED" {
             changes.push(entry);
         } else if review["state"] == "APPROVED" {
-            if review["commit"] == head {
+            if review["commit"] == head || same_patch.contains(&review["commit"]) {
                 approvers.push(entry);
             } else {
                 stale.push(entry);

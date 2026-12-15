@@ -554,6 +554,55 @@ fn first_done_reads_owner_and_intent_once() {
 }
 
 #[test]
+fn an_approval_of_an_earlier_commit_counts_only_with_the_same_patch() {
+    let mut f = Fixture::new("existing-same-patch", "Add CSV export for invoices");
+    let tree = format!("{}^{{tree}}", f.head);
+    let rebased = git(
+        &f.repo,
+        &["commit-tree", &tree, "-p", &f.base, "-m", "Same work"],
+    );
+    let base_tree = format!("{}^{{tree}}", f.base);
+    let other = git(
+        &f.repo,
+        &["commit-tree", &base_tree, "-p", &f.base, "-m", "Other work"],
+    );
+    let unknown = "e".repeat(40);
+    let server = pull_server::Server::new();
+    f.host(&server);
+    server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"","title":"","draft":false,"user":{"login":"writer"}}]));
+    let reviews: Vec<Value> = [("same", &rebased), ("other", &other), ("unknown", &unknown)]
+        .iter()
+        .enumerate()
+        .map(|(i, (login, commit))| json!({"id":101 + i,"user":{"login":login,"type":"User"},"state":"APPROVED","commit_id":commit,"submitted_at":"2026-01-01T10:00:00Z"}))
+        .collect();
+    server.respond_path(
+        "/repos/example/project/pulls/12/reviews?per_page=100&page=1",
+        200,
+        json!(reviews),
+    );
+    let run = f.start();
+    let reply = f.ask("done", json!({}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let owner = &f.state(&run)["existingWork"]["owner"];
+    let logins = |key: &str| -> Vec<Value> {
+        owner[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| r["login"].clone())
+            .collect()
+    };
+    assert_eq!(owner["kind"], "pr-approvers", "{owner}");
+    assert_eq!(logins("approvers"), [json!("same")], "{owner}");
+    assert_eq!(owner["approvers"][0]["commit"], json!(rebased), "{owner}");
+    assert_eq!(
+        logins("staleApprovers"),
+        [json!("other"), json!("unknown")],
+        "{owner}"
+    );
+}
+
+#[test]
 fn no_intent_asks_one_question_and_records_d1() {
     let mut f = Fixture::new("existing-no-intent", "wip");
     let run = f.start();
