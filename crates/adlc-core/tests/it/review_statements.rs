@@ -495,7 +495,7 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
 }
 
 #[test]
-fn keyless_confirmed_finding_goes_to_verifier_fixer_and_harness_rereview() {
+fn keyless_confirmed_finding_goes_to_verifier_fixer_and_the_fix_passes() {
     let run = Run::new(unavailable, false);
     let mut reply = run.call("done");
     for id in ["correctness", "security", "tests"] {
@@ -528,23 +528,10 @@ fn keyless_confirmed_finding_goes_to_verifier_fixer_and_harness_rereview() {
     assert_eq!(fixer["dispatch"]["title"], "P5 Review · Fix findings");
     run.repo.write("guide.md", "# Fixed synthetic guide\n");
     run.commit();
-    let reply = run.call("done");
-    assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
-    assert_eq!(
-        reply["mayWrite"],
-        json!([format!(
-            ".adlc/changes/{}/review-r2-correctness.json",
-            run.id
-        )])
-    );
-    assert_eq!(run.call("done")["refusal"]["code"], "not-ready");
-    run.repo.write(
-        &format!(".adlc/changes/{}/review-r2-correctness.json", run.id),
-        &json!({"findings":[]}).to_string(),
-    );
-    run.commit();
+    // No reviewer is dispatched for the fix: the step passes.
     let reply = run.call("done");
     assert!(reply["step"].is_null(), "{reply}");
+    assert!(reply["dispatch"].is_null(), "{reply}");
     let statement = run.assert_rich(StepResult::Pass);
     assert_eq!(
         statement
@@ -823,7 +810,9 @@ fn a_fixed_round_statement_keeps_its_counts_and_the_fix_review_mark() {
     run.repo.write("src/a.rs", "fixed\n");
     run.commit();
     let reply = run.call("done");
-    assert_ne!(reply["waitingFor"], "owner", "{reply}");
+    // The one-step run finished, with no owner question.
+    assert!(reply["step"].is_null(), "{reply}");
+    assert!(reply["questions"].is_null(), "{reply}");
     let statement = run.assert_rich(StepResult::Pass);
     assert_eq!(
         statement
@@ -1219,9 +1208,10 @@ fn assert_pending_review_can_finish_after_commit(run: &mut Run, expected_confirm
             // The committed dismissal gets one provider check.
             calls + 1
         } else {
-            calls + 3
+            // No reviewer reads the committed fix.
+            calls
         },
-        "only the committed verdicts or fix may trigger a provider call"
+        "only the committed verdicts may trigger a provider call"
     );
     run.use_builtin();
     assert_eq!(run.call("done")["step"], "static-checks");
@@ -1259,9 +1249,9 @@ fn verified_pass_waits_for_verdict_commit_then_records_pass_and_passes_gate() {
 }
 
 #[test]
-fn rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate() {
+fn review_fix_waits_for_commit_then_records_pass_and_passes_gate() {
     if signing_fixture::isolated(
-        "review_statements::rereviewed_fix_waits_for_commit_then_records_pass_and_passes_gate",
+        "review_statements::review_fix_waits_for_commit_then_records_pass_and_passes_gate",
     ) {
         return;
     }

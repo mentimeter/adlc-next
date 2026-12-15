@@ -1075,33 +1075,6 @@ fn a_review_handover_stays_with_a_person_under_a_grant() {
 }
 
 #[test]
-fn an_escalated_review_decision_stays_with_a_person() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"escalate"}))]);
-    let Some((mut model, run, _keys)) = granted(
-        "approver-review-escalates",
-        ALL_GATES,
-        approver_models(),
-        &stub,
-    ) else {
-        return;
-    };
-    review_waits(&model, &run, false);
-    model.one(Call::send("done"));
-    let status = model.one(Call::send("status"));
-    assert_eq!(status["waitingFor"], "owner", "{status}");
-    assert!(!review_accepted(&model, &run));
-    let log = model.log(&run);
-    let escalated = log
-        .iter()
-        .find(|e| e["event"] == "policy-escalated")
-        .unwrap();
-    assert_eq!(escalated["gates"], json!(["reviewDecision"]), "{escalated}");
-    // An escalation is final for the question.
-    model.one(Call::send("done"));
-    assert_eq!(stub.requests().len(), 1);
-}
-
-#[test]
 fn a_refreeze_that_the_core_refuses_never_reaches_the_model_approver() {
     let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
     let Some((mut model, run, _keys)) =

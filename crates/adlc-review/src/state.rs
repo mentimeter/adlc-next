@@ -62,6 +62,10 @@ pub struct State {
     /// The deterministic checks prove it. The statement records `fix-review`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unreviewed_fix: bool,
+    /// Each path outside run data that such a fix changed. The statement's `fix-review`
+    /// evidence lists them, so the gate does not report them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fixed_paths: Vec<String>,
     /// The owner accepted this owner handover. The step passes on the
     /// reviewed tree, and its statement keeps `needs-attention`.
     #[serde(default, skip_serializing_if = "is_false")]

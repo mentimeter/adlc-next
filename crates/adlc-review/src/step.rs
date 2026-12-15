@@ -566,6 +566,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         rounds_limit_from: None,
         granted_rounds: 0,
         unreviewed_fix: false,
+        fixed_paths: vec![],
         accepted: false,
         restart: false,
         controls: vec![],
@@ -1393,6 +1394,28 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .map_err(|e| format!("{} {}", e.message, e.next))?
     {
         state.unreviewed_fix = true;
+        let run_data = format!(".adlc/changes/{}/", ctx.run);
+        for path in crate::snapshot::paths(ctx.top, &state.to, &after)? {
+            if !path.starts_with(&run_data) && !state.fixed_paths.contains(&path) {
+                state.fixed_paths.push(path);
+            }
+        }
+        state.fixed_paths.sort();
+        let record =
+            json!({"schema": adlc_evidence::FIX_REVIEW_SCHEMA, "paths": state.fixed_paths});
+        let mut evidence = adlc_evidence::put_evidence(
+            ctx.top,
+            ctx.run,
+            adlc_evidence::EvidenceKind::TestOutput,
+            record.to_string().as_bytes(),
+        )
+        .map_err(|e| e.to_string())?;
+        evidence.name = adlc_evidence::FIX_REVIEW_EVIDENCE.into();
+        // One record per statement: the paths of every fix so far.
+        state
+            .evidence
+            .retain(|e| e.name != adlc_evidence::FIX_REVIEW_EVIDENCE);
+        add_evidence(state, evidence);
     }
     state.to = after.clone();
     pin_snapshot(ctx, state, &after)?;
