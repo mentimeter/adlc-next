@@ -352,7 +352,17 @@ pub(crate) fn save_description(
     let path = crate::path_text::run_path(&dir.join(BODY_FILE));
     // The core adds its follow-up sections to the agent's text, then checks the whole.
     let sections = super::follow_ups::sections(top, dir, facts.certified.as_deref());
-    let full = super::follow_ups::append(text, &sections);
+    // The folded run stats block follows the sections. It comes from the committed record.
+    let stats = crate::decision_record::committed_stats(top, run)
+        .map(|stats| crate::run_stats::block(&stats))
+        .unwrap_or_default();
+    // Both go after one rule, in the order: sections, then the block.
+    let core = match (sections.is_empty(), stats.is_empty()) {
+        (false, false) => format!("{sections}\n{stats}"),
+        (true, _) => stats.clone(),
+        (_, true) => sections.clone(),
+    };
+    let full = super::follow_ups::append(text, &core);
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {
         report.refusals.insert(0, problem);
@@ -396,6 +406,9 @@ pub(crate) fn save_description(
         notices.push_str(
             " The core added the sections for the review findings that the run did not fix.",
         );
+    }
+    if !stats.is_empty() {
+        notices.push_str(" The core added the folded block \"ADLC run stats\".");
     }
     let branch = saved_state(dir)["branch"]
         .as_str()

@@ -2677,7 +2677,17 @@ pub(crate) fn late_causes(repo: &Repo, st: &RunState) -> Result<Vec<LateCause>, 
     let Some(run) = load(&dir)? else {
         return Ok(vec![]);
     };
-    let late = late_signals(repo, st, &run)?;
+    late_causes_for_run(repo, st, &dir, &run)
+}
+
+/// The late causes for the current run signals, which may not yet be saved.
+fn late_causes_for_run(
+    repo: &Repo,
+    st: &RunState,
+    dir: &Path,
+    run: &RunSignals,
+) -> Result<Vec<LateCause>, Refusal> {
+    let late = late_signals(repo, st, run)?;
     if late.is_empty() {
         return Ok(vec![]);
     }
@@ -2694,7 +2704,7 @@ pub(crate) fn late_causes(repo: &Repo, st: &RunState) -> Result<Vec<LateCause>, 
     let diff = adlc_signals::read_diff(&repo.top, base)
         .ok()
         .and_then(|mut diff| {
-            crate::ignore_baseline::drop_exempt(&repo.top, &dir, &mut diff)
+            crate::ignore_baseline::drop_exempt(&repo.top, dir, &mut diff)
                 .ok()
                 .map(|()| diff)
         });
@@ -2727,6 +2737,26 @@ pub(crate) fn late_causes(repo: &Repo, st: &RunState) -> Result<Vec<LateCause>, 
             }
         })
         .collect())
+}
+
+/// Logs why `plan-approval` reopens for the run stats (contract §7.2, "Run stats").
+/// A reopening for a lapsed policy decision names the cause `gate-lapsed`.
+/// A log that cannot be written leaves the reopening as it is.
+fn log_reopened_approval(repo: &Repo, st: &RunState, dir: &Path, run: &RunSignals) {
+    let late = late_causes_for_run(repo, st, dir, run).unwrap_or_default();
+    let causes: Vec<(String, Vec<String>)> = if late.is_empty() {
+        vec![("gate-lapsed".into(), Vec::new())]
+    } else {
+        late.into_iter()
+            .map(|cause| (cause.id.as_str().to_owned(), cause.paths))
+            .collect()
+    };
+    for (cause, paths) in causes {
+        let _ = state::append_log(
+            dir,
+            &json!({"ts": crate::engine::now_millis(), "event": "approval-reopened", "cause": cause, "paths": paths}),
+        );
+    }
 }
 
 /// The approval notice for signals raised after the latest plan approval. It
@@ -3223,6 +3253,7 @@ pub(crate) fn after_with_eval(
         );
     }
     if reopens_approval(repo, st, table, &run, &derived.steps)? {
+        log_reopened_approval(repo, st, &dir, &run);
         run.derived
             .steps
             .insert(st.open + 1, "plan-approval".into());

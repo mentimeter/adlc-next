@@ -641,12 +641,8 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.restate = false;
         return Ok(Action::Pass);
     }
-    if !ctx.reopen {
-        return Err(format!(
-            "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
-            ctx.kind.id()
-        ));
-    }
+    // A tree that differs only in run data, such as the decision record that the core committed
+    // at the first finish, is the reviewed change. A retried `done` must pass on it.
     if !adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &tree)
         .map_err(|e| format!("{} {}", e.message, e.next))?
     {
@@ -654,6 +650,12 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.to = tree;
         state.restate = false;
         return Ok(Action::Pass);
+    }
+    if !ctx.reopen {
+        return Err(format!(
+            "The change moved after {} passed. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
+            ctx.kind.id()
+        ));
     }
     // A reopened round checks a new change once, not the previously confirmed findings.
     state.confirmed.clear();

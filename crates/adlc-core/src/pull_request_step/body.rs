@@ -508,20 +508,48 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
     lines
 }
 
-/// The problem when an agent's `text` holds a section that only the core writes.
+/// The problem when an agent's `text` holds a section or a block that only the core writes.
 pub(crate) fn core_sections_problem(text: &str) -> Option<Problem> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let (states, _) = line_states(&lines);
     let visible: Vec<&str> = states.iter().map(visible_line).collect();
-    let line = visible.iter().position(|line| {
+    // The stats block is folded, so look at every line that a code fence does not hold.
+    let stats = states
+        .iter()
+        .position(|state| !state.fence && !state.fence_marker && forges_stats_block(&state.text));
+    let section = visible.iter().position(|line| {
         heading(line).is_some_and(|(_, title)| super::follow_ups::is_title(title))
-    })?;
+    });
+    let (line, fix) = match (section, stats) {
+        (Some(line), Some(other)) if other < line => (other, STATS_FIX),
+        (Some(line), _) => (line, SECTION_FIX),
+        (None, Some(line)) => (line, STATS_FIX),
+        (None, None) => return None,
+    };
     Some(Problem {
         rule: "core-sections",
         line: Some(line + 1),
-        fix: "Remove this section. The core writes the sections for the review findings that the run did not fix, and adds them when it saves the description.".into(),
+        fix: fix.into(),
     })
+}
+
+const SECTION_FIX: &str = "Remove this section. The core writes the sections for the review findings that the run did not fix, and adds them when it saves the description.";
+const STATS_FIX: &str = "Remove this block. The core writes the folded \"ADLC run stats\" block from the run's record, and adds it when it saves the description.";
+
+/// Whether a line opens a folded block with the title of the core's run stats block.
+fn forges_stats_block(line: &str) -> bool {
+    let squeezed: String = line
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    let title: String = crate::run_stats::BLOCK_TITLE
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    squeezed.contains(&format!("<summary>{title}</summary>"))
 }
 
 /// Every problem of `body` under `rules`. The core's follow-up sections count only for the
@@ -1151,6 +1179,17 @@ mod tests {
                     words(60, "w"),
                 ),
                 with_ids(&["R1", "S1", "S2"]),
+                &[],
+                &[],
+            ),
+            (
+                "the core's stats block after its rule, with no section, counts against nothing",
+                format!(
+                    "{}\n\n---\n\n<details><summary>ADLC run stats</summary>\n\n| Phase | Wall |\n|---|---|\n| P1 Plan | {} |\n\n</details>\n",
+                    good(),
+                    words(80, "x"),
+                ),
+                with_ids(&[]),
                 &[],
                 &[],
             ),

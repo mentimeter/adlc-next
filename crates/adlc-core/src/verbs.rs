@@ -394,9 +394,15 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "stats",
         aliases: &[],
-        flags: &[flag("--json")],
+        flags: &[
+            flag("--json"),
+            flag("--records"),
+            valued("--by", Values::Fixed(&["step", "model", "month"])),
+        ],
         args: &[],
-        help: "  stats [--json]          show cost and items per judgment check, and time and repeats per step, in this repository's runs (read-only)",
+        help: "  stats [--json]          show cost and items per judgment check, and time and repeats per step, in this repository's runs (read-only)
+  stats --records [--by step|model|month] [--json]
+                          show the run stats that the committed decision records hold, from the git history (read-only)",
     },
     Verb {
         name: "verify",

@@ -10,9 +10,9 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// The schema of the record. Version 2 adds `schema` and `followUps`. A later section joins the
-/// record as one more optional top-level key, so the version stays 2 for a section that an
-/// older reader can skip.
+/// The schema of the record. Version 2 adds `schema` and `followUps`. `stats` joined the record
+/// as one more optional top-level key, so the version stays 2: a reader that does not know a
+/// section skips it. A later section can join the same way.
 pub const SCHEMA: &str = "adlc.decision-record/2";
 
 /// The record's path, relative to the repository root.
@@ -248,6 +248,9 @@ pub fn build(st: &RunState) -> Value {
     if !st.follow_ups.is_empty() {
         record.insert("followUps".into(), Value::Array(st.follow_ups.clone()));
     }
+    if let Some(stats) = &st.stats {
+        record.insert("stats".into(), stats.clone());
+    }
     Value::Object(record)
 }
 
@@ -257,14 +260,23 @@ pub(crate) fn refresh_follow_ups(st: &mut RunState, dir: &Path, finishing: bool)
     st.follow_ups = crate::review_findings::record_entries(dir, finishing);
 }
 
+/// Whether the record would have an entry without its `stats`. A record with no other entry is
+/// measurements only: the core writes it when it can, and a finish never depends on it.
+pub(crate) fn has_entries_without_stats(st: &RunState) -> bool {
+    let mut plain = st.clone();
+    plain.stats = None;
+    has_entries(&plain)
+}
+
 /// Whether the record has at least one entry.
 pub fn has_entries(st: &RunState) -> bool {
     let record = build(st);
-    ["decisions", "followUps"].iter().any(|key| {
-        record[*key]
-            .as_array()
-            .is_some_and(|entries| !entries.is_empty())
-    })
+    record.get("stats").is_some()
+        || ["decisions", "followUps"].iter().any(|key| {
+            record[*key]
+                .as_array()
+                .is_some_and(|entries| !entries.is_empty())
+        })
 }
 
 /// The `followUps` that the committed record at `HEAD` holds for `run`, for a clone whose
@@ -278,6 +290,19 @@ pub(crate) fn committed_follow_ups(top: &Path, run: &str) -> Vec<Value> {
         .filter(|record| record["schema"] == SCHEMA)
         .and_then(|record| record["followUps"].as_array().cloned())
         .unwrap_or_default()
+}
+
+/// The `stats` that the committed record at `HEAD` holds for `run`. `None` when the record is
+/// missing, unreadable or has no `stats`.
+pub(crate) fn committed_stats(top: &Path, run: &str) -> Option<Value> {
+    let record = path(run);
+    read(top, &["cat-file", "blob", &format!("HEAD:{record}")])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+        .filter(|record| record["schema"] == SCHEMA)
+        .and_then(|mut record| record.get_mut("stats").map(Value::take))
+        .filter(|stats| !stats.is_null())
 }
 
 /// The exact bytes the core writes for a run's record.
@@ -848,7 +873,7 @@ fn tempfile_index(top: &Path, run: &str) -> std::path::PathBuf {
 
 /// Whether the tip of the run branch holds a file in the run folder. A branch with no commit
 /// counts as holding it, so that the write reports the missing commit.
-fn folder_on_branch(top: &Path, st: &RunState) -> bool {
+pub(crate) fn folder_on_branch(top: &Path, st: &RunState) -> bool {
     let Some(branch) = &st.branch else {
         return true;
     };

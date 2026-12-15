@@ -142,6 +142,8 @@ struct StepTiming {
     uncaused: u64,
     commands: BTreeMap<String, u64>,
     commands_unknown: bool,
+    /// The time that the run waited for the owner while the step was open.
+    owner_wait: u64,
 }
 
 impl StepTiming {
@@ -233,11 +235,30 @@ fn run_timing(entries: &[Value]) -> RunTiming {
     let mut started = false;
     let mut finished_once = false;
     let mut state = RunState::Open;
+    // The step and the time of the accepted packet that started waiting for the owner.
+    let mut waiting: Option<(String, u64)> = None;
     for entry in entries {
         let Some(op) = entry["request"]["op"].as_str() else {
             continue;
         };
         let reply = &entry["reply"];
+        if reply["ok"] == true {
+            // An owner wait runs from the packet that waits for the owner to the first accepted
+            // reply that waits for the agent, or that stops the run.
+            let ts = entry["ts"].as_u64();
+            let waits_for_owner = reply["waitingFor"] == "owner" && reply["step"].is_string();
+            if waits_for_owner && waiting.is_none() {
+                waiting = reply["step"].as_str().map(str::to_owned).zip(ts);
+            } else if (reply["waitingFor"] == "agent"
+                || (op == "stop" && reply["status"] == "stopped"))
+                && let Some((step, since)) = waiting.take()
+            {
+                let timing = steps.entry(step).or_default();
+                timing.owner_wait = timing
+                    .owner_wait
+                    .saturating_add(ts.unwrap_or(since).saturating_sub(since));
+            }
+        }
         let counted = matches!(
             op,
             "start" | "next" | "done" | "answer" | "turn-ended" | "stop"
@@ -421,6 +442,72 @@ pub(crate) fn summary(entries: &[Value], now: u64) -> Value {
             "commands": if timing.commands_unknown { Value::Null } else { json!(timing.commands) },
         }))
     }).collect())
+}
+
+/// One round of a step: the time from the packet that opens it to the reply that leaves it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Round {
+    pub started_at: Option<u64>,
+    /// `None` when an anchor has no `ts`.
+    pub wall_ms: Option<u64>,
+}
+
+/// What the run record keeps of one step (contract §7.2, "Run stats").
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct StepStats {
+    pub step: String,
+    pub rounds: Vec<Round>,
+    /// The sum of the rounds. `None` when a round has no known length.
+    pub wall_ms: Option<u64>,
+    pub owner_wait_ms: u64,
+    /// `None` when a line of the step has no `ms`.
+    pub core_ms: Option<u64>,
+    /// The refusals by cause. `unknown` counts the refusals whose line names no cause.
+    pub refusals: BTreeMap<String, u64>,
+}
+
+/// The steps of one run in the order of their first round. A round that is open at `now` runs
+/// to `now`.
+pub(crate) fn step_stats(entries: &[Value], now: u64) -> Vec<StepStats> {
+    let mut stats: Vec<(u64, StepStats)> = run_timing(entries)
+        .steps
+        .into_iter()
+        .filter(|(_, timing)| !timing.visits.is_empty())
+        .map(|(step, timing)| {
+            let rounds: Vec<Round> = timing
+                .visits
+                .iter()
+                .map(|visit| Round {
+                    started_at: visit.since,
+                    wall_ms: visit
+                        .since
+                        .zip(visit.until.unwrap_or(Some(now)))
+                        .map(|(since, until)| until.saturating_sub(since)),
+                })
+                .collect();
+            let wall_ms = rounds
+                .iter()
+                .try_fold(0u64, |sum, round| Some(sum.saturating_add(round.wall_ms?)));
+            let mut refusals = timing.causes;
+            if timing.uncaused > 0 {
+                refusals.insert("unknown".into(), timing.uncaused);
+            }
+            let first = timing.since.unwrap_or(0);
+            (
+                first,
+                StepStats {
+                    step,
+                    rounds,
+                    wall_ms,
+                    owner_wait_ms: timing.owner_wait,
+                    core_ms: (!timing.core_unknown).then_some(timing.core),
+                    refusals,
+                },
+            )
+        })
+        .collect();
+    stats.sort_by_key(|(first, _)| *first);
+    stats.into_iter().map(|(_, stats)| stats).collect()
 }
 
 /// One step's visits and time in one run, for `stats` (contract §7.1).

@@ -264,26 +264,48 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         return Ok(if reply["ok"] == true { 0 } else { 1 });
     }
     if verb == "stats" {
-        let json = match rest.as_slice() {
-            [] => false,
-            [flag] if flag == "--json" => true,
-            _ => return Err(usage(STATS_FORM)),
-        };
+        let (mut json, mut records, mut by) = (false, false, None);
+        let mut args = rest.iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--json" if !json => json = true,
+                "--records" if !records => records = true,
+                "--by" if by.is_none() => {
+                    by = args
+                        .next()
+                        .and_then(|value| crate::record_stats::By::parse(value));
+                    if by.is_none() {
+                        return Err(usage(STATS_FORM));
+                    }
+                }
+                _ => return Err(usage(STATS_FORM)),
+            }
+        }
+        if by.is_some() && !records {
+            return Err(usage(STATS_FORM));
+        }
         if explicit_session || run_id.is_some() {
             return Err(usage(STATS_FORM));
         }
         // No eval setup, no engine, no run lock and no model. Stats only reads.
-        let reply = crate::stats::stats(&cwd).unwrap_or_else(|refusal| refusal.to_json());
+        let reply = if records {
+            crate::record_stats::records(&cwd, by.unwrap_or(crate::record_stats::By::Step))
+        } else {
+            crate::stats::stats(&cwd)
+        }
+        .unwrap_or_else(|refusal| refusal.to_json());
         let known = adlc_evidence::known_from_env();
         let known: Vec<_> = known.iter().map(String::as_str).collect();
         let ok = reply["ok"] == true;
         if json {
             println!("{}", adlc_evidence::scrub(&reply.to_string(), &known));
         } else if ok {
-            print!(
-                "{}",
-                adlc_evidence::scrub(&crate::stats::render(&reply), &known)
-            );
+            let text = if records {
+                crate::record_stats::render(&reply)
+            } else {
+                crate::stats::render(&reply)
+            };
+            print!("{}", adlc_evidence::scrub(&text, &known));
         } else {
             let refusal = &reply["refusal"];
             let text = format!(
@@ -1471,7 +1493,7 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
-const STATS_FORM: &str = "Use adlc-next stats [--json], without --session or --run.";
+const STATS_FORM: &str = "Use adlc-next stats [--json], or adlc-next stats --records [--by step|model|month] [--json], without --session or --run.";
 const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], adlc-next learn propose --retire [--open-pr] [--statement FILE], adlc-next learn export, or adlc-next learn verify --statement FILE --head REV, without --session or --run.";
 
 /// The statement file and the pull request head of `learn verify`. Both flags once each.
