@@ -595,3 +595,106 @@ fn the_moved_files_are_the_same_whatever_the_global_attributes() {
         );
     }
 }
+
+/// An existing-work run at `plan` on branch `work`: one commit on `work.md` past origin's
+/// `main`, started with no request.
+fn existing_work_run() -> Run {
+    let repo = Repo::new();
+    std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    );
+    let remote = repo.bare();
+    git(
+        &repo.0,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&repo.0, &["fetch", "--quiet", "origin"]);
+    git(&repo.0, &["remote", "set-head", "origin", "main"]);
+    let base = git(&repo.0, &["rev-parse", "HEAD"]);
+    git(&repo.0, &["switch", "--quiet", "-c", "work"]);
+    repo.commit("work.md", "Synthetic finished work\n");
+    let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
+    let started = adlc_models::stub::without_provider_env(|| {
+        engine.handle(&json!({"session": SESSION, "op": "start"}))
+    });
+    assert_eq!(started["ok"], true, "{started}");
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+    Run {
+        repo,
+        remote,
+        engine,
+        run,
+        base,
+    }
+}
+
+#[test]
+fn an_existing_work_run_replays_its_commits_onto_the_newer_base() {
+    let r = existing_work_run();
+    let before = r.state()["existingWork"].clone();
+    let old_head = r.head();
+    let tip = advance_origin(&r.remote, &[("merged.md", "Merged\n")]);
+    let reply = r.rebase();
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["moved"], true, "{reply}");
+    assert_eq!(reply["from"], r.base, "{reply}");
+    assert_eq!(reply["to"], tip, "{reply}");
+    let head = r.head();
+    assert_ne!(head, old_head);
+    assert_eq!(
+        git(
+            &r.repo.0,
+            &["merge-base", "HEAD", "refs/remotes/origin/main"]
+        ),
+        tip
+    );
+    assert_eq!(git(&r.repo.0, &["branch", "--show-current"]), "work");
+    assert!(r.repo.0.join("merged.md").is_file());
+    let work = r.state()["existingWork"].clone();
+    assert_eq!(work["base"], tip, "{work}");
+    assert_eq!(work["head"], head, "{work}");
+    assert_eq!(work["patchId"], before["patchId"], "{work}");
+    assert_eq!(work["commitCount"], before["commitCount"], "{work}");
+    assert_eq!(work["commits"][0]["sha"], head, "{work}");
+    assert_eq!(
+        std::fs::read_to_string(r.dir().join("base"))
+            .unwrap()
+            .trim(),
+        tip
+    );
+    // The run goes on at the same step: the moved-work check holds on the new base.
+    let next = call(&r.engine, "next");
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["step"], "plan", "{next}");
+}
+
+#[test]
+fn an_existing_work_run_that_cannot_move_keeps_its_commits() {
+    // (name, files that origin's main gains, expected refusal)
+    type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let rows: [Row; 2] = [
+        (
+            "same path",
+            &[("work.md", "Other text\n")],
+            "rebase-overlap",
+        ),
+        (
+            "rules",
+            &[(".adlc/rules/extra.md", "Rule\n")],
+            "rebase-rules-changed",
+        ),
+    ];
+    for (name, files, code) in rows {
+        let r = existing_work_run();
+        let head = r.head();
+        let work = r.state()["existingWork"].clone();
+        advance_origin(&r.remote, files);
+        let reply = r.rebase();
+        assert_eq!(refusal(&reply), code, "{name}: {reply}");
+        assert_eq!(r.head(), head, "{name}");
+        assert_eq!(r.state()["existingWork"], work, "{name}");
+    }
+}

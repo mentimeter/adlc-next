@@ -8407,7 +8407,6 @@ The core refuses before it fetches, in this order:
 |---|---|
 | `run-closed` | The run is not open. |
 | `rebase-not-holder` | The calling session does not hold the run. |
-| `rebase-existing-work` | The run is an existing-work run. Its commits are measured against their recorded merge-base. |
 | `rebase-needs-owner` | The open step is `build`. Only the owner moves an approved run (§7.1, "Move an approved run onto a newer base: `adlc-next move`"). The core first runs the checks of `adlc-next move` and returns the first refusal among them. When they pass, the refusal names the bases and asks the owner to run `adlc-next move`. |
 | `rebase-too-late` | The open step is not `plan`, `questions`, `plan-approval` or `build`. |
 | `rebase-branch` | The checkout is not on the run's branch. |
@@ -8477,6 +8476,39 @@ The record of a move:
   `adlc-next move` adds `"by":"owner"` (§7.1).
 - The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
 - The decision record gets a `rebase` entry for each move (see "The decision record").
+
+An existing-work run:
+
+An existing-work run has commits past its recorded merge-base `B` (§7.2, "Existing work: base and moved work"). So
+`rebase` replays them instead of a reset. The same refusals apply up to `rebase-branch` and `rebase-approved`. Then the
+core runs these steps:
+
+1. It checks that the work did not move, as before `done` (`existing-work-moved`).
+2. It fetches as in step 1 above. When the branch already holds the new tip, nothing moves, and the reply has
+   `"moved":false`. The new tip must contain `B`. Otherwise the core refuses `rebase-not-forward`.
+3. A merge commit in `B..HEAD` refuses `rebase-merge-commits`.
+4. The paths between `B` and the new tip follow step 4 above (`rebase-rules-changed`).
+5. The new tip must not change a path that `B..HEAD` changes. Otherwise the core refuses `rebase-overlap` and lists
+   the paths. So the diff of the work, and the signals that it raised, stay the same.
+6. Steps 5 and 6 above apply.
+7. It replays each commit of `B..HEAD`, in order, with `cherry-pick` in a worktree of its own at the new tip. The
+   worktree is under `adlc-next/rebase/` in the Git common directory, and the core removes it on every return. The
+   replay signs when a replayed commit is signed or the owner's git signs every commit. A failed replay refuses
+   `rebase-conflict`, or `rebase-signing` when signing failed.
+8. The patch id of the new tip up to the replay of `H` must equal the recorded patch id. Otherwise the core refuses
+   `rebase-changed-work`.
+9. It runs `git reset --keep` to the replayed branch tip.
+10. It records the new tip as `B` and the replay of `H` as `H`: in the ticket's `existingWork` `base`, `head` and
+    `commits`, in `<run dir>/base`, in the run state's `signal_base` and in `signals.json`. The patch id and the
+    commit count stay the same.
+11. When the owner read already ran, the core reads the owner again for the new `H`. Approvals of the old `H` count
+    by patch id (§7.2, "Owner read: pull requests and reviews"). Intent stays as read.
+
+Each refusal before step 9 leaves the branch and the run state as they were. The reply and the `rebase` log event also
+have `head`, the new `H`. The record of a move is as above.
+
+After a signed approval, `rebase` still refuses (`rebase-approved`). The gate matches a clean rebase after the
+certificate by patch id (§10, "Existing work").
 
 The reply is
 `{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
@@ -9980,7 +10012,8 @@ Before plan approval, every intermediate commit after `H` may touch only this ru
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
 A code edit followed by a revert still refuses `existing-work-moved`. After rewriting history or changing the base,
-stop the run and start again. `rebase` refuses an existing-work run (§7.2, "Move a run onto a newer base").
+stop the run and start again. Before approval, `rebase` moves the run onto a newer default branch (§7.2, "Move a
+run onto a newer base").
 
 #### Owner read: repository and API
 

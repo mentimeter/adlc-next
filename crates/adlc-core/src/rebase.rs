@@ -16,13 +16,13 @@ use std::path::Path;
 /// always has a commit past its base.
 pub const STEPS: [&str; 3] = ["plan", "questions", "plan-approval"];
 
-const RESTART_NEXT: &str = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
+pub(crate) const RESTART_NEXT: &str = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
 
-fn short(oid: &str) -> &str {
+pub(crate) fn short(oid: &str) -> &str {
     &oid[..oid.len().min(12)]
 }
 
-fn git_failure(code: &'static str, what: &str, stderr: &[u8], next: &str) -> Refusal {
+pub(crate) fn git_failure(code: &'static str, what: &str, stderr: &[u8], next: &str) -> Refusal {
     Refusal::new(
         code,
         format!(
@@ -33,7 +33,11 @@ fn git_failure(code: &'static str, what: &str, stderr: &[u8], next: &str) -> Ref
     )
 }
 
-fn trusted(top: &Path, args: &[&str], write: bool) -> Result<std::process::Output, Refusal> {
+pub(crate) fn trusted(
+    top: &Path,
+    args: &[&str],
+    write: bool,
+) -> Result<std::process::Output, Refusal> {
     // The only write is `reset --keep`, which writes files: clone filter drivers stay off.
     let command = if write {
         adlc_evidence::git_checkout_command(top)
@@ -51,7 +55,7 @@ fn trusted(top: &Path, args: &[&str], write: bool) -> Result<std::process::Outpu
     })
 }
 
-fn commit_of(top: &Path, reference: &str) -> Result<Option<String>, Refusal> {
+pub(crate) fn commit_of(top: &Path, reference: &str) -> Result<Option<String>, Refusal> {
     let out = trusted(
         top,
         &[
@@ -71,7 +75,11 @@ fn commit_of(top: &Path, reference: &str) -> Result<Option<String>, Refusal> {
 }
 
 /// The paths that differ between two commits, with git's status letter.
-fn changed_paths(top: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>, Refusal> {
+pub(crate) fn changed_paths(
+    top: &Path,
+    from: &str,
+    to: &str,
+) -> Result<Vec<(char, String)>, Refusal> {
     let out = trusted(
         top,
         &[
@@ -107,7 +115,7 @@ fn changed_paths(top: &Path, from: &str, to: &str) -> Result<Vec<(char, String)>
 /// Paths under a `.adlc` folder that differ between the two bases. The root config is not
 /// listed: [`crate::signals::rederive_at`] derives the run's signals and steps from it again.
 /// The run folders of other runs are not listed either.
-fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String> {
+pub(crate) fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String> {
     let own = format!(".adlc/changes/{run}/");
     changed
         .iter()
@@ -121,7 +129,7 @@ fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String> {
 
 /// Words of the plan files that name a path the old base has and the new base lost: a
 /// `scope` entry of `ticket.json`, or a word in backticks in `spec.md` or `questions.json`.
-fn lost_plan_paths(
+pub(crate) fn lost_plan_paths(
     top: &Path,
     run: &str,
     to: &str,
@@ -205,13 +213,6 @@ pub(crate) fn rebase(
             "Call rebase from the session that holds the run.",
         ));
     }
-    if st.existing_work.is_some() {
-        return Err(Refusal::new(
-            "rebase-existing-work",
-            "An existing-work run proves its commits against their recorded merge-base, so it cannot move onto a newer base.",
-            RESTART_NEXT,
-        ));
-    }
     let step = state::step_id(dir, st.open).unwrap_or_default();
     // An approved run with committed work moves only with the owner (contract 7.1, "Move an
     // approved run onto a newer base"). The checks run here, so the agent learns early.
@@ -267,6 +268,11 @@ pub(crate) fn rebase(
             ));
         }
     }
+    if st.existing_work.is_some() {
+        return crate::existing_work::rebase::rebase(
+            repo, dir, st, request, table, mode, &step, &branch,
+        );
+    }
     let signals = crate::signals::checked(&repo.top, dir, st)?;
     let file = adlc_packs::changes::base(dir)
         .map_err(|e| Refusal::new("signals-state", e.message, e.next))?;
@@ -308,37 +314,7 @@ pub(crate) fn rebase(
         ),
     )?;
 
-    // One refspec into the tracking ref, no tags and no submodules. The fetch never forces the
-    // tracking ref, so a rewritten default branch fails here.
-    let refspec = format!("{remote}:{tracking}");
-    let fetched = trusted(
-        &repo.top,
-        &[
-            "fetch",
-            "--quiet",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--no-recurse-submodules",
-            "origin",
-            &refspec,
-        ],
-        true,
-    )?;
-    if !fetched.status.success() {
-        return Err(git_failure(
-            "rebase-fetch",
-            "fetch",
-            &fetched.stderr,
-            "Check the network and origin's default branch, then call rebase again.",
-        ));
-    }
-    let to = commit_of(&repo.top, &tracking)?.ok_or_else(|| {
-        Refusal::new(
-            "rebase-fetch",
-            format!("{tracking} names no commit after the fetch."),
-            "Check origin's default branch, then call rebase again.",
-        )
-    })?;
+    let to = fetch(repo, &tracking, &remote)?;
     let mut reply = json!({"ok": true, "run": st.run, "step": step, "from": from, "to": to});
     if to == from {
         reply["moved"] = json!(false);
@@ -467,4 +443,39 @@ pub(crate) fn rebase(
     .map_err(|e| crate::engine::state_io(dir, &e))?;
     crate::engine::persist(dir, st, request, &reply, None)?;
     Ok(reply)
+}
+
+/// Fetches origin's default branch into its tracking ref and returns the new tip.
+pub(crate) fn fetch(repo: &Repo, tracking: &str, remote: &str) -> Result<String, Refusal> {
+    // One refspec into the tracking ref, no tags and no submodules. The fetch never forces the
+    // tracking ref, so a rewritten default branch fails here.
+    let refspec = format!("{remote}:{tracking}");
+    let fetched = trusted(
+        &repo.top,
+        &[
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "origin",
+            &refspec,
+        ],
+        true,
+    )?;
+    if !fetched.status.success() {
+        return Err(git_failure(
+            "rebase-fetch",
+            "fetch",
+            &fetched.stderr,
+            "Check the network and origin's default branch, then call rebase again.",
+        ));
+    }
+    commit_of(&repo.top, tracking)?.ok_or_else(|| {
+        Refusal::new(
+            "rebase-fetch",
+            format!("{tracking} names no commit after the fetch."),
+            "Check origin's default branch, then call rebase again.",
+        )
+    })
 }

@@ -409,7 +409,7 @@ fn verifier(top: &Path, to: &str) -> Result<String, Refusal> {
 
 /// Whether the owner's git signs commits: a replayed commit of a signed commit, or a person who
 /// signs every commit.
-fn signs(top: &Path, commits: &[String]) -> Result<bool, Refusal> {
+pub(crate) fn signs(top: &Path, commits: &[String]) -> Result<bool, Refusal> {
     for commit in commits {
         if adlc_evidence::has_signature(top, commit)
             .map_err(|e| refuse("move-read", e.message, e.next))?
