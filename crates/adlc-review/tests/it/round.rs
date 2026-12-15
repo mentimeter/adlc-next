@@ -180,7 +180,6 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
                 Ok(())
             },
         )
-        .unwrap()
     };
     let dispatch = || step::dispatch(&repo.dir).unwrap().unwrap().role;
     let answer = |round, reviewer, reply: serde_json::Value| {
@@ -189,7 +188,7 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
             &reply.to_string(),
         );
     };
-    assert_eq!(advance(), Action::Continue);
+    assert_eq!(advance().unwrap(), Action::Continue);
     assert_eq!(dispatch(), "reviewer.correctness");
     answer(
         1,
@@ -198,22 +197,21 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
             {"severity":"medium","path":"src/a.rs","line":1,"text":"Give the approved test a clearer name."}
         ]}),
     );
-    assert_eq!(advance(), Action::Continue);
+    assert_eq!(advance().unwrap(), Action::Continue);
     assert_eq!(dispatch(), "verifier");
     support::confirm(&repo, "confirmed");
-    assert_eq!(advance(), Action::Continue);
+    assert_eq!(advance().unwrap(), Action::Continue);
     assert_eq!(dispatch(), "fixer");
     assert_eq!(calls.get(), 0);
 
     // The fix gets the scoped rerun and no reviewer round.
     write_test(&repo, "checks_sum");
-    assert_eq!(advance(), Action::Pass);
+    assert_eq!(advance().unwrap(), Action::Pass);
     assert_eq!(calls.get(), 1);
     // A later change to the listed test reopens one round, with the tests reviewer.
     write_test(&repo, "checks_expected_sum");
-    assert_eq!(advance(), Action::Continue);
+    assert_eq!(advance().unwrap(), Action::Continue);
     assert_eq!(dispatch(), "reviewer.correctness");
-    // The round names both reviewers at once.
     assert_eq!(
         step::reviewer_dispatches_kind(&repo.dir, step::Kind::Review)
             .unwrap()
@@ -223,8 +221,9 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
         ["reviewer.correctness", "reviewer.tests"]
     );
     answer(2, "correctness", json!({"findings":[]}));
+    support::waits_for(advance(), "tests");
     answer(2, "tests", json!({"findings":[]}));
-    assert_eq!(advance(), Action::Pass);
+    assert_eq!(advance().unwrap(), Action::Pass);
     assert_eq!(calls.get(), 1);
 }
 
