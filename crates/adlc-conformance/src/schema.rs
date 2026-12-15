@@ -1448,6 +1448,22 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/harness-answers.jsonl",
+        id_prefix: "harness-answers.",
+        fields: &[req("answer", Ty::Str), req("expect", Ty::Obj)],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[req("taken", Ty::Bool), opt("error", Ty::NonEmptyStr)],
+                "expect",
+            )?;
+            if v["expect"]["taken"] == v["expect"].get("error").is_some() {
+                return Err("expect: give error exactly when taken is false".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[

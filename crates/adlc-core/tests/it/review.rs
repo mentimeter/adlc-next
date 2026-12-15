@@ -412,7 +412,7 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
         );
     }
     for path in reply["mayWrite"].as_array().unwrap() {
-        repo.write(path.as_str().unwrap(), r#"{"findings":[]}"#);
+        repo.write(path.as_str().unwrap(), r#"{"findings":[],"complete":true}"#);
     }
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -523,7 +523,7 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     assert_eq!(dispatches.len(), 3, "{reply}");
     // The main agent writes every answer itself.
     for path in reply["mayWrite"].as_array().unwrap() {
-        repo.write(path.as_str().unwrap(), r#"{"findings":[]}"#);
+        repo.write(path.as_str().unwrap(), r#"{"findings":[],"complete":true}"#);
     }
     commit(&repo);
     let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -2405,6 +2405,62 @@ fn why_reviewer_contract_names_the_path_rule() {
     assert_eq!(unknown["refusal"]["code"], "unknown-reviewer");
 }
 
+/// A reviewer answer that does not state that its review finished is never a clean review
+/// (contract §6, "Review: proof of reviewer answers and verdicts"). Each `done` refuses it and
+/// spends a try. After the last try the run hands over, and no statement records a pass.
+#[test]
+fn a_reviewer_cut_off_at_its_step_limit_hands_over_and_is_never_clean() {
+    let repo = Repo::default();
+    let (engine, packet) = keyless_round(&repo);
+    let run = ask(&engine, "status")["run"].as_str().unwrap().to_string();
+    for path in packet["mayWrite"].as_array().unwrap() {
+        let path = path.as_str().unwrap();
+        let text = if path.ends_with("-correctness.json") {
+            r#"{"findings":[]}"#
+        } else {
+            r#"{"findings":[],"complete":true}"#
+        };
+        repo.write(path, text);
+    }
+    commit(&repo);
+    for _ in 0..3 {
+        let refused = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("reviewer.correctness did not state that its review finished"),
+            "{refused}"
+        );
+    }
+    let question = review_handover(&ask(&engine, "next")).clone();
+    assert!(
+        question.to_string().contains("reviewer.correctness"),
+        "{question}"
+    );
+    assert!(
+        !review_results(&repo, &run).contains(&adlc_evidence::StepResult::Pass),
+        "a cut-off reviewer must never pass the review"
+    );
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(
+            repo.top
+                .join(format!(".git/adlc-next/runs/{run}/review.json")),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !state["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|r| r["id"] == "correctness" && r["status"] == "passed"),
+        "{state}"
+    );
+}
+
 /// A keyless review whose round waits for `correctness`, `security` and `tests`.
 fn keyless_round(repo: &Repo) -> (Engine, Value) {
     repo.write(
@@ -2434,7 +2490,9 @@ fn keyless_round(repo: &Repo) -> (Engine, Value) {
 fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
     // `answers` maps a reviewer to its answer; the others have not answered. `tries` is the
     // try count after `dones` calls of `done`.
-    let empty = r#"{"findings":[]}"#;
+    let empty = r#"{"findings":[],"complete":true}"#;
+    // The last text of a subagent that the harness stopped at its step limit.
+    let cut_off = r#"{"findings":[]}"#;
     for (case, answers, dones, tries, names) in [
         (
             "none",
@@ -2470,6 +2528,17 @@ fn a_partial_set_of_reviewer_answers_waits_without_a_try() {
             1,
             1,
             "reviewer.correctness wrote invalid JSON",
+        ),
+        (
+            "an answer cut off at the harness step limit",
+            &[
+                ("tests", empty),
+                ("correctness", cut_off),
+                ("security", empty),
+            ][..],
+            1,
+            1,
+            "reviewer.correctness did not state that its review finished",
         ),
     ] {
         let repo = Repo::default();

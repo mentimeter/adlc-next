@@ -493,7 +493,8 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
     );
     // Answers arrive in any order. A partial set names only the missing reviewer.
     for path in [&paths[2], &paths[0]] {
-        run.repo.write(path, &json!({"findings":[]}).to_string());
+        run.repo
+            .write(path, &json!({"findings":[],"complete":true}).to_string());
     }
     assert_eq!(run.call("done")["refusal"]["code"], "uncommitted-changes");
     run.commit();
@@ -506,8 +507,10 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
             && !message.contains("reviewer.tests"),
         "{partial}"
     );
-    run.repo
-        .write(&paths[1], &json!({"findings":[]}).to_string());
+    run.repo.write(
+        &paths[1],
+        &json!({"findings":[],"complete":true}).to_string(),
+    );
     run.commit();
     let reply = run.call("done");
     assert_eq!(reply["ok"], true, "{reply}");
@@ -534,7 +537,7 @@ fn keyless_confirmed_finding_goes_to_verifier_fixer_and_the_fix_passes() {
         };
         run.repo.write(
             &format!(".adlc/changes/{}/review-r1-{id}.json", run.id),
-            &json!({"findings":findings}).to_string(),
+            &json!({"findings":findings,"complete":true}).to_string(),
         );
     }
     run.commit();

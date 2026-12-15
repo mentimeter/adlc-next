@@ -92,7 +92,10 @@ fn prepare(
 }
 /// The answer rule of a harness packet. Its subagent writes the answer to a file.
 fn harness_rule(answer: &str) -> String {
-    format!("Write one JSON object matching the response schema, and nothing else, to `{answer}`.")
+    format!(
+        "Write one JSON object matching the response schema, and nothing else, to `{answer}`, after you have reviewed the whole packet. {}",
+        findings::COMPLETE_RULE
+    )
 }
 /// A harness subagent writes its answer to a file, so its packet must not forbid tools.
 fn harness_request(
@@ -158,7 +161,7 @@ pub fn harness_packet(
     let resolution = adlc_models::resolve_reviewer(config, &Role::Reviewer(id.into()), &builder);
     let data = packet.render_for(id)?;
     let request = harness_request(
-        adlc_models::call::role_request(&resolution, &data, findings::schema()),
+        adlc_models::call::role_request(&resolution, &data, findings::harness_schema()),
         answer,
     );
     let request = prepare_request(
@@ -170,7 +173,7 @@ pub fn harness_packet(
     Ok(format!(
         "{}\nResponse schema: {}\n{}",
         request.system,
-        findings::schema(),
+        findings::harness_schema(),
         data
     ))
 }
