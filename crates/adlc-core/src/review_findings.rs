@@ -13,9 +13,60 @@ fn names(group: Group) -> (&'static str, &'static str) {
     }
 }
 
-/// The run's findings in their groups, `review` first in each group.
+/// The run-folder file that lists the ids of the findings that a feedback round fixed.
+pub(crate) const FIXED_FILE: &str = "fixed-findings.json";
+/// The schema of [`FIXED_FILE`].
+const FIXED_SCHEMA: &str = "adlc.fixed-findings/1";
+
+/// The ids of the findings that a certified feedback round fixed.
+fn fixed(dir: &Path) -> Vec<String> {
+    std::fs::read(dir.join(FIXED_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|record| record["schema"] == FIXED_SCHEMA)
+        .and_then(|record| serde_json::from_value(record["ids"].clone()).ok())
+        .unwrap_or_default()
+}
+
+/// Records each `finding` item of the run's last feedback round as fixed. The core calls it
+/// when it writes a certificate, so a fixed finding leaves the groups at the round's
+/// certificate. The review records keep the finding, so its id is never given again.
+pub(crate) fn mark_fixed(dir: &Path) -> std::io::Result<()> {
+    let Some(round) = std::fs::read(dir.join(crate::reopen::ROUND_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|round| round["schema"] == crate::reopen::ROUND_SCHEMA)
+    else {
+        return Ok(());
+    };
+    let mut ids = fixed(dir);
+    let before = ids.len();
+    for item in round["items"].as_array().into_iter().flatten() {
+        if item["kind"] == crate::feedback::FINDING_KIND
+            && let Some(id) = item["id"].as_str()
+            && !ids.iter().any(|known| known == id)
+        {
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.len() == before {
+        return Ok(());
+    }
+    let record = json!({"schema": FIXED_SCHEMA, "ids": ids});
+    adlc_evidence::write_atomic(
+        &dir.join(FIXED_FILE),
+        &serde_json::to_vec_pretty(&record).expect("the fixed record is JSON"),
+    )
+}
+
+/// The run's findings in their groups, `review` first in each group. A finding that a
+/// certified feedback round fixed is left out.
 fn grouped(dir: &Path) -> Vec<(Group, Vec<(&'static str, Unfixed)>)> {
-    let all = adlc_review::state::unfixed(dir);
+    let fixed = fixed(dir);
+    let all: Vec<_> = adlc_review::state::unfixed(dir)
+        .into_iter()
+        .filter(|(_, entry)| !fixed.contains(&entry.id))
+        .collect();
     Group::ALL
         .into_iter()
         .map(|group| {

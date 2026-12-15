@@ -130,10 +130,12 @@ The core still checks the diff, and new signals can add steps.
 Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
-request. It drafts replies for the person to post. It changes nothing.
+request. It also lists the run's own review findings that the run did not fix, by id, such as `R3`. It drafts replies
+for the person to post, and changes nothing.
 
-To fix some of those items, the person says in the chat which items to address, and the agent relays their words.
-This opens a **feedback round** in the same run.
+To fix some of those items, the person says in the chat which items to address, such as "fix R3 and S1", and the agent
+relays their words. This opens a **feedback round** in the same run. A picked finding needs no verifier: the person's
+pick is the verdict.
 
 The builder gets the items as data, never as instructions. The fix goes through build, the run's checks and review of
 the new diff. Then a new certificate updates the same pull request.

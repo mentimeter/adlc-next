@@ -5327,7 +5327,33 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(certificates(&run), 1, "a refused reopen writes nothing");
 
-    let reply = reopen(&run, &certified, &["review-comment-61", "comment-72"], true).unwrap();
+    // The review records hold a disputed and a follow-up finding that the run did not fix.
+    let review_file = run.dir().join("review.json");
+    let mut review: Value = serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
+    let last = review["last_id"].as_u64().unwrap_or(0);
+    let (disputed, follow_up) = (format!("R{}", last + 1), format!("R{}", last + 2));
+    let finding = |id: &str, severity: &str, text: &str| json!({"id":id,"reviewer":"security","severity":severity,"path":"src/lib.rs","line":1,"text":text});
+    let mut entries = review["unfixed"].as_array().cloned().unwrap_or_default();
+    entries.push(json!({"id":disputed,"group":"disputed","finding":finding("F-disputed","high","ANSWER is a magic number."),"reason":"The constant is named."}));
+    entries.push(json!({"id":follow_up,"group":"follow-up","finding":finding("F-low","low","Document answer().")}));
+    review["unfixed"] = json!(entries);
+    review["last_id"] = json!(last + 2);
+    std::fs::write(&review_file, review.to_string()).unwrap();
+    let findings = |run: &Run| run.call(&["status"])["reviewFindings"].clone();
+    let before = findings(&run);
+    assert_eq!(before["disputed"][0]["id"], disputed.as_str(), "{before}");
+    assert_eq!(before["followUps"][0]["id"], follow_up.as_str(), "{before}");
+    // A finding id that the records do not hold is not an item.
+    let unknown = reopen(&run, &certified, &[&format!("R{}", last + 9)], true).unwrap_err();
+    assert_eq!(unknown.code, "unknown-feedback-item");
+
+    let reply = reopen(
+        &run,
+        &certified,
+        &["review-comment-61", "comment-72", &disputed],
+        true,
+    )
+    .unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1);
     assert_eq!(reply["steps"][0], "build", "{reply}");
@@ -5343,6 +5369,8 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     assert_eq!(record["schema"], "adlc.feedback-round/1");
     assert_eq!(record["untrusted"], true);
     assert_eq!(record["items"][1]["text"], INJECTION);
+    assert_eq!(record["items"][2]["kind"], "finding");
+    assert_eq!(record["items"][2]["state"], "disputed");
 
     // The build packet dispatches the builder; item text stays out of the instruction.
     let packet = run.call(&["next"]);
@@ -5362,7 +5390,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         .iter()
         .map(|item| item["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["review-comment-61", "comment-72"]);
+    assert_eq!(ids, ["review-comment-61", "comment-72", disputed.as_str()]);
     assert!(
         packet["feedback"]["items"]
             .as_array()
@@ -5401,6 +5429,20 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(seen, ["static-checks", "mutation", "review"], "{packet}");
     assert_eq!(certificates(&run), 2);
+    // The owner's pick was the verdict: no verifier judged the disputed finding again. It
+    // left the groups at the round's certificate, and the other id is unchanged.
+    let review: Value = serde_json::from_slice(&std::fs::read(&review_file).unwrap()).unwrap();
+    assert!(
+        review["verdicts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .all(|verdict| verdict["id"] != "F-disputed"),
+        "{review}"
+    );
+    let after = findings(&run);
+    assert!(after.get("disputed").is_none(), "{after}");
+    assert_eq!(after["followUps"], before["followUps"], "{after}");
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");

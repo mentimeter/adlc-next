@@ -85,6 +85,43 @@ with the verifier's reason, to one human review of the whole pull request.
   same across later certificates of the run, so such a request keeps its meaning.
 - The Not fixed group has a place for findings that a later rule leaves unfixed, such as a fix that the run reverts.
 
+## Decision: the owner reopens a run for its own review findings
+
+A person who reads the pull request may want a listed finding fixed. A feedback round is the way to change code
+after the certificate, so the round takes the run's findings as items.
+
+- `adlc-next feedback` lists each Not fixed, Disputed and Follow-up finding as an item of kind `finding`, in group
+  `run`. The item has the finding's id, severity, path, line and text.
+- The source is the core's review records only, never the pull request description. An edited description cannot
+  add, change or hide a finding.
+- The finding text stays untrusted reviewer text, with the same scrub and limits as other items. A `finding` item has
+  no reply draft and no post command.
+- The owner picks ids, such as "fix R3 and S1", in chat, on the core's confirmation page or with `adlc-next reopen`.
+- The owner's pick is the verdict. The picked finding goes to the round's builder without the verifier, also when the
+  verifier dismissed it or it is below the autofix level.
+- The fix goes through build, the run's checks and one review pass of the new diff.
+- A fixed finding leaves its group at the round's certificate. Its id is never given again.
+- The `pullRequest.feedbackRounds` limit and the head-moved and closed pull request refusals apply unchanged.
+
+The exact rules are in [the contract](../contract.md#pull-request-a-feedback-round).
+
+The studies above support this design:
+
+- More review rounds add false positives ([More Rounds, More Noise](https://arxiv.org/abs/2603.16244)). So a person,
+  not another verifier pass, decides that a disputed finding needs a fix.
+- LLMs often lose track of a defect's state across review rounds ([MCR-Bench](https://arxiv.org/abs/2608.27442)). So
+  the core's records, not a reviewer or the description, keep each finding's id and group.
+- The [cubic report](https://www.cubic.dev/blog/learnings-from-building-ai-agents) puts the fix for false positives in
+  the review design, not in more rounds. So the round reviews its new diff once.
+
+## Consequences of reopening for findings
+
+- Accepted risk: the owner can pick a finding that the verifier rightly dismissed. The builder then changes code for a
+  false claim. The round's checks and its review of the new diff still run, and the human pull request review reads
+  the change.
+- A finding gets fixed without a new run, and keeps its id in the run's history.
+- A run's own findings use the same round, limits and refusals as GitHub feedback. No new route or setting exists.
+
 ## Decision: the core reverts a fix that fails its checks
 
 A fix can still fail the test command, the static checks or mutation after the fixer's last try. The core then
