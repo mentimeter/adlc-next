@@ -2168,6 +2168,13 @@ fn checked_done_reads_once_and_runs_the_check_without_live_batches() {
         "one done must discover the repository once"
     );
     assert_eq!(
+        starts(&events, |args| args
+            .iter()
+            .any(|arg| arg == "--show-object-format")),
+        1,
+        "the repository lookup names the object format for the whole request"
+    );
+    assert_eq!(
         starts(&events, |args| args.iter().any(|arg| arg == "status")),
         2,
         "build: one checked done needs only the pre-check and post-check status reads"

@@ -469,6 +469,27 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         Stage::Questions => "questions",
         Stage::Approval => "plan-approval",
     };
+    // A source that needs a missing MCP server stops planning first, before any other rule,
+    // so the planner can stop without a whole spec (contract §7.2, "Linked material").
+    if !matches!(stage, Stage::Approval) {
+        let spec = std::fs::read_to_string(
+            ctx.top
+                .join(".adlc")
+                .join("changes")
+                .join(ctx.run)
+                .join("spec.md"),
+        )
+        .unwrap_or_default();
+        match crate::links::no_mcp(ctx.state_dir, &spec, ctx.answers) {
+            Some(Ok(question)) => {
+                return Outcome::Ask {
+                    questions: vec![question],
+                };
+            }
+            Some(Err((message, next))) => return Outcome::NotReady { message, next },
+            None => {}
+        }
+    }
     if let Err(error) = crate::existing_work::ticket::check_reserved_questions(ctx) {
         return Outcome::NotReady {
             message: error.message,

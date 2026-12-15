@@ -496,7 +496,7 @@ pub const VERBS: &[Verb] = &[
                           add missing repository test, signing and model settings;
                           --learn-ci also adds the weekly learn job to CI, which signs its learn
                           statements unless --unsigned; --verify-ci also adds a CI job that
-                          checks each pull request's certificate with a pinned release",
+                          checks each pull request's certificate with the newest public release",
     },
     Verb {
         name: "settings",
