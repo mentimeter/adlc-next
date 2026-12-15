@@ -1,4 +1,5 @@
-use crate::Result;
+use crate::{Result, findings::Severity};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 
@@ -11,7 +12,61 @@ pub struct Rules {
 #[derive(Debug)]
 pub struct Settings {
     pub rounds: u8,
+    /// The repository default of `review.autofix`, or `None` when the config does not set it.
+    pub autofix: Option<Autofix>,
     pub reviewers: BTreeMap<String, Rules>,
+}
+/// The `review.autofix` level: the lowest severity that the verifier checks and the fixer
+/// fixes. Findings below it become follow-ups (contract §6, "Review: rounds").
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Autofix {
+    High,
+    #[default]
+    Medium,
+    Low,
+}
+impl Autofix {
+    pub const VALUES: [&'static str; 3] = ["high", "medium", "low"];
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "high" => Some(Self::High),
+            "medium" => Some(Self::Medium),
+            "low" => Some(Self::Low),
+            _ => None,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+    /// The lowest severity at this level.
+    pub fn floor(self) -> Severity {
+        match self {
+            Self::High => Severity::High,
+            Self::Medium => Severity::Medium,
+            Self::Low => Severity::Low,
+        }
+    }
+    /// The verifier checks this finding and the fixer fixes it when confirmed.
+    pub fn covers(self, severity: Severity) -> bool {
+        severity >= self.floor()
+    }
+}
+/// The `review.autofix` value of a config object, without the other review keys.
+/// A run reads it from the run base at start.
+pub fn autofix(value: &Value) -> Result<Option<Autofix>> {
+    let Some(value) = value.get("review").and_then(|review| review.get("autofix")) else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .and_then(Autofix::parse)
+        .map(Some)
+        .ok_or_else(|| invalid("review.autofix", "Use high, medium or low"))
 }
 fn invalid(key: &str, fix: &str) -> String {
     format!("Invalid {key}. {fix} in .adlc/config.json and retry.")
@@ -19,6 +74,7 @@ fn invalid(key: &str, fix: &str) -> String {
 pub fn parse(value: &Value) -> Result<Settings> {
     let mut settings = Settings {
         rounds: 2,
+        autofix: None,
         reviewers: BTreeMap::new(),
     };
     let root = value
@@ -31,7 +87,7 @@ pub fn parse(value: &Value) -> Result<Settings> {
         .as_object()
         .ok_or_else(|| invalid("review", "Use an object"))?;
     for key in review.keys() {
-        if !["rounds", "reviewers", "lintRules", "evalMaxCost"].contains(&key.as_str()) {
+        if !["rounds", "autofix", "reviewers", "lintRules", "evalMaxCost"].contains(&key.as_str()) {
             return Err(invalid(&format!("review.{key}"), "Remove the unknown key"));
         }
     }
@@ -51,6 +107,7 @@ pub fn parse(value: &Value) -> Result<Settings> {
             .ok_or_else(|| invalid("review.rounds", "Use an integer from 1 to 5"))?
             as u8;
     }
+    settings.autofix = autofix(value)?;
     let Some(reviewers) = review.get("reviewers") else {
         return Ok(settings);
     };

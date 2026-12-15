@@ -1,6 +1,7 @@
 //! Personal choices and advisory working-tree defaults. Worktree behaviour lives in `worktree`.
 use crate::refusal::Refusal;
 pub use adlc_paths::config::PlanReview;
+use adlc_review::config::Autofix;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json, value::RawValue};
 use std::{
@@ -50,6 +51,9 @@ pub struct Settings {
     /// The personal human gate level. Only a standing grant carries it into a run
     /// (contract §12, "Run grants"): on its own it loosens no gate.
     pub human_gates_level: Option<adlc_signals::gates::Level>,
+    /// The personal `review.autofix` level, or `None` when the personal file does not set
+    /// it. It wins over the repository default when a run starts.
+    pub review_autofix: Option<Autofix>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -68,6 +72,7 @@ impl Default for Settings {
             questions_level: QuestionsLevel::default(),
             notify_waiting: false,
             human_gates_level: None,
+            review_autofix: None,
         }
     }
 }
@@ -205,6 +210,29 @@ fn definitions() -> Vec<Definition> {
                     json!(true),
                     "Express",
                     "Use the express lane for plans that meet its risk checks.",
+                ),
+            ],
+        },
+        Definition {
+            key: "review.autofix",
+            title: "Review autofix",
+            meaning: "Choose which confirmed review findings the fixer fixes. The others become follow-ups. A run keeps the level it started with.",
+            default: json!("medium"),
+            options: vec![
+                option(
+                    json!("high"),
+                    "High",
+                    "Fix high and critical findings. Medium and low findings become follow-ups.",
+                ),
+                option(
+                    json!("medium"),
+                    "Medium",
+                    "Also fix medium findings. Low findings become follow-ups.",
+                ),
+                option(
+                    json!("low"),
+                    "Low",
+                    "Check and fix every confirmed finding, also low ones.",
                 ),
             ],
         },
@@ -413,7 +441,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -428,6 +456,7 @@ fn read_object(path: &Path, optional: bool) -> Result<Value, Refusal> {
             "owner",
             "planReview",
             "approval",
+            "review",
             "branch",
             "session",
             "task",
@@ -693,6 +722,14 @@ impl Settings {
                     human_gates_level: adlc_signals::gates::Level::parse(&text(
                         "humanGates.level",
                     )?),
+                    review_autofix: {
+                        let definition = definitions
+                            .iter()
+                            .find(|d| d.key == "review.autofix")
+                            .expect("known setting");
+                        selected(&value, definition, path)?
+                            .and_then(|value| value.as_str().and_then(Autofix::parse))
+                    },
                     ..Self::default()
                 }
             }
@@ -716,6 +753,35 @@ impl Settings {
         review.team |= self.plan_review_team;
         Ok(review)
     }
+}
+
+/// The `review.autofix` level that a new run fixes (contract §6, "Review: rounds"). An eval
+/// run takes its `review` policy. Otherwise the personal value wins over the run base's
+/// `review.autofix`, and the default is `medium`. The working tree never changes it.
+pub(crate) fn run_autofix(
+    personal: Option<Autofix>,
+    repo: &crate::git::Repo,
+    st: &crate::state::RunState,
+    eval: Option<&crate::eval::EvalMode>,
+) -> Result<Autofix, Refusal> {
+    if let Some(mode) = eval {
+        return Ok(mode.review_autofix());
+    }
+    if let Some(level) = personal {
+        return Ok(level);
+    }
+    Ok(crate::signals::run_base_config(repo, st)?
+        .as_ref()
+        .map(repository_autofix)
+        .transpose()?
+        .flatten()
+        .unwrap_or_default())
+}
+
+/// The `review.autofix` value of a repository config.
+pub(crate) fn repository_autofix(value: &Value) -> Result<Option<Autofix>, Refusal> {
+    adlc_review::config::autofix(value)
+        .map_err(|message| Refusal::new("config", message, "Fix .adlc/config.json, then retry."))
 }
 
 pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusal> {
@@ -802,12 +868,19 @@ impl Context {
                 read_sections(
                     path,
                     true,
-                    &["pullRequest", "worktree", "owner", adlc_signals::gates::KEY],
+                    &[
+                        "pullRequest",
+                        "worktree",
+                        "owner",
+                        "review",
+                        adlc_signals::gates::KEY,
+                    ],
                 )
             })
             .transpose()?
             .unwrap_or(json!({}));
         let review = repository_plan_review(&config)?;
+        let autofix = repository_autofix(&config)?;
         let repository_gates = repository_human_gates(&config)?;
         // Mirror BasePolicy's repository-relative data-path rules, but read the working tree.
         // This is advice, not the gate's trusted-base policy enforcement.
@@ -873,6 +946,12 @@ impl Context {
             }
             if definition.key == "planReview.team" && review.team {
                 current = json!(true);
+                source = "repository";
+            }
+            if definition.key == "review.autofix"
+                && let Some(level) = autofix
+            {
+                current = json!(level.as_str());
                 source = "repository";
             }
             if let Some(path) = &file

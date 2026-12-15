@@ -6,6 +6,7 @@ Each term has one meaning in these docs.
 |---|---|
 | **ADLC** | The Agentic Development Lifecycle: a software process designed around the ways AI agents fail. See [agenticlifecycle.ai](https://www.agenticlifecycle.ai/). |
 | **Agent skill** | A `SKILL.md` file with a short procedure that an agent loads when its description fits the task. Claude Code and OpenCode both read `.claude/skills/<name>/SKILL.md`. `adlc-next learn propose` proposes one for mutants that keep surviving in a folder. See [the contract](contract.md#propose-learnings-adlc-next-learn-propose). |
+| **Autofix level** | The `review.autofix` setting: `high`, `medium` (default) or `low`. It names the lowest severity of review finding that the verifier checks and the fixer fixes. Findings below it become follow-ups. A run keeps the level that it started with. See [the contract](contract.md#review-rounds). |
 | **Adapter** | A small plugin that connects one harness to the core. It forwards events and holds no logic. |
 | **Main agent** | The AI session that the owner talks to. It relays questions and dispatches subagents. It writes code only on the `minimal` path. |
 | **Builder** | An AI subagent that writes tests and code. |
@@ -52,4 +53,4 @@ Each term has one meaning in these docs.
 | **Switched build** | One build of a private copy of the source that holds every mutant of a change, each behind a switch. A mutant is then one test run with its switch set, without a rebuild. See [the contract](contract.md#mutation-switched-build). |
 | **Ticket** | `ticket.json`: the machine data of a run, such as the request, signals, steps and answers. |
 | **Trust root** | A file that controls the process, such as CI workflows, agent instructions or `.adlc/config.json`. A change to one needs approval. |
-| **Verifier** | An AI subagent that checks each review finding against the code, to filter out invented ones. |
+| **Verifier** | An AI subagent that checks each review finding at or above the [autofix level](#autofix-level) against the code, to filter out invented ones. |

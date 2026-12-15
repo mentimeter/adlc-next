@@ -856,7 +856,16 @@ impl Engine {
                 published_refs: vec![],
                 branch_pushed: None,
                 publication: adlc_evidence::Namespace::Adlc,
+                review_autofix: None,
             };
+            // The run fixes its autofix level now, so a later change of a setting cannot
+            // change it (contract §6, "Review: rounds").
+            st.review_autofix = Some(crate::settings::run_autofix(
+                settings.review_autofix,
+                repo,
+                &st,
+                self.eval.as_ref(),
+            )?);
             if let Some(mode) = &self.eval {
                 mode.write_record(&dir, &st.run)?;
             }

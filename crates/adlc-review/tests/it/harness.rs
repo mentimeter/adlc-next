@@ -18,6 +18,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         signals: vec!["behavior-change".into()],
         config,
         provider: None,
+        autofix: Default::default(),
     }
 }
 fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
