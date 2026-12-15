@@ -46,10 +46,9 @@ pub(crate) fn check(view: &git::View, diff: &Diff, policy: &BasePolicy) -> Outco
     {
         return Outcome::Skipped;
     }
-    if let Some(path) = paths
-        .iter()
-        .find(|path| path.split('/').any(|part| part == ".adlc"))
-    {
+    if let Some(path) = paths.iter().find(|path| {
+        path.split('/').any(|part| part == ".adlc") && !adlc_signals::living_spec(path)
+    }) {
         return Outcome::NotApplied(format!(
             "the path {} is adlc-next data or configuration",
             crate::report::name(path)

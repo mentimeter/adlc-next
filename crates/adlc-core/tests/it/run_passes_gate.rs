@@ -6503,6 +6503,8 @@ fn a_move_from_the_core_page_moves_the_run_once() {
         &[
             (".github/workflows/verify.yml", MOVE_VERIFIER),
             ("merged.md", "Merged upstream\n"),
+            // A living spec is documentation: its change does not refuse the move.
+            (".adlc/specs/auth.md", "# Auth\n"),
         ],
     );
     let root = run.serve_as(

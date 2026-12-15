@@ -10,7 +10,8 @@ use adlc_packs::external::{External, Loaded, ManualCheck};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// The run folders and other core files. Their paths never make a rule active.
+/// The run folders and other core files. Their paths never make a rule active. The living
+/// specs under `.adlc/specs/` are documents: their paths can.
 const CORE_FILES: &str = ".adlc/";
 
 /// The manual checks of the active packs in `packs` that apply to a `planned` entry (a path
@@ -30,7 +31,7 @@ pub fn select(packs: &[External], planned: &[String], changed: &[String]) -> Vec
         });
         let changes = changed
             .iter()
-            .filter(|path| !path.starts_with(CORE_FILES))
+            .filter(|path| !path.starts_with(CORE_FILES) || adlc_signals::living_spec(path))
             .any(|path| external.config.applies_to(path));
         if plans || changes {
             checks.extend(pack.manual_checks());

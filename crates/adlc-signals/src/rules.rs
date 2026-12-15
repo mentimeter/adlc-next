@@ -124,6 +124,7 @@ fn ownership_only(path: &str, mode_changed: bool) -> bool {
     if mode_changed {
         return false;
     }
+    let living = living_spec(path);
     let path = fold_case(path);
     let windows = fold_windows_names(&path);
     let names = [path.as_str(), windows.as_str()];
@@ -131,11 +132,11 @@ fn ownership_only(path: &str, mode_changed: bool) -> bool {
         .iter()
         .any(|path| suffixes(path).any(|path| OWNERSHIP.contains(&path)));
     let other = names.iter().any(|path| {
-        suffixes(path).any(|path| {
+        suffixes(path).enumerate().any(|(at, path)| {
             TRUST
                 .iter()
                 .filter(|p| !OWNERSHIP.contains(p))
-                .any(|p| matches(p, path) || p.strip_suffix("/**") == Some(path))
+                .any(|p| root_hit(p, path, living && at == 0))
         })
     });
     ownership && !other
@@ -143,18 +144,28 @@ fn ownership_only(path: &str, mode_changed: bool) -> bool {
 /// Built-in roots match at any depth, by folded case and by the Windows name without
 /// trailing dots and spaces. A root listed for the repository root also matches in a
 /// subfolder, as tools read nested copies too.
+///
+/// A living spec (`.adlc/specs/**`, see [`living_spec`]) skips the `.adlc/**` root. The skip
+/// holds for the whole path only: a deeper `.adlc` folder under the specs is still a root.
 fn built_in(path: &str, mode_changed: bool) -> bool {
+    let living = living_spec(path);
     let path = fold_case(path);
     let windows = fold_windows_names(&path);
     [path.as_str(), windows.as_str()].into_iter().any(|path| {
-        suffixes(path).any(|path| {
+        suffixes(path).enumerate().any(|(at, path)| {
             TRUST.iter().any(|p| {
-                matches(p, path)
-                    || p.strip_suffix("/**") == Some(path)
-                    || (mode_changed && root_parent(p, path))
+                root_hit(p, path, living && at == 0) || (mode_changed && root_parent(p, path))
             })
         })
     })
+}
+/// The built-in root that a living spec skips.
+const ADLC_ROOT: &str = ".adlc/**";
+/// Whether the built-in root `pattern` matches `path`, or names the folder `path`. `spec` is
+/// whether `path` is a whole living spec: it never meets the `.adlc/**` root.
+fn root_hit(pattern: &str, path: &str, spec: bool) -> bool {
+    !(spec && pattern == ADLC_ROOT)
+        && (matches(pattern, path) || pattern.strip_suffix("/**") == Some(path))
 }
 /// The path and each tail of it that starts at a folder boundary.
 fn suffixes(path: &str) -> impl Iterator<Item = &str> {
@@ -281,10 +292,11 @@ fn path_rules(path: &str, repo: &RepoRules, request: bool, mode_changed: bool) -
     out
 }
 /// The fixed floor of the human gate policy: `.adlc/**` at the repository root, except
-/// `.adlc/changes/`. The root folds case and Windows names, as the built-in trust roots do.
-/// The exemption matches only the exact spelling, as the run-data exemption does.
+/// `.adlc/changes/` and the living specs under `.adlc/specs/`. The root folds case and Windows
+/// names, as the built-in trust roots do. The exemptions match only the exact spelling, as the
+/// run-data exemption does.
 pub fn floor(path: &str) -> bool {
-    if path.starts_with(".adlc/changes/") {
+    if path.starts_with(".adlc/changes/") || living_spec(path) {
         return false;
     }
     let folded = fold_windows_names(&fold_case(path));

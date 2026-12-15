@@ -1327,8 +1327,9 @@ trust root `.adlc/**` still covers adlc-next's configuration then: a change to i
 
 With the section, a changed path raises the signal when it is one of these:
 
-- `.adlc/**` at the repository root, except `.adlc/changes/`. The root folds case and Windows names, as the built-in
-  trust roots do (§5, "Exact rules for the initial signals"). The exemption matches only the exact spelling.
+- `.adlc/**` at the repository root, except `.adlc/changes/` and the living specs under `.adlc/specs/` (§5, "Living
+  specs"). The root folds case and Windows names, as the built-in trust roots do (§5, "Exact rules for the initial
+  signals"). The exemptions match only the exact spelling.
 - The file that `policy` names in `.adlc/config.json`. This file is the organisation policy. It is also a trust root,
   wherever it lives.
 - A path that matches a `humanGates.floorPaths` glob.
@@ -1553,7 +1554,40 @@ Matching rules for trust roots:
   `.cargo` and `lib/.cargo` count, but `lib` does not.
 - The run-data exemption applies first.
 - Deleted and renamed-away roots still raise the signal.
-- Repository settings cannot remove a built-in root.
+- Repository settings cannot remove a built-in root. The exemption for living specs below is built in the same way: no
+  setting adds it, removes it or widens it.
+
+#### Living specs
+
+A **living spec** is a file under `.adlc/specs/`. It describes what a capability does, and people and agents read it
+as documentation. It does not configure an agent, the gate or the core, and the core never reads it as a rule. So a
+change to a living spec is a change to a document, as a change under `docs/` is.
+
+- The built-in root `.adlc/**` does not match a living spec. The fixed floor of the human gate policy (§12) does not
+  match it either. Every file type counts, not only `.md` files.
+- Every other built-in root still matches a path under the folder, at any depth. `.adlc/specs/AGENTS.md`,
+  `.adlc/specs/REVIEW.md`, `.adlc/specs/install.sh` and `.adlc/specs/.claude/settings.json` are trust roots. A
+  CODEOWNERS file there raises `ownership-change`. A `.adlc` folder deeper in the path, as in
+  `.adlc/specs/a/.adlc/config.json`, is a trust root too.
+- Repository settings still apply to a path under the folder. A path that `trust-root-change` lists, a path that
+  `floorPaths` lists and the `policy` file still raise their signals there.
+- A path is a living spec only when all of these hold:
+  - It starts with `.adlc/specs/` at the repository root, in exactly this spelling. It does not fold case or Windows
+    names. `.ADLC/specs/x.md`, `.adlc./specs/x.md` and `web/.adlc/specs/x.md` stay under `.adlc/**`.
+  - At least one name follows the folder. The entry `.adlc/specs` itself stays a trust root, also as a link.
+  - No part after the folder is empty, `.`, `..` or made of only dots and spaces, and no `\` is in it. A path that is
+    not normalised, as in `.adlc/specs/../config.json`, stays under `.adlc/**`. The rules read request and spec words
+    without normalising them, so this check also holds for them.
+- The link rules (below, after "Why a person decides") apply first. A link under the folder whose target reaches a trust root raises
+  `trust-root-change`. A link at `.adlc/specs`, the folder itself, is a trust root.
+- Where the core and the gate treat a path under the folder as a document:
+  - the signal rules `trust-root-change` and `gate-policy-change`, and the fixed floor of the decision gates (§12);
+  - the check for a move onto a newer base (§7.1): a change under the folder between the two bases does not refuse
+    `rebase-rules-changed`;
+  - `gate.exemptPaths` (§10, "Exempt paths");
+  - the diff of an earlier round in a review packet (§11);
+  - the paths that make a manual rule check apply (§7.2).
+- Team rules never import a path under `.adlc/`, living specs included (§11.2).
 
 #### Ownership-only changes
 
@@ -2333,7 +2367,8 @@ The run's checks read the test commands and the checks from `.adlc/config.json` 
   that the owner adds at `test-first` counts ("`test-first` without a test command").
 - `adlc-next doctor` and the planning steps read the config in the working tree (`At::Worktree`).
 - A later change to the config in the change has no effect on the run's checks. Such a change raises
-  `trust-root-change`, because the trust root covers `.adlc/**` (§5).
+  `trust-root-change`, because the trust root covers `.adlc/**` (§5). The living specs under `.adlc/specs/` are not
+  config (§5, "Living specs").
 
 #### A test of test-first is wrong
 
@@ -4554,7 +4589,7 @@ A reopened round's packet lists, as read-only context, the paths that the run ch
 change. It also carries earlier diffs, in this order of priority:
 
 1. the earlier diff of each file that the new change changes again,
-2. the files that the review protects: the config, the spec and the ticket. A path under `.adlc/` gets no diff.
+2. the files that the review protects: the config, the spec and the ticket. A path under `.adlc/` gets no diff, except a living spec (§5, "Living specs").
 
 Findings still cite only the new diff. The earlier diffs are capped at 128 KiB of serialized entries. An entry whose
 diff does not fit keeps only its path, and later entries still get their diff when it fits. Before the context would
@@ -7998,7 +8033,7 @@ The core checks every input before it asks the owner and before its first write.
 | `rebase-fetch` | The fetch of origin's default branch failed. |
 | `move-current` | The run base is already the tip of origin's default branch. |
 | `rebase-not-forward` | The tip of origin's default branch does not contain the run base. |
-| `rebase-rules-changed` | A path under a `.adlc` folder differs between the two bases, other than the folders of other runs under `.adlc/changes/`. An approved run keeps its config, rules and proof inputs. |
+| `rebase-rules-changed` | A path under a `.adlc` folder differs between the two bases, other than the folders of other runs under `.adlc/changes/` and the living specs under `.adlc/specs/` (§5). An approved run keeps its config, rules and proof inputs. |
 | `move-verifier` | The newer base cannot check a moved run (see "The verifier" below). |
 | `move-cancelled` | The owner did not type `move`. |
 | `move-stale` | The run, its branch or origin's default branch changed between the confirmation and the run lock. |
@@ -8728,8 +8763,8 @@ Then the core moves the run:
    recurse into submodules and writes no `FETCH_HEAD`. A failed fetch refuses `rebase-fetch`.
 2. When the new tip is the run base, nothing moves. The reply has `"moved":false`.
 3. The new tip must contain the run base. Otherwise the core refuses `rebase-not-forward`.
-4. No path under a `.adlc` folder may differ between the two bases, except `.adlc/config.json` at the root and the
-   folders of other runs under `.adlc/changes/`. Otherwise the core refuses `rebase-rules-changed` and lists the
+4. No path under a `.adlc` folder may differ between the two bases, except `.adlc/config.json` at the root, the
+   folders of other runs under `.adlc/changes/` and the living specs under `.adlc/specs/` (§5, "Living specs"). Otherwise the core refuses `rebase-rules-changed` and lists the
    paths.
 5. It derives the run's signals and steps again on the new base, as `start` does (§5). See "Signals on the new
    base" below.
@@ -9688,12 +9723,13 @@ share.
 - A decision after the plan needs a person when the run changes the gate policy or the code owners. This floor is
   fixed. It holds when any of these hold, even when the signals miss the path:
   - the signal `gate-policy-change` or `ownership-change`;
-  - a changed path under `.adlc/` outside `.adlc/changes/`, by folded case and Windows name as for the trust roots
-    (§5). The core also refuses a change in another run's folder under `.adlc/changes/`; the gate does not;
+  - a changed path under `.adlc/` outside `.adlc/changes/` and outside the living specs under `.adlc/specs/`, by
+    folded case and Windows name as for the trust roots (§5). The core also refuses a change in another run's folder under `.adlc/changes/`; the gate does not;
   - a changed path that a `floorPaths` entry of the base's `.adlc/config.json` or of the organisation policy matches,
     or that lies in a folder that the entry names;
   - in the core only, an entry of the plan's change list that meets a `floorPaths` entry or `.adlc/` outside the
-    run's own folder, by the same rule as for `paths` caps. A `paths` cap below `grant` that the change list meets
+    run's own folder and outside the living specs (a path or a glob that starts with `.adlc/specs/`), by the same rule
+    as for `paths` caps. A `paths` cap below `grant` that the change list meets
     also keeps the decision with a person;
   - a change to the organisation policy file, which holds the grant keys too;
   - a change to a CODEOWNERS file.
@@ -10871,7 +10907,7 @@ A rule applies when its pack applies to one of these paths:
 | Path | Match |
 |---|---|
 | An entry of the plan's change list: the `scope` of the run's ticket | A pack glob may match a path under the entry, as for `humanGates` `paths` (§12) |
-| A path that the run changed since its base, outside `.adlc/` | A pack glob matches the path |
+| A path that the run changed since its base, outside `.adlc/` except the living specs under `.adlc/specs/` | A pack glob matches the path |
 
 The core reads the packs and the config from the run base only. When it cannot read them, the field is absent.
 
@@ -17726,7 +17762,8 @@ config cannot set it. An entry that is not a relative glob refuses verification.
 A pull request passes without a run when all of these hold:
 
 - Every changed path matches an entry. For a rename, the old path must match too.
-- No changed path has a `.adlc` folder in it. So run data and adlc-next configuration never qualify.
+- No changed path has a `.adlc` folder in it, except the living specs under `.adlc/specs/` (§5, "Living specs"). So
+  run data and adlc-next configuration never qualify.
 - The signals that the gate computes from the diff hold none of `trust-root-change`, `gate-policy-change`,
   `ownership-change` and `sensitive-code`.
 
@@ -17745,7 +17782,7 @@ The exempt path rule (gate.exemptPaths) did not apply: <reason>. The normal rule
 
 The rule is in [`exempt.rs`](../crates/adlc-gate/src/exempt.rs). The
 [exempt path tests](../crates/adlc-gate/tests/it/exempt_paths.rs) cover a passing pull request, a path outside the
-globs, a trust root, adlc-next data, a list in the pull request's config and an invalid list.
+globs, a trust root, adlc-next data, a living spec, a list in the pull request's config and an invalid list.
 
 #### Human gate decisions
 

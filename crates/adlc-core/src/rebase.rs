@@ -123,6 +123,7 @@ pub(crate) fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String
         .filter(|path| path.split('/').any(|part| part == ".adlc"))
         .filter(|path| path.as_str() != ".adlc/config.json")
         .filter(|path| !path.starts_with(".adlc/changes/") || path.starts_with(&own))
+        .filter(|path| !adlc_signals::living_spec(path))
         .cloned()
         .collect()
 }

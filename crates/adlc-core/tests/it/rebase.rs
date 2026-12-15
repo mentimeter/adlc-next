@@ -151,6 +151,8 @@ fn a_run_at_plan_moves_onto_the_newest_default_branch() {
         &[
             ("merged.md", "Merged\n"),
             (".adlc/changes/T-OTHER/ticket.json", "{}\n"),
+            // A living spec is documentation: its change does not refuse the move.
+            (".adlc/specs/auth.md", "# Auth\n"),
         ],
     );
     // An uncommitted plan file in the run folder survives the move.
