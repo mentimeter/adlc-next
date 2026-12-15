@@ -10,6 +10,11 @@ use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// The schema of the record. Version 2 adds `schema` and `followUps`. A later section joins the
+/// record as one more optional top-level key, so the version stays 2 for a section that an
+/// older reader can skip.
+pub const SCHEMA: &str = "adlc.decision-record/2";
+
 /// The record's path, relative to the repository root.
 pub fn path(run: &str) -> String {
     format!(".adlc/changes/{run}/{DECISION_RECORD}")
@@ -235,14 +240,44 @@ pub fn build(st: &RunState) -> Value {
         decisions.insert(at, repin_entry(repin));
     }
     decisions.extend(stop_entry(st, &answers));
-    json!({"run": st.run, "decisions": decisions})
+    let mut record = Map::new();
+    record.insert("schema".into(), json!(SCHEMA));
+    record.insert("run".into(), json!(st.run));
+    record.insert("decisions".into(), Value::Array(decisions));
+    // Each optional section is absent when it is empty.
+    if !st.follow_ups.is_empty() {
+        record.insert("followUps".into(), Value::Array(st.follow_ups.clone()));
+    }
+    Value::Object(record)
+}
+
+/// Takes the run's current review findings that it does not fix into `st`, for the record.
+/// `finishing` leaves out the findings of the pending feedback round, as its certificate does.
+pub(crate) fn refresh_follow_ups(st: &mut RunState, dir: &Path, finishing: bool) {
+    st.follow_ups = crate::review_findings::record_entries(dir, finishing);
 }
 
 /// Whether the record has at least one entry.
 pub fn has_entries(st: &RunState) -> bool {
-    build(st)["decisions"]
-        .as_array()
-        .is_some_and(|decisions| !decisions.is_empty())
+    let record = build(st);
+    ["decisions", "followUps"].iter().any(|key| {
+        record[*key]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+    })
+}
+
+/// The `followUps` that the committed record at `HEAD` holds for `run`, for a clone whose
+/// run folder has no review records. Empty when the record is missing or unreadable.
+pub(crate) fn committed_follow_ups(top: &Path, run: &str) -> Vec<Value> {
+    let record = path(run);
+    read(top, &["cat-file", "blob", &format!("HEAD:{record}")])
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok())
+        .filter(|record| record["schema"] == SCHEMA)
+        .and_then(|record| record["followUps"].as_array().cloned())
+        .unwrap_or_default()
 }
 
 /// The exact bytes the core writes for a run's record.
@@ -917,6 +952,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
         let _ = crate::state::append_log(&dir, &event);
         return;
     }
+    refresh_follow_ups(st, &dir, false);
     match write(&repo.top, st) {
         Ok(commit) => {
             event["outcome"] = json!(if commit.is_some() {
@@ -1145,6 +1181,48 @@ mod tests {
             answer("handover-build", "accept", None, AnswerBy::Owner, 40),
         ];
         st
+    }
+
+    #[test]
+    fn follow_ups_are_committed_and_readable_after_the_run_folder_is_gone() {
+        let repo = crate::testutil::temp_repo("decision-record-follow-ups");
+        let top: &Path = &repo;
+        git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
+        let mut st = state();
+        st.branch = Some("master".into());
+        // No decision and no finding: no record.
+        assert!(!has_entries(&st));
+        assert_eq!(
+            build(&st),
+            json!({"schema": SCHEMA, "run": "T-1", "decisions": []})
+        );
+        // Findings alone make a record.
+        let entry = json!({"id":"R1","group":"followUps","step":"review","severity":"low","reviewer":"review","path":"src/a.rs","line":4,"text":"Name it."});
+        let disputed = json!({"id":"S1","group":"disputed","step":"second-opinion","severity":"high","reviewer":"second-opinion","path":"src/b.rs","line":9,"text":"Race.","reason":"Locked."});
+        st.follow_ups = vec![entry.clone(), disputed.clone()];
+        assert!(has_entries(&st));
+        write(top, &mut st).unwrap().expect("a new commit");
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(top.join(path("T-1"))).unwrap()).unwrap();
+        assert_eq!(record["schema"], SCHEMA);
+        assert_eq!(record["followUps"], json!([entry, disputed]));
+        // Another clone has the committed file and no run folder.
+        std::fs::remove_file(top.join(path("T-1"))).unwrap();
+        assert_eq!(
+            committed_follow_ups(top, "T-1"),
+            vec![entry.clone(), disputed.clone()]
+        );
+        assert!(committed_follow_ups(top, "T-2").is_empty());
+        let nothing = crate::testutil::temp_dir("decision-record-no-run-folder");
+        let groups = crate::review_findings::groups_or_record(top, &nothing, "T-1")
+            .expect("from the record");
+        assert_eq!(
+            groups,
+            json!({
+                "disputed": [{"id":"S1","step":"second-opinion","severity":"high","reviewer":"second-opinion","path":"src/b.rs","line":9,"text":"Race.","reason":"Locked."}],
+                "followUps": [{"id":"R1","step":"review","severity":"low","reviewer":"review","path":"src/a.rs","line":4,"text":"Name it."}],
+            })
+        );
     }
 
     #[test]

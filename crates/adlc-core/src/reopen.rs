@@ -890,7 +890,8 @@ pub(crate) fn check(
     }
     require_clean(repo)?;
     let snapshot = snapshot(&repo.top, number)?;
-    let findings = crate::review_findings::groups(&dir).unwrap_or_default();
+    let findings =
+        crate::review_findings::groups_or_record(&repo.top, &dir, &st.run).unwrap_or_default();
     let listing =
         feedback::collect(&snapshot, &recorded_head, &findings).map_err(feedback::host_refusal)?;
     let pull_request = &listing["pullRequest"];

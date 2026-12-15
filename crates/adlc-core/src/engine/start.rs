@@ -834,6 +834,7 @@ impl Engine {
                 stopped_at: None,
                 stopped_step: None,
                 decision_record: None,
+                follow_ups: Vec::new(),
                 team_review_skip: None,
                 rebases: Vec::new(),
                 base_move: None,

@@ -1055,6 +1055,64 @@ fn the_description_follows_the_template_and_the_spec_of_the_run() {
 }
 
 #[test]
+fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() {
+    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use serde_json::json;
+    let repo = Repo::new();
+    commit_file(&repo, ".github/pull_request_template.md", "## Why\n");
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+    );
+    let start =
+        engine.handle(&json!({"session":"sections","op":"start","request":"Synthetic change"}));
+    let run = start["run"].as_str().unwrap();
+    let dir = state::run_dir(&discover(&repo.0).unwrap().common_dir, run);
+    let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});
+    let review = json!({
+        "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+        "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+        "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+        "evidence": [], "last_id": 2,
+        "unfixed": [
+            {"id": "R1", "group": "follow-up", "finding": finding("F-1", "low")},
+            {"id": "R2", "group": "disputed", "finding": finding("F-2", "high"), "reason": "Locked."},
+        ],
+    });
+    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let done = |text: &str| engine.handle(&json!({"session":"sections","op":"done","text":text}));
+
+    // Without the sections, the agent's text passes: the core adds them.
+    let text = "## Why\n\nSynthetic change for a reader.\n";
+    let saved = done(text);
+    assert_eq!(saved["ok"], true, "{saved}");
+    assert!(
+        saved["notice"]
+            .as_str()
+            .unwrap()
+            .contains("The core added the sections"),
+        "{saved}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
+        format!(
+            "{}\n\n## ADLC: disputed\n\n- **R2** (high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n<small>To act on one, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n- **R1** (low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n<small>To act on one, ask your agent to \"fix R1\".</small>\n",
+            text.trim_end()
+        )
+    );
+    // The agent does not write a section of the core.
+    let own = done("## Why\n\nSynthetic change for a reader.\n\n## ADLC follow-ups\n\n- R1\n");
+    assert_eq!(own["refusal"]["code"], "pull-request-description", "{own}");
+    assert!(
+        own["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`core-sections` (line 5)"),
+        "{own}"
+    );
+}
+
+#[test]
 fn done_with_text_checks_the_description_and_saves_the_body_file() {
     use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
     use serde_json::json;

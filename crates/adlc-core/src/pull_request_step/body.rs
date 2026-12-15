@@ -479,12 +479,54 @@ fn section_budget(title: &str) -> Option<usize> {
     }
 }
 
-/// Every problem of `body` under `rules`.
+/// Whether each visible line is in one of the core's follow-up sections: from the section's
+/// heading to the next heading of its level or a higher one.
+fn core_lines(visible: &[&str]) -> Vec<bool> {
+    let mut inside: Option<usize> = None;
+    visible
+        .iter()
+        .map(|line| {
+            if let Some((level, title)) = heading(line) {
+                if super::follow_ups::is_title(title) {
+                    inside = Some(level);
+                } else if inside.is_some_and(|section| level <= section) {
+                    inside = None;
+                }
+            }
+            inside.is_some()
+        })
+        .collect()
+}
+
+/// The problem when an agent's `text` holds a section that only the core writes.
+pub(crate) fn core_sections_problem(text: &str) -> Option<Problem> {
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let (states, _) = line_states(&lines);
+    let visible: Vec<&str> = states.iter().map(visible_line).collect();
+    let line = visible.iter().position(|line| {
+        heading(line).is_some_and(|(_, title)| super::follow_ups::is_title(title))
+    })?;
+    Some(Problem {
+        rule: "core-sections",
+        line: Some(line + 1),
+        fix: "Remove this section. The core writes the sections for the review findings that the run did not fix, and adds them when it saves the description.".into(),
+    })
+}
+
+/// Every problem of `body` under `rules`. The core's follow-up sections count only for the
+/// `review-findings` rule: no other rule reads them.
 pub(crate) fn check(body: &str, rules: &Rules) -> Report {
     let normalized = body.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
     let (states, unclosed) = line_states(&lines);
-    let visible: Vec<&str> = states.iter().map(visible_line).collect();
+    let everything: Vec<&str> = states.iter().map(visible_line).collect();
+    let core = core_lines(&everything);
+    let visible: Vec<&str> = everything
+        .iter()
+        .zip(&core)
+        .map(|(line, core)| if *core { "" } else { *line })
+        .collect();
     let mut report = Report::default();
 
     if let Some((path, headings)) = &rules.template {
@@ -571,7 +613,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
     }
 
     for (index, state) in states.iter().enumerate() {
-        if state.fence || state.fence_marker || state.hidden {
+        if state.fence || state.fence_marker || state.hidden || core[index] {
             continue;
         }
         let text = without_inline_code(&state.text);
@@ -604,7 +646,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
     }
 
     for (index, state) in states.iter().enumerate() {
-        if state.hidden || state.fence_marker {
+        if state.hidden || state.fence_marker || core[index] {
             continue;
         }
         let command = if state.fence {
@@ -657,7 +699,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         .finding_ids
         .iter()
         .filter(|id| {
-            !visible
+            !everything
                 .iter()
                 .any(|line| names_an_id(line, std::slice::from_ref(id)))
         })
@@ -668,7 +710,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
             "review-findings",
             None,
             format!(
-                "List each review finding that the run did not fix by its id, under its group name Not fixed, Disputed or Follow-ups, outside a folded block. Missing: {}.",
+                "Each review finding that the run did not fix needs a visible line that names its id. The core writes these lines in its own sections when it saves the description: call done with `text` again, then run `gh pr edit` with the body file. Missing: {}.",
                 missing.join(", ")
             ),
         );
@@ -858,6 +900,36 @@ mod tests {
 
     fn names(problems: &[Problem]) -> Vec<&'static str> {
         problems.iter().map(|problem| problem.rule).collect()
+    }
+
+    #[test]
+    fn a_core_section_in_the_agents_text_is_refused() {
+        for (name, text, line) in [
+            ("none", "## Why\n\nText.\n", None),
+            (
+                "follow-ups",
+                "## Why\n\nText.\n\n## ADLC follow-ups\n\n- R1\n",
+                Some(5),
+            ),
+            (
+                "emoji and case",
+                "## Why\n\n## 🧭 adlc: Not fixed\n",
+                Some(3),
+            ),
+            ("in a fence", "```\n## ADLC: disputed\n```\n", None),
+            (
+                "in a fold",
+                "<details>\n\n## ADLC: disputed\n\n</details>\n",
+                None,
+            ),
+            ("another title", "## ADLC notes\n\n## Not fixed\n", None),
+        ] {
+            assert_eq!(
+                core_sections_problem(text).map(|problem| problem.line),
+                line.map(Some),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -1057,6 +1129,31 @@ mod tests {
                 with_ids(&["R1", "R2", "R4", "S1"]),
                 &[],
                 &[],
+            ),
+            (
+                "the core's sections skip every length and link rule and name the ids",
+                format!(
+                    "{}\n\n## ADLC: not fixed\n\n- **R1** (low) [src/a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3): {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n\n<small>To act on one, ask your agent to \"fix R1\".</small>\n\n## ADLC follow-ups\n\n- **S1** (low) src/b.rs:1: {}\n- **S2** (low) src/c.rs:1: {}\n",
+                    good(),
+                    words(60, "x"),
+                    words(60, "y"),
+                    words(60, "z"),
+                    words(60, "w"),
+                ),
+                with_ids(&["R1", "S1", "S2"]),
+                &[],
+                &[],
+            ),
+            (
+                "a section that is not the core's still counts against the budgets",
+                format!(
+                    "{}\n\n## ADLC notes\n\n- **R1** (low): {}\n",
+                    good(),
+                    words(80, "x"),
+                ),
+                with_ids(&["R1"]),
+                &[],
+                &["sentence-length", "bullet-length"],
             ),
             (
                 "no review finding asks for no group",

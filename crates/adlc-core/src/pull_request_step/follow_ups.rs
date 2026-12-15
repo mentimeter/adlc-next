@@ -1,0 +1,546 @@
+//! The sections that the core writes into the description for the review findings that the run
+//! does not fix (contract §6, "`pull-request`: the follow-up sections").
+//!
+//! The agent never writes them. A finding's text is a reviewer's, so each entry is one line
+//! with the markup escaped. The description check does not count these sections against any
+//! length rule.
+
+use adlc_review::state::{Group, Unfixed};
+use std::path::Path;
+
+/// The most characters of a finding's text or reason in a section.
+const MAX_TEXT_CHARS: usize = 300;
+/// The most characters of a finding's path in a link label.
+const MAX_PATH_CHARS: usize = 120;
+/// The most bytes of a diff that the core reads to move one line.
+const MAX_DIFF_BYTES: usize = 1 << 20;
+/// The file types that GitHub renders. A link to one needs `?plain=1` to show its lines.
+const RENDERED: &[&str] = &["md", "rst", "adoc", "ipynb", "svg", "csv"];
+
+/// The heading title of each group's section.
+pub(crate) fn title(group: Group) -> &'static str {
+    match group {
+        Group::NotFixed => "ADLC: not fixed",
+        Group::Disputed => "ADLC: disputed",
+        Group::FollowUp => "ADLC follow-ups",
+    }
+}
+
+/// Whether a heading title is the title of one of the core's sections.
+pub(crate) fn is_title(heading: &str) -> bool {
+    let key = super::body::heading_key(heading);
+    Group::ALL
+        .into_iter()
+        .any(|group| super::body::heading_key(title(group)) == key)
+}
+
+/// `path` with each byte but an unreserved one or `/` as `%XX`.
+pub(crate) fn percent_path(path: &str) -> String {
+    let mut out = String::new();
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Whether the blob URL of `path` needs `?plain=1` to show a line.
+fn rendered(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, extension)| {
+        RENDERED
+            .iter()
+            .any(|known| extension.eq_ignore_ascii_case(known))
+    })
+}
+
+/// A repository path that is safe to put in a link: relative, with no `.` or `..` part.
+fn safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.chars().any(char::is_control)
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
+/// Untrusted reviewer text on one line: control characters and white space become one space, a
+/// backtick becomes an apostrophe, and the text is cut to `max` characters.
+fn one_line(text: &str, max: usize) -> String {
+    let words = text
+        .chars()
+        .map(|ch| match ch {
+            '`' => '\'',
+            ch if ch.is_control() || ch.is_whitespace() => ' ',
+            ch => ch,
+        })
+        .collect::<String>();
+    let joined = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= max {
+        return joined;
+    }
+    let mut cut: String = joined.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// `text` as plain Markdown text: no link, emphasis, table cell or HTML.
+fn plain(text: &str) -> String {
+    let mut out = String::new();
+    for ch in text.chars() {
+        match ch {
+            '\\' | '*' | '_' | '[' | ']' | '~' | '|' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            ch => out.push(ch),
+        }
+    }
+    out
+}
+
+/// A link label: plain text without brackets, so it cannot end the label.
+fn label(text: &str) -> String {
+    plain(&text.replace(['[', ']'], ""))
+}
+
+/// The hunks `(old start, old count, new start, new count)` of a zero-context diff.
+fn hunks(diff: &str) -> Vec<(u32, u32, u32, u32)> {
+    let number = |text: &str| {
+        let (start, count) = text.split_once(',').unwrap_or((text, "1"));
+        Some((start.parse().ok()?, count.parse().ok()?))
+    };
+    diff.lines()
+        .filter_map(|line| {
+            let rest = line.strip_prefix("@@ -")?;
+            let (old, rest) = rest.split_once(" +")?;
+            let (new, _) = rest.split_once(" @@")?;
+            let ((a, b), (c, d)) = (number(old)?, number(new)?);
+            Some((a, b, c, d))
+        })
+        .collect()
+}
+
+/// The new number of old line `line`, or `None` when a hunk changed it.
+fn map_line(hunks: &[(u32, u32, u32, u32)], line: u32) -> Option<u32> {
+    let mut shift = 0_i64;
+    for &(start, old, _, new) in hunks {
+        if old == 0 {
+            // An insertion goes after old line `start`.
+            if line <= start {
+                break;
+            }
+        } else if line < start {
+            break;
+        } else if line < start + old {
+            return None;
+        }
+        shift += i64::from(new) - i64::from(old);
+    }
+    u32::try_from(i64::from(line) + shift)
+        .ok()
+        .filter(|mapped| *mapped >= 1)
+}
+
+/// Where a finding's line is at the certified commit.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// The line, after it moved to match the certified commit.
+    Line(u32),
+    /// The file is there, but the core could not move the line.
+    File,
+    /// The file is not in the certified commit.
+    Missing,
+}
+
+fn has(top: &Path, rev: &str, path: &str) -> bool {
+    super::commit_has(top, rev, path)
+}
+
+/// The zero-context diff of `path` from the tree `tree` to `commit`.
+fn diff(top: &Path, tree: &str, commit: &str, path: &str) -> Option<String> {
+    let mut command = adlc_evidence::git_read_command(top).ok()?;
+    command
+        .args([
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            "--unified=0",
+            tree,
+            commit,
+            "--",
+            path,
+        ])
+        .stdin(std::process::Stdio::null());
+    let output = adlc_evidence::git_output_limited(&mut command, &[], MAX_DIFF_BYTES).ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn locate(top: &Path, commit: &str, entry: &Unfixed) -> Place {
+    let path = entry.finding.path.as_str();
+    if !safe_path(path) || !has(top, commit, path) {
+        return Place::Missing;
+    }
+    let Some(tree) = entry.tree.as_deref() else {
+        return Place::File;
+    };
+    if !adlc_evidence::object_id(tree) || !has(top, tree, path) {
+        return Place::File;
+    }
+    let Some(text) = diff(top, tree, commit, path) else {
+        return Place::File;
+    };
+    if text.trim().is_empty() {
+        return Place::Line(entry.finding.line);
+    }
+    // A diff with no hunk, such as a change of a binary file, moves nothing.
+    match map_line(&hunks(&text), entry.finding.line) {
+        Some(line) if text.contains("\n@@ ") || text.starts_with("@@ ") => Place::Line(line),
+        _ => Place::File,
+    }
+}
+
+/// The permalink of `path` at `commit`, with `line` when it has one.
+fn permalink(top: &Path, commit: &str, path: &str, line: Option<u32>) -> Option<String> {
+    let base = super::blob_url(top, commit, path)?;
+    Some(match line {
+        Some(line) if rendered(path) => format!("{base}?plain=1#L{line}"),
+        Some(line) => format!("{base}#L{line}"),
+        None => base,
+    })
+}
+
+/// One entry: `- **R1** (low) [path:line](permalink): text`.
+fn entry_line(top: &Path, certified: Option<&str>, group: Group, entry: &Unfixed) -> String {
+    let finding = &entry.finding;
+    let severity = serde_json::to_value(finding.severity)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    let shown = one_line(&finding.path, MAX_PATH_CHARS);
+    let place = certified.map(|commit| locate(top, commit, entry));
+    let target = |line: Option<u32>| {
+        certified.and_then(|commit| permalink(top, commit, &finding.path, line))
+    };
+    let at = match place {
+        Some(Place::Line(line)) => match target(Some(line)) {
+            Some(url) => format!("[{}:{line}]({url})", label(&shown)),
+            None => format!("{}:{line}", plain(&shown)),
+        },
+        Some(Place::File) => match target(None) {
+            Some(url) => format!(
+                "[{}]({url}) (line {} when reviewed; the code changed since)",
+                label(&shown),
+                finding.line
+            ),
+            None => format!("{}:{}", plain(&shown), finding.line),
+        },
+        Some(Place::Missing) => format!(
+            "{}:{} (not in the certified commit)",
+            plain(&shown),
+            finding.line
+        ),
+        None => format!("{}:{}", plain(&shown), finding.line),
+    };
+    let reason = entry.reason.as_deref().map_or_else(String::new, |reason| {
+        let name = if group == Group::Disputed {
+            "Verifier reason"
+        } else {
+            "Reason"
+        };
+        format!(" {name}: {}", plain(&one_line(reason, MAX_TEXT_CHARS)))
+    });
+    format!(
+        "- **{}** ({severity}) {at}: {}{reason}",
+        entry.id,
+        plain(&one_line(&finding.text, MAX_TEXT_CHARS))
+    )
+}
+
+/// The sections for the run's findings, each as `## title`, its entries and a hint line, with a
+/// blank line between sections. Empty when the run has no such finding. `certified` is the
+/// certified commit that the links point at.
+pub(crate) fn sections(top: &Path, dir: &Path, certified: Option<&str>) -> String {
+    let mut sections = Vec::new();
+    for (group, entries) in crate::review_findings::grouped(dir) {
+        let Some((_, first)) = entries.first() else {
+            continue;
+        };
+        let mut section = format!("## {}\n\n", title(group));
+        for (_, entry) in &entries {
+            section.push_str(&entry_line(top, certified, group, entry));
+            section.push('\n');
+        }
+        let commit = certified
+            .map(|commit| {
+                format!(
+                    " Links point at the certified commit {}, with each line moved to match it.",
+                    commit.chars().take(7).collect::<String>()
+                )
+            })
+            .unwrap_or_default();
+        section.push_str(&format!(
+            "\n<small>To act on one, ask your agent to \"fix {}\".{commit}</small>\n",
+            first.id
+        ));
+        sections.push(section);
+    }
+    sections.join("\n")
+}
+
+/// The sentence of the `pull-request` instruction about the core's sections, or `None` when the
+/// run has no finding that it does not fix.
+pub(crate) fn instruction(dir: &Path) -> Option<String> {
+    let ids = crate::review_findings::ids(dir);
+    (!ids.is_empty()).then(|| {
+        format!(
+            " The core adds the review findings that the run did not fix ({}) to the description, in the sections \"{}\", \"{}\" and \"{}\". Do not write those sections or list the findings yourself. The length rules skip them.",
+            ids.join(", "),
+            title(Group::NotFixed),
+            title(Group::Disputed),
+            title(Group::FollowUp)
+        )
+    })
+}
+
+/// `text` with the core's `sections` after it.
+pub(crate) fn append(text: &str, sections: &str) -> String {
+    if sections.is_empty() {
+        return text.to_owned();
+    }
+    format!("{}\n\n{sections}", text.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_line_moves_with_the_edits_before_it_and_stops_in_an_edited_hunk() {
+        // Each case: a diff, the old line, the new line.
+        let cases: &[(&str, u32, Option<u32>)] = &[
+            ("", 7, Some(7)),
+            // Three lines inserted after old line 2.
+            ("@@ -2,0 +3,3 @@\n+a\n+b\n+c\n", 2, Some(2)),
+            ("@@ -2,0 +3,3 @@\n+a\n+b\n+c\n", 3, Some(6)),
+            // Old lines 5 and 6 replaced by one line.
+            ("@@ -5,2 +5 @@\n-a\n-b\n+c\n", 4, Some(4)),
+            ("@@ -5,2 +5 @@\n-a\n-b\n+c\n", 5, None),
+            ("@@ -5,2 +5 @@\n-a\n-b\n+c\n", 6, None),
+            ("@@ -5,2 +5 @@\n-a\n-b\n+c\n", 7, Some(6)),
+            // Two hunks: one line removed at 1, two inserted after old line 10.
+            ("@@ -1 +0,0 @@\n-a\n@@ -10,0 +10,2 @@\n+x\n+y\n", 9, Some(8)),
+            (
+                "@@ -1 +0,0 @@\n-a\n@@ -10,0 +10,2 @@\n+x\n+y\n",
+                11,
+                Some(12),
+            ),
+            // The only hunk removes old line 1.
+            ("@@ -1 +0,0 @@\n-a\n", 1, None),
+        ];
+        for (diff, line, want) in cases {
+            assert_eq!(map_line(&hunks(diff), *line), *want, "{diff:?} line {line}");
+        }
+    }
+
+    #[test]
+    fn a_link_is_encoded_and_the_anchor_follows_the_file_type() {
+        assert_eq!(
+            percent_path("docs/a b/ü(1)#.md"),
+            "docs/a%20b/%C3%BC%281%29%23.md"
+        );
+        for (path, plain_mark) in [
+            ("a/readme.md", true),
+            ("a/B.IPYNB", true),
+            ("a/x.svg", true),
+            ("a/x.csv", true),
+            ("a/x.rst", true),
+            ("a/x.adoc", true),
+            ("a/x.rs", false),
+            ("a/md", false),
+            ("a/x.md.rs", false),
+        ] {
+            assert_eq!(rendered(path), plain_mark, "{path}");
+        }
+        for (path, safe) in [
+            ("src/a.rs", true),
+            ("../a.rs", false),
+            ("/etc/passwd", false),
+            ("a//b", false),
+            ("a/./b", false),
+            ("a\\b", false),
+            ("", false),
+        ] {
+            assert_eq!(safe_path(path), safe, "{path}");
+        }
+    }
+
+    /// A repository with a reviewed commit and a later certified commit, and a review record
+    /// with one finding for each place: moved, in the same file, in an edited hunk, in a rendered
+    /// file with a space in its name, in a missing file, at an unsafe path, and with no tree.
+    #[test]
+    fn the_sections_link_the_certified_commit_and_say_where_a_line_moved() {
+        let repo = crate::testutil::temp_repo("follow-up-sections");
+        let top: &Path = &repo;
+        let git = |args: &[&str]| crate::testutil::git(top, args).unwrap();
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/example/project.git",
+        ]);
+        let lines = |stem: &str| (1..=10).map(|n| format!("{stem}{n}\n")).collect::<String>();
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::create_dir_all(top.join("docs")).unwrap();
+        std::fs::write(top.join("src/a.rs"), lines("a")).unwrap();
+        std::fs::write(top.join("src/b.rs"), lines("b")).unwrap();
+        std::fs::write(top.join("docs/Read me.md"), lines("m")).unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "Reviewed"]);
+        let tree = git(&["rev-parse", "HEAD^{tree}"]).trim().to_owned();
+        // Two lines go in at the top of a.rs, and line 3 of b.rs changes.
+        std::fs::write(top.join("src/a.rs"), format!("x\ny\n{}", lines("a"))).unwrap();
+        std::fs::write(
+            top.join("src/b.rs"),
+            lines("b").replace("b3\n", "changed\n"),
+        )
+        .unwrap();
+        git(&["commit", "-q", "-am", "Fix"]);
+        let certified = git(&["rev-parse", "HEAD"]).trim().to_owned();
+
+        let finding = |id: &str, severity: &str, path: &str, line: u32, text: &str| {
+            json!({"id": format!("{id}-1"), "reviewer": "review", "severity": severity,
+                "path": path, "line": line, "text": text})
+        };
+        let entry =
+            |id: &str, group: &str, finding: Value, reason: Option<&str>, tree: Option<&str>| {
+                let mut entry = json!({"id": id, "group": group, "finding": finding});
+                if let Some(reason) = reason {
+                    entry["reason"] = json!(reason);
+                }
+                if let Some(tree) = tree {
+                    entry["tree"] = json!(tree);
+                }
+                entry
+            };
+        let unfixed = vec![
+            entry(
+                "R1",
+                "follow-up",
+                finding("a", "low", "src/a.rs", 8, "Name the *limit*."),
+                None,
+                Some(&tree),
+            ),
+            entry(
+                "R2",
+                "disputed",
+                finding("b", "high", "docs/Read me.md", 2, "A <b>race</b>."),
+                Some("Locked."),
+                Some(&tree),
+            ),
+            entry(
+                "R3",
+                "not-fixed",
+                finding("c", "medium", "src/b.rs", 3, "Leak."),
+                Some("The tests failed."),
+                Some(&tree),
+            ),
+            entry(
+                "R4",
+                "follow-up",
+                finding("d", "low", "src/gone.rs", 1, "Gone."),
+                None,
+                Some(&tree),
+            ),
+            entry(
+                "R5",
+                "follow-up",
+                finding("e", "low", "../etc/passwd", 1, "Unsafe."),
+                None,
+                Some(&tree),
+            ),
+            entry(
+                "R6",
+                "follow-up",
+                finding("f", "low", "src/a.rs", 2, "No tree."),
+                None,
+                None,
+            ),
+        ];
+        let dir = crate::testutil::temp_dir("follow-up-sections-run");
+        let state = json!({
+            "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": tree,
+            "documents_from": tree, "reviewers": ["review"], "may_write": [], "frozen": [],
+            "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+            "evidence": [], "unfixed": unfixed, "last_id": 6,
+        });
+        std::fs::write(dir.join("review.json"), state.to_string()).unwrap();
+
+        let base = format!("https://github.com/example/project/blob/{certified}");
+        let hint = |first: &str| {
+            format!(
+                "<small>To act on one, ask your agent to \"fix {first}\". Links point at the certified commit {}, with each line moved to match it.</small>",
+                &certified[..7]
+            )
+        };
+        let want = format!(
+            "## ADLC: not fixed\n\n- **R3** (medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
+            hint("R3"),
+            hint("R2"),
+            hint("R1"),
+        );
+        assert_eq!(sections(top, &dir, Some(&certified)), want);
+
+        // The sections pass the description check and add nothing to its word budgets.
+        let text = "A reader asked for retries.\n\n- Retry three times.\n";
+        let full = append(text, &sections(top, &dir, Some(&certified)));
+        assert!(full.starts_with(
+            "A reader asked for retries.\n\n- Retry three times.\n\n## ADLC: not fixed\n"
+        ));
+        let rules = super::super::body::Rules {
+            finding_ids: ["R1", "R2", "R3", "R4", "R5", "R6"]
+                .map(String::from)
+                .to_vec(),
+            ..Default::default()
+        };
+        let report = super::super::body::check(&full, &rules);
+        assert_eq!(
+            (report.refusals, report.notices),
+            (vec![], vec![]),
+            "{full}"
+        );
+        assert_eq!(append(text, ""), text);
+        // Without a certified commit, an entry is plain text.
+        let plain_text = sections(top, &dir, None);
+        assert!(
+            plain_text.contains("- **R1** (low) src/a.rs:8: Name the \\*limit\\*.\n"),
+            "{plain_text}"
+        );
+        assert!(!plain_text.contains("https://"), "{plain_text}");
+    }
+
+    #[test]
+    fn reviewer_text_cannot_add_markup() {
+        let text = "Fix `x`.\n\n# Heading <details> [a](b) *bold* <!-- c --> & more";
+        let line = plain(&one_line(text, MAX_TEXT_CHARS));
+        assert!(!line.contains('\n') && !line.contains('`'), "{line}");
+        assert!(!line.contains('<') && !line.contains('>'), "{line}");
+        assert_eq!(
+            line,
+            "Fix 'x'. # Heading &lt;details&gt; \\[a\\](b) \\*bold\\* &lt;!-- c --&gt; &amp; more"
+        );
+    }
+}

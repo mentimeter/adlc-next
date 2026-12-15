@@ -209,11 +209,12 @@ pub(crate) fn caveats(top: &Path, dir: &Path, run: &str, without_you: Option<&st
     {
         lines.push("The advisory check checked no package.".into());
     }
-    if let Some(findings) = crate::review_findings::sentence(
-        dir,
-        "Review did not fix these findings. List each one by its id under its group name:",
-    ) {
-        lines.push(findings);
+    let ids = crate::review_findings::ids(dir);
+    if !ids.is_empty() {
+        lines.push(format!(
+            "Review did not fix these findings: {}. The core lists them in the description, in its own sections. Do not list them yourself.",
+            ids.join(", ")
+        ));
     }
     if let Some(explained) = crate::mutation_explanations::sentence(
         dir,
@@ -348,8 +349,24 @@ pub(crate) fn save_description(
     open_pull: Option<u64>,
 ) -> Result<String, Refusal> {
     let facts = Facts::read(top, dir, run);
-    let report = body::check(text, &facts.rules());
     let path = crate::path_text::run_path(&dir.join(BODY_FILE));
+    // The core adds its follow-up sections to the agent's text, then checks the whole.
+    let sections = super::follow_ups::sections(top, dir, facts.certified.as_deref());
+    let full = super::follow_ups::append(text, &sections);
+    let mut report = body::check(&full, &facts.rules());
+    if let Some(problem) = body::core_sections_problem(text) {
+        report.refusals.insert(0, problem);
+    }
+    if full.len() > MAX_DESCRIPTION_BYTES {
+        report.refusals.push(body::Problem {
+            rule: "description-size",
+            line: None,
+            fix: format!(
+                "With the core's follow-up sections, the description is {} bytes. Shorten your text so that the whole stays under {MAX_DESCRIPTION_BYTES} bytes.",
+                full.len()
+            ),
+        });
+    }
     if !report.refusals.is_empty() {
         return Err(Refusal::new(
             "pull-request-description",
@@ -360,14 +377,14 @@ pub(crate) fn save_description(
             "Fix each problem, then call done with `text` set to the whole description again. The core saves nothing until the check passes.",
         ));
     }
-    std::fs::write(dir.join(BODY_FILE), text).map_err(|e| {
+    std::fs::write(dir.join(BODY_FILE), &full).map_err(|e| {
         Refusal::new(
             "state-io",
             format!("Cannot write {}: {e}.", path.display()),
             "Make the run folder writable, then call done with `text` again.",
         )
     })?;
-    let notices = if report.notices.is_empty() {
+    let mut notices = if report.notices.is_empty() {
         String::new()
     } else {
         format!(
@@ -375,6 +392,11 @@ pub(crate) fn save_description(
             body::list(&report.notices)
         )
     };
+    if !sections.is_empty() {
+        notices.push_str(
+            " The core added the sections for the review findings that the run did not fix.",
+        );
+    }
     let branch = saved_state(dir)["branch"]
         .as_str()
         .unwrap_or("<branch>")
@@ -434,7 +456,7 @@ mod tests {
             "checked no package",
             "Decided without the owner, by the human gate policy or an away answer: D1: CSV, by the policy.",
             "declares no screenshot tool, so the run took none. A reviewer attaches it.",
-            "List each one by its id under its group name: Disputed: R1 (high) `src/lib.rs:3` (review, review), reviewer text: \"Overflow.\", verifier reason: \"The value is capped.\".",
+            "Review did not fix these findings: R1. The core lists them in the description, in its own sections. Do not list them yourself.",
         ] {
             assert!(
                 caveats.iter().any(|line| line.contains(wanted)),
@@ -473,7 +495,7 @@ mod tests {
             "- Spec link: https://github.com/example/project/blob/aaa/x\n",
             "is `^fix`",
             "- The mutation step ran no mutants",
-            "Disputed: R1 (high) `src/lib.rs:3`",
+            "Review did not fix these findings: R1.",
             "````markdown\n## Why\n\n```md\nfenced\n```\n````\n",
             "\n> Lead with the user\n",
             "the core comments `[take shots]` on the pull request",

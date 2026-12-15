@@ -31,11 +31,28 @@ fn decision_record_vectors_pass() {
             "answers": case.value["answers"],
             "planning_questions": case.value.get("planningQuestions").cloned().unwrap_or(json!({})),
             "asked": case.value.get("asked").cloned().unwrap_or(json!({})),
+            "followUps": case.value.get("followUps").cloned().unwrap_or(json!([])),
         }))
         .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let record = decision_record::build(&st);
-        if record["run"] != "T-1" || record["decisions"] != case.value["expect"] {
+        if record["run"] != "T-1"
+            || record["schema"] != "adlc.decision-record/2"
+            || record["decisions"] != case.value["expect"]
+        {
             failures.push(format!("{}: got {}", case.at(), record["decisions"]));
+        }
+        // `followUps` is in the record exactly when the vector expects it.
+        if record.get("followUps") != case.value.get("expectFollowUps") {
+            failures.push(format!(
+                "{}: got follow-ups {}",
+                case.at(),
+                record["followUps"]
+            ));
+        }
+        if decision_record::has_entries(&st)
+            != (case.value["expect"] != json!([]) || case.value.get("expectFollowUps").is_some())
+        {
+            failures.push(format!("{}: has_entries differs", case.at()));
         }
         let bytes: Value = serde_json::from_slice(&decision_record::bytes(&st)).unwrap();
         if bytes != record {

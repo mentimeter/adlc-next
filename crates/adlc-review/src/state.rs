@@ -173,6 +173,10 @@ pub struct Unfixed {
     /// whose fix the core reverted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The tree that the finding's line refers to: the tree under review when the core gave
+    /// the finding its id. A run from before this field has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
 }
 impl State {
     /// Give `finding` the next stable id of `kind` in `group`. A finding that already has an
@@ -193,6 +197,7 @@ impl State {
             group,
             finding: finding.clone(),
             reason,
+            tree: Some(self.to.clone()),
         });
     }
     /// Name each follow-up that has no stable id yet, in order. A run file from before
