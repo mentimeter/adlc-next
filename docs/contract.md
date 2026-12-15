@@ -10045,8 +10045,14 @@ For each login, the core takes the latest `APPROVED`, `CHANGES_REQUESTED` or `DI
 - Login comparison ignores ASCII case.
 - It ignores bots and the pull request author.
 - Logins must have GitHub's login shape.
-- Only `APPROVED` on `H` counts as an approver.
-- An approval of another commit is stale, even after a clean rebase. It goes in `staleApprovers`.
+- `APPROVED` on `H` counts as an approver.
+- `APPROVED` on another commit `C` also counts when `C` carries the same work as `H`, for example after a clean
+  rebase. The patch id of `merge-base(C)..C` must equal the run's patch id `P`. The merge-base is taken against the
+  ref of `B`, and `C` must have exactly one.
+- The core computes that patch id from local objects only. A commit that is not in the local object store does not
+  count.
+- Each approver entry keeps the reviewed `commit`, so the record shows which commit the person approved.
+- Any other approval is stale. It goes in `staleApprovers`.
 - Latest requests for changes go in `changesRequested`. They change no requirement.
 - Comments do not replace decisive reviews.
 - Dismissal removes approval.
@@ -10066,7 +10072,8 @@ At least one approver gives owner kind `pr-approvers`. Otherwise the kind is `ru
 
 A host failure never blocks the run or creates an approver.
 
-The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`.
+The owner record claims only what this machine read at `readAt`: those logins had approving reviews of `H`, or of a
+commit with the same patch id.
 
 - It does not claim authorship.
 - It does not claim that anyone read the code.
