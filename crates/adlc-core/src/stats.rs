@@ -361,10 +361,14 @@ pub struct RunTime {
     pub runs: u64,
     /// Runs whose log shows them finished.
     pub finished: u64,
+    /// Runs whose log shows them stopped.
+    pub stopped: u64,
+    /// Runs that have neither finished nor stopped.
+    pub open: u64,
     /// The median and the 90th percentile over the finished runs with a known time.
     pub p50_ms: Option<u64>,
     pub p90_ms: Option<u64>,
-    /// Finished runs whose `start` or finishing line has no `ts`.
+    /// Finished runs whose open windows have an anchor without `ts`.
     pub unknown: u64,
     /// The sum of the known core time of the `start` requests that opened each run's first
     /// step, without the machine-lock wait. No step counts this time.
@@ -378,6 +382,8 @@ impl RunTime {
         json!({
             "runs": self.runs,
             "finished": self.finished,
+            "stopped": self.stopped,
+            "open": self.open,
             "p50Ms": self.p50_ms,
             "p90Ms": self.p90_ms,
             "unknown": self.unknown,
@@ -402,6 +408,8 @@ pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
     let mut run_time = RunTime {
         runs: logs.len() as u64,
         finished: 0,
+        stopped: 0,
+        open: 0,
         p50_ms: None,
         p90_ms: None,
         unknown: 0,
@@ -412,16 +420,17 @@ pub fn step_times(logs: &[Vec<Value>]) -> (Vec<StepRow>, RunTime) {
         let run = crate::timing::visits(entries);
         run_time.start_core_ms = run_time.start_core_ms.saturating_add(run.start_core_ms);
         run_time.start_core_complete &= run.start_core_complete;
-        match run.run_ms {
-            None => {}
-            Some(Some(ms)) => {
+        match (run.state, run.run_ms) {
+            (crate::timing::RunState::Finished, Some(ms)) => {
                 run_time.finished += 1;
                 run_times.push(ms);
             }
-            Some(None) => {
+            (crate::timing::RunState::Finished, None) => {
                 run_time.finished += 1;
                 run_time.unknown += 1;
             }
+            (crate::timing::RunState::Stopped, _) => run_time.stopped += 1,
+            (crate::timing::RunState::Open, _) => run_time.open += 1,
         }
         for (step, visits) in run.steps {
             let row = rows.entry(step.clone()).or_insert_with(|| StepRow {
@@ -676,12 +685,12 @@ fn render_steps(reply: &Value, out: &mut String) {
     }
     let run_time = &reply["runTime"];
     let mut line = format!(
-        "runs: {} of {} finished",
-        run_time["finished"], run_time["runs"]
+        "runs: {} of {} finished, {} stopped, {} open",
+        run_time["finished"], run_time["runs"], run_time["stopped"], run_time["open"]
     );
     if run_time["p50Ms"].is_u64() {
         line.push_str(&format!(
-            ", start to finish median {}, p90 {}",
+            ", run time median {}, p90 {}",
             duration(&run_time["p50Ms"]),
             duration(&run_time["p90Ms"])
         ));

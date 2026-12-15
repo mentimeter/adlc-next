@@ -20,24 +20,31 @@ pub struct Repo {
 /// The top folder is the nearest folder with a `.git` entry. A `core.worktree` in clone
 /// config does not move it. Git comes from the trusted lookup and runs with clone
 /// programs turned off. It starts one git process, and a second one only when the `HEAD`
-/// file is not a plain link to a branch or a commit id.
+/// file is not a plain link to a branch or a commit id. Inside a request, the first lookup
+/// of a top folder starts the git process; later lookups reuse its answer, which also
+/// names the object format for the request's other reads.
 pub fn discover(cwd: &Path) -> Result<Repo, Refusal> {
     let top = checkout_top(cwd)?;
-    let out = trusted(
-        &top,
-        cwd,
-        &[
-            "rev-parse",
-            "--show-toplevel",
-            "--git-common-dir",
-            "--absolute-git-dir",
-        ],
-    )?;
+    let out = adlc_evidence::reuse_layout(&top, || {
+        trusted(
+            &top,
+            cwd,
+            &[
+                "rev-parse",
+                "--show-toplevel",
+                "--git-common-dir",
+                "--absolute-git-dir",
+                "--show-object-format",
+            ],
+        )
+    })?;
     let mut lines = out.lines();
-    let (Some(shown), Some(common), Some(git_dir)) = (lines.next(), lines.next(), lines.next())
+    let (Some(shown), Some(common), Some(git_dir), Some(format)) =
+        (lines.next(), lines.next(), lines.next(), lines.next())
     else {
         return Err(no_repo(cwd, "git printed an unexpected answer"));
     };
+    adlc_evidence::note_object_format(&top, format);
     // `GIT_WORK_TREE` pins the top, so git must report the same folder.
     if Path::new(shown).canonicalize().ok() != top.canonicalize().ok() {
         return Err(no_repo(cwd, "git reported a different top folder"));

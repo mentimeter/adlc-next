@@ -988,14 +988,13 @@ fn owner_statement_signing_failure_remains_retryable_before_questions() {
     run.repo.write("src/a.rs", "changed\n");
     run.commit();
     assert_eq!(run.call("done")["dispatch"]["role"], "verifier");
-    let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
-    let verdicts = state.verifier_findings().iter().map(|f| json!({"id":f.id,"verdict":"dismissed","reason":"Read code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
-    run.repo.write(
-        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
-        &json!({"verdicts":verdicts}).to_string(),
-    );
+    // Hand over to the owner, as a failed review eval does. A dismissal no longer does.
+    let mut state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
+    state.phase = adlc_review::state::Phase::Owner;
+    state.owner_reason = Some("Synthetic handover. Ask the owner to inspect it.".into());
+    state.to = adlc_review::snapshot::tree(&run.repo.top).unwrap();
+    adlc_review::state::save(&run.dir(), &state).unwrap();
     let key = git(&run.repo.top, &["config", "user.signingkey"]);
-    run.commit();
     git(
         &run.repo.top,
         &[

@@ -1365,7 +1365,7 @@ pub(crate) fn commit_config(
             ),
         )
     };
-    let read = |args: &[&str]| {
+    let read_uncached = |args: &[&str]| {
         let output = adlc_evidence::git_output(reader(top)?.args(args), &[])
             .map_err(|e| unreadable(format!("Cannot read the {what}'s .adlc/config.json: {e}.")))?;
         if !output.status.success() {
@@ -1377,6 +1377,9 @@ pub(crate) fn commit_config(
         }
         Ok(output.stdout)
     };
+    // The reads name the base by full id, so a request runs each one once.
+    let read =
+        |args: &[&str]| adlc_evidence::reuse_object_output(top, args, || read_uncached(args));
     let kind = read(&["cat-file", "-t", base])?;
     let kind = String::from_utf8_lossy(&kind);
     let kind = kind.trim();

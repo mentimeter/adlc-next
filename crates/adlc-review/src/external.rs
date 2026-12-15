@@ -65,15 +65,18 @@ pub fn read_folder(
     let parts: Vec<&str> = path.split('/').collect();
     for end in 1..=parts.len() {
         let prefix = parts[..end].join("/");
-        let listed = snapshot::output(snapshot::command(top)?.args([
-            "--literal-pathspecs",
-            "ls-tree",
-            "-l",
-            "-z",
-            base,
-            "--",
-            &prefix,
-        ]))?;
+        let listed = snapshot::read(
+            top,
+            &[
+                "--literal-pathspecs",
+                "ls-tree",
+                "-l",
+                "-z",
+                base,
+                "--",
+                &prefix,
+            ],
+        )?;
         let found = records(&listed)
             .into_iter()
             .find(|record| record.3 == prefix);
@@ -94,18 +97,21 @@ pub fn read_folder(
             }
         }
     }
-    let listed = snapshot::output(snapshot::command(top)?.args([
-        "-c",
-        "core.quotePath=false",
-        "--literal-pathspecs",
-        "ls-tree",
-        "-r",
-        "-l",
-        "-z",
-        base,
-        "--",
-        &format!("{path}/"),
-    ]))?;
+    let listed = snapshot::read(
+        top,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "--literal-pathspecs",
+            "ls-tree",
+            "-r",
+            "-l",
+            "-z",
+            base,
+            "--",
+            &format!("{path}/"),
+        ],
+    )?;
     let prefix = format!("{path}/");
     let mut blobs = Vec::new();
     let mut total = 0u64;
@@ -145,7 +151,7 @@ pub fn read_folder(
     let mut files = BTreeMap::new();
     for (inner, id) in blobs {
         snapshot::object(&id)?;
-        let bytes = snapshot::output(snapshot::command(top)?.args(["cat-file", "blob", &id]))?;
+        let bytes = snapshot::read(top, &["cat-file", "blob", &id])?;
         files.insert(inner, bytes);
     }
     Ok(Ok(files))
@@ -179,7 +185,7 @@ pub fn base_packs(top: &Path, base: &str) -> Result<Vec<External>> {
 
 fn blob_text(top: &Path, id: &str, file: &str) -> Result<std::result::Result<String, PackError>> {
     snapshot::object(id)?;
-    let bytes = snapshot::output(snapshot::command(top)?.args(["cat-file", "blob", id]))?;
+    let bytes = snapshot::read(top, &["cat-file", "blob", id])?;
     Ok(String::from_utf8(bytes).map_err(|_| {
         PackError::config(
             format!("{file} in the run base is not UTF-8."),
@@ -196,14 +202,10 @@ fn blob_text(top: &Path, id: &str, file: &str) -> Result<std::result::Result<Str
 /// error refuses the config.
 pub fn base_choice(top: &Path, base: &str) -> Result<std::result::Result<Choice, PackError>> {
     snapshot::object(base)?;
-    let listed = snapshot::output(snapshot::command(top)?.args([
-        "-c",
-        "core.quotePath=false",
-        "ls-tree",
-        "-r",
-        "-z",
-        base,
-    ]))?;
+    let listed = snapshot::read(
+        top,
+        &["-c", "core.quotePath=false", "ls-tree", "-r", "-z", base],
+    )?;
     let entries = records(&listed);
     let find = |name: &str| entries.iter().find(|record| record.3 == name);
     let root = match find(CONFIG) {

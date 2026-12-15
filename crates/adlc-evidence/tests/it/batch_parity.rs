@@ -154,21 +154,24 @@ fn nul_messages_and_output_encoding_match_reads_outside_the_scope() {
         "unset logOutputEncoding must inherit commitEncoding"
     );
 
-    for (log, commit, expected) in [
-        (Some("uTf8"), Some("IBM037"), "person"),
-        (None, Some("uTf-8"), "person"),
-        (None, None, "person"),
-        (Some("IBM037"), Some("UTF-8"), "run"),
-        (Some(""), Some("IBM037"), "person"),
-    ] {
-        for (key, value) in [
+    // Each key's values, in config order. The last value of a key wins.
+    let rows: [(&[&str], &[&str], &str); 6] = [
+        (&["uTf8"], &["IBM037"], "person"),
+        (&[], &["uTf-8"], "person"),
+        (&[], &[], "person"),
+        (&["IBM037"], &["UTF-8"], "run"),
+        (&[""], &["IBM037"], "person"),
+        (&["IBM037", "uTf8"], &["IBM037"], "person"),
+    ];
+    for (log, commit, expected) in rows {
+        for (key, values) in [
             ("i18n.logOutputEncoding", log),
             ("i18n.commitEncoding", commit),
         ] {
             let removed = output(&repo.0, &["config", "--unset-all", key], &[]);
             assert!(removed.status.success() || removed.status.code() == Some(5));
-            if let Some(value) = value {
-                git(&repo.0, &["config", key, value]);
+            for value in values {
+                git(&repo.0, &["config", "--add", key, value]);
             }
         }
         let outside = result(actor(&repo.0, &oid));

@@ -204,6 +204,26 @@ impl Engine {
         }
         // At pull-request, `text` is the description: the core checks it and saves the body
         // file, and adds no try (contract §6, "`pull-request`: the body file").
+        // A JSON object with `items` is the list for the issue comment, not a description
+        // (contract §6, "`pull-request`: the issue comment").
+        if open.id == "pull-request"
+            && obj.get("question").is_none_or(Value::is_null)
+            && let Some(input) = obj
+                .get("text")
+                .and_then(Value::as_str)
+                .and_then(crate::pull_request_step::issue_comment::parse)
+        {
+            let notice = crate::pull_request_step::submit_issue_comment(
+                &repo.top,
+                &dir,
+                st.eval,
+                st.named_issue.as_ref(),
+                &input,
+            )?;
+            let mut packet = self.packet(st, repo)?;
+            packet["notice"] = json!(notice);
+            return Ok(packet);
+        }
         if open.id == "pull-request"
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(text) = description(obj)?
