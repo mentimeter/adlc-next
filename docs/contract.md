@@ -11219,8 +11219,9 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
   Markdown. The `question` tool accepts a multi-line text with no length limit.
 - The first approval's question has these parts, in order:
   1. `Approve this plan?` and the ticket title.
-  2. The first paragraph of the spec's `Intent`, cut at 300 characters.
-  3. `Done when:` and up to four checks, each cut at 140 characters, with a last bullet that counts the rest.
+  2. The whole `Intent` of the spec.
+  3. `Done when:` and every check, one bullet each. The question never cuts a part and never leaves a check out,
+     because the owner signs this plan.
   4. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a

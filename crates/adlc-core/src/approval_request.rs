@@ -12,8 +12,6 @@ use std::path::{Path, PathBuf};
 
 /// The most changed paths that a question lists. The changes file lists all of them.
 const LISTED_PATHS: usize = 5;
-/// The most done-when checks that the first question lists.
-const LISTED_CHECKS: usize = 4;
 /// The most changed lines that the changes file shows for one file.
 const PATCH_LINES: usize = 400;
 /// The most cells of the line comparison. A larger change counts as all lines changed.
@@ -86,17 +84,6 @@ fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {
     })
 }
 
-/// `text` on one line, cut to `limit` characters, with `…` when it was cut.
-fn clipped(text: &str, limit: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= limit {
-        return flat;
-    }
-    let mut cut: String = flat.chars().take(limit.saturating_sub(1)).collect();
-    cut.push('…');
-    cut
-}
-
 /// The first approval's question: the title, the intent and the done-when checks, so the
 /// owner decides from the prompt alone. The core writes it, so it does not depend on the
 /// agent to post the reply text above the prompt.
@@ -109,38 +96,29 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
             |title| format!("Approve this plan? {title}"),
         );
     let mut parts = vec![title];
-    let first_paragraph = covered
-        .intent
-        .trim()
-        .split("\n\n")
-        .next()
-        .unwrap_or_default();
-    let intent = clipped(first_paragraph, 300);
-    if !intent.is_empty() {
-        parts.push(intent);
-    }
-    let checks = adlc_ticket::spec::items(&covered.done_when);
-    if !checks.is_empty() {
-        let mut lines = vec!["Done when:".to_string()];
-        lines.extend(
-            checks
-                .iter()
-                .take(LISTED_CHECKS)
-                .map(|(_, text)| format!("- {}", clipped(text, 140))),
-        );
-        if checks.len() > LISTED_CHECKS {
-            lines.push(format!(
-                "- and {} more in the full spec",
-                checks.len() - LISTED_CHECKS
-            ));
-        }
-        parts.push(lines.join("\n"));
-    }
+    parts.extend(plan_summary(&covered.intent, &covered.done_when));
     if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
         parts.push(line);
     }
     parts.push(approve::link("See full spec", spec));
     parts.join("\n\n")
+}
+
+/// The whole intent and every done-when check. The owner signs this plan, so the prompt
+/// never cuts the text and never leaves a check out.
+fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let intent = intent.trim();
+    if !intent.is_empty() {
+        parts.push(intent.to_string());
+    }
+    let checks = adlc_ticket::spec::items(done_when);
+    if !checks.is_empty() {
+        let mut lines = vec!["Done when:".to_string()];
+        lines.extend(checks.iter().map(|(_, text)| format!("- {text}")));
+        parts.push(lines.join("\n"));
+    }
+    parts
 }
 
 /// The most paths that one signal lists in the planned-signals line.
@@ -595,6 +573,38 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains(" line 300\n"), "{text}");
+    }
+
+    #[test]
+    fn the_plan_summary_never_cuts_the_spec() {
+        let long = "word ".repeat(120);
+        let long = long.trim();
+        let checks: String = (1..=6).map(|n| format!("Check {n} {long}\n")).collect();
+        let cases = [
+            ("", "", vec![]),
+            (
+                "Keep rows readable.",
+                "Rows are exported.\nEmpty input works.",
+                vec![
+                    "Keep rows readable.".to_string(),
+                    "Done when:\n- Rows are exported.\n- Empty input works.".to_string(),
+                ],
+            ),
+            (
+                &format!("First {long}\n\nSecond paragraph."),
+                &checks,
+                vec![
+                    format!("First {long}\n\nSecond paragraph."),
+                    std::iter::once("Done when:".to_string())
+                        .chain((1..=6).map(|n| format!("- Check {n} {long}")))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ],
+            ),
+        ];
+        for (intent, done_when, expected) in cases {
+            assert_eq!(plan_summary(intent, done_when), expected, "{intent:?}");
+        }
     }
 
     #[test]
