@@ -18,6 +18,11 @@ fn error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 pub fn read(top: &Path, args: &[&str]) -> Result<String, Refusal> {
+    if let ["rev-parse", "--verify", name] = args
+        && let Some(oid) = adlc_evidence::batched_rev(top, name)
+    {
+        return Ok(oid);
+    }
     let out = output(top, args)?;
     if !out.status.success() {
         return Err(error(format!("git {} failed", args[0])));

@@ -11374,6 +11374,18 @@ Rules for kept answers:
   - the snapshots of a run's evidence refs that a failed `start` or `done` compares, to find and remove the refs that
     it created.
 
+One process for the ref reads of a read phase:
+
+- In one read phase, the ref reads of the hardened reader share one `git cat-file --batch-check` process for each
+  repository ([`batched_rev`](../crates/adlc-evidence/src/refs.rs)). The process starts at the first such read and
+  ends with the read phase. Git reads the ref again for each name, so a live read through it sees a ref that another
+  process moved.
+- The process answers a name only with an object id. For any other answer, the reader runs `rev-parse --verify` as
+  before. This keeps the answer for a missing ref, an unborn `HEAD` and a ref that names a missing object, because the
+  process says `missing` for all three.
+- The live snapshot of a run's evidence refs reads all of its refs with one `git for-each-ref`. Each name takes the
+  first ref in git's lookup order, as `rev-parse --verify` does.
+
 Limits:
 
 - A ref that another process moves inside one read phase is not seen until the phase ends.

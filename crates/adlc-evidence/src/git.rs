@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 thread_local! {
-    static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Git starts on this thread: one for each [`output`] call and one for each ref batch.
+    pub(crate) static SPAWNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The git subcommand of each start, without `-c` settings and global options.
     static SUBCOMMANDS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -240,8 +241,12 @@ pub(crate) fn resolve(repo: &Path, reference: &str) -> Result<Option<String>, Er
 }
 
 /// Resolves `reference` with git on every call. Use it where a decision must see a ref
-/// that another process may move during the request.
+/// that another process may move during the request. Inside a request, the read phase's ref
+/// batch ([`crate::batched_rev`]) answers a ref that names an object.
 pub(crate) fn resolve_live(repo: &Path, reference: &str) -> Result<Option<String>, Error> {
+    if let Some(oid) = crate::batched_rev(repo, reference) {
+        return Ok(Some(oid));
+    }
     let out = output(
         repo,
         &[
@@ -268,6 +273,75 @@ pub(crate) fn resolve_live(repo: &Path, reference: &str) -> Result<Option<String
         ),
         "Repair the ref or repository, then retry.",
     ))
+}
+
+/// Resolves each full ref name in `names` like [`resolve_live`], with one `git for-each-ref`.
+/// Each name takes the first ref that git's lookup order finds: the name, then
+/// `refs/<name>`, `refs/tags/<name>`, `refs/heads/<name>`, `refs/remotes/<name>` and
+/// `refs/remotes/<name>/HEAD`. Like `rev-parse --verify`, `for-each-ref` gives the id of a ref
+/// that names a missing object and skips a broken ref. A name that is not a plain full ref
+/// name, or a failed listing, reads each name with [`resolve_live`].
+pub(crate) fn resolve_live_refs(
+    repo: &Path,
+    names: &[String],
+) -> Result<Vec<Option<String>>, Error> {
+    let lookup = |name: &str| {
+        [
+            name.to_string(),
+            format!("refs/{name}"),
+            format!("refs/tags/{name}"),
+            format!("refs/heads/{name}"),
+            format!("refs/remotes/{name}"),
+            format!("refs/remotes/{name}/HEAD"),
+        ]
+    };
+    let plain = |name: &str| {
+        name.strip_prefix("refs/").is_some_and(|rest| {
+            !rest.is_empty()
+                && !rest.contains("..")
+                && !rest.starts_with(['.', '/', '-'])
+                && !rest.ends_with('/')
+                && rest
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
+        })
+    };
+    let each = || names.iter().map(|name| resolve_live(repo, name)).collect();
+    if !names.iter().all(|name| plain(name)) {
+        return each();
+    }
+    let patterns: Vec<String> = names.iter().flat_map(|name| lookup(name)).collect();
+    let mut args = vec![
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        "--end-of-options",
+    ];
+    args.extend(patterns.iter().map(String::as_str));
+    let out = output(repo, &args, &[])?;
+    if !out.status.success() {
+        return each();
+    }
+    let Ok(listing) = String::from_utf8(out.stdout) else {
+        return each();
+    };
+    let mut found = std::collections::HashMap::new();
+    for line in listing.lines() {
+        match line.split_once(' ') {
+            Some((oid, name)) if crate::object_id(oid) => {
+                found.insert(name, oid);
+            }
+            _ => return each(),
+        }
+    }
+    Ok(names
+        .iter()
+        .map(|name| {
+            lookup(name)
+                .iter()
+                .find_map(|candidate| found.get(candidate.as_str()))
+                .map(|oid| (*oid).to_string())
+        })
+        .collect())
 }
 
 /// Read an exact, current commit ref locally and within the caller's deadline.
@@ -973,6 +1047,59 @@ mod tests {
         assert_eq!(
             resolve(&repo.0, reference).unwrap().as_deref(),
             Some(current.as_str())
+        );
+    }
+
+    /// The live reads of several full ref names in one `for-each-ref`. Each name gets what
+    /// `rev-parse --verify` gives it alone: a missing name does not change the others, a
+    /// ref that names a missing object keeps its id, and git's lookup order applies.
+    #[test]
+    fn live_refs_read_together_match_each_ref_read_alone() {
+        let repo = fixtures::Repo::new();
+        let top = repo.0.as_path();
+        let head = repo.head();
+        fixtures::git(top, &["update-ref", "refs/adlc/cert/T-1", &head]);
+        fixtures::git(
+            top,
+            &["update-ref", "refs/heads/refs/adlc/branch/T-1", &head],
+        );
+        fixtures::git(top, &["update-ref", "refs/adlc/deeper/T-1/x", &head]);
+        std::fs::write(
+            top.join(".git/refs/adlc/gone"),
+            format!("{}\n", "1".repeat(head.len())),
+        )
+        .unwrap();
+        let names: Vec<String> = [
+            "refs/adlc/cert/T-1",
+            "refs/adlc/reviewed/T-1",
+            "refs/adlc/branch/T-1",
+            "refs/adlc/deeper/T-1",
+            "refs/adlc/gone",
+        ]
+        .map(String::from)
+        .to_vec();
+        let alone: Vec<_> = names
+            .iter()
+            .map(|name| resolve_live(top, name).unwrap())
+            .collect();
+        assert_eq!(
+            alone,
+            [
+                Some(head.clone()),
+                None,
+                Some(head.clone()),
+                None,
+                Some("1".repeat(head.len()))
+            ]
+        );
+        SPAWNS.set(0);
+        assert_eq!(resolve_live_refs(top, &names).unwrap(), alone);
+        assert_eq!(SPAWNS.get(), 1, "one git start reads every name");
+        let mixed = vec!["HEAD".to_string(), names[0].clone()];
+        assert_eq!(
+            resolve_live_refs(top, &mixed).unwrap(),
+            [Some(head.clone()), Some(head)],
+            "a name that is not a full ref name is read alone"
         );
     }
 }

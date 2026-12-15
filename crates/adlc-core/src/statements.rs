@@ -824,7 +824,10 @@ pub(crate) fn head(repo: &Repo) -> Result<String, Refusal> {
 /// kept for the rest of the read phase ([`adlc_evidence::reuse_ref`]). A reference that a
 /// quiet read found absent is read again, so the refusal names git's error.
 fn commit(top: &Path, reference: &str) -> Result<String, Refusal> {
-    let read = || git(top, &["rev-parse", "--verify", reference]);
+    let read = || match adlc_evidence::batched_rev(top, reference) {
+        Some(commit) => Ok(commit),
+        None => git(top, &["rev-parse", "--verify", reference]),
+    };
     match adlc_evidence::reuse_ref(top, reference, || read().map(Some))? {
         Some(commit) => Ok(commit),
         None => read(),
@@ -1143,10 +1146,13 @@ pub(crate) fn record(
     }
     let origin = crate::publication::has_origin(repo)?;
     let base = match adlc_evidence::default_base(&repo.top).map_err(failure)? {
-        adlc_evidence::DefaultBase::Found(reference) => Some(git(
-            &repo.top,
-            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-        )?),
+        adlc_evidence::DefaultBase::Found(reference) => {
+            let reference = format!("{reference}^{{commit}}");
+            Some(match adlc_evidence::batched_rev(&repo.top, &reference) {
+                Some(commit) => commit,
+                None => git(&repo.top, &["rev-parse", "--verify", &reference])?,
+            })
+        }
         _ => None,
     };
     if origin && base.is_none() {

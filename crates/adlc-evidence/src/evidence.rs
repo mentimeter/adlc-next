@@ -576,13 +576,13 @@ pub fn in_branch_mirror(branch: &str) -> bool {
 /// compare two snapshots to find refs that another process created, so a kept ref answer
 /// ([`crate::reuse_ref`]) must not stand in.
 pub fn local_refs(repo: &Path, ticket: &str) -> Result<Vec<(String, String)>, Error> {
-    let mut local = Vec::new();
-    for reference in refs(ticket)? {
-        if let Some(oid) = git::resolve_live(repo, &reference)? {
-            local.push((reference, oid));
-        }
-    }
-    Ok(local)
+    let names = refs(ticket)?;
+    let oids = git::resolve_live_refs(repo, &names)?;
+    Ok(names
+        .into_iter()
+        .zip(oids)
+        .filter_map(|(reference, oid)| Some((reference, oid?)))
+        .collect())
 }
 
 /// Removes refs created since the snapshot, only while they still have the observed object ids.

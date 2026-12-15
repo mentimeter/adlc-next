@@ -170,6 +170,10 @@ fn read(dir: &Path, args: &[&str]) -> Result<String, Refusal> {
 }
 
 fn commit_of(dir: &Path, reference: &str) -> Result<Option<String>, Refusal> {
+    let reference = format!("{reference}^{{commit}}");
+    if let Some(commit) = adlc_evidence::batched_rev(dir, &reference) {
+        return Ok(Some(commit));
+    }
     let out = trusted(
         dir,
         &[
@@ -177,7 +181,7 @@ fn commit_of(dir: &Path, reference: &str) -> Result<Option<String>, Refusal> {
             "--verify",
             "-q",
             "--end-of-options",
-            &format!("{reference}^{{commit}}"),
+            &reference,
         ],
         false,
     )?;
