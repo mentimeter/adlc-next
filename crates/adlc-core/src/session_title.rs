@@ -27,10 +27,13 @@ const PHASES: &[(&str, u8, &str)] = &[
 /// A reviewer dispatch names its reviewer instead.
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("plan", "planner", "Write the plan"),
+    ("questions", "planner", "Update the plan"),
+    ("plan-approval", "planner", "Revise the plan"),
     ("premortem", "premortem", "List risks"),
     ("test-first", "builder", "Write failing tests"),
     ("base-proof", "builder", "Repair tests for existing work"),
     ("build", "builder", "Write the code"),
+    ("static-checks", "builder", "Fix static checks"),
     ("mutation", "builder", "Strengthen tests"),
     ("mutation", "fixer", "Strengthen tests"),
     ("review", "verifier", "Check findings"),
@@ -42,6 +45,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     ("second-opinion", "fixer", "Fix second-opinion findings"),
     ("*", "judge", "Decide which checks apply"),
+    ("*", "tour", "Map the change"),
 ];
 
 /// The phase label of a step, such as `P3 Test`.
@@ -80,6 +84,22 @@ pub(crate) struct Open<'a> {
     pub step: Option<&'a str>,
     pub wait: Option<Wait>,
     pub round: Option<u64>,
+    /// The check that a running `done` runs now, such as `Mutation 4/14`. It has no `⏳`:
+    /// that mark is only for a wait for a person.
+    pub check: Option<&'a str>,
+}
+
+/// The words of the check that a running `done` runs at `step`, with the mutant progress of
+/// `mutation`: `Mutation 4/14`, `Static checks` or `Base proof`.
+pub(crate) fn check_label(step: &str, mutants: Option<(u64, u64)>) -> String {
+    let name = match step {
+        "build" | "minimal" => "Checks".to_owned(),
+        step => sentence(step),
+    };
+    match mutants {
+        Some((completed, total)) if step == "mutation" => format!("{name} {completed}/{total}"),
+        _ => name,
+    }
 }
 
 pub(crate) enum End {
@@ -235,6 +255,9 @@ pub(crate) fn root_title(label: &str, open: Open, end: Option<End>) -> String {
             if let Some(wait) = open.wait {
                 state.push_str(SEP);
                 state.push_str(wait.text());
+            } else if let Some(check) = open.check {
+                state.push_str(SEP);
+                state.push_str(check);
             } else if open.step == Some("pull-request") {
                 state.push_str(SEP);
                 state.push_str("Opening the PR");
@@ -416,6 +439,12 @@ mod tests {
             step: Some(step),
             wait,
             round,
+            check: None,
+        };
+        let checking = |step, check| Open {
+            step: Some(step),
+            check: Some(check),
+            ..Open::default()
         };
         let pull = |certified| {
             Some(End::PullRequest {
@@ -449,6 +478,18 @@ mod tests {
                 open("questions", Some(Wait::Answer), None),
                 None,
                 "⏳ #242 · P1 Plan · Waiting for your answer · Export rows",
+            ),
+            (
+                issue,
+                checking("mutation", "Mutation 4/14"),
+                None,
+                "#242 · P4 Build · Mutation 4/14 · Export rows",
+            ),
+            (
+                "Export rows",
+                checking("base-proof", "Base proof"),
+                None,
+                "P3 Test · Base proof · Export rows",
             ),
             (
                 issue,
@@ -572,6 +613,7 @@ mod tests {
             step: Some("plan-approval"),
             wait: Some(Wait::Approval),
             round: None,
+            check: None,
         };
         let title = root_title(&format!("#123 · {long}"), waiting, None);
         assert_eq!(title.chars().count(), 80);
@@ -656,6 +698,21 @@ mod tests {
                 both,
                 "P4 Build · Write the code (round 2, try 3)",
             ),
+            ("questions", "planner", none, "P1 Plan · Update the plan"),
+            (
+                "plan-approval",
+                "planner",
+                none,
+                "P1 Plan · Revise the plan",
+            ),
+            (
+                "static-checks",
+                "builder",
+                none,
+                "P4 Build · Fix static checks",
+            ),
+            ("pull-request", "tour", none, "P5 Review · Map the change"),
+            ("static-checks", "tour", none, "P4 Build · Map the change"),
             ("mutation", "builder", none, "P4 Build · Strengthen tests"),
             ("mutation", "fixer", none, "P4 Build · Strengthen tests"),
             (
@@ -687,6 +744,19 @@ mod tests {
             ("build", "approver", none, "build · approver"),
         ] {
             assert_eq!(dispatch_title(step, role, marks), expected);
+        }
+    }
+
+    #[test]
+    fn check_labels_name_the_running_check_and_the_mutant_progress() {
+        for (step, mutants, expected) in [
+            ("mutation", Some((4, 14)), "Mutation 4/14"),
+            ("mutation", None, "Mutation"),
+            ("static-checks", Some((4, 14)), "Static checks"),
+            ("base-proof", None, "Base proof"),
+            ("build", None, "Checks"),
+        ] {
+            assert_eq!(check_label(step, mutants), expected);
         }
     }
 

@@ -254,10 +254,9 @@ impl Engine {
             packet["notice"] = json!(notice);
             return Ok(packet);
         }
-        // A JSON object whose `schema` names the architecture tour is the tour subagent's
-        // answer, after build or at the pull request (contract §6, "`pull-request`:
-        // architecture tour").
-        if matches!(open.id, "pull-request" | "static-checks")
+        // A JSON object whose `schema` names the architecture tour is the main agent's tour
+        // at the pull request (contract §6, "`pull-request`: architecture tour").
+        if open.id == "pull-request"
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(graph) = obj
                 .get("text")
@@ -305,6 +304,35 @@ impl Engine {
         }
         if open.id == "premortem" {
             crate::premortem_step::require_committed_answer(repo, &dir, st.folder())?;
+        }
+        // The limit is announced before the clean-tree and test checks, so the adapter knows at once
+        // that this done may run long (contract §7, "Reply limits").
+        // The diff judgment goes only through the harness, when the adapter can run it.
+        let judge: Option<crate::signals::Judge> = None;
+        let review_available = crate::second_opinion_step::review_like(open.id)
+            && adlc_models::GatewayProvider::from_env().is_ok();
+        // The run's step budget comes from the config at the run base.
+        let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
+        let limit = done_reply_budget(
+            open.id,
+            commands,
+            judge
+                .as_ref()
+                .map_or(Duration::ZERO, crate::signals::Judge::budget),
+            review_available,
+            closing && self.table.signal_driven(),
+        );
+        // A fix can run commands and then start another reviewer round on this done.
+        let limit = if crate::second_opinion_step::review_like(open.id)
+            && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
+                state.is_some_and(|s| s.phase == adlc_review::state::Phase::Fixing)
+            }) {
+            Some(limit.unwrap_or(DONE_REPLY_MARGIN) + commands)
+        } else {
+            limit
+        };
+        if let Some(limit) = limit {
+            announce(ReplyBudget::Work(limit));
         }
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
@@ -436,8 +464,6 @@ impl Engine {
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
-        // The diff judgment goes only through the harness, when the adapter can run it.
-        let judge: Option<crate::signals::Judge> = None;
         let harness_judge = if judge_diff {
             let replies = crate::signals::harness_judge::replies(
                 obj.get(crate::signals::harness_judge::REPLIES_FIELD),
@@ -454,31 +480,6 @@ impl Engine {
         } else {
             None
         };
-        let review_available = crate::second_opinion_step::review_like(open.id)
-            && adlc_models::GatewayProvider::from_env().is_ok();
-        // The run's step budget comes from the config at the run base.
-        let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
-        let limit = done_reply_budget(
-            open.id,
-            commands,
-            judge
-                .as_ref()
-                .map_or(Duration::ZERO, crate::signals::Judge::budget),
-            review_available,
-            closing && self.table.signal_driven(),
-        );
-        // A fix can run commands and then start another reviewer round on this done.
-        let limit = if crate::second_opinion_step::review_like(open.id)
-            && crate::second_opinion_step::load(&dir, open.id).is_ok_and(|state| {
-                state.is_some_and(|s| s.phase == adlc_review::state::Phase::Fixing)
-            }) {
-            Some(limit.unwrap_or(DONE_REPLY_MARGIN) + commands)
-        } else {
-            limit
-        };
-        if let Some(limit) = limit {
-            announce(ReplyBudget::Work(limit));
-        }
         let mut publication_announced = false;
         let mut before_publish = || {
             if !publication_announced {

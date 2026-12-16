@@ -552,26 +552,6 @@ impl Engine {
             })
             .flatten();
         let dispatch = if in_flight.is_some() { None } else { dispatch };
-        // After build, the tour of the built change runs next to the static checks (contract
-        // §6, "`pull-request`: architecture tour"). The step's own table has no dispatch: the
-        // tour is an artifact, not part of the check.
-        let dispatch = match dispatch {
-            None if step == "static-checks"
-                && st.questions.is_empty()
-                && st.builder.as_deref() != Some(st.session.as_str()) =>
-            {
-                crate::pull_request_step::tour::after_build(&ctx)
-            }
-            dispatch => dispatch,
-        };
-        if step == "static-checks"
-            && dispatch.as_ref().is_some_and(|d| d.role == "tour")
-            && let Some(tour) = crate::pull_request_step::tour::after_build_sentence(
-                &repo.top, &state_dir, &st.run, st.eval,
-            )
-        {
-            instruction.push_str(&tour);
-        }
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)
@@ -758,13 +738,35 @@ impl Engine {
             }
             _ => vec![],
         };
-        let mut dispatches = if reviewers.is_empty() {
+        // While mutation runs, the read-only reviewers of the later review run alongside it
+        // (contract §6, "`mutation`: pre-review"). Only the main agent gets them.
+        let pre_review = if step == "mutation"
+            && !st.eval
+            && st.capabilities.get("subagents") == Some(&true)
+            && st.builder.as_deref() != Some(st.session.as_str())
+            && st.questions.is_empty()
+            && st.waiting_for == WaitingFor::Agent
+            && crate::signals::ids(&state_dir, &self.table)
+                .is_ok_and(|ids| ids.iter().skip(st.open + 1).any(|id| id == "review"))
+        {
+            crate::core_scratch::folder(
+                &format!("pre-review-{}", st.run),
+                &[&repo.top, &repo.common_dir],
+            )
+            .map(|drop| {
+                crate::review_step::pre_review_dispatches(&ctx, std::path::Path::new(&drop))
+            })
+            .unwrap_or_default()
+        } else {
+            vec![]
+        };
+        let mut dispatches: Vec<Value> = if reviewers.is_empty() {
             dispatch
                 .as_ref()
-                .map(&build_dispatch)
-                .transpose()?
                 .into_iter()
-                .collect()
+                .chain(&pre_review)
+                .map(&build_dispatch)
+                .collect::<Result<Vec<_>, _>>()?
         } else {
             reviewers
                 .iter()
@@ -787,7 +789,12 @@ impl Engine {
                     .as_str()
                     .and_then(|_| dispatch["gatewayModel"].as_str());
                 let kind = adlc_review::step::Kind::for_step(step);
-                adlc_review::step::record_harness_model(&state_dir, kind, id, model).map_err(
+                let recorded = if step == "mutation" {
+                    adlc_review::pre_review::record_model(&state_dir, id, model)
+                } else {
+                    adlc_review::step::record_harness_model(&state_dir, kind, id, model)
+                };
+                recorded.map_err(
                     |message| {
                         Refusal::new(
                             "review-state",
@@ -799,8 +806,18 @@ impl Engine {
             }
         }
         let dispatch = dispatches.first().cloned();
-        let dispatches = (dispatches.len() > 1).then_some(dispatches);
-        if let Some(dispatches) = &dispatches {
+        let dispatches = (dispatches.len() > 1 || !pre_review.is_empty()).then_some(dispatches);
+        if !pre_review.is_empty() {
+            instruction.push_str(&format!(" Pre-review: `dispatches` holds {} read-only reviewer entries for the later review step. Launch each now, in parallel, in a fresh-context subagent with its own brief and title, and do not wait for them: call done for mutation in the same turn. They write only outside the repository; commit nothing for them.", pre_review.len()));
+            if dispatches
+                .as_ref()
+                .is_some_and(|d| d.len() > pre_review.len())
+            {
+                instruction.push_str(
+                    " `dispatch` is the first entry of `dispatches`; do not dispatch it twice.",
+                );
+            }
+        } else if let Some(dispatches) = &dispatches {
             instruction.push_str(&format!(" Dispatch all {} entries of `dispatches` now, in parallel: one subagent call per entry, each with its own brief and title. `dispatch` is the first entry; do not dispatch it twice. Commit every reviewer answer, then call done once.", dispatches.len()));
         }
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {

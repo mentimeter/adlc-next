@@ -3610,7 +3610,22 @@ A workspace option selects the script's folder too. The core reads the workspace
 | `npm -w <dir> <script>`, `npm --workspace <dir> <script>`, `npm --workspace=<dir> <script>` | `<dir>`, when it is the folder of exactly one workspace that the root `package.json` `workspaces` lists, as an array or as `{"packages": [...]}` | `npm -w <dir> exec --no --` |
 | `pnpm --filter <name> <script>`, `pnpm -F <name> <script>`, `pnpm --filter=<name> <script>` | The one package whose `package.json` `name` is `<name>`, or ends in `/<name>` after a scope. The packages are the root package and the folders that the `pnpm-workspace.yaml` `packages` list selects. | `pnpm --dir <folder> exec` |
 | `pnpm --filter ./<dir> <script>` | `<dir>`, when it is the folder of exactly one of those packages | `pnpm --dir <dir> exec` |
+| `pnpm --filter "[<ref>]" <script>`, `pnpm --filter=[<ref>] <script>` | The one package with files that changed since `<ref>`, as the rules below give | `pnpm --dir <folder> exec` |
 | `yarn workspace <name> <script>`, `yarn workspace <name> run <script>` | The one workspace whose `package.json` `name` is `<name>`, the whole name. The workspaces are the folders that the root `package.json` `workspaces` lists, as for npm. The root package must not have that name. For Yarn 2 or later, `workspaces` must be an array. | `yarn workspace <name> exec -- --` for Yarn 1, `yarn workspace <name> exec` for Yarn 2 or later |
+
+A pnpm command can also name `--filter "!{.}"` or `--filter=!{.}`. This filter leaves out the root package. It goes
+with one other filter, which must not select the root package. Alone, it runs the script in every other package.
+
+A git range filter, `[<ref>]`, selects each package with a file that changed since `<ref>`. The core finds that package
+as follows:
+
+1. It resolves `<ref>` to a commit with git. The ref must be plain: no spaces, `..`, `:`, `{`, `}` or leading `-`.
+2. It reads the changed files: the output of `git diff --name-only <commit>`, with each old path of a rename, and the
+   untracked files that git does not ignore.
+3. It gives each changed file to the package with the deepest folder that holds it. A file in no other package is a
+   file of the root package. With `!{.}`, the files of the root package do not count.
+4. The files from `git diff` must be in exactly one package, and the untracked files must be in no other package.
+   That package must not be the root package.
 
 Yarn 1 and Yarn 2 or later give the same words different behaviour. So the core uses a yarn form only when it is certain
 of the Yarn major version:
@@ -3626,8 +3641,13 @@ The core uses the folder only when the match is certain. These cases run the sel
 
 - The value matches no package or more than one. npm also matches the value as a package name, and a folder also selects
   each package below it. An npm value must be the folder of the one match.
-- A pnpm filter is a selector, not a plain name or `./<dir>`: for example `...`, `^`, `[<ref>]`, `{<dir>}`, `!` or a glob.
-- The command names more than one workspace, or names a folder option and a workspace.
+- A pnpm filter is a selector, not a plain name, `./<dir>`, `[<ref>]` or `!{.}`: for example `...`, `^`, `{<dir>}`,
+  another `!` filter or a glob.
+- The command names more than one workspace, or names a folder option and a workspace. `!{.}` does not count as a
+  workspace.
+- A git range filter does not resolve to one package by the rules above, or git cannot resolve its ref. The core also
+  stops when `.npmrc` sets `changed-files-ignore-pattern` or `pnpm-workspace.yaml` sets `changedFilesIgnorePattern`,
+  because pnpm then leaves out some changed files.
 - The command runs the script in more than one package or in the root: `-r`, `--recursive`, `--workspaces`, `-ws`,
   `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm. For yarn, `yarn workspaces` with any words, such
   as `yarn workspaces foreach` or `yarn workspaces run`.
@@ -5109,6 +5129,51 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
 with a harness-route answer also has `reviewer-model-proof` missing.
 
+#### `mutation`: pre-review
+
+`mutation` may add or change only tests. So the reviewers of the later `review` that read no test can start before
+`mutation` ends. This is the pre-review. The code is in [pre_review.rs](../crates/adlc-review/src/pre_review.rs).
+
+When the main agent asks for the `mutation` packet and `review` comes later in the run, the core prepares it:
+
+1. It chooses the round-1 reviewers as `review` would, and leaves out `tests`. `tests` reads the tests that `mutation`
+   adds, so it runs only at `review`.
+2. It writes a packet for each reviewer in the run folder, under `pre-review/`, and a record, `pre-review/meta.json`.
+   The record holds the run base, the tree of the packets and `nonTestDiffHash`.
+3. The `mutation` packet lists the reviewers in `dispatches`, as `reviewer.<id>`. The instruction asks the main agent
+   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them.
+
+Rules for the packet:
+
+- Only the main agent gets the entries. A builder that continues in its own session gets none.
+- An eval run gets none, and neither does a harness that does not report `subagents`.
+- A later `mutation` packet for the same change writes nothing new. It lists only the reviewers with no subagent call
+  and no answer yet.
+
+`nonTestDiffHash` is the digest of the change from the run base outside tests. It covers each changed path and its new
+blob, except pack test files and the run's own files under `.adlc/changes/<folder>/`. The spec and the ticket of the
+run count, and so does every other file under `.adlc/`, such as the review rules.
+
+The guard never allows a write in `.git` (§8, "The `.git` folder"). So each reviewer writes its answer to a private drop
+folder outside the repository, in the form of the core's scratch folder (§8, "Agent notes"). The working tree stays
+clean for `done`. A subagent call counts for a reviewer when its arguments name that reviewer's packet file.
+
+At round 1 of `review`, the core reads the pre-review once:
+
+| The change outside tests | What round 1 does |
+| --- | --- |
+| The same `nonTestDiffHash` and run base | For each answer that passes every check of "Review: routes for reviewers", the core keeps a copy under `pre-review/` and writes it to the reviewer's round-1 answer file. No dispatch goes out for that reviewer. `tests`, and each reviewer with a missing or invalid answer, is dispatched as usual. |
+| Another hash, for example after `build` reopens | The core removes the pre-review and dispatches every round-1 reviewer as usual. |
+
+Rules for a taken answer:
+
+- A taken answer still needs a subagent call when the harness reports them. That call is the one made during
+  `mutation`.
+- The main agent commits the written answer files with the other answers. `done` then checks them as any answer.
+- When `done` cannot take a written answer, that reviewer is dispatched again.
+- The core records the pre-review packet manifest as review packet evidence.
+- The review statement is unchanged. It binds to the final `HEAD` and lists every reviewer with its verdicts.
+
 #### Review: proof of reviewer answers and verdicts
 
 A harness-route reviewer answer and every verifier verdict file are files in the branch. The main agent can write
@@ -5732,22 +5797,16 @@ The run wants a tour when it has `behavior-change` or `wide-change`, or changes 
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. The core keeps an
 accepted tour by the tree of that commit.
 
-The core asks for a tour twice at most, each time only while it keeps none for the current tree:
+The core asks for a tour only at `pull-request`, before the description, and only while it keeps none for the
+certified tree. The main agent writes the tour itself. It already reads the certified diff for the description, so the
+run starts no subagent for the tour.
 
-| When | Packet | Commit |
-|---|---|---|
-| After build | `static-checks`, next to the checks, when no other dispatch is open | `HEAD` |
-| Before the description | `pull-request` | The certified commit |
-
-So a review or a mutation step that keeps the tree reuses the tour from after build. One that changes the tree gets a
-new tour at `pull-request`.
-
-1. The packet carries a `tour` dispatch. The `tour` role is a fresh-context harness subagent at `mid` strength. It
-   reads a packet in the run folder, the diff from the run base to the commit and the code around it. It writes no
+1. The `pull-request` instruction names a packet in the run folder, `artifacts/tour-packet.md`. The packet holds the
+   task, the response schema, the run base, the commit to explain and the approved spec as data.
+2. The main agent reads the packet, the diff from the run base to the commit and the code around it. It writes no
    file.
-2. The instruction asks the agent to run it, and to call `done` with `text` set to its answer.
-3. At `static-checks` and `pull-request`, a `done` whose `text` is a JSON object with
-   `"schema": "adlc.architecture-tour/1"` is that answer. The core checks it and runs no other check for that call.
+3. The main agent calls `done` with `text` set to one JSON object with `"schema": "adlc.architecture-tour/1"`. At
+   `pull-request`, such a `done` is the tour. The core checks it and runs no other check for that call.
 
 The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The core refuses it with
 `architecture-tour` and lists each problem when:
@@ -9257,6 +9316,7 @@ the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crate
 | `since` | When the `done` call took the lock. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
+| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
 
 `command` holds these fields:
 
@@ -9278,6 +9338,12 @@ How the core keeps the record:
 
 While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
 answers what runs and how long it takes.
+
+The `sessionTitle` of such a `status` names the running check after the phase, such as
+`#242 · P4 Build · Mutation 4/14 · Export rows`. The check is `Mutation` with `mutants`, the step id as words, such as
+`Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. It has no `⏳`: that mark is only for a wait for
+a person. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
+than 5 s, and sets that title. The reply of `done` sets the usual title again.
 
 #### Time limits for `start` and `done`
 
@@ -12783,6 +12849,8 @@ then send one work frame after preflight, before its final reply. A work frame i
 
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
+- `done` sends its work frame as soon as it knows the open step and the step budget. This is before the clean-tree
+  check and before the check of existing tests.
 
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
@@ -12912,7 +12980,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
-| `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
+| `tour` | Not dispatched. The main agent writes the tour at `pull-request` | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, existing-work relation, and chat approval |
 | `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
@@ -22551,10 +22619,13 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Step | Role | Action |
 |---|---|---|
 | `plan` | `planner` | `Write the plan` |
+| `questions` | `planner` | `Update the plan` |
+| `plan-approval` | `planner` | `Revise the plan` |
 | `premortem` | `premortem` | `List risks` |
 | `test-first` | `builder` | `Write failing tests` |
 | `base-proof` | `builder` | `Repair tests for existing work` |
 | `build` | `builder` | `Write the code` |
+| `static-checks` | `builder` | `Fix static checks` |
 | `mutation` | `builder`, `fixer` | `Strengthen tests` |
 | `review` | `verifier` | `Check findings` |
 | `review` | `fixer` | `Fix findings` |
@@ -22562,6 +22633,7 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | `second-opinion` | `verifier` | `Check second-opinion findings` |
 | `second-opinion` | `fixer` | `Fix second-opinion findings` |
 | Any step | `judge` | `Decide which checks apply`. The judge at `start` takes the phase of `plan`. |
+| Any step | `tour` | `Map the change` |
 
 #### Task names
 

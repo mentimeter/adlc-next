@@ -12,14 +12,14 @@ import { fakeContext } from "./fake-context.mjs";
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
-async function exercise(t, mode, scenario) {
+async function exercise(t, mode, scenario, config) {
   const dir = await mkdtemp(join(tmpdir(), "adlc-phased-budget-"));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
-  const budget = Promise.withResolvers();
+  const budget = Promise.withResolvers(), sentDone = Promise.withResolvers();
   const replied = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, mode, ...args], opts);
@@ -28,6 +28,15 @@ async function exercise(t, mode, scenario) {
       lines.on("line", line => {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
       });
+    }
+    // The core reads its input in order, so a request written after done waits for done on this process.
+    if (mode === "slow-done-unbudgeted" && closed.length === 0) {
+      const write = child.stdin.write.bind(child.stdin);
+      child.stdin.write = (line, ...rest) => {
+        const ok = write(line, ...rest);
+        if (JSON.parse(line).op === "done") sentDone.resolve();
+        return ok;
+      };
     }
     if (mode === "slow-turn-ended" && closed.length === 0) {
       const write = child.stdin.write.bind(child.stdin);
@@ -50,11 +59,12 @@ async function exercise(t, mode, scenario) {
     return child;
   });
   syncBuiltinESMExports();
-  const fake = fakeContext(dir);
+  const fake = fakeContext(dir, { config });
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
-    if (scenario) return await scenario(fake, budget.promise, () => closed.length, replied.promise);
+    const signal = mode === "slow-done-unbudgeted" ? sentDone.promise : budget.promise;
+    if (scenario) return await scenario(fake, signal, () => closed.length, replied.promise);
     return await fake.drive({ args: { action: "start", request: "Edit README.md" } });
   } finally {
     fake.stop();
@@ -79,8 +89,9 @@ for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage
   });
 }
 
-test("a long done does not hold up tool checks or status", async t => {
-  await exercise(t, "slow-done", async (fake, budget, serveSpawns) => {
+// `slow-done` announces its limit before it waits; `slow-done-unbudgeted` waits before any frame.
+for (const mode of ["slow-done", "slow-done-unbudgeted"]) test(`${mode}: a long done does not hold up tool checks or status`, async t => {
+  await exercise(t, mode, async (fake, budget, serveSpawns) => {
     const status = session => fake.drive({ session, args: { action: "status" } });
     assert.equal((await status("main")).result.ok, true);
     assert.equal(serveSpawns(), 1);
@@ -101,6 +112,19 @@ test("a long done does not hold up tool checks or status", async t => {
     assert.equal(serveSpawns(), 2);
     assert.equal((await done).result.ok, true);
   });
+});
+
+
+test("a long done shows the running check in the title, and its reply restores the title", async t => {
+  await exercise(t, "slow-done-titles", async fake => {
+    const done = await fake.drive({ args: { action: "done" } });
+    assert.equal(done.result.ok, true);
+    const titles = (await fake.drive({ kind: "session-updates" })).map(update => update.title);
+    assert.ok(titles.length >= 2, JSON.stringify(titles));
+    assert.equal(titles[0], "#123 · P4 Build · Mutation 4/14");
+    assert.equal(titles.at(-1), "#123 · P4 Build");
+    assert.ok(titles.every(title => !title.includes("⏳")), JSON.stringify(titles));
+  }, { checkTitlePoll: { after: 200, every: 300 } });
 });
 
 test("a slow turn-ended does not hold up tool checks or status", async t => {
