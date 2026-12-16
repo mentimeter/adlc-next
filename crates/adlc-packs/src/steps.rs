@@ -288,10 +288,22 @@ fn test_first_check(
         .with_cause("no-test-file"));
     }
     let selected = selected_test(ctx.top, ctx.run_dir, &files)?;
-    // At HEAD only the new tests need to fail, so Cargo runs just their targets.
-    let at_head = crate::test_targets::for_changed_tests(ctx.top, &selected, &tests);
     // A command that edits the tests it runs cannot prove them.
     let frozen = test_record::freeze(ctx.top, &tests)?;
+    // Run test-file format and static checks before executing the test command so
+    // formatting, lint, and type errors fail fast instead of after a slow test run.
+    test_file_checks(ctx, packs, &tests, &frozen, true)?;
+    // At HEAD only the new tests need to fail, so Cargo runs just their targets.
+    // A changed test data file has no Cargo target of its own: try narrowing to the
+    // changed pack/module tests first, and fall back to the configured command only if
+    // the narrowed run passes.
+    let code_tests: Vec<String> = tests
+        .iter()
+        .filter(|path| packs.iter().any(|pack| pack.is_test(path)) || !data.covers(path))
+        .cloned()
+        .collect();
+    let has_data_only = code_tests.len() < tests.len();
+    let at_head = crate::test_targets::for_changed_tests(ctx.top, &selected, &code_tests);
     let proof = match base {
         Some((base, advanced)) => match crate::base_proof::test_first(ctx, base, &tests, &selected)
         {
@@ -304,7 +316,13 @@ fn test_first_check(
                         Some("base-proof-base-red" | "base-proof-no-test-ran")
                     ) =>
             {
-                match test_first_at_head(ctx, &at_head, &selected, &tests) {
+                match test_first_at_head_with_data_fallback(
+                    ctx,
+                    &at_head,
+                    &selected,
+                    &tests,
+                    has_data_only,
+                ) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
                         error.next = if error.cause == Some("base-proof-base-red") {
@@ -322,13 +340,34 @@ fn test_first_check(
             }
             result => result.map(Some),
         },
-        None => test_first_at_head(ctx, &at_head, &selected, &tests).map(|()| None),
+        None => {
+            test_first_at_head_with_data_fallback(ctx, &at_head, &selected, &tests, has_data_only)
+                .map(|()| None)
+        }
     };
     frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
-    test_file_checks(ctx, packs, &tests, &frozen, true)?;
     test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     Ok(proof)
+}
+
+fn test_first_at_head_with_data_fallback(
+    ctx: &Ctx,
+    at_head: &config::SelectedTest,
+    selected: &config::SelectedTest,
+    tests: &[String],
+    has_data_only: bool,
+) -> Result<(), PackError> {
+    match test_first_at_head(ctx, at_head, selected, tests) {
+        Err(error)
+            if error.cause == Some("test-passed")
+                && has_data_only
+                && at_head.commands() != selected.commands() =>
+        {
+            test_first_at_head(ctx, selected, selected, tests)
+        }
+        other => other,
+    }
 }
 
 /// The route for a file that a test needs and that `test-first` may not write (contract §4,
@@ -601,7 +640,9 @@ pub(crate) fn test_file_checks(
         })
         .filter(|(_, files)| !files.is_empty())
         .collect::<Vec<_>>();
-    for format in [true, false] {
+    // Run format checks first, then in-process adlc-lint checks (milliseconds), then
+    // external static checks (such as clippy or tsc).
+    for (format, in_process_lint) in [(true, false), (false, true), (false, false)] {
         for (pack, files) in &files_by_pack {
             for check in pack
                 .static_checks
@@ -611,6 +652,11 @@ pub(crate) fn test_file_checks(
                 let key = format!("{}/{}", pack.id, check.id);
                 let id = format!("{}-{}", pack.id, check.id);
                 let resolved = resolver.resolve(&key, check);
+                let is_in_process_lint =
+                    !format && check.lint.is_some() && resolved.source == Source::Pack;
+                if is_in_process_lint != in_process_lint {
+                    continue;
+                }
                 let scoped = (resolved.source == Source::Pack)
                     .then(|| nearest_command(ctx.top, check, files))
                     .flatten();

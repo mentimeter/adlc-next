@@ -995,7 +995,7 @@ impl Engine {
             };
             let text = handover::owner_text(intro, &message, &next, retry);
             let (id, text) = Self::open_handover(st, step, text);
-            return Refusal::new(code, message, handover::agent_next(&id, &text));
+            return Refusal::new(code, message, Self::handover_next(st, &id, &text));
         }
         let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
         let free = plan_step
@@ -1023,7 +1023,7 @@ impl Engine {
         let handover = Self::count_refusal_unless(st, failure, free, || {
             adlc_packs::changes::checkout_fingerprint(&repo.top)
         });
-        let next = handover.map_or(next, |(id, text)| handover::agent_next(&id, &text));
+        let next = handover.map_or(next, |(id, text)| Self::handover_next(st, &id, &text));
         Refusal::new(code, message, next)
     }
 
@@ -1076,7 +1076,7 @@ impl Engine {
                     &format!("give the agent {FLAIL_LIMIT} more tries."),
                 );
                 let (id, text) = Self::open_handover(st, step, text);
-                Refusal::new(code, message, handover::agent_next(&id, &text))
+                Refusal::new(code, message, Self::handover_next(st, &id, &text))
             }
         }
     }
@@ -1217,9 +1217,25 @@ impl Engine {
                 "try again after you fix the setup.",
             );
             let (id, text) = Self::open_handover(st, step, text);
-            handover::agent_next(&id, &text)
+            Self::handover_next(st, &id, &text)
         };
         Refusal::new("setup", message, next)
+    }
+
+    pub(crate) fn is_builder_session(st: &RunState) -> bool {
+        st.builder.as_deref() == Some(st.session.as_str())
+            && st.root_session.as_deref() != Some(st.session.as_str())
+    }
+
+    /// The `next` action after opening a handover question. A builder subagent cannot
+    /// talk to the owner, so it returns to the main agent immediately instead of seeing
+    /// the owner handover prompt.
+    fn handover_next(st: &RunState, id: &str, text: &str) -> String {
+        if Self::is_builder_session(st) {
+            crate::build_steps::HAND_BACK.into()
+        } else {
+            handover::agent_next(id, text)
+        }
     }
 
     /// A rollback of a refused request keeps the tries and waits that the
