@@ -850,6 +850,27 @@ When the request already picks an option and the code agrees, the planner follow
 about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
 the rule out with the personal setting that asks about every choice, and when other rules need its words.
 
+#### Questions the agent asked
+
+The agent can ask the owner a plan question itself, on its own page or in chat, outside the core's questions. The core
+does not trust that answer: a decision in `ticket.json` needs an answer that the core recorded, so the core refuses a
+decision for that question. The agent hands the question to the core instead:
+
+- It adds the question to `questions.json` as a planner question, with its options, and sets `askedByAgent: true`.
+- `recommended` holds the owner's choice from the agent's own question. `reason` says why the plan follows it.
+- It commits the file with the plan files and calls `done`.
+
+The core then asks the question as any planner question (§7.2, "Packet field: `questions`"). Its forms and its page
+name the owner's choice `your earlier choice` instead of `recommended`, so the owner confirms it with one answer. The
+page also says that the run records only the answer that the owner sends there. Only that answer enters the record,
+with `by: owner`. Away, policy and eval answers take the recommendation as for any planner question, with their own
+`by`. So the agent's own question never counts as an owner answer.
+
+- `askedByAgent` is `true` or `false`. Any other value refuses the question. A free-text question can set it, with
+  the owner's words as `recommended`.
+- With `askedByAgent` and `scopeOnly` both set, the forms and the page name the choice `your earlier choice`.
+- The step instructions of `plan`, `questions` and `plan-approval` name this route.
+
 #### Outcomes the planner adds
 
 The planner can add a `## Done when` outcome that the owner's request did not ask for, such as a safeguard. It then
@@ -11295,11 +11316,12 @@ At any other step, with open questions, or while the run waits for the owner, th
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, askedByAgent?, dispatch? }`.
 
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
   questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
-  (§4, "Concerns about the request").
+  (§4, "Concerns about the request"). `askedByAgent` is present and `true` when `recommended` holds the owner's choice
+  on a question that the agent asked outside the core (§4, "Questions the agent asked").
 - Planner entries in `questions.json` write each option as `{label, effect}`.
 - Planner entries in `questions.json` require `recommended`, one non-empty string.
 - Planner entries also require `reason`, one non-empty line.
@@ -11338,7 +11360,7 @@ Its shape is
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
-  `recommended`.
+  `recommended`. With `askedByAgent`, `your earlier choice` replaces it.
 - A free-text question offers its recommendation as the one option. The harness adds a typed answer.
 
 The instruction tells the agent to:
@@ -11369,7 +11391,9 @@ An open handover or approval question leaves it out. When the guard refuses the 
 It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
 
 - It has one card per open question, in packet order. The card shows the question, the recommended answer and the
-  reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`.
+  reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`. With
+  `askedByAgent`, the card names it `Your earlier choice`, and adds that the run records only the answer sent on the
+  page.
 - A question with options has one `Choice` field. A free-text question has one `Input` field, with the
   recommendation as its placeholder.
 - The field name is the question id.

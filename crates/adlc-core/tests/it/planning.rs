@@ -1189,6 +1189,50 @@ fn a_free_text_question_gets_an_input_field_on_the_page() {
     );
 }
 
+/// A question that the agent asked the owner outside the core comes back as a core question,
+/// with the owner's earlier choice as the recommendation. Only the answer to the core counts.
+#[test]
+fn the_owner_confirms_a_question_that_the_agent_asked_before() {
+    let mut questions = two_formats();
+    questions[0]["recommended"] = json!("TSV");
+    questions[0]["askedByAgent"] = json!(true);
+    let (mut model, run) = page_model(
+        "questions-asked-by-agent",
+        json!({"questions":true,"approvalPage":true}),
+        questions,
+    );
+    let reply = model.one(Call::send("next"));
+    assert_eq!(reply["questions"][0]["askedByAgent"], true, "{reply}");
+    assert!(
+        reply["questions"][1].get("askedByAgent").is_none(),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["questionPrompt"]["args"]["questions"][0]["options"][1]["description"],
+        "Option 2, your earlier choice: Rows keep commas inside cells. Why: Keeps rows portable.",
+        "{reply}"
+    );
+    let ui = page_ui(&reply);
+    assert!(ui.contains("Your earlier choice: TSV"), "{ui}");
+    // No answer exists before the owner answers the core's question.
+    let state = run_state(&model, &run);
+    assert!(
+        state["answers"]
+            .as_array()
+            .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1")),
+        "{state}"
+    );
+    assert_eq!(answer(&mut model, "D1", "TSV")["ok"], true);
+    let state = run_state(&model, &run);
+    let recorded = state["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["question"] == "D1")
+        .unwrap();
+    assert_eq!(recorded["by"], "owner", "{state}");
+}
+
 #[test]
 fn a_question_page_shows_whatever_text_the_question_holds() {
     let mut questions = two_formats();

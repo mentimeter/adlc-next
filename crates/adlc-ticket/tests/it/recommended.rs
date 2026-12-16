@@ -179,4 +179,37 @@ fn a_question_keeps_its_effects_and_scope_flag() {
     free["options"] = json!([]);
     free["scopeOnly"] = json!(true);
     assert!(matches!(check(free), Err(plan::CheckError::Problems(_))));
+    // A question that the agent asked before keeps its flag, with or without options.
+    for (name, options, flag, kept) in [
+        (
+            "with options",
+            options(&["CSV", "TSV"]),
+            json!(true),
+            Some(true),
+        ),
+        ("free text", json!([]), json!(true), Some(true)),
+        ("false", options(&["CSV", "TSV"]), json!(false), Some(false)),
+        (
+            "not a boolean",
+            options(&["CSV", "TSV"]),
+            json!("yes"),
+            None,
+        ),
+    ] {
+        let mut q = question();
+        q["options"] = options;
+        q["askedByAgent"] = flag;
+        match (check(q), kept) {
+            (Ok(plan::Progress::Ask(asked)), Some(kept)) => {
+                assert_eq!(asked[0].asked_by_agent, kept, "{name}");
+            }
+            (Err(plan::CheckError::Problems(problems)), None) => assert!(
+                problems
+                    .iter()
+                    .any(|p| p.message == "Question D1: askedByAgent must be true or false."),
+                "{name}: {problems:?}"
+            ),
+            _ => panic!("{name}: unexpected result"),
+        }
+    }
 }

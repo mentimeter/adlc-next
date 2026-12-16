@@ -53,6 +53,14 @@ pub struct Question {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub scope_only: bool,
+    /// The agent asked the owner this planner question outside the core, and `recommended`
+    /// holds the owner's choice there. Only the owner's answer to the core counts.
+    #[serde(
+        default,
+        rename = "askedByAgent",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub asked_by_agent: bool,
 }
 
 /// An answer, kept word for word.

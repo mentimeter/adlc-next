@@ -30,6 +30,9 @@ pub struct Question {
     /// The planner recommends the option only because it has the smallest scope, not for its
     /// effect on users.
     pub scope_only: bool,
+    /// The agent asked the owner this question outside the core, and `recommended` holds the
+    /// owner's choice there. The core asks the owner to confirm it; only that answer counts.
+    pub asked_by_agent: bool,
 }
 pub enum Progress {
     Pass,
@@ -351,7 +354,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let invalid = || {
         io_problem(
             "questions.json",
-            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?} questions",
+            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?, askedByAgent?} questions",
         )
     };
     let entries = value.as_array().ok_or_else(invalid)?;
@@ -368,6 +371,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "recommended",
                 "reason",
                 "scopeOnly",
+                "askedByAgent",
             ]
             .contains(&key.as_str())
         }) {
@@ -436,6 +440,19 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 ));
             }
         };
+        let asked_by_agent = match entry.get("askedByAgent") {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(vec![problem(
+                    "questions.json",
+                    format!("Question {id}: askedByAgent must be true or false."),
+                    format!(
+                        "For {id}, set askedByAgent to true when you already asked the owner this question outside the core, with their choice as recommended. Otherwise remove it. Call done again."
+                    ),
+                )]);
+            }
+        };
         let recommendation_problem = |message: &str| {
             vec![problem(
                 "questions.json",
@@ -476,6 +493,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             recommended: Some(recommended.into()),
             reason: Some(reason.into()),
             scope_only,
+            asked_by_agent,
         });
     }
     Ok(questions)
@@ -690,6 +708,7 @@ pub fn check_step_with_coverage(
                 recommended: None,
                 reason: None,
                 scope_only: false,
+                asked_by_agent: false,
             }])),
             approval::State::ChangeAsked => {
                 let id = approval::change_id(&covered);
@@ -702,6 +721,7 @@ pub fn check_step_with_coverage(
                         recommended: None,
                         reason: None,
                         scope_only: false,
+                        asked_by_agent: false,
                     }]));
                 };
                 approval::record_change(state_dir, &covered, text)

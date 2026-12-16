@@ -1954,10 +1954,13 @@ pub(crate) fn question_options(q: &Question) -> Vec<Value> {
         .collect()
 }
 
-/// How a question names its recommended option: `recommended`, or `smallest scope` when the
-/// planner recommends it only for its scope.
+/// How a question names its recommended option: `your earlier choice` when the agent asked the
+/// owner before, `smallest scope` when the planner recommends it only for its scope, or
+/// `recommended`.
 pub(crate) fn recommendation_tag(q: &Question) -> &'static str {
-    if q.scope_only {
+    if q.asked_by_agent {
+        "your earlier choice"
+    } else if q.scope_only {
         "smallest scope"
     } else {
         "recommended"
@@ -1986,6 +1989,10 @@ fn question_prompt(st: &RunState) -> Option<Value> {
     Some(json!({"tool": "question", "args": {"questions": questions}}))
 }
 
+/// The page line for a planner question that the agent asked the owner before.
+const EARLIER_CHOICE: &str =
+    "The agent asked you this before. The run records only the answer that you send here.";
+
 /// The title of the core's page for planner questions.
 pub const QUESTION_PAGE_TITLE: &str = "Planner questions";
 
@@ -2005,12 +2012,17 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         let name = format!("q{}", i + 1);
         let mut text = q.text.clone();
         if let Some(recommended) = q.recommended.as_deref() {
-            let tag = if q.scope_only {
+            let tag = if q.asked_by_agent {
+                "Your earlier choice"
+            } else if q.scope_only {
                 "Smallest scope"
             } else {
                 "Recommended"
             };
             text.push_str(&format!("\n\n{tag}: {recommended}"));
+            if q.asked_by_agent {
+                text.push_str(&format!("\n\n{EARLIER_CHOICE}"));
+            }
             if let Some(reason) = q.reason.as_deref() {
                 text.push_str(&format!("\n\nWhy: {reason}"));
             }
@@ -2547,6 +2559,11 @@ mod tests {
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
             scope_only,
+            asked_by_agent: false,
+        };
+        let earlier = Question {
+            asked_by_agent: true,
+            ..question(&["Commas.", "Tabs."], true)
         };
         let cases = [
             (
@@ -2566,6 +2583,13 @@ mod tests {
             (
                 question(&[], false),
                 ["Option 1, recommended: Portable.", "Option 2"],
+            ),
+            (
+                earlier,
+                [
+                    "Option 1, your earlier choice: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
             ),
         ];
         for (q, expected) in cases {
