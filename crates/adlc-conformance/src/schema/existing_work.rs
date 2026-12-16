@@ -207,6 +207,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                 ),
                 req("timeout", Ty::Bool),
                 req("reportedTestFailure", Ty::Bool),
+                opt("noTestRan", Ty::Bool),
             ],
             "run",
         )?;
@@ -223,6 +224,7 @@ pub(super) fn proof(v: &Value) -> Result<(), String> {
                     "base-proof-red-at-head",
                     "base-proof-base-red",
                     "base-proof-command-failed",
+                    "base-proof-no-test-ran",
                     "base-proof-timeout",
                     "base-proof-signal",
                     "base-proof-no-tests",

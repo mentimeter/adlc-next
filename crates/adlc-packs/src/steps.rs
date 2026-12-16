@@ -293,13 +293,26 @@ fn test_first_check(
     let proof = match base {
         Some((base, advanced)) => match crate::base_proof::test_first(ctx, base, &tests, &selected)
         {
-            // A later escalation can still have work left for build. If the
-            // base is red, the ordinary failure at HEAD can prove that work.
-            Err(mut error) if advanced && error.cause == Some("base-proof-base-red") => {
+            // A later escalation can still have work left for build. If Run A
+            // fails, the ordinary failure at HEAD can prove that work.
+            Err(mut error)
+                if advanced
+                    && matches!(
+                        error.cause,
+                        Some("base-proof-base-red" | "base-proof-no-test-ran")
+                    ) =>
+            {
                 match test_first_at_head(ctx, &at_head, &selected, &tests) {
                     Ok(()) => Ok(None),
                     Err(at_head) if at_head.cause == Some("test-passed") => {
-                        error.next = "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into();
+                        error.next = if error.cause == Some("base-proof-base-red") {
+                            "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise, rebase onto a green base and start a new run, or ask the owner to stop this run with the `confirm` action, kind `stop`.".into()
+                        } else {
+                            format!(
+                                "If work remains for build, commit a test for it that fails at HEAD, then call done. Otherwise: {}",
+                                error.next
+                            )
+                        };
                         Err(error)
                     }
                     Err(at_head) => Err(at_head),

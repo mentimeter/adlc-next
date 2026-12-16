@@ -19,6 +19,60 @@ pub(super) fn reports_passing_test(output: &str) -> bool {
     })
 }
 
+/// Line starts that a test runner or its build prints once it has started: Cargo and
+/// libtest, vitest, Jest, Node's test runner and TAP, pytest and Go.
+const RUNNER_STARTS: [&str; 26] = [
+    "Compiling ",
+    "Running ",
+    "Doc-tests ",
+    "running ",
+    "test result:",
+    "error[E",
+    "error: could not compile",
+    "RUN  v",
+    "Test Files ",
+    "Tests ",
+    "Test Suites:",
+    "Tests:",
+    "PASS ",
+    "FAIL ",
+    "✓ ",
+    "× ",
+    "● ",
+    "TAP version",
+    "ok ",
+    "not ok ",
+    "# tests ",
+    "ℹ tests ",
+    "✔ ",
+    "✖ ",
+    "=== RUN",
+    "--- FAIL",
+];
+
+/// Whether `output` shows any sign that a test runner started, such as its build, a test
+/// line or a summary. It errs towards yes: only output with no such sign at all, such as
+/// a package manager or shell error alone, gives false.
+pub(crate) fn shows_test_run(output: &str) -> bool {
+    output.lines().map(strip_csi).any(|line| {
+        let line = line.trim();
+        RUNNER_STARTS.iter().any(|start| line.starts_with(start))
+            || line.contains("test session starts")
+            || line
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| {
+                    pair[0].parse::<u64>().is_ok()
+                        && matches!(
+                            pair[1].trim_end_matches([',', '.', ';']),
+                            "passed" | "failed" | "test" | "tests" | "error" | "errors"
+                        )
+                })
+    }) || reports_failed_test(output)
+        || reports_passing_test(output)
+}
+
 pub(crate) fn reports_failed_test(output: &str) -> bool {
     let lines = output.lines().collect::<Vec<_>>();
     // libtest reports assertion failures separately from compiler diagnostics.

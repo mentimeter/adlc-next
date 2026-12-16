@@ -2199,7 +2199,8 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 | Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
 | Fails with a reported test failure | Not run | Refused: rebase onto a green base and start again, or stop |
-| Fails without a reported test failure | Not run | Refused: check the command and its environment; no conclusion that the base is red |
+| Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
+| Fails without a reported test failure, and its output shows a sign of a test run | Not run | Refused: check the command and its environment; no conclusion that the base is red |
 | Times out or receives a signal | Not run | Refused; no proof |
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; lock the ticket, with no test claim |
@@ -2211,7 +2212,7 @@ below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest rep
 to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
-the existing base-red fallback stays in force.
+the existing base-red fallback stays in force, unless no test ran.
 
 Before it accepts the proof, the core checks that:
 
@@ -2225,6 +2226,22 @@ logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured e
 
 [Base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
+
+#### `base-proof`: a test command that ran no test
+
+Run A ran no test when it exits nonzero, it reports no test failure, and its whole log shows no sign of a test runner.
+A sign is a line that a test runner or its build prints, such as `Compiling`, `running 2 tests`, `RUN  v`,
+`Test Suites:`, `ok 1`, `=== RUN` or a count such as `3 passed`. A log cut at its size limit counts as a test run. The
+rule errs towards a test run, so a failure that it cannot place keeps the messages above.
+
+When no test ran, `base-proof` and the exported base check at `test-first` refuse with cause `base-proof-no-test-ran`:
+
+> The test command failed before any test ran, so it says nothing about the base's tests.
+
+The refusal adds the first error line, as above, and the path of the Run A log. Next: "Fix the test command, or give it
+what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done." It never advises a
+rebase. When a base package has no dependency folder in the checkout, the next action is the pack's `setup.fix`, as
+above.
 
 #### `test-first` after `minimal`
 
@@ -2249,6 +2266,10 @@ checkout. They share the `test-first` budget with the other `test-first` checks.
 
 This does not change `build`. The tests and the Appendix checks must still pass on the final tree. Other
 `test-first` runs still require failure at HEAD.
+
+Run A refuses as `base-proof` does: a reported test failure is a red base, and a command that ran no test refuses
+`base-proof-no-test-ran` ([a test command that ran no test](#base-proof-a-test-command-that-ran-no-test)). Any other
+failure counts as a red base.
 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
 instead. That check records no base-proof evidence. An allowed test skip passes without either proof and records no
