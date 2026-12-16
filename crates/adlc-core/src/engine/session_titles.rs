@@ -144,7 +144,7 @@ impl CertificateMemo {
         let path = repo
             .top
             .join(".adlc/changes")
-            .join(&st.run)
+            .join(st.folder())
             .join("ticket.json");
         // The run folder, changes, and .adlc must also be real directories.
         let Some(bytes) = self.read_record(path, deadline, 3)? else {

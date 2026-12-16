@@ -91,7 +91,7 @@ This lint is not a security audit. The lint guide names the syntactic limits of 
 - Add or change tests in a test file that this run created at `test-first`, or in new test files. See
   [contract 6](../../docs/contract.md#mutation-tests-in-run-owned-files).
 - Test files that were on the base stay unchanged.
-- Or explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
+- Or explain intentional survivors in `.adlc/changes/{folder}/mutation.json`.
 
 ## Mutation data
 

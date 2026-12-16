@@ -4,9 +4,9 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
+pub(crate) fn check(top: &Path, folder: &str) -> Result<(), Refusal> {
     let mut relative = PathBuf::new();
-    for component in [".adlc", "changes", run] {
+    for component in [".adlc", "changes", folder] {
         relative.push(component);
         match fs::symlink_metadata(top.join(&relative)) {
             Ok(metadata) if metadata.file_type().is_dir() => {}

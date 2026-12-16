@@ -215,6 +215,7 @@ impl World {
     /// [`World::run_at_approval`] on `model`.
     fn run_at_approval_on(&self, model: Model) -> (Model, String) {
         let (mut model, run) = self.started_on(model, json!({}));
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         let repo = model.repo.clone();
         let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
         ticket["id"] = json!(run);
@@ -224,20 +225,20 @@ impl World {
             {"id":"sensitive-code","from":"request","reason":"Synthetic signal"}
         ]);
         model.replay(vec![
-            Call::write(format!(".adlc/changes/{run}/ticket.json"), ticket.to_string()),
-            Call::write(format!(".adlc/changes/{run}/spec.md"), SPEC),
+            Call::write(format!(".adlc/changes/{run_folder}/ticket.json"), ticket.to_string()),
+            Call::write(format!(".adlc/changes/{run_folder}/spec.md"), SPEC),
             Call::write(
-                format!(".adlc/changes/{run}/questions.json"),
+                format!(".adlc/changes/{run_folder}/questions.json"),
                 r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
             ),
         ]);
         model.one(Call::send("done"));
         ticket["decisions"] = json!([{"id":"D1","question":"Which format?","answer":"CSV","by":"policy","noChange":true}]);
-        let path = repo.join(format!(".adlc/changes/{run}/ticket.json"));
+        let path = repo.join(format!(".adlc/changes/{run_folder}/ticket.json"));
         let mut current: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         current["decisions"][0]["noChange"] = json!(true);
         model.replay(vec![Call::write(
-            format!(".adlc/changes/{run}/ticket.json"),
+            format!(".adlc/changes/{run_folder}/ticket.json"),
             current.to_string(),
         )]);
         let reply = model.one(Call::send("done"));
@@ -568,6 +569,7 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
         return;
     };
     let (mut model, run) = world.run_at_approval("remote-approve");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let packet = model.one(Call::send("next"));
     let elsewhere = &packet["approveElsewhere"];
     assert_eq!(
@@ -612,7 +614,9 @@ fn a_forged_or_wrong_run_decision_is_refused_and_the_owner_approves_from_another
     );
     assert_eq!(signed["ok"], true, "{signed}");
     assert!(signed.get("notice").is_none(), "{signed}");
-    let spec = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = model
+        .repo
+        .join(format!(".adlc/changes/{run_folder}/spec.md"));
     let changed = std::fs::read_to_string(&spec).unwrap().replacen(
         "Keep exported rows readable.",
         "Keep exported rows and headers readable.",

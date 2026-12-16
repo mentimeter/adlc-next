@@ -706,9 +706,10 @@ fn opencode_done_waits_for_the_turns_other_calls() {
     let run = r[0]["result"]["run"]
         .as_str()
         .unwrap_or_else(|| panic!("{r:?}"));
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     assert_eq!(r[0]["result"]["step"], "plan");
     support::planning::write_ticket(&repo, run);
-    let spec_path = format!(".adlc/changes/{run}/spec.md");
+    let spec_path = format!(".adlc/changes/{run_folder}/spec.md");
     let Some(r) = drive(
         "done-waits",
         Path::new(BIN),
@@ -2580,7 +2581,8 @@ fn opencode_allows_a_write_inside_the_core_packet() {
     let run = r[0]["result"]["run"]
         .as_str()
         .unwrap_or_else(|| panic!("{r:?}"));
-    let path = format!(".adlc/changes/{run}/spec.md");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let path = format!(".adlc/changes/{run_folder}/spec.md");
     let Some(r) = drive(
         "allowed-write",
         Path::new(BIN),

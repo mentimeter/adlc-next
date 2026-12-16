@@ -75,6 +75,37 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         println!("{}", crate::verbs::help());
         return Ok(0);
     }
+    // A local `--run` takes a run id, or the handle, code or folder of one run in this clone's
+    // store (contract §2, "Run folders"). A remote form names a run of another machine: its id.
+    // Only resolve `--run` in `rest` for verbs that accept it as a flag, never inside free-form
+    // request or answer text.
+    let verb_accepts_run_flag = matches!(
+        verb.as_str(),
+        "report" | "feedback" | "reopen" | "repin" | "stop" | "move" | "approve"
+    );
+    let has_rest_run = verb_accepts_run_flag && rest.iter().any(|arg| arg == "--run");
+    if !rest.iter().any(|arg| arg == "--remote")
+        && (run_id.is_some() || has_rest_run)
+        && let Ok(repo) = crate::git::discover(&cwd)
+    {
+        let select = |text: &str| crate::state::select_run(&repo.common_dir, text).map_err(Usage);
+        if let Some(text) = &run_id {
+            run_id = Some(select(text)?);
+        }
+        if has_rest_run {
+            let mut index = 0;
+            while index + 1 < rest.len() {
+                if rest[index] == "--" {
+                    break;
+                }
+                if rest[index] == "--run" {
+                    rest[index + 1] = select(&rest[index + 1])?;
+                    index += 1;
+                }
+                index += 1;
+            }
+        }
+    }
     let mut force_json = false;
     if matches!(verb.as_str(), "status" | "stop" | "why") {
         let count = rest.iter().filter(|arg| arg.as_str() == "--json").count();

@@ -791,7 +791,7 @@ impl Packet {
         &mut self,
         top: &Path,
         base: &str,
-        run: &str,
+        folder: &str,
         frozen: &[String],
         system_bytes: usize,
     ) -> Result<()> {
@@ -801,7 +801,7 @@ impl Packet {
             .saturating_sub(self.render_for("tests")?.len())
             .saturating_sub(system_bytes)
             .saturating_sub(",\"earlier\":[]".len());
-        let run_dir = format!(".adlc/changes/{run}/");
+        let run_dir = format!(".adlc/changes/{folder}/");
         let mut earlier = vec![];
         let plain = snapshot::Plain::open(top)?;
         let mut diff_room = MAX_EARLIER_DIFF_BYTES;
@@ -880,14 +880,14 @@ impl Packet {
     /// Review rules always come from base; new run documents have no base blob yet.
     pub fn build(top: &Path, base: &str, from: &str, run: &str, round: u8) -> Result<Self> {
         let to = snapshot::tree(top)?;
-        Self::between(top, base, from, &to, run, round, &to)
+        Self::between(top, base, from, &to, (run, run), round, &to)
     }
     pub fn between(
         top: &Path,
         base: &str,
         from: &str,
         to: &str,
-        run: &str,
+        (run, folder): (&str, &str),
         round: u8,
         documents_from: &str,
     ) -> Result<Self> {
@@ -950,7 +950,7 @@ impl Packet {
             .notices
             .extend(crate::rules::freshness(top, base, &governing, &rules)?);
         let document = |name| -> Result<String> {
-            let path = format!(".adlc/changes/{run}/{name}");
+            let path = format!(".adlc/changes/{folder}/{name}");
             let text = match base_text(top, base, &path)? {
                 Some(text) => text,
                 None => base_text(top, documents_from, &path)?.ok_or_else(|| {

@@ -308,6 +308,7 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
             eval: None,
             top: repo,
             run,
+            folder: run,
             state_dir: &dir,
             answers: &[],
             on_done: true,

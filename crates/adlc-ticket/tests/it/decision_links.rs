@@ -47,11 +47,12 @@ fn decision_link_vectors() {
         )
         .unwrap();
         let lookup = Lookup::from_env(&top);
-        reset_answer_baseline(&top, RUN, &state, "D1").unwrap_or_else(|p| panic!("{at}: {p:?}"));
+        reset_answer_baseline(&top, RUN, RUN, &state, "D1")
+            .unwrap_or_else(|p| panic!("{at}: {p:?}"));
         if let Some(after) = v["after"].as_str() {
             std::fs::write(change.join("spec.md"), spec(after)).unwrap();
         }
-        let plan = check_plan(&top, RUN, &lookup).unwrap_or_else(|p| panic!("{at}: {p:?}"));
+        let plan = check_plan(&top, RUN, RUN, &lookup).unwrap_or_else(|p| panic!("{at}: {p:?}"));
         let problems = check_decisions(&plan, &state, &[("D1", answer)]);
         if v["expect"] == "accept" {
             assert!(problems.is_empty(), "{at}: {problems:?}");

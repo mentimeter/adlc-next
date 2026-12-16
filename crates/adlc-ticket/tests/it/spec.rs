@@ -336,7 +336,7 @@ fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> 
     std::fs::create_dir_all(&change).unwrap();
     std::fs::write(change.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(change.join("spec.md"), text).unwrap();
-    match adlc_ticket::plan::check_plan(&top, run, &lookup(&top)) {
+    match adlc_ticket::plan::check_plan(&top, run, run, &lookup(&top)) {
         Ok(_) => vec![],
         Err(problems) => problems,
     }
@@ -984,7 +984,7 @@ fn plan_check_refuses_hidden_characters_in_the_covered_text() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
     std::fs::write(dir.join("spec.md"), spec_with_hidden_characters()).unwrap();
-    let Err(problems) = adlc_ticket::plan::check_plan(&top, run, &lookup(&top)) else {
+    let Err(problems) = adlc_ticket::plan::check_plan(&top, run, run, &lookup(&top)) else {
         panic!("plan check accepted hidden characters");
     };
     assert!(

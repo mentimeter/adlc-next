@@ -142,6 +142,7 @@ fn verify_scoped(
         }
         let ticket::Found {
             id,
+            folder,
             ticket,
             stacked: selected,
         } = ticket::find(&view.path, &view.base, &view.head, &diff)?;
@@ -169,6 +170,7 @@ fn verify_scoped(
         let mut checked = checks::check(
             &view,
             &id,
+            &folder,
             &ticket,
             &policy,
             host,

@@ -299,7 +299,7 @@ impl Engine {
             return self.packet(st, repo);
         }
         if open.id == "premortem" {
-            crate::premortem_step::require_committed_answer(repo, &dir, &st.run)?;
+            crate::premortem_step::require_committed_answer(repo, &dir, st.folder())?;
         }
         let checked_head = if clean_before_check(&self.table, open.id) {
             let result = timing::phase("clean-before", || {
@@ -312,6 +312,7 @@ impl Engine {
                             &repo.top,
                             &state::run_dir(&repo.common_dir, &st.run),
                             &st.run,
+                            st.folder(),
                         ),
                         crate::lookup::test_config_repair_mode(repo, st, open.id),
                     )?;
@@ -374,17 +375,19 @@ impl Engine {
             ));
         }
         let run = st.run.clone();
+        let folder = st.folder().to_string();
         let answers = st.answers.clone();
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
             top: &repo.top,
             run: &run,
+            folder: &folder,
             state_dir: &state::run_dir(&repo.common_dir, &run),
             answers: &answers,
             on_done: true,
         };
         if matches!(open.id, "plan" | "questions" | "plan-approval")
-            && let Err(refusal) = crate::plan_hygiene::check(ctx.top, ctx.run)
+            && let Err(refusal) = crate::plan_hygiene::check(ctx.top, ctx.folder)
         {
             return Err(self.flail(
                 st,
@@ -395,9 +398,11 @@ impl Engine {
                 refusal.next,
             ));
         }
-        if let Err(refusal) =
-            crate::decision_record::check_unwritten(ctx.top, ctx.run, st.decision_record.as_ref())
-        {
+        if let Err(refusal) = crate::decision_record::check_unwritten(
+            ctx.top,
+            ctx.folder,
+            st.decision_record.as_ref(),
+        ) {
             return Err(self.flail(
                 st,
                 repo,
@@ -412,7 +417,7 @@ impl Engine {
         if open.id == "build"
             && self.table.signal_driven()
             && let Err(refusal) =
-                crate::premortem_step::require_cover(ctx.top, ctx.state_dir, ctx.run)
+                crate::premortem_step::require_cover(ctx.top, ctx.state_dir, ctx.folder)
         {
             return Err(self.flail(
                 st,
@@ -489,9 +494,9 @@ impl Engine {
             timing::phase("publish", || crate::publication::publish(repo, st))
         };
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
-            adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
         } else {
-            adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
         };
         let outcome = match verified {
             Ok(()) => timing::phase("check", || {
@@ -518,6 +523,7 @@ impl Engine {
                             &repo.top,
                             &state::run_dir(&repo.common_dir, &st.run),
                             &st.run,
+                            st.folder(),
                         ),
                         crate::lookup::test_config_repair_mode(repo, st, open.id),
                     )
@@ -833,10 +839,10 @@ impl Engine {
                     None
                 };
                 let plan_prefix = matches!(open.id, "plan" | "questions" | "plan-approval")
-                    .then(|| format!(".adlc/changes/{}", st.run));
+                    .then(|| format!(".adlc/changes/{}", st.folder()));
                 // The refusal gives one command that commits exactly the paths it lists, unless
                 // the ticket is frozen and only the owner may commit spec.md.
-                let run_id = st.run.clone();
+                let run_id = st.folder().to_string();
                 let state_dir = ctx.state_dir.to_path_buf();
                 let commit_next = |paths: &[String]| {
                     if open.id == "plan-approval" && state_dir.join("ticket-lock.json").exists() {
@@ -862,7 +868,7 @@ impl Engine {
                     )
                 })?;
                 if matches!(open.id, "plan" | "questions" | "plan-approval") {
-                    let prefix = format!(".adlc/changes/{}", st.run);
+                    let prefix = format!(".adlc/changes/{}", st.folder());
                     // The core's own run-field write must not refuse a plan that was clean
                     // before. The core commits `ticket.json` itself; a plan-approval ticket
                     // is locked for the owner and is never committed here.
@@ -876,7 +882,7 @@ impl Engine {
                         )
                         .is_err()
                     {
-                        crate::planning::commit_run_fields(repo, open.id, &st.run);
+                        crate::planning::commit_run_fields(repo, open.id, st.folder());
                     }
                     if let Err(refusal) = crate::statements::require_clean_under_with(
                         repo,

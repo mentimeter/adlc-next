@@ -11,22 +11,29 @@ pub struct Change<'a> {
     pub run: &'a str,
 }
 
-/// Whether a raw changed entry is data belonging only to this run.
-pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>]) -> bool {
-    if !safe_ticket(run)
+/// Whether a raw changed entry is data belonging only to the run folder `folder`.
+///
+/// `folder` is the run's verified folder name under `.adlc/changes/` (contract §2, "Run folders").
+pub fn exempt(folder: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>]) -> bool {
+    if !safe_ticket(folder)
         || ![old, new]
             .iter()
             .all(|m| *m == b"000000" || *m == b"100644")
     {
         return false;
     }
-    let prefix = format!(".adlc/changes/{run}/");
-    let Some(file) = path.strip_prefix(prefix.as_bytes()) else {
+    let Some(rest) = path.strip_prefix(b".adlc/changes/".as_slice()) else {
         return false;
     };
-    let Ok(file) = std::str::from_utf8(file) else {
+    let Ok(rest) = std::str::from_utf8(rest) else {
         return false;
     };
+    let Some((entry_folder, file)) = rest.split_once('/') else {
+        return false;
+    };
+    if entry_folder != folder {
+        return false;
+    }
     listed(file)
         && !paths.iter().any(|other| {
             other
@@ -186,7 +193,27 @@ fn raw(repo: &Path, base: &str, head: &str, exclusions: &[String]) -> Result<Ent
     Ok(entries)
 }
 
-fn plan(entries: &Entries, run: &str) -> Result<(Entries, Vec<String>), Error> {
+/// The single verified folder of `run` in `commit`: the one folder that `in_tree` finds, or
+/// the legacy run id folder when the tree has none (for commits that remove a legacy folder or
+/// predate its `ticket.json`, provided no foreign `ticket.json` sits there). Two or more folders
+/// in `commit` exempt nothing.
+fn resolve_folder(repo: &Path, commit: &str, run: &str) -> Result<Option<String>, Error> {
+    if !safe_ticket(run) {
+        return Ok(None);
+    }
+    match crate::run_folder::in_tree(repo, commit, run)?.as_slice() {
+        [only] => Ok(Some(only.clone())),
+        [] => Ok(crate::run_folder::ticket_id(repo, commit, run)
+            .is_none_or(|id| id == run)
+            .then(|| run.to_string())),
+        _ => Ok(None),
+    }
+}
+
+fn plan(entries: &Entries, folder: Option<&str>) -> Result<(Entries, Vec<String>), Error> {
+    let Some(folder) = folder else {
+        return Ok((entries.clone(), Vec::new()));
+    };
     let paths: Vec<_> = entries.keys().cloned().collect();
     let mut kept = entries.clone();
     let mut exclusions = Vec::new();
@@ -194,7 +221,7 @@ fn plan(entries: &Entries, run: &str) -> Result<(Entries, Vec<String>), Error> {
         let mut fields = header[1..].split(|b| *b == b' ');
         let old = fields.next().ok_or_else(invalid)?;
         let new = fields.next().ok_or_else(invalid)?;
-        if exempt(run, path, old, new, &paths) {
+        if exempt(folder, path, old, new, &paths) {
             let path_text = std::str::from_utf8(path).map_err(|_| invalid())?;
             exclusions.push(format!(":(top,exclude,literal){path_text}"));
             kept.remove(path);
@@ -227,7 +254,8 @@ pub fn trees_differ(repo: &Path, run: &str, before: &str, after: &str) -> Result
     if entries.is_empty() {
         return Ok(false);
     }
-    let (kept, _) = plan(&entries, run)?;
+    let folder = resolve_folder(repo, after, run)?;
+    let (kept, _) = plan(&entries, folder.as_deref())?;
     Ok(!kept.is_empty() || disables_run_data_exemption(repo, after)?)
 }
 
@@ -267,7 +295,8 @@ fn build_diff(repo: &Path, head: &str, change: Change<'_>) -> Result<Vec<u8>, Er
     let (kept, exclusions) = if disables_run_data_exemption(repo, head)? {
         (entries.clone(), Vec::new())
     } else {
-        plan(&entries, change.run)?
+        let folder = resolve_folder(repo, head, change.run)?;
+        plan(&entries, folder.as_deref())?
     };
     // With no exclusions, the check would repeat the same raw diff of the same
     // commits. The kept entries are then exactly that diff.
@@ -425,7 +454,7 @@ mod tests {
             (code.clone(), header.clone()),
             (data.clone(), header.clone()),
         ]);
-        let (kept, exclusions) = plan(&entries, "T-1").unwrap();
+        let (kept, exclusions) = plan(&entries, Some("T-1")).unwrap();
         assert_eq!(kept, Entries::from([(code.clone(), header.clone())]));
         assert_eq!(
             exclusions,
@@ -487,6 +516,79 @@ mod tests {
             b"000000",
             &[b".adlc/changes/T-1/ticket.json/code.rs".to_vec()]
         ));
+    }
+
+    #[test]
+    fn run_data_is_exempt_only_in_the_runs_own_folder() {
+        let run = "T-01M9TQMVKFTVR9BX7M4EP9QW4B";
+        let other_same_code = "T-01M9TQMVKFTVR9BX7M4FP9QW4B";
+        // Exact folder matching in exempt().
+        let rows = [
+            ("own folder", "ABC-12-p9qw4b", "ABC-12-p9qw4b", true),
+            ("legacy folder", run, run, true),
+            (
+                "same code, other folder",
+                "ABC-12-p9qw4b",
+                "XYZ-1-p9qw4b",
+                false,
+            ),
+            ("same code, legacy", "ABC-12-p9qw4b", run, false),
+            ("another code", "ABC-12-p9qw4b", "ABC-12-p9qw4c", false),
+            ("issue id with no code", "ABC-12-p9qw4b", "ABC-12", false),
+        ];
+        for (label, own, folder, expected) in rows {
+            let path = format!(".adlc/changes/{folder}/spec.md");
+            assert_eq!(
+                exempt(own, path.as_bytes(), b"000000", b"100644", &[]),
+                expected,
+                "{label}"
+            );
+        }
+
+        // End-to-end diff exemption verifies ticket.json ownership in the committed tree.
+        let repo = crate::git::fixtures::Repo::new();
+        let base = crate::git::text(&repo.0, &["rev-parse", "HEAD"], &[]).unwrap();
+        let commit_files = |files: &[(&str, &str)]| {
+            for (path, text) in files {
+                let full = repo.0.join(path);
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                std::fs::write(&full, text).unwrap();
+            }
+            let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
+            let mut add = vec!["add", "--"];
+            add.extend(paths);
+            crate::git::text(&repo.0, &add, &[]).unwrap();
+            crate::git::text(&repo.0, &["commit", "-qm", "Synthetic"], &[]).unwrap();
+            crate::git::text(&repo.0, &["rev-parse", "HEAD"], &[]).unwrap()
+        };
+        let code_head = commit_files(&[("code.rs", "pub fn answer() -> u32 { 42 }\n")]);
+        let change = Change { base: &base, run };
+        let baseline = change_diff(&repo.0, &code_head, change).unwrap();
+
+        // A readable folder whose ticket.json holds `run` is exempt.
+        let own_head = commit_files(&[
+            (
+                ".adlc/changes/ABC-12-p9qw4b/ticket.json",
+                &format!(r#"{{"id":"{run}"}}"#),
+            ),
+            (".adlc/changes/ABC-12-p9qw4b/spec.md", "Synthetic spec\n"),
+        ]);
+        assert_eq!(change_diff(&repo.0, &own_head, change).unwrap(), baseline);
+
+        // Another folder with the same 6-char code and another run's id is NOT exempt.
+        let same_code_head = commit_files(&[
+            (
+                ".adlc/changes/XYZ-1-p9qw4b/ticket.json",
+                &format!(r#"{{"id":"{other_same_code}"}}"#),
+            ),
+            (".adlc/changes/XYZ-1-p9qw4b/spec.md", "Other run\n"),
+        ]);
+        let diff_with_other = change_diff(&repo.0, &same_code_head, change).unwrap();
+        assert_ne!(diff_with_other, baseline);
+        assert!(
+            String::from_utf8_lossy(&diff_with_other)
+                .contains(".adlc/changes/XYZ-1-p9qw4b/spec.md")
+        );
     }
 
     #[test]

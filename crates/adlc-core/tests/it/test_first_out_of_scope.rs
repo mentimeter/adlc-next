@@ -95,7 +95,10 @@ impl Fixture {
         support::planning::write_plan(&f.repo, &f.run);
         if rust {
             std::fs::write(
-                f.repo.join(format!(".adlc/changes/{}/spec.md", f.run)),
+                f.repo.join(format!(
+                    ".adlc/changes/{}/spec.md",
+                    adlc_evidence::run_folder::name(&f.run, None)
+                )),
                 support::planning::SPEC.replace(
                     "cargo test",
                     "cargo test --offline --test new fees_at_every_boundary",

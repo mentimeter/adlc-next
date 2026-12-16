@@ -102,7 +102,7 @@ impl Policy {
     /// Whether the plan's change list meets a `floorPaths` entry or `.adlc/` outside the
     /// run's own folder. A plan without a change list meets none: the diff check holds.
     fn plans_floor_path(&self, st: &RunState) -> bool {
-        let own = format!(".adlc/changes/{}/", st.run);
+        let own = format!(".adlc/changes/{}/", st.folder());
         self.planned.iter().any(|planned| {
             (may_overlap(".adlc/**", planned)
                 && !planned.starts_with(&own)
@@ -173,7 +173,7 @@ impl Policy {
     /// Whether the run's diff changes a `floorPaths` entry or `.adlc/` outside the run's
     /// own folder. Then every decision after the plan needs a person.
     fn changes_floor_path(&self, st: &RunState) -> bool {
-        let own = format!(".adlc/changes/{}/", st.run);
+        let own = format!(".adlc/changes/{}/", st.folder());
         self.changed.iter().any(|path| {
             under_adlc(path, &own)
                 || self
@@ -285,7 +285,7 @@ impl Policy {
 pub(crate) fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
     std::fs::read(
         repo.top
-            .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+            .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
     )
     .ok()
     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -397,7 +397,7 @@ pub(crate) fn lapsed(
     if gates.is_empty() {
         return None;
     }
-    let own = format!(".adlc/changes/{}/", st.run);
+    let own = format!(".adlc/changes/{}/", st.folder());
     if let Some(path) = policy.changed.iter().find(|path| {
         under_adlc(path, &own)
             || policy
@@ -1282,7 +1282,7 @@ mod tests {
         if reply["refusal"]["code"] != "uncommitted-changes" {
             return reply;
         }
-        let folder = format!(".adlc/changes/{run}");
+        let folder = format!(".adlc/changes/{}", crate::state::folder_at(top, run));
         git(top, &["add", "--", &folder]).unwrap();
         git(top, &["commit", "-q", "-m", "Plan files", "--", &folder]).unwrap();
         engine.handle(&done)
@@ -1308,7 +1308,10 @@ mod tests {
             engine.handle(&json!({"op":"start","session":"plan","request":"Export rows as text"}));
         assert_eq!(started["ok"], true, "{started}");
         let run = started["run"].as_str().unwrap().to_string();
-        let folder = top.join(format!(".adlc/changes/{run}"));
+        let folder = top.join(format!(
+            ".adlc/changes/{}",
+            crate::state::folder_at(&top, &run)
+        ));
         std::fs::create_dir_all(&folder).unwrap();
         let mut ticket: Value = serde_json::from_str(PLAN_TICKET).unwrap();
         ticket["id"] = json!(run);
@@ -1366,7 +1369,9 @@ mod tests {
                 .is_some()
         );
         // A planner question without an answer appears after the approval request.
-        let questions = repo.top.join(format!(".adlc/changes/{run}/questions.json"));
+        let questions = repo
+            .top
+            .join(format!(".adlc/changes/{}/questions.json", st.folder()));
         let shown = std::fs::read_to_string(&questions).unwrap();
         std::fs::write(
             &questions,

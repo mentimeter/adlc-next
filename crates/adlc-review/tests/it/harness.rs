@@ -10,6 +10,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         top: &repo.top,
         run_dir: &repo.dir,
         run: RUN,
+        folder: RUN,
         base: &repo.base,
         reviewers: vec!["correctness".into(), "tests".into()],
         may_write: vec!["src/**".into()],

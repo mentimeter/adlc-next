@@ -36,7 +36,7 @@ fn mutation_may_write_lists_only_the_packs_a_rust_change_uses() {
     assert!(globs.iter().any(|glob| glob.ends_with(".rs")), "{globs:?}");
     assert_eq!(
         globs.last().map(String::as_str),
-        Some(".adlc/changes/{run}/mutation.json")
+        Some(".adlc/changes/{folder}/mutation.json")
     );
     assert!(globs.len() < all.len(), "{globs:?}");
 }

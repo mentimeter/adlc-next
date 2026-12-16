@@ -66,14 +66,14 @@ pub(crate) fn write_answer(
             "Start a new run to change this decision.",
         ));
     }
-    adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
+    adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
         .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     let expected = adlc_packs::test_record::sealed_ticket_digest(&dir).map_err(io)?;
-    adlc_ticket::plan::reset_answer_baseline(&repo.top, &st.run, &dir, &question.id)
+    adlc_ticket::plan::reset_answer_baseline(&repo.top, &st.run, st.folder(), &dir, &question.id)
         .map_err(crate::planning::problems)?;
     let path = repo
         .top
-        .join(format!(".adlc/changes/{}/ticket.json", st.run));
+        .join(format!(".adlc/changes/{}/ticket.json", st.folder()));
     let written = adlc_ticket::ticket::record_answer_from(
         &path,
         &question.id,
@@ -83,9 +83,9 @@ pub(crate) fn write_answer(
         replace,
         expected.as_deref(),
     )
-    .map_err(|e| crate::planning::ticket_write_error(&repo.top, &st.run, &dir, &e))?;
+    .map_err(|e| crate::planning::ticket_write_error(&repo.top, st.folder(), &dir, &e))?;
     if let Some(written) = written {
-        adlc_packs::test_record::seal_ticket(&repo.top, &st.run, &dir, &written)
+        adlc_packs::test_record::seal_ticket(&repo.top, st.folder(), &dir, &written)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     }
     Ok(())
@@ -117,6 +117,7 @@ impl Engine {
         let Ok(plan) = adlc_ticket::plan::check_plan(
             &repo.top,
             &st.run,
+            st.folder(),
             &adlc_ticket::program::Lookup::from_env(&repo.top),
         ) else {
             return vec![];
@@ -247,7 +248,7 @@ impl Engine {
         let covered = crate::planning::covered_plan(&repo.top, &st.run)?;
         let paths = [
             repo.top
-                .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+                .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
             dir.join("ticket-seal.json"),
             dir.join("ticket-sealed.json"),
             dir.join("decisions.json"),
@@ -324,7 +325,7 @@ impl Engine {
         })?;
         let chosen = Self::check_answer_options(&question, text)?;
         let text = chosen.text.as_str();
-        adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         self.packet(st, repo)?;
         if st.capabilities.get("modelPerDispatch") == Some(&true) {

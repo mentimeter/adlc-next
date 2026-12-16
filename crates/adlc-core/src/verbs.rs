@@ -10,7 +10,8 @@ pub enum Values {
     Free,
     /// A fixed list.
     Fixed(&'static [&'static str]),
-    /// The runs in this repository.
+    /// The runs in this repository: each id, and the run's folder name when it is readable.
+    /// `--run` also takes a run's handle or code.
     Runs,
     /// The steps of this branch's run.
     Steps,
@@ -566,7 +567,7 @@ pub fn help() -> String {
         text.push_str(verb.help);
         text.push('\n');
     }
-    text.push_str("\nThe session defaults to `cli`, or to ADLC_NEXT_SESSION under the Claude Code hooks. Exit codes: 0 ok, 1 refused, 2 usage.");
+    text.push_str("\nThe session defaults to `cli`, or to ADLC_NEXT_SESSION under the Claude Code hooks. A local --run takes a run id, or a run's handle (ABC-12, #242, t-k7q2mp), code or folder name. Exit codes: 0 ok, 1 refused, 2 usage.");
     text
 }
 

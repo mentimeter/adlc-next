@@ -135,7 +135,7 @@ pub fn check_with_privacy(
         let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         // Reviewers and the fixer keep the run's own files as they are.
-        let frozen = frozen_paths(ctx.run);
+        let frozen = frozen_paths(ctx.folder);
         let may_write = vec!["**".into()];
         let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
         let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
@@ -145,6 +145,7 @@ pub fn check_with_privacy(
                 top: ctx.top,
                 run_dir: ctx.state_dir,
                 run: ctx.run,
+                folder: ctx.folder,
                 base: &base,
                 reviewers,
                 may_write,
@@ -303,7 +304,10 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         brief: "{request}",
         input: Some(DispatchInput {
             label: "review handoff",
-            text: handoff.brief.replace("{run}", ctx.run),
+            text: handoff
+                .brief
+                .replace("{run}", ctx.run)
+                .replace("{folder}", ctx.folder),
             file: handoff.file,
         }),
     })
@@ -327,14 +331,17 @@ pub fn reviewer_dispatches(ctx: &CheckCtx, step_id: &str) -> Vec<Dispatch> {
             brief: "{request}",
             input: Some(DispatchInput {
                 label,
-                text: handoff.brief.replace("{run}", ctx.run),
+                text: handoff
+                    .brief
+                    .replace("{run}", ctx.run)
+                    .replace("{folder}", ctx.folder),
                 file: handoff.file,
             }),
         })
         .collect()
 }
 pub fn may_write(ctx: &CheckCtx) -> Vec<String> {
-    step::may_write(ctx.state_dir, ctx.run).unwrap_or_default()
+    step::may_write(ctx.state_dir, ctx.folder).unwrap_or_default()
 }
 
 pub(crate) fn why(
@@ -440,11 +447,11 @@ pub(crate) fn why(
 }
 
 /// Add the review's frozen paths that the list does not hold yet.
-pub(crate) fn frozen_paths(run: &str) -> Vec<String> {
+pub(crate) fn frozen_paths(folder: &str) -> Vec<String> {
     vec![
         ".adlc/config.json".into(),
-        format!(".adlc/changes/{run}/spec.md"),
-        format!(".adlc/changes/{run}/ticket.json"),
+        format!(".adlc/changes/{folder}/spec.md"),
+        format!(".adlc/changes/{folder}/ticket.json"),
     ]
 }
 

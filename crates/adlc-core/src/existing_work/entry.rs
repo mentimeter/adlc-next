@@ -26,7 +26,14 @@ pub struct Facts {
     pub setup_only: bool,
     #[serde(default)]
     pub stopped_run: Option<String>,
+    /// The folder of `stopped_run` under `.adlc/changes/`. Absent means the run id.
+    #[serde(default)]
+    pub stopped_folder: Option<String>,
     pub other_ticket: bool,
+    /// A readable branch name for the commits ahead, from the newest commit's subject, such as
+    /// `abc-12-export-rows`. Absent means the hint shows `<name>`.
+    #[serde(default)]
+    pub branch_name: Option<String>,
 }
 
 pub fn decide(facts: &Facts) -> Result<(), Refusal> {
@@ -90,10 +97,16 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
             format!(
                 "These commits are on `{branch}`, origin's default branch, so a run cannot publish them."
             ),
-            "Move them to a branch with `git switch -c <name>`, then call start again.",
+            format!(
+                "Move them to a branch with `git switch -c {}`, then call start again.",
+                facts.branch_name.as_deref().unwrap_or("<name>")
+            ),
         ));
     } else if let Some(id) = &facts.stopped_run {
-        return Err(crate::restart::refusal(id));
+        return Err(crate::restart::refusal(
+            id,
+            facts.stopped_folder.as_deref().unwrap_or(id),
+        ));
     } else if facts.other_ticket {
         (
             "existing-work-has-ticket",
