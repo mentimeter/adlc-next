@@ -7,14 +7,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // The OpenCode plugin of adlc-next: a small loader. It registers the hooks once; undo.mjs beside it holds what each one
 // does. When an install changes undo.mjs, the next hook call loads the new code, without an OpenCode restart.
 const source = fileURLToPath(new URL("./undo.mjs", import.meta.url));
-// How often a hook call may look at undo.mjs, and how long an old copy may finish the calls that it started.
-const CHECK = 1000, RETIRE = 600000;
+// How often a hook call may look at undo.mjs.
+const CHECK = 1000;
 
 export default {
   id: "adlc-next",
   async setup(ctx) {
-    const old = new Set(), owners = new Map(), shared = { calls: new Map() };
-    let folder, current, stamp, checked = Date.now(), failed;
+    const owners = new Map(), shared = { calls: new Map() };
+    let folder, current, lifecycle, stamp, checked = Date.now(), failed;
     const look = (seen = statSync(source, { throwIfNoEntry: false })) => `${seen?.size}:${seen?.mtimeMs}`;
     const read = (text = readFileSync(source)) => ({ text, hash: createHash("sha256").update(text).digest("hex") });
     // Each load imports a private copy with a new name, so the runtime never returns a cached module.
@@ -29,23 +29,10 @@ export default {
         if (current) throw error;
         file = null;
       }
-      const { plugin } = await import(pathToFileURL(file ?? source).href);
+      const { plugin, copyLifecycle } = await import(pathToFileURL(file ?? source).href);
+      // Keep one lifecycle for all copies, even when later code has a different helper.
+      lifecycle ??= copyLifecycle(owners);
       return { hash, file, adlc: plugin(ctx, import.meta.url, shared), busy: 0 };
-    };
-    const close = copy => {
-      if (copy.closed) return;
-      copy.closed = true;
-      old.delete(copy), clearTimeout(copy.timer);
-      for (const [key, owner] of owners) if (owner === copy) owners.delete(key);
-      copy.adlc.close();
-      if (copy.file) rmSync(copy.file, { force: true });
-    };
-    // An old copy finishes the calls that it started, then closes; after RETIRE at the latest.
-    const release = copy => !--copy.busy && old.has(copy) && close(copy);
-    const retire = copy => {
-      old.add(copy);
-      (copy.timer = setTimeout(close, RETIRE, copy)).unref?.();
-      if (!copy.busy) close(copy);
     };
     // The copy for a new call. It looks at undo.mjs at most once a second, and loads it again when its content changed.
     const fresh = async sessionID => {
@@ -90,6 +77,7 @@ export default {
     const command = (copy, name) => commands(copy).find(c => c.name === name)
       ?? { execute: () => { throw new Error(`The adlc-next plugin code has no /${name} command now. Restart OpenCode.`); } };
     stamp = look(), current = await load(read());
+    const { close, release, retire, old } = lifecycle;
     await ctx.tool.hook("execute.before", before);
     await ctx.tool.hook("execute.after", after);
     await ctx.tool.transform(e => e.add({ ...tool(current), execute: (args, c) => use(c.sessionID, (_, copy) => tool(copy).execute(args, c)) }));

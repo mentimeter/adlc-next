@@ -1,6 +1,7 @@
 // An install that changes undo.mjs takes effect at the next hook call, without an OpenCode restart.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
+import fs from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -9,11 +10,51 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
+import { copyLifecycle } from "../undo.mjs";
 
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 // Longer than the loader's one-second check interval.
 const pause = () => new Promise(resolve => setTimeout(resolve, 1100));
+
+test("retired copies close after their calls or at the time limit", t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const owners = new Map(), lifecycle = copyLifecycle(owners), closed = [];
+  const copy = (name, busy) => ({ busy, adlc: { close: () => closed.push(name) } });
+  const idle = copy("idle", 0), finishing = copy("finishing", 1), overdue = copy("overdue", 1);
+  owners.set("first", finishing).set("second", overdue);
+  lifecycle.retire(idle);
+  lifecycle.retire(finishing);
+  lifecycle.retire(overdue);
+  assert.deepEqual(closed, ["idle"]);
+  lifecycle.release(finishing);
+  assert.deepEqual(closed, ["idle", "finishing"]);
+  assert.equal(owners.has("first"), false);
+  t.mock.timers.tick(600000);
+  assert.deepEqual(closed, ["idle", "finishing", "overdue"]);
+  assert.equal(owners.size, 0);
+  assert.equal(lifecycle.old.size, 0);
+  lifecycle.close(overdue);
+  assert.equal(closed.length, 3);
+});
+
+test("the first load works without a private copy", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-reload-first-"));
+  const entry = await loadPlugin(), fake = fakeContext(dir);
+  const mock = t.mock.method(fs, "mkdtempSync", () => { throw new Error("no temporary folder"); });
+  syncBuiltinESMExports();
+  let cleanup;
+  try {
+    cleanup = await entry.setup(fake.ctx);
+    assert.deepEqual((await fake.drive({ kind: "registered" })).commands, ["adlc-next", "adlc-next-update"]);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 test("a changed undo.mjs reaches the next hook call, and a broken one keeps the loaded code", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-reload-"));
@@ -69,6 +110,21 @@ test("a changed undo.mjs reaches the next hook call, and a broken one keeps the 
     assert.equal(notices.length, 1, JSON.stringify(notices));
     assert.equal(notices[0].kind, "synthetic");
     assert.match(notices[0].text, /could not load its new plugin code/);
+
+    // A later load cannot fall back to the source when the private copy fails.
+    await writeFile(file, `${marked}\n// private copy failure\n`);
+    await pause();
+    const writeMock = t.mock.method(fs, "writeFileSync", () => { throw new Error("copy failed"); });
+    syncBuiltinESMExports();
+    try {
+      assert.equal((await fake.drive(status)).result.reloaded, true);
+      const copyNotices = await fake.drive({ kind: "prompts" });
+      assert.equal(copyNotices.length, 1, JSON.stringify(copyNotices));
+      assert.match(copyNotices[0].text, /copy failed/);
+    } finally {
+      writeMock.mock.restore();
+      syncBuiltinESMExports();
+    }
   } finally {
     fake.stop();
     await cleanup?.();
@@ -104,8 +160,11 @@ test("/adlc-next-update asks the core with op command, through the plugin code t
 
     // New plugin code changes what the registered command does, without a new registration.
     const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
-    const changed = code.replace('{ name: "adlc-next-update", arguments: prompt.text }', '{ name: "adlc-next-update", arguments: `new ${prompt.text}` }');
+    // A later copy need not export the lifecycle helper: the loader keeps the first copy's helper.
+    const changed = code.replace("export function copyLifecycle", "function copyLifecycle")
+      .replace('{ name: "adlc-next-update", arguments: prompt.text }', '{ name: "adlc-next-update", arguments: `new ${prompt.text}` }');
     assert.notEqual(changed, code);
+    assert.ok(!changed.includes("export function copyLifecycle"));
     await writeFile(file, changed);
     await pause();
     assert.deepEqual(await asked("main"), { op: "command", name: "adlc-next-update", arguments: "new main" });
