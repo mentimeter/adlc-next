@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { copyLifecycle } from "./lifecycle.mjs";
 
 // The OpenCode plugin of adlc-next: a small loader. It registers the hooks once; undo.mjs beside it holds what each one
 // does. When an install changes undo.mjs, the next hook call loads the new code, without an OpenCode restart.
@@ -14,7 +15,8 @@ export default {
   id: "adlc-next",
   async setup(ctx) {
     const owners = new Map(), shared = { calls: new Map() };
-    let folder, current, lifecycle, stamp, checked = Date.now(), failed;
+    const { close, release, retire, old } = copyLifecycle(owners);
+    let folder, current, stamp, checked = Date.now(), failed;
     const look = (seen = statSync(source, { throwIfNoEntry: false })) => `${seen?.size}:${seen?.mtimeMs}`;
     const read = (text = readFileSync(source)) => ({ text, hash: createHash("sha256").update(text).digest("hex") });
     // Each load imports a private copy with a new name, so the runtime never returns a cached module.
@@ -29,9 +31,7 @@ export default {
         if (current) throw error;
         file = null;
       }
-      const { plugin, copyLifecycle } = await import(pathToFileURL(file ?? source).href);
-      // Keep one lifecycle for all copies, even when later code has a different helper.
-      lifecycle ??= copyLifecycle(owners);
+      const { plugin } = await import(pathToFileURL(file ?? source).href);
       return { hash, file, adlc: plugin(ctx, import.meta.url, shared), busy: 0 };
     };
     // The copy for a new call. It looks at undo.mjs at most once a second, and loads it again when its content changed.
@@ -77,7 +77,6 @@ export default {
     const command = (copy, name) => commands(copy).find(c => c.name === name)
       ?? { execute: () => { throw new Error(`The adlc-next plugin code has no /${name} command now. Restart OpenCode.`); } };
     stamp = look(), current = await load(read());
-    const { close, release, retire, old } = lifecycle;
     await ctx.tool.hook("execute.before", before);
     await ctx.tool.hook("execute.after", after);
     await ctx.tool.transform(e => e.add({ ...tool(current), execute: (args, c) => use(c.sessionID, (_, copy) => tool(copy).execute(args, c)) }));

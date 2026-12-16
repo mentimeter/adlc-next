@@ -23,6 +23,11 @@ fn opencode_shim_is_under_100_lines() {
     )
     .unwrap();
     assert_eq!(text, adlc_core::doctor::OPENCODE_PLUGIN);
+    let lifecycle = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/lifecycle.mjs"),
+    )
+    .unwrap();
+    assert_eq!(lifecycle, adlc_core::doctor::OPENCODE_LIFECYCLE);
     assert!(text.lines().count() < 100);
     for (index, line) in text.lines().enumerate() {
         assert!(

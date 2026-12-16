@@ -25,6 +25,7 @@ async function exercise(t, mode, args, queued = 0, received = []) {
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
   let answered = false;
   const sent = Promise.withResolvers();

@@ -17,6 +17,7 @@ test("keeps serve nonces out of agent-visible results and forwards the last 64 o
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [], calls = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     calls.push({ args, env: opts.env });
@@ -55,6 +56,7 @@ test("forwards only the nonces issued before the prompt opened", async t => {
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, "forward-test", ...args], opts);
@@ -89,6 +91,7 @@ test("keeps the forward nonce of a start reply that arrives after the time limit
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, "late-start-forward", ...args], opts);
@@ -134,6 +137,7 @@ test("forwards the nonce of a prompt that an earlier plugin copy opened", async 
     await mkdir(copy);
     await copyFile(new URL("../index.ts", import.meta.url), join(copy, "index.mjs"));
     await copyFile(new URL("../undo.mjs", import.meta.url), join(copy, "undo.mjs"));
+    await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(copy, "lifecycle.mjs"));
     const fake = fakeContext(dir), hooks = {};
     const hook = fake.ctx.tool.hook;
     fake.ctx.tool.hook = (name, callback) => { hooks[name] = callback; return hook(name, callback); };

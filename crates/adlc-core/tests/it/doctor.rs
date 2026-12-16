@@ -518,6 +518,10 @@ fn doctor_installs_then_reports_ok() {
         std::fs::read_to_string(plugin.join("undo.mjs")).unwrap(),
         adlc_core::doctor::OPENCODE_UNDO
     );
+    assert_eq!(
+        std::fs::read_to_string(plugin.join("lifecycle.mjs")).unwrap(),
+        adlc_core::doctor::OPENCODE_LIFECYCLE
+    );
     let package: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(plugin.join("package.json")).unwrap())
             .unwrap();
@@ -527,6 +531,13 @@ fn doctor_installs_then_reports_ok() {
     assert_eq!(
         String::from_utf8_lossy(&r.stdout).lines().last(),
         Some("OK")
+    );
+    std::fs::remove_file(plugin.join("lifecycle.mjs")).unwrap();
+    let repaired = doctor(&root, true, binary_dir());
+    assert!(repaired.status.success(), "{repaired:?}");
+    assert_eq!(
+        std::fs::read_to_string(plugin.join("lifecycle.mjs")).unwrap(),
+        adlc_core::doctor::OPENCODE_LIFECYCLE
     );
 }
 

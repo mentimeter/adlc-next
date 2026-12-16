@@ -2,15 +2,15 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
-import { copyLifecycle } from "../undo.mjs";
+import { copyLifecycle } from "../lifecycle.mjs";
 
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
@@ -38,9 +38,11 @@ test("retired copies close after their calls or at the time limit", t => {
   assert.equal(closed.length, 3);
 });
 
-test("the first load works without a private copy", async t => {
+test("the first load works with older undo code and without a private copy", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-reload-first-"));
-  const entry = await loadPlugin(), fake = fakeContext(dir);
+  const folder = {}, entry = await loadPlugin(folder), fake = fakeContext(dir);
+  const oldUndo = await readFile(join(folder.path, "undo.mjs"), "utf8");
+  assert.ok(!oldUndo.includes("export function copyLifecycle"));
   const mock = t.mock.method(fs, "mkdtempSync", () => { throw new Error("no temporary folder"); });
   syncBuiltinESMExports();
   let cleanup;
@@ -52,6 +54,41 @@ test("the first load works without a private copy", async t => {
     await cleanup?.();
     mock.mock.restore();
     syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a plugin initialization failure is not hidden on first load", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-reload-init-failure-"));
+  const folder = {}, entry = await loadPlugin(folder), fake = fakeContext(dir);
+  await writeFile(join(folder.path, "undo.mjs"), 'export function plugin() { throw new Error("initialization failed"); }');
+  const mock = t.mock.method(fs, "mkdtempSync", () => { throw new Error("no temporary folder"); });
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(entry.setup(fake.ctx), /initialization failed/);
+  } finally {
+    fake.stop();
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("a missing lifecycle module fails visibly and a repaired install can start", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-reload-missing-"));
+  const entry = join(dir, "index.mjs"), fake = fakeContext(dir);
+  let cleanup;
+  try {
+    await copyFile(new URL("../index.ts", import.meta.url), entry);
+    await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+    await assert.rejects(import(pathToFileURL(entry).href), { code: "ERR_MODULE_NOT_FOUND" });
+    await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
+    const repaired = await import(`${pathToFileURL(entry).href}?repaired`);
+    cleanup = await repaired.default.setup(fake.ctx);
+    assert.deepEqual((await fake.drive({ kind: "registered" })).commands, ["adlc-next", "adlc-next-update"]);
+  } finally {
+    fake.stop();
+    await cleanup?.();
     await rm(dir, { recursive: true, force: true });
   }
 });
@@ -99,6 +136,24 @@ test("a changed undo.mjs reaches the next hook call, and a broken one keeps the 
     // The old copy had no call in progress, so it closed and stopped its core.
     await closed[0];
     assert.equal(closed.length, 2);
+
+    // Reload older code with no lifecycle export while the new copy has an open call.
+    assert.ok(!code.includes("export function copyLifecycle"));
+    const newerWrite = await fake.holdCall({ tool: "write", args: { filePath: "other.md" } });
+    try {
+      await writeFile(file, code);
+      await pause();
+      assert.equal((await fake.drive(status)).result.reloaded, undefined);
+      const done = fake.drive({ args: { action: "done" } });
+      assert.equal(await Promise.race([done.then(() => "done"), new Promise(r => setTimeout(() => r("waiting"), 150))]), "waiting");
+      newerWrite.release();
+      await newerWrite.result;
+      assert.equal((await done).result.reloaded, undefined);
+    } finally { newerWrite.release(); await newerWrite.result; }
+    await closed[1];
+    await writeFile(file, marked);
+    await pause();
+    assert.equal((await fake.drive(status)).result.reloaded, true);
 
     // Code that does not load leaves the loaded code in place, with one notice.
     await writeFile(file, `${marked}\nthis is not JavaScript\n`);
@@ -160,9 +215,7 @@ test("/adlc-next-update asks the core with op command, through the plugin code t
 
     // New plugin code changes what the registered command does, without a new registration.
     const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
-    // A later copy need not export the lifecycle helper: the loader keeps the first copy's helper.
-    const changed = code.replace("export function copyLifecycle", "function copyLifecycle")
-      .replace('{ name: "adlc-next-update", arguments: prompt.text }', '{ name: "adlc-next-update", arguments: `new ${prompt.text}` }');
+    const changed = code.replace('{ name: "adlc-next-update", arguments: prompt.text }', '{ name: "adlc-next-update", arguments: `new ${prompt.text}` }');
     assert.notEqual(changed, code);
     assert.ok(!changed.includes("export function copyLifecycle"));
     await writeFile(file, changed);

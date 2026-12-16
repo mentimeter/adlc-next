@@ -6403,9 +6403,13 @@ Doctor also reads the binary records that it does not write. Each record can sel
 - Two cores can have different step tables. One core then refuses the runs of the other with `table-mismatch` (§13).
 - This line does not fail doctor.
 
-**Plugin reload.** The installed [`index.ts`](../adapters/opencode/index.ts) is a small loader, and
-[`undo.mjs`](../adapters/opencode/undo.mjs) beside it holds the logic of the plugin. A running OpenCode instance
-loads a changed `undo.mjs` without a restart, for example after doctor installs a new one:
+**Plugin reload.** The installed [`index.ts`](../adapters/opencode/index.ts) is a small loader. Its stable
+[`lifecycle.mjs`](../adapters/opencode/lifecycle.mjs) tracks copies, and [`undo.mjs`](../adapters/opencode/undo.mjs)
+beside them holds the logic of the plugin.
+
+Doctor writes `lifecycle.mjs` before it writes the loader, and keeps it when a loader is already installed even if the
+loader update fails. A running OpenCode instance loads a changed
+`undo.mjs` without a restart, for example after doctor installs a new one:
 
 - The loader registers the OpenCode hooks, the `adlc_next` tool and the `/adlc-next` and `/adlc-next-update`
   commands once. Each of them passes the call to the current copy of the logic.

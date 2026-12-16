@@ -36,6 +36,7 @@ for (const [name, pinFile, override, retry] of [
     if (pinFile === "dangling") await symlink(replacement, pin);
     await copyFile(new URL("../index.ts", import.meta.url), entry);
     await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+    await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
     if (pinFile) await writeFile(config, pinFile === '"relative/adlc-next"' ? pinFile : JSON.stringify(pin));
     // The PATH fallback takes adlc-next from an absolute PATH folder, never a relative one.
     const onPath = join(dir, "bin", process.platform === "win32" ? "adlc-next.exe" : "adlc-next");
@@ -101,6 +102,7 @@ test("never runs a bare program name when no absolute PATH folder holds adlc-nex
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const before = process.env.ADLC_NEXT_BIN, path = process.env.PATH;
   delete process.env.ADLC_NEXT_BIN;
   process.env.PATH = [".", ""].join(process.platform === "win32" ? ";" : ":");

@@ -1,6 +1,7 @@
 //! Install the user-level adapter.
 pub const OPENCODE_PLUGIN: &str = include_str!("../../../adapters/opencode/index.ts");
 pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mjs");
+pub const OPENCODE_LIFECYCLE: &str = include_str!("../../../adapters/opencode/lifecycle.mjs");
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
 /// How a proxy answer is sent where the repository allows proxy answers (contract §12,
@@ -1144,25 +1145,30 @@ fn install_plugin_files_ordered(
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
     let dir = plugin_path(config_dir);
+    let had_index = dir.join("index.ts").is_file();
     let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
     std::fs::create_dir_all(&dir)?;
     let mut changed = false;
+    // A loader must never be installed before the stable module it imports.
     let files = if index_last {
         [
             ("package.json", PACKAGE),
             ("binary.json", pin),
+            ("lifecycle.mjs", OPENCODE_LIFECYCLE),
             ("undo.mjs", OPENCODE_UNDO),
             ("index.ts", OPENCODE_PLUGIN),
         ]
     } else {
         [
+            ("lifecycle.mjs", OPENCODE_LIFECYCLE),
             ("undo.mjs", OPENCODE_UNDO),
             ("index.ts", OPENCODE_PLUGIN),
             ("package.json", PACKAGE),
             ("binary.json", pin),
         ]
     };
-    let mut new_helper = false;
+    let mut new_undo = false;
+    let mut new_lifecycle = false;
     for (name, content) in files {
         let target = dir.join(name);
         if std::fs::read(&target).is_ok_and(|bytes| bytes == content.as_bytes()) {
@@ -1170,13 +1176,21 @@ fn install_plugin_files_ordered(
         }
         let was_missing = !target.exists();
         if let Err(error) = write_plugin_file(&target, content, &temp_name(&target)) {
-            if name == "index.ts" && new_helper {
-                let _ = std::fs::remove_file(dir.join("undo.mjs"));
+            if name == "index.ts" && !had_index {
+                if new_undo {
+                    let _ = std::fs::remove_file(dir.join("undo.mjs"));
+                }
+                if new_lifecycle {
+                    let _ = std::fs::remove_file(dir.join("lifecycle.mjs"));
+                }
             }
             return Err(error);
         }
         if name == "undo.mjs" && was_missing {
-            new_helper = true;
+            new_undo = true;
+        }
+        if name == "lifecycle.mjs" && was_missing {
+            new_lifecycle = true;
         }
         changed = true;
     }
@@ -1366,8 +1380,9 @@ fn disabled(config: &Path) -> io::Result<bool> {
     }
 }
 
-const INTEGRATION_FILES: [&str; 6] = [
+const INTEGRATION_FILES: [&str; 7] = [
     "plugins/adlc-next/index.ts",
+    "plugins/adlc-next/lifecycle.mjs",
     "plugins/adlc-next/undo.mjs",
     "plugins/adlc-next/package.json",
     "plugins/adlc-next/binary.json",
@@ -2687,6 +2702,46 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "old plugin");
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert!(!dir.join("package.json").exists());
+
+        // Interrupt an upgrade at each plugin file, then retry it.
+        for blocked in ["lifecycle.mjs", "undo.mjs", "index.ts"] {
+            let root = crate::testutil::temp_dir("doctor-interrupted-upgrade");
+            let dir = plugin_path(&root);
+            std::fs::create_dir_all(&dir).unwrap();
+            let old_index = format!("{OPENCODE_PLUGIN}\n// earlier loader\n");
+            let old_undo = format!("{OPENCODE_UNDO}\n// earlier logic\n");
+            std::fs::write(dir.join("index.ts"), &old_index).unwrap();
+            std::fs::write(dir.join("undo.mjs"), &old_undo).unwrap();
+            let collision = temp_name(&dir.join(blocked));
+            std::fs::write(&collision, "blocked").unwrap();
+            assert!(install_plugin_with_temp_names(&root, temp_name).is_err());
+            assert_eq!(
+                std::fs::read_to_string(dir.join("index.ts")).unwrap(),
+                old_index
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("undo.mjs")).unwrap(),
+                if blocked == "index.ts" {
+                    OPENCODE_UNDO
+                } else {
+                    &old_undo
+                }
+            );
+            assert_eq!(
+                dir.join("lifecycle.mjs").is_file(),
+                blocked != "lifecycle.mjs"
+            );
+            std::fs::remove_file(collision).unwrap();
+            install_plugin_with_temp_names(&root, temp_name).unwrap();
+            assert_eq!(
+                std::fs::read_to_string(dir.join("index.ts")).unwrap(),
+                OPENCODE_PLUGIN
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join("lifecycle.mjs")).unwrap(),
+                OPENCODE_LIFECYCLE
+            );
+        }
     }
     #[test]
     fn install_removes_temp_files_after_a_failed_rename() {
