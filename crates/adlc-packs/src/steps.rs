@@ -641,7 +641,7 @@ pub(crate) fn test_file_checks(
         .filter(|(_, files)| !files.is_empty())
         .collect::<Vec<_>>();
     // Run format checks first, then in-process adlc-lint checks (milliseconds), then
-    // external static checks (such as clippy or tsc).
+    // external static checks (such as linters or type checkers).
     for (format, in_process_lint) in [(true, false), (false, true), (false, false)] {
         for (pack, files) in &files_by_pack {
             for check in pack

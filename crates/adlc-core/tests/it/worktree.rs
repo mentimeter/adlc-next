@@ -1107,8 +1107,10 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     }
     let f = Fixture::new("worktree-start-default-branch");
     let settings = f.main.parent().unwrap().join("settings.json");
-    // Reproduce a dirty main checkout with a locally excluded nested linked worktree.
+    // Reproduce a dirty main checkout with a locally excluded nested linked worktree. Start
+    // accepts that worktree in its ignore baseline, so an untracked note keeps the checkout dirty.
     std::fs::write(f.main.join(".git/info/exclude"), ".nested/worktrees/\n").unwrap();
+    std::fs::write(f.main.join("notes.txt"), "draft\n").unwrap();
     let nested = f.main.join(".nested/worktrees/other");
     git(
         &f.main,

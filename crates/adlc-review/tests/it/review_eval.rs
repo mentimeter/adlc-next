@@ -375,7 +375,11 @@ fn eval_dispatches(repo: &Repo) -> Vec<(String, String, Option<String>)> {
             let packet = std::fs::read_to_string(&handoff.file).unwrap();
             assert!(packet.contains(eval::CITE_RULE), "{packet}");
             assert!(packet.contains(&path), "{packet}");
-            assert!(handoff.brief.contains(".adlc/changes/{run}/review-eval-"));
+            assert!(
+                handoff
+                    .brief
+                    .contains(".adlc/changes/{folder}/review-eval-")
+            );
             (handoff.role, path, handoff.model)
         })
         .collect()

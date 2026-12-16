@@ -13,7 +13,8 @@ fn ask(serve: &mut Serve, id: u32, op: &str, mut extra: Value) -> Value {
         let reply = serve
             .ask(&extra.to_string(), Duration::from_secs(10))
             .unwrap();
-        // Play the signal judge's subagent: it adds no signal that the rules left undecided.
+        // Play the signal judge's subagent: this change changes behavior, so the run plans and
+        // asks for plan approval.
         let Some(packet) = signal_packet(&reply) else {
             return reply;
         };
@@ -23,7 +24,15 @@ fn ask(serve: &mut Serve, id: u32, op: &str, mut extra: Value) -> Value {
             .as_array()
             .unwrap()
             .iter()
-            .map(|item| json!({"signal": item["signal"], "verdict": "none", "reason": "Synthetic"}))
+            .map(|item| {
+                let signal = item["signal"].as_str().unwrap();
+                let verdict = if matches!(signal, "behavior-change" | "unclear-request") {
+                    "add"
+                } else {
+                    "none"
+                };
+                json!({"signal": signal, "verdict": verdict, "reason": "Synthetic"})
+            })
             .collect();
         let id = reply["refusal"]["next"]
             .as_str()

@@ -2905,8 +2905,9 @@ fn outside_states_accepts_test_data_files_at_plan_and_test_first() {
     let started = r.call(&["start", "Show a retry while the websocket is down"]);
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&r.repo, run);
-    let path = r.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = r.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let spec = "# Retry\n\n## Intent\nShow a way to retry.\n\n## Done when\nThe retry is visible while the connection is down.\n\n## Out of scope\n\n## Changed tests\n- `vectors/case.jsonl`: adds the offline vector.\n\n## Outside states\n- Live connection — offline: Show a retry. Test: `vectors/case.jsonl`\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     std::fs::write(&path, spec).unwrap();
     r.commit_all();

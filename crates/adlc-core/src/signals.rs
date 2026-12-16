@@ -1546,19 +1546,6 @@ struct JudgeWindow {
 }
 
 impl Judge {
-    fn configured(config: ModelsConfig) -> Option<Self> {
-        let provider = JudgeProvider::from_env().ok()?;
-        Some(Self {
-            config,
-            provider,
-            window: None,
-        })
-    }
-
-    pub(crate) fn for_repo(top: &Path) -> Option<Self> {
-        Self::configured(ModelsConfig::from_config_json(config(top).ok()?.as_deref()).ok()?)
-    }
-
     pub(crate) fn budget(&self) -> std::time::Duration {
         adlc_models::call::judge_wall_limit(&self.config)
     }
