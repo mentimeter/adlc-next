@@ -151,13 +151,14 @@ export function plugin(ctx, url, shared = {}) {
 const FIRST_ANSWER = 60000;
 
 // Keep usage, turn ends, and other workflow calls on the main process. Only quick checks
-// can pass a request that announced an extended limit.
+// can pass a request that announced an extended limit, or an in-flight turn end.
 function coreRouter(bin, opts, wakes, notices, signal) {
   const main = coreConnection(bin, opts, notices, signal, wakes);
   let quick, serial = 0;
   const connection = (op, args = {}) => {
     const check = op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
-    if (check && (main.pending.values().next().value?.budgetPhase > 0 || quick?.pending.size)) {
+    const head = main.pending.values().next().value;
+    if (check && (head?.budgetPhase > 0 || head?.op === "turn-ended" || quick?.pending.size)) {
       quick ??= coreConnection(bin, opts, notices, signal);
       return quick.connection();
     }

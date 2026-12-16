@@ -106,6 +106,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.send?.("slow-done");
     await new Promise(resolve => setTimeout(resolve, 4000));
   }
+  if (mode === "slow-turn-ended" && r.op === "turn-ended") {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+  }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
   if (mode === "staged-repeats" && r.op === "start") reply.request = r;

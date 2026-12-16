@@ -13727,6 +13727,10 @@ lists an idle event but never emits it.
 - A duplicate reply carries the current wake, when one is still active. The adapter cancels its old timer before the
   request and sets the returned wake. A scheduled wake without an identity keeps the older behavior.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
+- When the run lock is busy and the `done-running.json` marker exists
+  ([done_running.rs](../crates/adlc-core/src/done_running.rs)), `turn-ended` from a non-Claude-Code harness does not
+  wait for the lock. It records any dispatch turn end and returns `nudge: null` without spending a reminder. The same
+  holds when the lock is busy for a run on another branch than the current checkout.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
 - A builder subagent that holds the run gets no nudge while its packet says to return to the main agent. The step's

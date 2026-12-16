@@ -50,9 +50,9 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 
 ### When the core is not available
 
-The plugin starts a second `serve` process on demand when a request on the first process announces an extended time
-limit. The second process handles tool checks, status calls and undo checks during that wait. Usage reports, turn ends
-and undo events stay on the first process.
+The plugin starts a second `serve` process on demand when the first process is handling a request with an extended time
+limit or an in-flight `turn-ended` request. The second process handles tool checks, status calls and undo checks during
+that wait. Usage reports, turn ends and undo events stay on the first process.
 
 The second process stays open until the plugin closes. When the extended request ends and the second process has
 answered its pending calls, new requests go to the first process again.
