@@ -121,6 +121,12 @@ impl Engine {
                 .and_then(Value::as_str)
                 .is_some_and(|id| id.starts_with(crate::worktree::choice::PREFIX))
         {
+            // A pull request answer can re-read GitHub and fetch its branch.
+            announce(ReplyBudget::Work(
+                crate::named_issue::TIMEOUT
+                    + crate::worktree::FETCH_LIMIT
+                    + Duration::from_secs(10),
+            ));
             return self.worktree_answer(&repo, &session, obj);
         }
         if op == "start" && crate::worktree::choice::pending(&repo, &session) {

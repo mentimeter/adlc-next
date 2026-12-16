@@ -982,6 +982,24 @@ fn ask_mode_here_starts_where_the_session_is() {
     let f = Fixture::new("worktree-answer-here");
     let settings = f.main.parent().unwrap().join("settings.json");
     std::fs::write(&settings, r#"{"worktree":{"mode":"ask"}}"#).unwrap();
+    // A failed ordinary question write retains the request and starts here.
+    let blocker = f.common().join("adlc-next/worktree-choice");
+    std::fs::create_dir_all(blocker.parent().unwrap()).unwrap();
+    std::fs::write(&blocker, "not a directory").unwrap();
+    let head = git(&f.main, &["rev-parse", "HEAD"]);
+    let fallback = command(&f.main, &settings, "Add a note");
+    assert_eq!(fallback["ok"], true, "{fallback}");
+    assert_eq!(fallback["request"], "Add a note", "{fallback}");
+    assert!(
+        fallback["questions"].is_null() && fallback["worktree"].is_null(),
+        "{fallback}"
+    );
+    assert!(fallback["refusal"].is_null(), "{fallback}");
+    assert!(!f.common().join("adlc-next/runs").exists(), "{fallback}");
+    assert_eq!(git(&f.main, &["rev-parse", "HEAD"]), head);
+    assert_eq!(git(&f.main, &["status", "--porcelain"]), "");
+    std::fs::remove_file(blocker).unwrap();
+
     let reply = command(&f.main, &settings, "Add a note");
     let question = &reply["questions"][0];
     assert_eq!(question["options"], json!(["Here", "New work"]), "{reply}");
@@ -1225,4 +1243,895 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
         eval_reply["refusal"]["code"], "uncommitted-changes",
         "{eval_reply}"
     );
+
+    #[cfg(unix)]
+    pr_link_routing_cases();
+}
+
+/// A GitHub-shaped origin whose SSH transport reads a local bare repository. The fake `gh`
+/// never contacts GitHub. This lets the same test check both host data and real git refs.
+#[cfg(unix)]
+fn pr_link_routing_cases() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const LINK: &str = "https://github.com/example/project/pull/7";
+    for (name, op, state, fork, stale, move_failed, request) in [
+        ("open command", "command", "open", false, false, false, LINK),
+        ("open start", "start", "open", false, false, false, LINK),
+        (
+            "open other host",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        ("same branch", "start", "open", false, false, false, LINK),
+        (
+            "ignored file collision",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "checkout switches branch",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "closed approval write failure",
+            "start",
+            "closed",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "merged command",
+            "command",
+            "merged",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        ("merged start", "start", "merged", false, false, false, LINK),
+        (
+            "closed continue",
+            "start",
+            "closed",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        ("closed new", "start", "closed", false, false, false, LINK),
+        (
+            "closed other host",
+            "start",
+            "closed",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "closed merged after move",
+            "start",
+            "closed",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "unreadable retry",
+            "start",
+            "unreadable",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "unreadable new",
+            "start",
+            "unreadable",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "unreadable retry fails",
+            "start",
+            "unreadable",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "unreadable then closed",
+            "start",
+            "unreadable",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        ("fork", "start", "open", true, false, false, LINK),
+        ("stale head", "start", "open", false, true, false, LINK),
+        (
+            "diverged branch",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "branch checked out",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "branch moves during read",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        (
+            "failed question write",
+            "start",
+            "unreadable",
+            false,
+            false,
+            false,
+            LINK,
+        ),
+        ("failed move", "start", "open", false, false, true, LINK),
+        ("missing origin", "start", "open", false, false, false, LINK),
+        ("unknown origin", "start", "open", false, false, false, LINK),
+        (
+            "issue link",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            "https://github.com/example/project/issues/7",
+        ),
+        (
+            "other repository",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            "https://github.com/example/other/pull/7",
+        ),
+        (
+            "link in request",
+            "start",
+            "open",
+            false,
+            false,
+            false,
+            "Review https://github.com/example/project/pull/7",
+        ),
+    ] {
+        let f = Fixture::new("worktree-pr-link");
+        let home = f.main.parent().unwrap();
+        let settings = home.join("settings.json");
+        std::fs::create_dir(f.main.join(".adlc")).unwrap();
+        std::fs::write(
+            f.main.join(".adlc/config.json"),
+            r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+        )
+        .unwrap();
+        git(&f.main, &["add", ".adlc/config.json"]);
+        git(&f.main, &["commit", "--quiet", "-m", "Configure"]);
+        git(&f.main, &["push", "--quiet", "origin", "main"]);
+        let base = git(&f.main, &["rev-parse", "HEAD"]);
+        git(&f.main, &["checkout", "--quiet", "-b", "topic"]);
+        std::fs::write(f.main.join("change.txt"), "Synthetic change\n").unwrap();
+        git(&f.main, &["add", "change.txt"]);
+        git(&f.main, &["commit", "--quiet", "-m", "Change"]);
+        let head = git(&f.main, &["rev-parse", "HEAD"]);
+        git(&f.main, &["push", "--quiet", "origin", "topic"]);
+        if stale || name == "diverged branch" {
+            std::fs::write(f.main.join("later.txt"), "Local only\n").unwrap();
+            git(&f.main, &["add", "later.txt"]);
+            git(&f.main, &["commit", "--quiet", "-m", "Local change"]);
+        }
+        if name != "same branch" && !stale {
+            git(&f.main, &["checkout", "--quiet", "main"]);
+        }
+        let original_head = git(&f.main, &["rev-parse", "HEAD"]);
+        let original_topic = git(&f.main, &["rev-parse", "topic"]);
+        if name == "ignored file collision" {
+            let idle = f.hand_off(WorktreeMode::Reuse, NOW).path;
+            assert_eq!(idle, f.slot(1));
+            expire(&idle);
+            std::fs::write(f.common().join("info/exclude"), "/change.txt\n").unwrap();
+            std::fs::write(idle.join("change.txt"), "Ignored local data\n").unwrap();
+            assert_eq!(git(&idle, &["status", "--porcelain"]), "");
+            assert!(worktree::idle(
+                &worktree::list(&f.common())[0],
+                &f.common(),
+                NOW
+            ));
+        }
+        if name == "checkout switches branch" {
+            git(&f.main, &["branch", "alternate", "topic"]);
+            let hook = f.common().join("hooks/post-checkout");
+            let target_head = f.common().join("worktrees/1/HEAD");
+            std::fs::write(
+                &hook,
+                format!(
+                    "#!/bin/sh\nh='{}'\n[ -f \"$h\" ] || exit 0\n[ \"$(/bin/cat \"$h\")\" = 'ref: refs/heads/topic' ] || exit 0\nprintf '%s\\n' 'ref: refs/heads/alternate' > \"$h\"\nprintf '%s\\n' 'Concurrent local data' > '{}'\n",
+                    target_head.display(),
+                    f.slot(1).join("keep.txt").display(),
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        if name == "branch checked out" {
+            let other = home.join("already-checked-out");
+            git(
+                &f.main,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    other.to_str().unwrap(),
+                    "topic",
+                ],
+            );
+        }
+        if name == "failed question write" {
+            std::fs::create_dir_all(f.common().join("adlc-next")).unwrap();
+            std::fs::write(
+                f.common().join("adlc-next/worktree-choice"),
+                "not a directory",
+            )
+            .unwrap();
+        }
+
+        let ssh = home.join("ssh");
+        let upload_pack = PathBuf::from(git(&f.main, &["--exec-path"])).join("git-upload-pack");
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nexec '{}' '{}'\n",
+                upload_pack.display(),
+                f.origin.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        git(&f.main, &["config", "ssh.variant", "simple"]);
+        git(
+            &f.main,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                "git@github.com:example/project.git",
+            ],
+        );
+        if name == "missing origin" {
+            git(&f.main, &["remote", "remove", "origin"]);
+        } else if name == "unknown origin" {
+            git(
+                &f.main,
+                &["remote", "set-url", "origin", f.origin.to_str().unwrap()],
+            );
+        }
+
+        let bin = home.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let log = home.join("gh.log");
+        let response = home.join("pull.json");
+        let repo = if fork {
+            "example/fork"
+        } else {
+            "example/project"
+        };
+        let advertised_head = &head;
+        std::fs::write(
+            &response,
+            json!({
+                "number": 7, "state": if matches!(state, "open" | "unreadable") { "open" } else { "closed" },
+                "merged_at": if state == "merged" { Some("2026-01-01T00:00:00Z") } else { None },
+                "merged": state == "merged", "html_url": LINK,
+                "head": {"ref":"topic", "sha":advertised_head, "repo":{"full_name":repo}},
+                "base": {"ref":"main", "repo":{"full_name":"example/project"}},
+                "headRefName":"topic", "headRefOid":advertised_head,
+                "headRepository":{"name":"project", "nameWithOwner":repo},
+                "isCrossRepository":fork
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n{}\n",
+                log.display(),
+                if state == "unreadable" {
+                    "exit 1".to_owned()
+                } else if name == "branch moves during read" {
+                    format!(
+                        "printf '%s\\n' '{}' > '{}'\n/bin/cat '{}'",
+                        base,
+                        f.origin.join("refs/heads/topic").display(),
+                        response.display()
+                    )
+                } else {
+                    format!("/bin/cat '{}'", response.display())
+                }
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let mut env = vec![
+            ("PATH", path.as_str()),
+            ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+            ("GIT_SSH_COMMAND", ssh.to_str().unwrap()),
+            ("ADLC_NEXT_STEP_TABLE", "planning"),
+        ];
+        if !matches!(
+            name,
+            "open other host"
+                | "closed other host"
+                | "ignored file collision"
+                | "checkout switches branch"
+                | "closed approval write failure"
+        ) {
+            env.push(("OPENCHAMBER_RUNTIME", "desktop"));
+        }
+        let mut packet = json!({"id":"pr-link","session":"pr-link","op":op,"capabilities":{"judgeDispatch":true}});
+        if op == "command" {
+            packet["arguments"] = json!(request);
+        } else {
+            packet["request"] = json!(request);
+        }
+        if move_failed {
+            packet["params"] = json!({"worktreeMoveFailed":true});
+        }
+        let reply = serve_with(&f.main, &settings, packet, &env);
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        if matches!(name, "missing origin" | "unknown origin") {
+            assert!(calls.is_empty(), "{name}: {calls:?}");
+        } else if request == LINK {
+            assert_eq!(
+                calls.lines().collect::<Vec<_>>(),
+                ["api repos/example/project/pulls/7"],
+                "{name}: {calls:?}"
+            );
+        } else if name == "issue link" {
+            assert!(
+                !calls.lines().any(|line| line.contains("/pulls/")),
+                "{name}: {calls:?}"
+            );
+        } else {
+            assert!(
+                calls.is_empty(),
+                "{name}: unrelated links must not call gh: {calls:?}"
+            );
+        }
+        let runs = f.common().join("adlc-next/runs");
+        if name == "same branch" {
+            assert_eq!(reply["ok"], true, "{name}: {reply}");
+            assert_eq!(reply["step"], "plan", "{name}: {reply}");
+            assert!(
+                reply["questions"].as_array().is_none_or(Vec::is_empty),
+                "{name}: {reply}"
+            );
+            let run = reply["run"].as_str().expect("existing work starts");
+            let state: Value =
+                serde_json::from_slice(&std::fs::read(runs.join(run).join("state.json")).unwrap())
+                    .unwrap();
+            assert_eq!(state["existingWork"]["base"], base, "{state}");
+            assert_eq!(state["existingWork"]["head"], head, "{state}");
+            continue;
+        }
+        let no_run = !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none();
+        assert!(no_run && reply["run"].is_null(), "{name}: {reply}");
+        assert_eq!(
+            git(&f.main, &["branch", "--show-current"]),
+            if stale { "topic" } else { "main" },
+            "{name}"
+        );
+        assert_eq!(
+            git(&f.main, &["rev-parse", "HEAD"]),
+            original_head,
+            "{name}"
+        );
+        assert!(!f.main.join(".adlc/changes").exists(), "{name}: {reply}");
+        assert_eq!(
+            git(&f.main, &["rev-parse", "topic"]),
+            original_topic,
+            "{name}: {reply}"
+        );
+        if name == "branch checked out" {
+            assert_eq!(
+                git(&home.join("already-checked-out"), &["rev-parse", "HEAD"]),
+                head,
+                "{name}: {reply}"
+            );
+        }
+
+        match name {
+            "missing origin" | "unknown origin" => {
+                assert_eq!(reply["waitingFor"], "owner", "{name}: {reply}");
+                assert!(
+                    reply["questions"].as_array().is_some_and(|q| !q.is_empty()),
+                    "{name}: {reply}"
+                );
+                assert!(reply["worktree"].is_null(), "{name}: {reply}");
+            }
+            "open command" | "open start" => {
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                let tree = &reply["worktree"];
+                assert_eq!(tree["base"], head, "{name}: {reply}");
+                assert_eq!(tree["move"]["existingBranch"], "topic", "{name}: {reply}");
+                assert!(tree["move"]["startRef"].is_null(), "{name}: {reply}");
+            }
+            "ignored file collision" => {
+                assert_eq!(
+                    std::fs::read_to_string(f.slot(1).join("change.txt")).unwrap(),
+                    "Ignored local data\n",
+                    "{name}: {reply}"
+                );
+                if reply["ok"] == true {
+                    let path = PathBuf::from(
+                        reply["worktree"]["path"]
+                            .as_str()
+                            .expect("a handoff names its path"),
+                    );
+                    assert_ne!(path, f.slot(1), "{name}: {reply}");
+                    assert_eq!(
+                        git(&path, &["branch", "--show-current"]),
+                        "topic",
+                        "{name}: {reply}"
+                    );
+                    assert_eq!(git(&path, &["rev-parse", "HEAD"]), head, "{name}: {reply}");
+                } else {
+                    assert_eq!(
+                        reply["refusal"]["code"], "pull-request-worktree-failed",
+                        "{name}: {reply}"
+                    );
+                    assert!(reply["worktree"].is_null(), "{name}: {reply}");
+                }
+            }
+            "checkout switches branch" => {
+                assert_eq!(reply["ok"], false, "{name}: {reply}");
+                assert_eq!(
+                    reply["refusal"]["code"], "pull-request-worktree-failed",
+                    "{name}: {reply}"
+                );
+                assert!(reply["worktree"].is_null(), "{name}: {reply}");
+                let detail = format!(
+                    "{} {}",
+                    reply["refusal"]["message"], reply["refusal"]["next"]
+                );
+                assert!(
+                    detail.contains(&f.slot(1).display().to_string()),
+                    "{name}: {reply}"
+                );
+                assert_eq!(
+                    git(&f.slot(1), &["branch", "--show-current"]),
+                    "alternate",
+                    "{name}: {reply}"
+                );
+                assert_eq!(
+                    git(&f.slot(1), &["rev-parse", "HEAD"]),
+                    head,
+                    "{name}: {reply}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(f.slot(1).join("keep.txt")).unwrap(),
+                    "Concurrent local data\n",
+                    "{name}: {reply}"
+                );
+            }
+            "open other host" => {
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                assert_eq!(
+                    reply["worktree"]["path"],
+                    json!(f.slot(1)),
+                    "{name}: {reply}"
+                );
+                assert_eq!(reply["worktree"]["branch"], "topic", "{name}: {reply}");
+                assert_eq!(reply["worktree"]["base"], head, "{name}: {reply}");
+                assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "topic");
+                assert_eq!(git(&f.slot(1), &["rev-parse", "HEAD"]), head);
+                let repo = adlc_core::git::discover(&f.slot(1)).unwrap();
+                assert!(worktree::carried(&repo, LINK));
+                let started = serve_with(
+                    &f.slot(1),
+                    &settings,
+                    json!({"id":"moved","session":"pr-link","op":"start","request":LINK,"capabilities":{"judgeDispatch":true}}),
+                    &env,
+                );
+                assert_eq!(started["step"], "plan", "{name}: {started}");
+                let run = started["run"].as_str().expect("existing work starts");
+                let state: Value = serde_json::from_slice(
+                    &std::fs::read(runs.join(run).join("state.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(state["existingWork"]["head"], head, "{name}: {state}");
+                assert_eq!(
+                    std::fs::read_to_string(&log)
+                        .unwrap()
+                        .lines()
+                        .collect::<Vec<_>>(),
+                    [
+                        "api repos/example/project/pulls/7",
+                        "api repos/example/project/pulls/7"
+                    ],
+                    "{name}: {started}"
+                );
+            }
+            "closed approval write failure" => {
+                use sha2::{Digest, Sha256};
+
+                assert_eq!(reply["waitingFor"], "owner", "{name}: {reply}");
+                let question = &reply["questions"][0]["id"];
+                assert!(question.is_string(), "{name}: {reply}");
+                let target = f.slot(1);
+                let key = format!("target:{}", target.display());
+                let hash = adlc_evidence::lower_hex(&Sha256::digest(key.as_bytes()));
+                let blocker = f
+                    .common()
+                    .join("adlc-next/worktree-choice")
+                    .join(format!("{hash}.pr-approval"));
+                let target_head = f.common().join("worktrees/1/HEAD");
+                let hook = f.common().join("hooks/post-checkout");
+                std::fs::write(&hook, format!(
+                    "#!/bin/sh\nh='{}'\n[ -f \"$h\" ] || exit 0\n[ \"$(/bin/cat \"$h\")\" = 'ref: refs/heads/topic' ] || exit 0\n/bin/mkdir '{}'\n",
+                    target_head.display(), blocker.display(),
+                )).unwrap();
+                std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let answered = serve_with(
+                    &f.main,
+                    &settings,
+                    json!({"id":"answer","session":"pr-link","op":"answer","question":question,"text":"Continue PR"}),
+                    &env,
+                );
+                assert!(
+                    blocker.is_dir(),
+                    "{name}: failure must occur after checkout: {answered}"
+                );
+                assert_eq!(answered["ok"], false, "{name}: {answered}");
+                assert!(
+                    answered["run"].is_null() && answered["worktree"].is_null(),
+                    "{name}: {answered}"
+                );
+                let detail = format!(
+                    "{} {}",
+                    answered["refusal"]["message"], answered["refusal"]["next"]
+                );
+                assert!(
+                    detail.contains(&target.display().to_string()) && detail.contains("topic"),
+                    "{name}: {answered}"
+                );
+                assert_eq!(
+                    git(&target, &["branch", "--show-current"]),
+                    "topic",
+                    "{name}: {answered}"
+                );
+                assert_eq!(
+                    git(&target, &["rev-parse", "HEAD"]),
+                    head,
+                    "{name}: {answered}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(target.join("change.txt")).unwrap(),
+                    "Synthetic change\n"
+                );
+                assert!(
+                    !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none(),
+                    "{name}: {answered}"
+                );
+                std::fs::remove_file(&hook).unwrap();
+                std::fs::remove_dir(&blocker).unwrap();
+                let start = || json!({"id":"recover","session":"pr-link","op":"start","request":LINK,"capabilities":{"judgeDispatch":true}});
+                let mut recovered = serve_with(&target, &settings, start(), &env);
+                if let Some(question) = recovered["questions"][0]["id"].as_str() {
+                    let accepted = serve_with(
+                        &target,
+                        &settings,
+                        json!({"id":"recover-answer","session":"pr-link","op":"answer","question":question,"text":"Continue PR"}),
+                        &env,
+                    );
+                    assert_eq!(accepted["ok"], true, "{name}: {accepted}");
+                    recovered = serve_with(&target, &settings, start(), &env);
+                }
+                assert_eq!(recovered["step"], "plan", "{name}: {recovered}");
+                let run = recovered["run"]
+                    .as_str()
+                    .expect("the target can start existing work");
+                let state: Value = serde_json::from_slice(
+                    &std::fs::read(runs.join(run).join("state.json")).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(state["existingWork"]["head"], head, "{name}: {state}");
+                assert_eq!(
+                    git(&f.main, &["rev-parse", "HEAD"]),
+                    original_head,
+                    "{name}"
+                );
+            }
+            "closed continue"
+            | "closed new"
+            | "closed other host"
+            | "closed merged after move"
+            | "unreadable retry"
+            | "unreadable new"
+            | "unreadable retry fails"
+            | "unreadable then closed" => {
+                let question = &reply["questions"][0];
+                assert!(question["id"].is_string(), "{name}: {reply}");
+                if name == "unreadable retry" {
+                    assert!(
+                        question["text"].as_str().unwrap().contains("gh api failed"),
+                        "{reply}"
+                    );
+                }
+                assert_eq!(reply["waitingFor"], "owner", "{name}: {reply}");
+                assert!(reply["worktree"].is_null(), "{name}: {reply}");
+                let option = if matches!(
+                    name,
+                    "closed continue" | "closed other host" | "closed merged after move"
+                ) {
+                    "Continue PR"
+                } else if name.starts_with("unreadable ") && name != "unreadable new" {
+                    if name == "unreadable then closed" {
+                        let mut pull: Value =
+                            serde_json::from_slice(&std::fs::read(&response).unwrap()).unwrap();
+                        pull["state"] = json!("closed");
+                        std::fs::write(&response, pull.to_string()).unwrap();
+                    }
+                    if name != "unreadable retry fails" {
+                        // Access was restored after the question was asked.
+                        std::fs::write(
+                            &gh,
+                            format!(
+                                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n/bin/cat '{}'\n",
+                                log.display(),
+                                response.display()
+                            ),
+                        )
+                        .unwrap();
+                    }
+                    "Retry PR"
+                } else {
+                    "New work"
+                };
+                let answered = serve_with(
+                    &f.main,
+                    &settings,
+                    json!({"id":"answer","session":"pr-link","op":"answer","question":question["id"],"text":option}),
+                    &env,
+                );
+                assert!(answered["run"].is_null(), "{name}: {answered}");
+                if option == "New work" {
+                    assert_eq!(answered["waitingFor"], "owner", "{name}: {answered}");
+                    assert!(answered["request"].is_null(), "{name}: {answered}");
+                    assert!(answered["worktree"].is_null(), "{name}: {answered}");
+                    assert_eq!(
+                        std::fs::read_to_string(&log)
+                            .unwrap()
+                            .lines()
+                            .collect::<Vec<_>>(),
+                        ["api repos/example/project/pulls/7"],
+                        "{name}: {answered}"
+                    );
+                    assert!(
+                        no_run
+                            && (!runs.exists()
+                                || std::fs::read_dir(&runs).unwrap().next().is_none()),
+                        "{name}: {answered}"
+                    );
+                } else if matches!(name, "unreadable retry fails" | "unreadable then closed") {
+                    assert_eq!(answered["waitingFor"], "owner", "{name}: {answered}");
+                    assert!(answered["worktree"].is_null(), "{name}: {answered}");
+                    assert_ne!(
+                        answered["questions"][0]["id"], question["id"],
+                        "{name}: {answered}"
+                    );
+                    assert_eq!(
+                        answered["questions"][0]["options"],
+                        if name == "unreadable retry fails" {
+                            json!(["Retry PR", "New work"])
+                        } else {
+                            json!(["Continue PR", "New work"])
+                        },
+                        "{name}: {answered}"
+                    );
+                    assert!(
+                        !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none(),
+                        "{name}: {answered}"
+                    );
+                    assert_eq!(
+                        std::fs::read_to_string(&log)
+                            .unwrap()
+                            .lines()
+                            .collect::<Vec<_>>(),
+                        [
+                            "api repos/example/project/pulls/7",
+                            "api repos/example/project/pulls/7"
+                        ],
+                        "{name}: {answered}"
+                    );
+                } else {
+                    assert_eq!(answered["ok"], true, "{name}: {answered}");
+                    let tree = &answered["worktree"];
+                    assert_eq!(tree["base"], head, "{name}: {answered}");
+                    if name == "closed other host" {
+                        assert_eq!(tree["path"], json!(f.slot(1)), "{name}: {answered}");
+                        assert_eq!(tree["branch"], "topic", "{name}: {answered}");
+                        assert_eq!(git(&f.slot(1), &["branch", "--show-current"]), "topic");
+                    } else {
+                        assert_eq!(
+                            tree["move"]["existingBranch"], "topic",
+                            "{name}: {answered}"
+                        );
+                        assert!(tree["move"]["startRef"].is_null(), "{name}: {answered}");
+                    }
+                    let calls = std::fs::read_to_string(&log).unwrap();
+                    assert_eq!(
+                        calls.lines().collect::<Vec<_>>(),
+                        [
+                            "api repos/example/project/pulls/7",
+                            "api repos/example/project/pulls/7"
+                        ],
+                        "{name}: {calls:?}"
+                    );
+                    if name.starts_with("closed ") {
+                        let moved = if name == "closed other host" {
+                            f.slot(1)
+                        } else {
+                            let moved = home.join("moved-session");
+                            git(
+                                &f.main,
+                                &[
+                                    "worktree",
+                                    "add",
+                                    "--quiet",
+                                    moved.to_str().unwrap(),
+                                    "topic",
+                                ],
+                            );
+                            moved
+                        };
+                        if name == "closed merged after move" {
+                            let mut pull: Value =
+                                serde_json::from_slice(&std::fs::read(&response).unwrap()).unwrap();
+                            pull["merged_at"] = json!("2026-01-01T00:00:00Z");
+                            std::fs::write(&response, pull.to_string()).unwrap();
+                        }
+                        let session = if name == "closed other host" {
+                            "moved-session"
+                        } else {
+                            "pr-link"
+                        };
+                        let started = serve_with(
+                            &moved,
+                            &settings,
+                            json!({"id":"after-move","session":session,"op":"start","request":LINK,"capabilities":{"judgeDispatch":true}}),
+                            &env,
+                        );
+                        assert_eq!(
+                            std::fs::read_to_string(&log)
+                                .unwrap()
+                                .lines()
+                                .collect::<Vec<_>>(),
+                            [
+                                "api repos/example/project/pulls/7",
+                                "api repos/example/project/pulls/7",
+                                "api repos/example/project/pulls/7"
+                            ],
+                            "{name}: {started}"
+                        );
+                        if name == "closed merged after move" {
+                            assert_eq!(
+                                started["refusal"]["code"], "pull-request-merged",
+                                "{name}: {started}"
+                            );
+                            assert!(started["run"].is_null(), "{name}: {started}");
+                            assert!(
+                                !runs.exists()
+                                    || std::fs::read_dir(&runs).unwrap().next().is_none(),
+                                "{name}: {started}"
+                            );
+                            assert!(!moved.join(".adlc/changes").exists(), "{name}: {started}");
+                        } else {
+                            assert_eq!(started["step"], "plan", "{name}: {started}");
+                            let run = started["run"]
+                                .as_str()
+                                .expect("closed PR starts as existing work");
+                            let state: Value = serde_json::from_slice(
+                                &std::fs::read(runs.join(run).join("state.json")).unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(state["existingWork"]["head"], head, "{name}: {state}");
+                        }
+                    }
+                }
+                assert_eq!(
+                    git(&f.main, &["rev-parse", "HEAD"]),
+                    original_head,
+                    "{name}"
+                );
+                assert!(!f.main.join(".adlc/changes").exists(), "{name}: {answered}");
+            }
+            "merged command"
+            | "merged start"
+            | "fork"
+            | "stale head"
+            | "failed move"
+            | "diverged branch"
+            | "branch checked out"
+            | "branch moves during read"
+            | "failed question write" => {
+                assert!(reply["worktree"].is_null(), "{name}: {reply}");
+                assert_eq!(reply["ok"], false, "{name}: {reply}");
+                let code = match name {
+                    "merged command" | "merged start" => "pull-request-merged",
+                    "fork" => "pull-request-fork",
+                    "stale head" => "pull-request-head-mismatch",
+                    "failed move" => "pull-request-move-failed",
+                    "failed question write" => "worktree-choice-io",
+                    _ => "pull-request-worktree-failed",
+                };
+                assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}");
+                if name == "merged start" {
+                    assert!(
+                        reply["refusal"]["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains("2026-01-01T00:00:00Z"),
+                        "{reply}"
+                    );
+                    let next = reply["refusal"]["next"].as_str().unwrap();
+                    assert!(
+                        next.contains("follow-up") && next.contains("new work"),
+                        "{reply}"
+                    );
+                }
+            }
+            _ => {
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                assert_eq!(
+                    reply["worktree"]["move"]["startRef"], "origin/main",
+                    "{name}: {reply}"
+                );
+            }
+        }
+    }
 }

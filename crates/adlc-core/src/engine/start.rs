@@ -543,7 +543,69 @@ impl Engine {
                 .and_then(|params| params.get(worktree::MOVE_FAILED))
                 .and_then(Value::as_bool)
                 == Some(true);
+        // A pull request link selects existing work before any new-work hand-off or
+        // ignore-file repair. In particular, a failed move must not start on main.
+        let mut pr_head = None;
         if approved_work.is_none()
+            && let Some(text) = request.as_deref()
+            && crate::named_issue::pr::parse(text).is_some_and(|reference| {
+                reference.origin_match(&repo.top) != crate::named_issue::pr::OriginMatch::Different
+            })
+        {
+            if self.eval.is_some() {
+                return Err(Refusal::new(
+                    "eval-pull-request",
+                    "An eval cannot read the pull request or select its branch.",
+                    "Start outside eval mode to check the pull request.",
+                ));
+            }
+            let mode = crate::settings::effective_worktree_mode(&repo.top)?;
+            if phased {
+                check_start_git_deadline(phased)?;
+                announce(ReplyBudget::Staged(
+                    crate::named_issue::TIMEOUT + worktree::FETCH_LIMIT + Duration::from_secs(10),
+                    "git",
+                ));
+            } else {
+                announce(ReplyBudget::Work(
+                    HOST_REPLY_LIMIT
+                        + crate::named_issue::TIMEOUT
+                        + worktree::FETCH_LIMIT
+                        + Duration::from_secs(10),
+                ));
+            }
+            match worktree::decide_pr_on(
+                host,
+                repo,
+                mode,
+                text,
+                worktree::now_secs(),
+                move_failed,
+                session,
+            ) {
+                worktree::PrRoute::NoMatch => {
+                    return Err(Refusal::new(
+                        "pull-request-origin-changed",
+                        "The origin repository changed while checking the pull request.",
+                        "Check origin, then repeat the request.",
+                    ));
+                }
+                worktree::PrRoute::SameBranch(head) => pr_head = Some(head),
+                worktree::PrRoute::Refusal(refusal) => return Err(refusal),
+                worktree::PrRoute::Decision(worktree::Decision::Ask(choice)) => {
+                    return worktree::choice::ask(repo, session, choice, text);
+                }
+                worktree::PrRoute::Decision(decision) => {
+                    return Ok(Self::decision_reply(decision, text));
+                }
+            }
+            if phased {
+                check_start_git_deadline(phased)?;
+                announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+            }
+        }
+        if pr_head.is_none()
+            && approved_work.is_none()
             && let Some(text) = request.as_deref()
             && self.eval.is_none()
             && !move_failed
@@ -585,7 +647,8 @@ impl Engine {
             }
         }
         let work = crate::existing_work::local::gather(repo);
-        if approved_work.is_none()
+        if pr_head.is_none()
+            && approved_work.is_none()
             && let Ok(work) = &work
         {
             let head = work["head"].as_str().unwrap();
@@ -639,6 +702,12 @@ impl Engine {
         if let Some(text) = request.as_deref().filter(|_| !merged_here) {
             match work {
                 Ok(work) => {
+                    if pr_head
+                        .as_deref()
+                        .is_some_and(|head| work["head"].as_str() != Some(head))
+                    {
+                        return Err(stale_existing_work_choice());
+                    }
                     if self.table.signal_driven() {
                         crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
                     }
@@ -647,8 +716,8 @@ impl Engine {
                             return Err(stale_existing_work_choice());
                         }
                         crate::existing_work::relation::Relation::Related
-                    } else if crate::worktree::carried(repo, text) {
-                        // The owner already chose this branch before the hand-off.
+                    } else if pr_head.is_some() || crate::worktree::carried(repo, text) {
+                        // The pull request names this branch, or the owner already chose it.
                         crate::existing_work::relation::Relation::Related
                     } else {
                         crate::existing_work::relation::classify(
@@ -716,6 +785,8 @@ impl Engine {
                     }
                 }
                 Err(_) if approved_work.is_some() => return Err(stale_existing_work_choice()),
+                // A pull request is existing work, never a request for a new run at HEAD.
+                Err(error) if pr_head.is_some() => return Err(error),
                 Err(error)
                     if matches!(
                         error.code,
