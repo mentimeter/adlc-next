@@ -5070,7 +5070,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         packet = run.call(&["done"]);
         assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
     }
-    let message = "Revert the review fix that failed its checks";
+    let message = "chore(adlc): revert the review fix that failed its checks";
     assert_eq!(
         packet["refusal"]["next"],
         format!("Run `git commit -m \"{message}\" -- src/lib.rs`, then call done."),

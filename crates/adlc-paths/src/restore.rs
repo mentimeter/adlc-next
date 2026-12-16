@@ -11,7 +11,7 @@ use crate::decide::{Decision, StepContext};
 use serde_json::Value;
 
 /// The commit message in the allowed command line.
-pub const MESSAGE: &str = "Restore files outside the reviewer answers";
+pub const MESSAGE: &str = "chore(adlc): restore files outside the reviewer answers";
 
 /// The most paths that one restore names. A longer list gets no grant.
 pub const MAX_PATHS: usize = 64;

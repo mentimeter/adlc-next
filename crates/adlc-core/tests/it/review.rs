@@ -940,7 +940,7 @@ fn failing_proof(ctx: &CheckCtx) -> Outcome {
 /// with the exact restore action.
 #[test]
 fn a_fix_that_fails_its_checks_is_reverted() {
-    const MESSAGE: &str = "Revert the review fix that failed its checks";
+    const MESSAGE: &str = "chore(adlc): revert the review fix that failed its checks";
     // (name, the step that fails, its cause, the check's name, the fix touches a protected path)
     for (name, step, cause, check, protected) in [
         ("quick test rerun", "review", "", "the test command", false),

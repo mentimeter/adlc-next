@@ -5222,7 +5222,7 @@ The revert:
    stages a path that only the working tree holds, then restores the index and the working tree from the snapshot.
    It never touches run data.
 3. The step's tries reset. The refusal keeps the failure and names the restored paths and the finding ids. Its next
-   action is the exact commit: `git commit -m "Revert the review fix that failed its checks" -- <paths>`, then
+   action is the exact commit: `git commit -m "chore(adlc): revert the review fix that failed its checks" -- <paths>`, then
    `done`.
 4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
    the run does not fix"). This holds at every autofix level: a reverted finding never becomes a follow-up.
@@ -16734,7 +16734,7 @@ The line joins these commands with ` && `, in this order. A command with an empt
 
 1. `git add -- <add>`
 2. `git restore --source=<source> --staged --worktree -- <paths>`
-3. `git commit -m "Restore files outside the reviewer answers" -- <commit>`
+3. `git commit -m "chore(adlc): restore files outside the reviewer answers" -- <commit>`
 
 The guard allows the call only when:
 

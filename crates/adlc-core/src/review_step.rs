@@ -6,7 +6,7 @@ use adlc_review::step::{self, Action, Context, Kind};
 
 macro_rules! review_loop {
     () => {
-        "Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"Review\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
+        "Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"chore(adlc): record review answers\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
     };
 }
 const REVIEW_LOOP: &str = review_loop!();

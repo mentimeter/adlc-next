@@ -29,7 +29,7 @@ const HARNESS_BRIEF: &str = "Start in fresh context. Read only `{packet}`. It ho
 pub fn step() -> Step {
     Step {
         id: "premortem",
-        instruction: "Call done. A cheap subagent names at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{folder}/premortem.json. Commit that file alone with `git add -- <path>` and then `git commit -m \"Premortem\" -- <path>`, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
+        instruction: "Call done. A cheap subagent names at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{folder}/premortem.json. Commit that file alone with `git add -- <path>` and then `git commit -m \"chore(adlc): record premortem\" -- <path>`, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
         may_write: &[".adlc/changes/{folder}/premortem.json"],
         why: "A cheap check names the few ways the approved spec could still fail, so the first test can cover them.",
         check,
@@ -316,7 +316,7 @@ pub fn require_committed_answer(
         return Ok(());
     }
     let next = format!(
-        "Commit {path} alone with `git add -- {path}` and then `git commit -m \"Premortem\" -- {path}`, each run from the repository root, then call done."
+        "Commit {path} alone with `git add -- {path}` and then `git commit -m \"chore(adlc): record premortem\" -- {path}`, each run from the repository root, then call done."
     );
     crate::statements::require_clean_under(repo, "premortem", &path, &next)
 }
@@ -501,7 +501,7 @@ pub fn require_cover(
     }
     let path = cover_path(folder);
     let next = format!(
-        "Write {path} with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}. Commit it with `git add -- {path}` and then `git commit -m \"Premortem cover\" -- {path}`, each run from the repository root, then call done.",
+        "Write {path} with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}. Commit it with `git add -- {path}` and then `git commit -m \"chore(adlc): record premortem cover\" -- {path}`, each run from the repository root, then call done.",
         crate::path_text::run_path(&state_dir.join(ITEMS_FILE)).display()
     );
     let record = match read_cover(&top.join(&path)) {
