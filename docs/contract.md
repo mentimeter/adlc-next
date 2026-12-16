@@ -26,7 +26,7 @@ The contract also describes designed behaviour that the binary does not have yet
 
 | Thing | Place | In the commit? |
 |---|---|---|
-| Ticket and spec of a run | `.adlc/changes/<id>/ticket.json` and `spec.md`, one folder per change | Yes |
+| Ticket and spec of a run | `.adlc/changes/<folder>/ticket.json` and `spec.md`, one [run folder](#run-folders) per change | Yes |
 | Repository settings | `.adlc/config.json` | Yes, optional |
 | Team rules | `REVIEW.md` in any directory. Checks in `.adlc/config.json` | Yes |
 | Adapter | A user-level plugin by default. A repository copy is optional | Optional |
@@ -36,6 +36,35 @@ The contract also describes designed behaviour that the binary does not have yet
 | Organisation policy | A file the organisation publishes (§12) | No |
 
 A change with no signal adds nothing to the commit.
+
+#### Run folders
+
+A run has an id, `T-` and a ULID, in `ticket.json` and `state.json`. Its folder under `.adlc/changes/` has a
+readable name. `start` names the folder once, from the issue that the request names and the run's code. The core
+never renames it.
+
+- The code is the last six characters of the ULID, in lower case, such as `k7q2mp`.
+- The handle is the short name that people use for the run.
+
+| The request names | Handle | Folder |
+|---|---|---|
+| A Linear issue ([§7.2](#a-named-linear-issue)) | `ABC-12` | `ABC-12-k7q2mp` |
+| A GitHub issue (the first `#N` or issue link) | `#242` | `242-k7q2mp` |
+| No issue | `t-k7q2mp` | `t-k7q2mp` |
+
+- A Linear issue wins over a GitHub issue.
+- `start` skips a new id whose code a folder in the working tree already has.
+- `state.json` records the folder as `folder`. Run packets show `folder` and `handle`.
+- A folder named by the run id is also the run's folder. Runs that older cores started keep that form.
+- A readable folder belongs to a run only when its `ticket.json` holds the run id and the code matches. The gate and
+  the run-data exemption ([§9.2](#92-a-statement)) apply this rule.
+- In this contract, `<id>` in a path under `.adlc/changes/` names the run's folder.
+
+A local `--run` takes a run id, or the handle, code or folder name of one run in the clone's run store, ignoring
+case. A bare issue number selects the run with that `#N` handle. Text that fits more than one run is a usage error
+that lists them. A `--remote` form takes the run id.
+
+The rules are in [`run_folder.rs`](../crates/adlc-evidence/src/run_folder.rs).
 
 #### Paths in text
 
@@ -6479,7 +6508,7 @@ The script holds no candidates. On Tab, it runs `adlc-next __complete <words…>
 
   | Where | Candidates |
   |---|---|
-  | `--run` | The runs in this repository, newest first |
+  | `--run` | The runs in this repository, newest first: a readable folder name, then the run id |
   | `done --step`, `approve --waive` | The steps of this branch's run |
   | `answer` | The open question ids of this branch's run, then the options of that question |
   | `why` | The signals, the steps of this branch's run and `reviewer.<id>` |
@@ -7746,8 +7775,9 @@ reply has no `request`, so the adapter clears the session's saved text. It holds
 | `path`, `command` | The worktree folder and the command below. | Null. |
 | `move` | Null. | `tool` (`session.moveToWorktree`), `worktree` (the worktree name, below), `startRef` (the default ref or checked commit for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
 
-`worktree` is the issue number of the request, then at most four words of its first line, in lower case and joined
-by `-`, such as `242-export-all-rows`. Links and `#N` references give no words, and the name has at most 40
+`worktree` is the request's Linear key, else its GitHub issue number, then at most four words of its first line, in
+lower case and joined by `-`, such as `abc-12-export-all-rows` or `242-export-all-rows`. Links, `#N` references and
+the Linear key give no words, and the name has at most 40
 characters. It is null when nothing is left. The text names it as the move's `worktree`.
 
 `command` opens OpenCode in the folder, with the request if there is one, for example
@@ -11030,6 +11060,8 @@ The next actions marked "See below" are:
 - `run-documents-ignored`: repair the named ignore rule, commit it if it is in the repository, then call `start`.
 - `no-existing-work`, in all three cases: commit a change, or start with a request for new work.
 - `existing-work-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
+  `<name>` is the [worktree name](#new-work-in-a-worktree) of the newest commit's subject, such as `abc-12-export-rows`.
+  It stays `<name>` when the subject gives none. The core never creates the branch.
 - `existing-work-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
   `remove-stopped-run` with the run id ([stopped-run folders from chat](#stopped-run-folders-from-chat)). Without
   the page, it names the commit by hand:
@@ -19323,6 +19355,10 @@ The checks are the rows of `broad_tests_in_ci_need_each_base_ci_check_to_pass_on
 A stacked pull request carries the commits of its parent run. After the parent is squash-merged and the child pull
 request is retargeted to the base, the diff holds two or more changed `ticket.json` files. The gate then chooses one run.
 
+The gate reads each changed ticket's run from its [run folder](#run-folders): the folder name, or the `ticket.json` id
+for a readable folder. A readable folder whose ticket id does not have its code refuses. Two changed folders that hold
+one run refuse.
+
 - A changed ticket is merged when the same ticket path exists on the base commit. The gate reads a merged ticket's
   `links.stack.parent` from the base, and the child's from the head.
 - Exactly one changed ticket must not be merged. That ticket is the child.
@@ -22346,12 +22382,13 @@ value clears the rule.
 - `adlc-next settings set session.titleRule ""` writes the explicit opt-out.
 - Other placeholders, including `{step}`, refuse `setting-value`.
 - `{request}` is the scrubbed first line of the request, without backticks.
-- `{label}` uses the first `#N` or GitHub issue URL in the request, shown as `#N`, then the ticket title when known.
-  Without an issue, it is the ticket title. Before the plan writes the ticket, or when the ticket cannot be read in
+- `{label}` uses the Linear key of a [named Linear issue](#a-named-linear-issue), else the first `#N` or GitHub
+  issue URL in the request, shown as `#N`. The ticket title follows when known. Without an issue, it is the ticket
+  title. Before the plan writes the ticket, or when the ticket cannot be read in
   time, it is about six scrubbed words from the request.
 
-A title is `[⏳ ][#N · ]<state> · <label>`. When the label starts with `#N`, the issue goes first and the rest of
-the label goes last. While the run is open, the state is the phase of the open step (below), its wait and its round.
+A title is `[⏳ ][<issue> · ]<state> · <label>`. When the label starts with `#N` or an upper-case Linear key, the
+issue goes first and the rest of the label goes last. While the run is open, the state is the phase of the open step (below), its wait and its round.
 
 | State | Title |
 |---|---|
