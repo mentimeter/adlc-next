@@ -114,6 +114,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         options: vec!["retry".into(), "stop".into()],
         recommended: None,
         reason: None,
+        ..Default::default()
     });
     state::save_atomic(&dir, &before).unwrap();
     let stopping = std::time::SystemTime::now()
@@ -631,6 +632,7 @@ fn refuses_state_closed_by_the_lock_holder_while_stop_waits() {
                 options: vec![],
                 recommended: None,
                 reason: None,
+                ..Default::default()
             });
             state::save_atomic(&dir, &st).unwrap();
             let saved = std::fs::read(dir.join("state.json")).unwrap();
@@ -659,6 +661,7 @@ fn stopped_run_cannot_finish_or_answer_and_start_begins_again() {
         options: vec!["retry".into(), "stop".into()],
         recommended: None,
         reason: None,
+        ..Default::default()
     });
     state::save_atomic(&dir, &st).unwrap();
     stop::stop(&repo, None, &mut Choice(true)).unwrap();

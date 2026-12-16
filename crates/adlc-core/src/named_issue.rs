@@ -247,6 +247,7 @@ pub(crate) fn question(reference: &str, reason: &str) -> Question {
         options: vec!["retry".into(), "stop".into()],
         recommended: None,
         reason: None,
+        ..Default::default()
     }
 }
 

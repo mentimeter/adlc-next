@@ -54,6 +54,7 @@ pub(crate) fn question(
         recommended: (options.len() == 1).then(|| options[0].clone()),
         options,
         reason: None,
+        ..Default::default()
     }))
 }
 

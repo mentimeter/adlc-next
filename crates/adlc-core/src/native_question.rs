@@ -485,6 +485,7 @@ mod tests {
             options: options.iter().map(|o| o.to_string()).collect(),
             recommended: None,
             reason: None,
+            ..Default::default()
         }
     }
 

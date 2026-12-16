@@ -478,6 +478,17 @@ fn unchanged_entries(line: &str) -> Vec<&str> {
     kept
 }
 
+/// The mark that the planner puts on a `## Done when` outcome that the owner's request did
+/// not ask for (contract §4, "Outcomes the planner adds").
+pub const ADDED_BY_PLANNING_AGENT: &str = "(added by the planning agent)";
+
+/// The outcome without the planner's mark, when `item` holds [`ADDED_BY_PLANNING_AGENT`].
+pub fn added_by_planner(item: &str) -> Option<String> {
+    let (before, after) = item.split_once(ADDED_BY_PLANNING_AGENT)?;
+    let text = format!("{} {}", before.trim_end(), after.trim_start());
+    Some(text.trim().to_string())
+}
+
 /// Items with their zero-based starting line offsets. Indented lines continue
 /// the item above, even across blank lines; item text keeps markers but joins whitespace.
 pub fn items(text: &str) -> Vec<(usize, String)> {

@@ -1248,6 +1248,7 @@ impl Engine {
             options: vec!["retry".into(), "stop".into()],
             recommended: None,
             reason: None,
+            ..Default::default()
         });
         (id, text)
     }
@@ -1896,7 +1897,9 @@ fn question_surface(st: &RunState, capability: &str) -> bool {
 }
 
 /// The option labels of one planner question and their descriptions, in packet
-/// order. A free-text question offers its recommendation as the one option.
+/// order. A free-text question offers its recommendation as the one option. Each
+/// description holds the option's effect on users, when the planner gave one, and the
+/// recommended option says why (contract 7.2, "Packet field: `questions`").
 pub(crate) fn question_options(q: &Question) -> Vec<Value> {
     let mut options: Vec<&str> = q.options.iter().map(String::as_str).collect();
     if options.is_empty()
@@ -1904,21 +1907,38 @@ pub(crate) fn question_options(q: &Question) -> Vec<Value> {
     {
         options.push(recommended);
     }
+    let tag = recommendation_tag(q);
     options
         .iter()
         .enumerate()
         .map(|(i, label)| {
-            let description = if Some(*label) == q.recommended.as_deref() {
-                match q.reason.as_deref() {
-                    Some(reason) => format!("Option {}, recommended: {reason}", i + 1),
-                    None => format!("Option {}, recommended", i + 1),
-                }
-            } else {
-                format!("Option {}", i + 1)
+            let effect = q.effects.get(i).map(String::as_str);
+            let n = i + 1;
+            let description = match (Some(*label) == q.recommended.as_deref(), effect) {
+                (true, Some(effect)) => match q.reason.as_deref() {
+                    Some(reason) => format!("Option {n}, {tag}: {effect} Why: {reason}"),
+                    None => format!("Option {n}, {tag}: {effect}"),
+                },
+                (true, None) => match q.reason.as_deref() {
+                    Some(reason) => format!("Option {n}, {tag}: {reason}"),
+                    None => format!("Option {n}, {tag}"),
+                },
+                (false, Some(effect)) => format!("Option {n}: {effect}"),
+                (false, None) => format!("Option {n}"),
             };
             json!({"label": label, "description": description})
         })
         .collect()
+}
+
+/// How a question names its recommended option: `recommended`, or `smallest scope` when the
+/// planner recommends it only for its scope.
+pub(crate) fn recommendation_tag(q: &Question) -> &'static str {
+    if q.scope_only {
+        "smallest scope"
+    } else {
+        "recommended"
+    }
 }
 
 /// The harness form for open planner questions, for an adapter that reports
@@ -1962,7 +1982,12 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         let name = format!("q{}", i + 1);
         let mut text = q.text.clone();
         if let Some(recommended) = q.recommended.as_deref() {
-            text.push_str(&format!("\n\nRecommended: {recommended}"));
+            let tag = if q.scope_only {
+                "Smallest scope"
+            } else {
+                "Recommended"
+            };
+            text.push_str(&format!("\n\n{tag}: {recommended}"));
             if let Some(reason) = q.reason.as_deref() {
                 text.push_str(&format!("\n\nWhy: {reason}"));
             }
@@ -2476,6 +2501,46 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn option_descriptions_carry_effects_and_the_recommendation_tag() {
+        let question = |effects: &[&str], scope_only: bool| Question {
+            id: "D1".into(),
+            text: "Which format?".into(),
+            options: vec!["CSV".into(), "TSV".into()],
+            effects: effects.iter().map(|e| e.to_string()).collect(),
+            recommended: Some("CSV".into()),
+            reason: Some("Portable.".into()),
+            scope_only,
+        };
+        let cases = [
+            (
+                question(&["Commas.", "Tabs."], false),
+                [
+                    "Option 1, recommended: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
+            ),
+            (
+                question(&["Commas.", "Tabs."], true),
+                [
+                    "Option 1, smallest scope: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
+            ),
+            (
+                question(&[], false),
+                ["Option 1, recommended: Portable.", "Option 2"],
+            ),
+        ];
+        for (q, expected) in cases {
+            let described: Vec<Value> = question_options(&q)
+                .into_iter()
+                .map(|option| option["description"].clone())
+                .collect();
+            assert_eq!(described, expected.map(Value::from), "{q:?}");
+        }
+    }
+
     use crate::steps::stubs;
     use crate::testutil::temp_repo;
     use serde_json::json;
@@ -2502,6 +2567,7 @@ mod tests {
             options: vec!["retry".into(), "continue".into()],
             recommended: None,
             reason: None,
+            ..Default::default()
         });
         st.waiting_for = WaitingFor::Owner;
         state::save_atomic(&dir, &st).unwrap();
@@ -2668,6 +2734,7 @@ mod tests {
                 options: vec![],
                 recommended: None,
                 reason: None,
+                ..Default::default()
             }],
         }
     }

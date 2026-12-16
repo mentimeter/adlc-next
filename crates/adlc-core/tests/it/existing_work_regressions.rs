@@ -111,7 +111,7 @@ fn planner_question_with_the_reserved_intent_id_is_refused() {
         .join(format!(".adlc/changes/{}/questions.json", run.id));
     let write = |id: &str| {
         let question = serde_json::json!([{
-            "id": id, "text": "Which format?", "options": ["Plain", "Rich"],
+            "id": id, "text": "Which format?", "options": [{"label":"Plain","effect":"Text shows without styles."},{"label":"Rich","effect":"Text keeps its styles."}],
             "recommended": "Plain", "reason": "Fewer changes"
         }]);
         std::fs::write(&questions, question.to_string()).unwrap();

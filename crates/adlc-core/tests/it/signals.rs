@@ -4432,7 +4432,7 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
     // and then the packet has no dispatch.
     std::fs::write(
         r.repo.join(format!(".adlc/changes/{id}/questions.json")),
-        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+        json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
     )
     .unwrap();
     let ticket_path = r.repo.join(format!(".adlc/changes/{id}/ticket.json"));
@@ -5187,7 +5187,7 @@ fn open_questions_keep_unclear_request() {
     let dir = r.repo.join(format!(".adlc/changes/{id}"));
     std::fs::write(
         dir.join("questions.json"),
-        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+        json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
     )
     .unwrap();
     let (path, mut ticket) = ticket_at(&r, &id);

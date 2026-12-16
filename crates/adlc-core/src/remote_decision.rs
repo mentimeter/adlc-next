@@ -2141,6 +2141,7 @@ mod tests {
             options: vec!["retry".into(), "stop".into()],
             recommended: None,
             reason: None,
+            ..Default::default()
         });
         st
     }

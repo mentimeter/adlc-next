@@ -48,7 +48,7 @@ pub(crate) fn percent_path(path: &str) -> String {
 }
 
 /// Whether the blob URL of `path` needs `?plain=1` to show a line.
-fn rendered(path: &str) -> bool {
+pub(crate) fn rendered(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| {
         RENDERED
             .iter()

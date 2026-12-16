@@ -40,7 +40,7 @@ fn settle(label: &str, policy: Value, broken_models: bool) -> (Value, state::Run
     std::fs::write(
         repo.join(format!(".adlc/changes/{run}/questions.json")),
         json!([{
-            "id":"D1","text":"Which format?","options":["CSV","TSV"],
+            "id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],
             "recommended":"CSV","reason":"Portable."
         }])
         .to_string(),

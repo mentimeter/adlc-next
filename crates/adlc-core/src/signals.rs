@@ -2461,6 +2461,7 @@ fn missing(
                 options: vec!["continue".into(), "stop".into()],
                 recommended: None,
                 reason: None,
+                ..Default::default()
             });
         }
     }

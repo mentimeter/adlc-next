@@ -128,6 +128,7 @@ fn prepare_review(repo: &Repo, run: &str) {
         options: vec![],
         recommended: None,
         reason: None,
+        ..Default::default()
     }];
     state::save_atomic(&dir, &st).unwrap();
     std::fs::write(

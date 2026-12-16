@@ -270,6 +270,7 @@ fn mcp_question(id: &str, link: &str) -> Question {
         options: vec!["retry".into(), "stop".into()],
         recommended: None,
         reason: None,
+        ..Default::default()
     }
 }
 
@@ -362,6 +363,7 @@ fn question(id: &str, link: &str) -> Question {
         options: vec!["retry".into(), "continue".into()],
         recommended: None,
         reason: None,
+        ..Default::default()
     }
 }
 

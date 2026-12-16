@@ -662,6 +662,7 @@ pub(crate) fn mutation_not_run_question(reason: &str) -> Outcome {
             options: vec!["continue".into(), "stop".into()],
             recommended: None,
             reason: None,
+            ..Default::default()
         }],
     }
 }
