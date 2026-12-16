@@ -159,7 +159,9 @@ pub(crate) fn lost_plan_paths(
         );
     }
     for name in ["spec.md", "questions.json"] {
-        let text = std::fs::read_to_string(folder.join(name)).unwrap_or_default();
+        let text = adlc_evidence::run_data::read_run_file(&folder, name)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
         for (index, quoted) in text.split('`').enumerate() {
             if index % 2 == 1 {
                 words.extend(quoted.split_whitespace().map(str::to_owned));

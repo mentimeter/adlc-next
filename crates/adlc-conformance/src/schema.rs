@@ -698,6 +698,9 @@ pub const SPECS: &[Spec] = &[
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),
+            // The run files that a finish folded, by file name, as run state keeps them for the
+            // record (§7.2, "Folded run files"). The record holds them as `runFiles`.
+            opt("runFiles", Ty::Obj),
             // The record's `decisions` list.
             req("expect", Ty::List),
             // The record's `followUps` list. Absent when the record has no `followUps` key.

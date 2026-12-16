@@ -33,6 +33,7 @@ fn decision_record_vectors_pass() {
             "asked": case.value.get("asked").cloned().unwrap_or(json!({})),
             "followUps": case.value.get("followUps").cloned().unwrap_or(json!([])),
             "stats": case.value.get("stats"),
+            "runFiles": case.value.get("runFiles").cloned().unwrap_or(json!({})),
         }))
         .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         let record = decision_record::build(&st);
@@ -53,6 +54,14 @@ fn decision_record_vectors_pass() {
         // `stats` is in the record exactly when the run state holds it.
         if record.get("stats") != case.value.get("stats") {
             failures.push(format!("{}: got stats {}", case.at(), record["stats"]));
+        }
+        // `runFiles` is in the record exactly when the run state holds folded files.
+        if record.get("runFiles") != case.value.get("runFiles") {
+            failures.push(format!(
+                "{}: got run files {}",
+                case.at(),
+                record["runFiles"]
+            ));
         }
         if decision_record::has_entries(&st)
             != (case.value["expect"] != json!([])

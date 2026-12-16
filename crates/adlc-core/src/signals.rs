@@ -3212,8 +3212,7 @@ pub(crate) fn after_with_eval(
         let rules = base_rules(&repo.top, base)?.union(current);
         added.extend(adlc_signals::diff_rules(&diff, &rules).raised);
     }
-    let questions: Value = std::fs::read(changes.join("questions.json"))
-        .ok()
+    let questions: Value = adlc_evidence::run_data::read_run_file(&changes, "questions.json")
         .and_then(|s| serde_json::from_slice(&s).ok())
         .unwrap_or(json!([]));
     let question_ids: Vec<String> = questions

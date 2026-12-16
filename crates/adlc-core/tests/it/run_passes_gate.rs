@@ -3169,13 +3169,45 @@ fn record_parent(run: &Run) -> String {
         git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
         adlc_core::decision_record::COMMIT_MESSAGE
     );
-    assert_eq!(
-        git(
-            &run.repo.0,
-            &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
-        ),
-        adlc_core::decision_record::path(&adlc_evidence::run_folder::name(&run.id, None))
+    // The record commit writes the record and deletes each folded run file, nothing else.
+    let folder = adlc_evidence::run_folder::name(&run.id, None);
+    let record = adlc_core::decision_record::path(&folder);
+    let changed = git(
+        &run.repo.0,
+        &["diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD"],
     );
+    for entry in changed.lines() {
+        let (status, path) = entry.split_once('\t').unwrap();
+        let name = path.rsplit('/').next().unwrap();
+        assert!(
+            (path == record && ["A", "M"].contains(&status))
+                || (status == "D"
+                    && path.starts_with(&format!(".adlc/changes/{folder}/"))
+                    && adlc_evidence::run_data::folds(name)),
+            "the record commit changes {entry}"
+        );
+    }
+    assert!(
+        changed.lines().any(|entry| entry.ends_with(&record)),
+        "{changed}"
+    );
+    // A finished run keeps only its ticket, spec and record.
+    let kept = git(
+        &run.repo.0,
+        &[
+            "ls-tree",
+            "--name-only",
+            "HEAD",
+            &format!(".adlc/changes/{folder}/"),
+        ],
+    );
+    for path in kept.lines() {
+        let name = path.rsplit('/').next().unwrap();
+        assert!(
+            adlc_evidence::run_data::KEPT.contains(&name),
+            "the finished run keeps {path}"
+        );
+    }
     git(&run.repo.0, &["rev-parse", "HEAD^"])
 }
 

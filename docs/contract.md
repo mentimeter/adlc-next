@@ -10699,12 +10699,13 @@ words (§7.1):
 The **decision record** is `.adlc/changes/<run>/decision-record.json`. It lists the decisions of a run. Only the core
 writes it, from the answers in run state.
 
-- `questions.json` stays the planner's list of questions. The record does not replace it.
+- `questions.json` stays the planner's list of questions while the run is open. The record keeps a copy once a
+  record commit folds it (see "Folded run files").
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"schema":"adlc.decision-record/2","run":"<run>","decisions":[…]}`, with `followUps` when
-the run has findings that it does not fix (see "Follow-ups in the record"), and `stats` once the run has finished (see
-"Run stats"). It has one entry for each recorded answer,
+the run has findings that it does not fix (see "Follow-ups in the record"), `runFiles` once a record commit folds run
+files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. Each entry
 has these fields:
@@ -10748,6 +10749,33 @@ Follow-ups in the record:
   its branch holds the run folder. A run with none of these, such as a stopped run with no answer, gets none.
 - `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
   `followUps` of the record at `HEAD`.
+
+Folded run files:
+
+The record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
+`ticket.json`, `spec.md` and `decision-record.json` in the run folder.
+
+- The commit reads each file of the run folder at the branch tip whose name the patch id leaves out (§9.2), other than
+  these three. Each must be a regular file.
+- It keeps each file in `runFiles`, by file name. JSON text keeps its value. Other text keeps a string.
+- It never keeps an empty file: no text, or a JSON value that holds nothing, such as `{"items":[]}`. An object whose
+  only non-empty field is `schema` is empty.
+- It deletes each of those files in the same commit, also an empty one.
+- `runFiles` keeps what earlier record commits folded. A file of the same name replaces the earlier copy.
+- While the run is open, nothing changes: subagents write the files, and the core reads them from commits.
+- When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, the core
+  makes no commit. A finish refuses `decision-record-write`, and the next action commits or restores the file.
+- `runFiles` joins the record as one more optional key, and the version stays 2.
+
+A reader that finds no file reads the copy in the record of the run folder:
+
+| File | Reader |
+|---|---|
+| `premortem-cover.json` | The `build` step of a feedback round checks the cover record there, as it checks a file |
+| `mutation.json` | The `mutation` step keeps the folded explanations. A new `mutation.json` adds to them, and its own explanation of a mutant comes first |
+| `questions.json` | Plan checks, the shown-question check, the `unclear-request` signal and the lost-path check of a move onto a newer base |
+
+The helpers are [`run_data::folds`, `folded_value` and `read_run_file`](../crates/adlc-evidence/src/run_data.rs).
 
 Run stats:
 
@@ -10891,14 +10919,16 @@ When the core writes the record:
 
 How the core commits the record:
 
-- The commit has the tip of the run branch as its only parent. It changes only the record. Its message is
-  `chore(adlc): record run decisions`.
+- The commit has the tip of the run branch as its only parent. It adds or changes the record, and deletes the folded
+  run files (see "Folded run files"). It changes nothing else. Its message is `chore(adlc): record run decisions`.
 - The core writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
   they are. Git gets no input, so it cannot prompt.
 - Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
   refuses `replace-ref` while the clone has any ref under `refs/replace/`. The next action deletes that ref.
-- Before the branch moves, the core checks that the new commit has the old tip as its only parent and changes only the
-  record. Otherwise a finish refuses `decision-record-write`.
+- Before the branch moves, the core checks that the new commit has the old tip as its only parent, and that it changes
+  the record and deletes exactly the folded run files. Otherwise a finish refuses `decision-record-write`.
+- When a worktree of the clone has the branch checked out, the core removes the folded files and their index entries
+  there. When the core takes the commit back, it restores them.
 - The branch update names the old tip. When another writer moved the branch, the update fails and the core does not
   try again. A finish refuses `decision-record-write`; a stop logs `outcome: failed`.
 - When the clone sets `commit.gpgSign`, the core signs the commit. Clone or worktree config that names a signing program
@@ -17475,6 +17505,9 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
     verdicts").
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
+
+The record commit deletes these files, other than `ticket.json`, `spec.md` and `decision-record.json` (§7.2, "Folded
+run files"). A deletion is run data too, so the patch id stays the same.
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte,
 with case preserved. Any other name counts, such as `package.json`, `AGENTS.override.md` or `Spec.md`.

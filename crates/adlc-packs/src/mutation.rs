@@ -1507,12 +1507,36 @@ fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
             ),
         )
     };
+    // After a finish, the explanations of earlier rounds live in the decision record (contract
+    // §7.2, "Folded run files"). A later round keeps them, and a new mutation.json adds to them.
+    let folded = notes_path(ctx)
+        .parent()
+        .and_then(|dir| adlc_evidence::run_data::folded(dir, "mutation.json"))
+        .map(|text| notes(&text, &invalid))
+        .transpose()?
+        .unwrap_or_default();
     let text = match fs::read(notes_path(ctx)) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(folded),
         Err(e) => return Err(invalid(format!("Cannot read mutation.json: {e}."))),
     };
-    let value: Value = serde_json::from_slice(&text)
+    let mut all = notes(&text, &invalid)?;
+    // The file's own explanation of a mutant comes first.
+    let own: std::collections::BTreeSet<String> =
+        all.iter().map(|(mutant, _)| mutant.clone()).collect();
+    all.extend(
+        folded
+            .into_iter()
+            .filter(|(mutant, _)| !own.contains(mutant)),
+    );
+    Ok(all)
+}
+
+fn notes(
+    text: &[u8],
+    invalid: &dyn Fn(String) -> PackError,
+) -> Result<Vec<(String, String)>, PackError> {
+    let value: Value = serde_json::from_slice(text)
         .map_err(|e| invalid(format!("Invalid mutation.json: {e}.")))?;
     if value["schema"] != "adlc.mutation-notes/1" {
         return Err(invalid(

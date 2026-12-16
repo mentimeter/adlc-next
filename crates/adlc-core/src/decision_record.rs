@@ -248,6 +248,12 @@ pub fn build(st: &RunState) -> Value {
     if !st.follow_ups.is_empty() {
         record.insert("followUps".into(), Value::Array(st.follow_ups.clone()));
     }
+    if !st.run_files.is_empty() {
+        record.insert(
+            adlc_evidence::run_data::FOLDED_KEY.into(),
+            json!(st.run_files),
+        );
+    }
     if let Some(stats) = &st.stats {
         record.insert("stats".into(), stats.clone());
     }
@@ -633,6 +639,110 @@ pub(crate) struct Commit {
     /// The record's blob id and bytes at the old tip, when it held one.
     before: Option<(String, Vec<u8>)>,
     previous: Option<Written>,
+    /// The run files that the commit folded and deleted, as the old tip held them.
+    deleted: Vec<RunFile>,
+    previous_run_files: std::collections::BTreeMap<String, Value>,
+}
+
+/// A run file at the branch tip that the record commit folds and deletes.
+#[derive(Debug)]
+struct RunFile {
+    path: String,
+    blob: String,
+    bytes: Vec<u8>,
+}
+
+/// The run files at `tip` that the finish folds into the record (contract §7.2, "Folded run
+/// files"), in name order.
+fn run_files_at(top: &Path, tip: &str, folder: &str) -> Result<Vec<RunFile>, Refusal> {
+    let listing = read(
+        top,
+        &[
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            tip,
+            "--",
+            &format!(".adlc/changes/{folder}/"),
+        ],
+    )?;
+    if !listing.status.success() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    for entry in listing.stdout.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let entry = String::from_utf8_lossy(entry);
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        let mut fields = meta.split(' ');
+        let (Some(mode), Some(kind), Some(blob)) = (fields.next(), fields.next(), fields.next())
+        else {
+            continue;
+        };
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if mode != "100644" || kind != "blob" || !adlc_evidence::run_data::folds(name) {
+            continue;
+        }
+        let bytes = read(top, &["cat-file", "blob", blob])?;
+        if !bytes.status.success() {
+            return Err(write_failed(format!(
+                "The core cannot read {path} at the branch tip."
+            )));
+        }
+        files.push(RunFile {
+            path: path.to_string(),
+            blob: blob.to_string(),
+            bytes: bytes.stdout,
+        });
+    }
+    Ok(files)
+}
+
+/// Refuses to delete a run file whose checkout copy differs from the branch tip, in the working
+/// tree or in the index: the change in it is not committed.
+fn check_checkout_run_file(top: &Path, checkout: &Path, file: &RunFile) -> Result<(), Refusal> {
+    let uncommitted = || {
+        Refusal::new(
+            "decision-record-write",
+            format!(
+                "{} has changes that are not committed, and the finish folds it into the decision record.",
+                file.path
+            ),
+            format!(
+                "Commit {} or restore it with `git checkout -- {}`, then call done.",
+                file.path, file.path
+            ),
+        )
+    };
+    match std::fs::symlink_metadata(checkout.join(&file.path)) {
+        Ok(meta) if meta.is_file() => {
+            let copy =
+                std::fs::read(checkout.join(&file.path)).map_err(|e| unreadable(&file.path, e))?;
+            if copy != file.bytes {
+                return Err(uncommitted());
+            }
+        }
+        Ok(_) => return Err(uncommitted()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(unreadable(&file.path, error)),
+    }
+    let checkout = checkout.to_string_lossy();
+    let staged = read(
+        top,
+        &[
+            "-C",
+            &checkout,
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!(":{}", file.path),
+        ],
+    )?;
+    if staged.status.success() && line(staged.stdout) != file.blob {
+        return Err(uncommitted());
+    }
+    Ok(())
 }
 
 fn update_index_entry(
@@ -665,9 +775,10 @@ fn update_index_entry(
 }
 
 /// Writes the run's record and commits it on the run branch. The commit has the branch tip as
-/// its only parent and changes only the record. When a worktree of the clone has the branch
-/// checked out, its file and index entry follow, so the tree stays clean. When the tip already
-/// holds the same bytes, the core makes no commit. On success, `st.decision_record` names the
+/// its only parent. It folds the other run files at the tip into the record and deletes them,
+/// and changes nothing else (contract §7.2, "Folded run files"). When a worktree of the clone
+/// has the branch checked out, its files and index entries follow, so the tree stays clean.
+/// When the tip already holds the same bytes and no file to fold, the core makes no commit. On success, `st.decision_record` names the
 /// commit that holds the bytes. Returns the new commit, if the core made one.
 pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Refusal> {
     let Some(branch) = st.branch.clone() else {
@@ -676,8 +787,6 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         ));
     };
     let record = path(st.folder());
-    let bytes = bytes(st);
-    let sha256 = adlc_evidence::sha256(&bytes);
     let reference = format!("refs/heads/{branch}");
     let tip = read(
         top,
@@ -703,8 +812,23 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             "Run the work on its own branch to keep the decision record in a commit.",
         ));
     }
+    // The run files at the tip go into the record, and the record commit deletes them. An empty
+    // file is deleted and not kept.
+    let deleted = run_files_at(top, &tip, st.folder())?;
+    let mut run_files = st.run_files.clone();
+    for file in &deleted {
+        let name = file.path.rsplit('/').next().unwrap_or_default();
+        if let Some(value) = adlc_evidence::run_data::folded_value(&file.bytes) {
+            run_files.insert(name.to_string(), value);
+        }
+    }
+    // The state takes the folded files only when the commit is made.
+    let previous_run_files = std::mem::replace(&mut st.run_files, run_files);
+    let bytes = bytes(st);
+    let run_files = std::mem::replace(&mut st.run_files, previous_run_files.clone());
+    let sha256 = adlc_evidence::sha256(&bytes);
     let held = read(top, &["cat-file", "blob", &format!("{tip}:{record}")])?;
-    if held.status.success() && held.stdout == bytes {
+    if held.status.success() && held.stdout == bytes && deleted.is_empty() {
         st.decision_record = Some(Written {
             commit: tip,
             sha256,
@@ -727,6 +851,9 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             &bytes,
             st.decision_record.as_ref(),
         )?;
+        for file in &deleted {
+            check_checkout_run_file(top, checkout, file)?;
+        }
     }
     let sign = crate::git::git_input(top, &["config", "--bool", "commit.gpgSign"], &[])
         .is_ok_and(|output| line(output.stdout) == "true");
@@ -756,6 +883,14 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             &[],
             Some(&index),
         )?;
+        for file in &deleted {
+            run_git(
+                top,
+                &["update-index", "--force-remove", "--", &file.path],
+                &[],
+                Some(&index),
+            )?;
+        }
         run_git(top, &["write-tree"], &[], Some(&index)).map(line)
     })();
     let _ = std::fs::remove_file(&index);
@@ -788,7 +923,8 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             refusal
         }
     })?);
-    verify_record_commit(top, &tip, &commit, &record)?;
+    let gone: Vec<&str> = deleted.iter().map(|file| file.path.as_str()).collect();
+    verify_record_commit(top, &tip, &commit, &record, &gone)?;
     if let Some(checkout) = &checkout {
         place(checkout, st.folder(), &bytes)?;
     }
@@ -807,7 +943,21 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     )?;
     if let Some(checkout) = &checkout {
         update_index_entry(top, checkout, &record, Some(&blob))?;
+        for file in &deleted {
+            match std::fs::remove_file(checkout.join(&file.path)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(write_failed(format!(
+                        "Cannot remove {}: {error}.",
+                        file.path
+                    )));
+                }
+            }
+            update_index_entry(top, checkout, &file.path, None)?;
+        }
     }
+    st.run_files = run_files;
     let previous = st.decision_record.replace(Written {
         commit: commit.clone(),
         sha256,
@@ -819,27 +969,48 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         checkout,
         before,
         previous,
+        deleted,
+        previous_run_files,
     }))
 }
 
-/// Refuses a record commit that is not the tip plus the record. The hardened reader checks the
-/// parent and the changed paths before the branch moves.
-fn verify_record_commit(top: &Path, tip: &str, commit: &str, record: &str) -> Result<(), Refusal> {
+/// Refuses a record commit that is not the tip plus the record, less the folded run files
+/// `deleted`. The hardened reader checks the parent and the changed paths before the branch
+/// moves.
+fn verify_record_commit(
+    top: &Path,
+    tip: &str,
+    commit: &str,
+    record: &str,
+    deleted: &[&str],
+) -> Result<(), Refusal> {
     let parents = read_text(top, &["rev-parse", &format!("{commit}^@")])?;
     let changed = read_text(
         top,
         &[
             "diff-tree",
             "--no-renames",
-            "--name-only",
+            "--name-status",
             "-z",
             "-r",
             tip,
             commit,
         ],
     )?;
-    let changed: Vec<&str> = changed.split('\0').filter(|p| !p.is_empty()).collect();
-    if parents.trim() != tip || changed != [record] {
+    let fields: Vec<&str> = changed.split('\0').filter(|p| !p.is_empty()).collect();
+    let mut expected: Vec<(&str, &str)> = deleted.iter().map(|path| ("D", *path)).collect();
+    let mut got: Vec<(&str, &str)> = fields
+        .chunks(2)
+        .map(|pair| (pair[0], pair.get(1).copied().unwrap_or_default()))
+        .collect();
+    // The record is added or changed.
+    let record_entry = got
+        .iter()
+        .position(|(status, path)| *path == record && (*status == "A" || *status == "M"));
+    let record_ok = record_entry.map(|at| got.remove(at)).is_some();
+    expected.sort_unstable();
+    got.sort_unstable();
+    if parents.trim() != tip || !record_ok || got != expected {
         return Err(write_failed(format!(
             "The record commit {commit} does not hold exactly the tip {tip} plus {record}."
         )));
@@ -878,8 +1049,14 @@ pub(crate) fn undo(top: &Path, st: &mut RunState, made: Commit) -> Result<(), Re
             &record,
             made.before.as_ref().map(|(blob, _)| blob.as_str()),
         )?;
+        for file in &made.deleted {
+            std::fs::write(checkout.join(&file.path), &file.bytes)
+                .map_err(|e| write_failed(format!("Cannot restore {}: {e}.", file.path)))?;
+            update_index_entry(top, checkout, &file.path, Some(&file.blob))?;
+        }
     }
     st.decision_record = made.previous;
+    st.run_files = made.previous_run_files;
     Ok(())
 }
 
@@ -1508,6 +1685,101 @@ mod tests {
         assert_eq!(tip.trim(), commit);
         let held = git(top, &["show", &format!("{commit}:{}", path("T-1"))]).unwrap();
         assert_eq!(held.as_bytes(), bytes(&st));
+    }
+
+    #[test]
+    fn the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back() {
+        let repo = crate::testutil::temp_repo("decision-record-fold");
+        let top: &Path = &repo;
+        let folder = top.join(".adlc/changes/T-1");
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = [
+            ("ticket.json", r#"{"id":"T-1"}"#),
+            ("spec.md", "Synthetic spec\n"),
+            (
+                "questions.json",
+                r#"[{"id":"D2","text":"Which name?","options":[]}]"#,
+            ),
+            // An empty file is deleted and not kept.
+            ("premortem.json", r#"{"items":[]}"#),
+            ("review-r1-tests.json", r#"{"findings":[{"id":"F1"}]}"#),
+        ];
+        for (name, text) in files {
+            std::fs::write(folder.join(name), text).unwrap();
+        }
+        git(top, &["add", "-A"]).unwrap();
+        git(top, &["commit", "-q", "-m", "Run files"]).unwrap();
+        let tip = head(top);
+        let mut st = written_state();
+
+        // An uncommitted change to a folded file refuses, and nothing changes.
+        std::fs::write(folder.join("questions.json"), "[]").unwrap();
+        let refusal = write(top, &mut st).unwrap_err();
+        assert!(
+            refusal.message.contains("questions.json"),
+            "{}",
+            refusal.message
+        );
+        assert_eq!(head(top), tip);
+        assert!(st.run_files.is_empty() && st.decision_record.is_none());
+        git(top, &["checkout", "--", ".adlc/changes/T-1/questions.json"]).unwrap();
+
+        let made = write(top, &mut st).unwrap().expect("a new commit");
+        assert_eq!(status(top), "", "the tree stays clean");
+        let changed = git(top, &["diff", "--name-status", &tip, &made.commit]).unwrap();
+        let mut changed: Vec<&str> = changed.lines().collect();
+        changed.sort_unstable();
+        assert_eq!(
+            changed,
+            [
+                "A\t.adlc/changes/T-1/decision-record.json",
+                "D\t.adlc/changes/T-1/premortem.json",
+                "D\t.adlc/changes/T-1/questions.json",
+                "D\t.adlc/changes/T-1/review-r1-tests.json",
+            ]
+        );
+        let kept = git(
+            top,
+            &["ls-tree", "--name-only", "HEAD", ".adlc/changes/T-1/"],
+        )
+        .unwrap();
+        assert_eq!(
+            kept.lines().collect::<Vec<_>>(),
+            [
+                ".adlc/changes/T-1/decision-record.json",
+                ".adlc/changes/T-1/spec.md",
+                ".adlc/changes/T-1/ticket.json",
+            ]
+        );
+        let record: Value =
+            serde_json::from_slice(&std::fs::read(folder.join(DECISION_RECORD)).unwrap()).unwrap();
+        assert_eq!(
+            record["runFiles"],
+            json!({
+                "questions.json": [{"id":"D2","text":"Which name?","options":[]}],
+                "review-r1-tests.json": {"findings":[{"id":"F1"}]},
+            })
+        );
+        assert_eq!(json!(st.run_files), record["runFiles"]);
+        // Readers find the folded copy.
+        assert_eq!(
+            adlc_evidence::run_data::read_run_file(&folder, "questions.json").unwrap(),
+            br#"[{"id":"D2","options":[],"text":"Which name?"}]"#
+        );
+
+        // A later finish keeps what it folded before and makes no commit for the same bytes.
+        let mut again = st.clone();
+        assert!(write(top, &mut again).unwrap().is_none());
+
+        // Undo brings back the files, their index entries and the state.
+        undo(top, &mut st, made).unwrap();
+        assert_eq!(head(top), tip);
+        assert_eq!(status(top), "", "the tree stays clean");
+        for (name, text) in files {
+            assert_eq!(std::fs::read_to_string(folder.join(name)).unwrap(), text);
+        }
+        assert!(st.run_files.is_empty());
+        assert_eq!(st.decision_record, None);
     }
 
     #[test]
