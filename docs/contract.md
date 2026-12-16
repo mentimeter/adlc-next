@@ -3863,7 +3863,7 @@ over:
 | Copy | Nothing | `name`, `numbers` and `copied` |
 | Build | The full command with the form's `list` words | `units`, for each full command |
 | Reach map | Each test unit alone, with the switch off and its own record, up to the first unit that fails. Then, when every unit passed, the full command with the form's `rest` words, with the record `0` | `reach`, one unit at a time |
-| Baseline | The full command with the record `0`, only when a part of the reach map did not pass | `baseline`, with `passedTests` and `reached` |
+| Baseline | The full command with the record `0`, only when a part of the reach map did not pass and no unit failed twice | `baseline`, with `passedTests` and `reached` |
 | Test map | Nothing. The core reads the records of the units again, line by line | `testMap` |
 
 - Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
@@ -3918,15 +3918,39 @@ A dropped mutant is recorded in `dropped` and runs the classic path, so the full
   runs the documentation tests.
 - When every unit passed alone and the `rest` run passed, these runs are the baseline. Together they ran every test of
   the full command.
+- A unit whose run prints failed-test lines (`mutation.stopAt`) runs those tests once more, with the pack's
+  `stopAt.alone` words after the unit's words and the same record. At most 20 failed tests are run again. When each of
+  them passes, the unit passed: `passedTests` adds them, and the unit records their names in `retried`. A test that
+  failed only under load keeps the reach map.
 - The reach map stops at the first unit that fails alone. Then no record is complete, so the other units cannot change
   a verdict. `reach` holds that unit's words in `stoppedAt`, the other units and the `rest` run do not run, and the
   whole full command runs next.
+- When the failed tests of that unit failed again in the run of them once more, the whole full command does not run.
+  It runs the same test program, so it cannot pass. The switched build is not used.
 - Otherwise the whole full command must pass on the copy with the switch off. This holds when a unit failed alone, when
   the `rest` run failed, such as for a package without documentation tests to build, and when the form has no `rest`
   words.
 - The baseline must name at least one passed test (see "Mutation: stopping at the first failed test"). `passedTests`
   holds the names from the runs that made the baseline.
 - When the baseline does not pass, the switched build is not used and every mutant runs the classic path.
+
+**A run that fails on the copy.** The record keeps why, so the owner can tell a fault of the copy from a test that
+failed under load:
+
+- A unit that fails alone records `failure`. The whole full command that fails records `baselineFailure`.
+- Each holds the `exit`, the tests that the failed-test lines name in `failedTests` (at most 20, with the count of the
+  others in `moreFailed`), and `tail`: the end of the output without colour codes, at most 4000 characters.
+- A unit whose failed tests ran once more and failed again also holds that run's `failure` in `retry`.
+- The `note` of a switched build that is not used names the failed tests. The core prints the note on stderr, so the
+  mutation log holds it too.
+- A switched build that is not used after its stages ran is `tried`. A later call with the same cache key does not run
+  the stages again, also when another input changed, such as a mutant that a call decided. A new cache key starts
+  again.
+
+The pinning tests are `a_unit_whose_tests_fail_once_runs_them_again_and_keeps_its_reach_map`,
+`a_unit_whose_tests_fail_again_records_them_and_skips_the_whole_command` and
+`a_whole_command_baseline_that_fails_names_its_failed_tests` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 
 The pack needs `syntaxCheck` for a switched build, and `mutation.stopAt` for a form without `files`.
 

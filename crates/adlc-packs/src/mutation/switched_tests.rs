@@ -50,6 +50,9 @@ fn script(path: &Path, body: &str) {
 /// reach 2, which never fails. `load-fails` makes `alpha` fail in a worker's run among the
 /// others whenever a switch is on. `write-copy` makes such a run write a file into the copy.
 /// The file `raw` logs `<file>|<active>|<threads>|<words>`.
+///
+/// With the switch off, `alpha-fails-off` makes `alpha` fail in every run, `alpha-flaky` makes
+/// it fail in the next run only, and `whole-alpha-fails` makes it fail in the whole command.
 const RUNNER: &str = r#"control="CONTROL"
 dir=$(sed -n '1s/^\/\/ dir=\([^ ]*\) name=.*/\1/p' source.rs)
 name=$(sed -n '1s/^\/\/ dir=[^ ]* name=\(.*\)$/\1/p' source.rs)
@@ -124,6 +127,9 @@ t() {
 }
 alpha=0; beta=0; gamma=0
 if [ "$active" = 1 ]; then alpha=1; fi
+if [ "$active" = 0 ] && [ -f "$control/alpha-fails-off" ]; then alpha=1; fi
+if [ "$active" = 0 ] && [ -f "$control/alpha-flaky" ]; then alpha=1; rm -f "$control/alpha-flaky"; fi
+if [ "$active" = 0 ] && [ "$whole" = 1 ] && [ -f "$control/whole-alpha-fails" ]; then alpha=1; fi
 if [ "$raw" = workers ] && [ -n "$active" ] && [ "$active" != 0 ] && [ -f "$control/load-fails" ]; then alpha=1; fi
 if [ "$active" = 3 ] && [ -z "$exact" ]; then alpha=1; fi
 if [ "$active" = 4 ]; then beta=1; fi
@@ -978,6 +984,115 @@ fn the_reach_map_stops_at_the_first_unit_that_fails_alone() {
         Stages::Done
     );
     assert_eq!(world.calls().len(), 3);
+}
+
+#[test]
+fn a_unit_whose_tests_fail_once_runs_them_again_and_keeps_its_reach_map() {
+    let world = World::new("switched-retry-passes");
+    world.set("alpha-flaky");
+    let record = world.ready();
+    let saved = &record["commands"][RELATED];
+    let one = &saved["reach"]["units"][0];
+    assert_eq!(one["passed"], true, "{record}");
+    assert_eq!(one["retried"], json!(["alpha"]), "{record}");
+    assert_eq!(one["passedTests"], json!(["alpha", "beta"]), "{record}");
+    assert!(one["failure"].is_null(), "{record}");
+    assert!(saved["reach"]["stoppedAt"].is_null(), "{record}");
+    // The units are the baseline, so the whole command does not run.
+    assert_eq!(saved["baseline"]["wholeCommand"], false, "{record}");
+    let calls = world.calls();
+    assert_eq!(
+        calls[1..3],
+        [
+            "0|1|1|test --unit one --kept",
+            "0|1|1|test --unit one --kept -- --exact alpha",
+        ],
+        "{calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call == "0|0|1|test --kept"),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_unit_whose_tests_fail_again_records_them_and_skips_the_whole_command() {
+    let mut world = World::new("switched-retry-fails");
+    world.set("alpha-fails-off");
+    let mut record = Value::Null;
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "unavailable", "{record}");
+    let note = record["note"].as_str().unwrap();
+    assert!(note.contains("Failed tests: alpha."), "{note}");
+    let unit = &record["commands"][RELATED]["reach"]["units"][0];
+    assert_eq!(unit["passed"], false, "{record}");
+    assert_eq!(unit["failure"]["exit"], 101, "{record}");
+    assert_eq!(unit["failure"]["failedTests"], json!(["alpha"]), "{record}");
+    assert!(
+        unit["failure"]["tail"]
+            .as_str()
+            .unwrap()
+            .ends_with("test alpha ... FAILED\ntest beta ... ok"),
+        "{record}"
+    );
+    assert_eq!(
+        unit["failure"]["retry"]["failedTests"],
+        json!(["alpha"]),
+        "{record}"
+    );
+    let calls = [
+        "|none|0|test list --kept",
+        "0|1|1|test --unit one --kept",
+        "0|1|1|test --unit one --kept -- --exact alpha",
+    ];
+    assert_eq!(world.calls(), calls);
+    // The saved record is what the state folder holds.
+    assert_eq!(load_record(&world.state, KEY), record);
+    // A later call with the same key builds nothing again, also when a decided mutant
+    // changes the switched text.
+    world.mutants[0].outcome = "invalid".into();
+    let mut again = load_record(&world.state, KEY);
+    assert_eq!(
+        world.prepare(KEY, &mut again, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(world.calls(), calls);
+    assert_eq!(again, record);
+    // A new key builds again.
+    let mut fresh = load_record(&world.state, "other-key");
+    world.prepare("other-key", &mut fresh, Duration::from_secs(60));
+    assert!(world.calls().len() > calls.len());
+}
+
+#[test]
+fn a_whole_command_baseline_that_fails_names_its_failed_tests() {
+    let world = World::new("switched-baseline-failed-tests");
+    world.set("unit-one-fails");
+    world.set("whole-alpha-fails");
+    let mut record = Value::Null;
+    assert_eq!(
+        world.prepare(KEY, &mut record, Duration::from_secs(60)),
+        Stages::Done
+    );
+    assert_eq!(record["status"], "unavailable", "{record}");
+    let saved = &record["commands"][RELATED];
+    // The unit failed without a failed-test line, so it has no test to run again.
+    assert_eq!(saved["reach"]["units"][0]["failure"]["exit"], 1, "{record}");
+    assert!(saved["reach"]["units"][0]["retried"].is_null(), "{record}");
+    assert_eq!(
+        saved["baselineFailure"]["failedTests"],
+        json!(["alpha"]),
+        "{record}"
+    );
+    let note = record["note"].as_str().unwrap();
+    assert!(
+        note.contains("does not pass on the switched copy with the switch off")
+            && note.ends_with("Failed tests: alpha."),
+        "{note}"
+    );
 }
 
 #[test]
