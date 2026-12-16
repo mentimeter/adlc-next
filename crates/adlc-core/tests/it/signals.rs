@@ -3202,6 +3202,35 @@ fn one_done_after_approval_names_the_premortem_subagent_without_a_key() {
             .unwrap_or_default()
             .contains(adlc_core::premortem_step::OPENED_NOTICE)
     }));
+
+    // An already queued marker must not issue a harness handoff under privacy.
+    for (op, key, expected) in [
+        ("next", "", ""),
+        ("done", "", "AI_GATEWAY_API_KEY is not set"),
+        ("done", "invalid key", "AI_GATEWAY_API_KEY contains"),
+    ] {
+        let output = support::command()
+            .args([op])
+            .current_dir(&r.repo)
+            .env("ADLC_NEXT_SESSION", "signals-test")
+            .env("ADLC_NEXT_STEP_TABLE", r.table)
+            .env("ADLC_AI_GATEWAY_URL", r.stub.url())
+            .env("AI_GATEWAY_API_KEY", key)
+            .env("ADLC_AI_GATEWAY_PRIVACY", "1")
+            .output()
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(reply["dispatch"].is_null(), "{reply}");
+        if op == "done" {
+            let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+            let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+            assert!(message.contains(expected), "{reply}");
+            assert!(
+                next.contains("re-pin") && next.contains("start a new"),
+                "{reply}"
+            );
+        }
+    }
 }
 
 #[test]

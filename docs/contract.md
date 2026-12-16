@@ -12947,6 +12947,8 @@ Limits on owner-model calls:
 - Invalid answer shapes or options still use `otherwise`.
 - A serialized packet over 64 KiB uses `packet-too-large` and `otherwise`, before any provider call.
 
+Every eval run pins the gateway privacy setting in `eval.json`, including when it is unset. `next`, `done` and `answer` refuse a changed or missing privacy pin before dispatch or model work. Status and stop stay open. An older eval run without the pin must be stopped and started again.
+
 For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of the run id, the eval config digest
 and these startup inputs:
 
@@ -15171,7 +15173,7 @@ Review and `second-opinion` choose their model route from the run's pinned route
   is not HTTPS and a malformed key. The refusal names the cause. Review never moves to the harness route while the
   pin holds the key. A run that may take its route from the process refuses the same way when a key is set.
 - A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
-  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
+  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process; `eval.json` pins the privacy setting and, for owner-model runs, gateway inputs (§7.5). A test build does
   so too when it pins no routes.
 - The review statement names the endpoint ("Review endpoint evidence" in §9.2).
 

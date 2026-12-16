@@ -180,13 +180,37 @@ fn not_ready(message: String) -> Outcome {
     }
 }
 
+fn privacy_enabled() -> bool {
+    std::env::var_os(GatewayProvider::PRIVACY_ENV).is_some_and(|value| !value.is_empty())
+}
+
+fn privacy_not_ready(message: String) -> Outcome {
+    Outcome::NotReady {
+        message,
+        next: "Retry without changing the route. To change a pinned route, ask the owner to re-pin it if offered; otherwise stop the run and start a new one with the corrected settings. Eval runs cannot re-pin.".into(),
+    }
+}
+
 fn check(ctx: &CheckCtx) -> Outcome {
-    let provider = GatewayProvider::from_env().ok();
-    let privacy =
-        std::env::var_os(GatewayProvider::PRIVACY_ENV).is_some_and(|value| !value.is_empty());
+    let provider = GatewayProvider::from_env();
+    let privacy = privacy_enabled();
+    if privacy
+        && ctx.on_done
+        && !ctx.state_dir.join(ITEMS_FILE).is_file()
+        && let Err(error) = &provider
+    {
+        let cause = match error {
+            ProviderError::NoKey => "AI_GATEWAY_API_KEY is not set.",
+            ProviderError::Transport { message, .. } => message.as_str(),
+            _ => "The gateway configuration is unusable.",
+        };
+        return privacy_not_ready(format!(
+            "Gateway privacy is enabled, but the premortem cannot use the direct gateway: {cause}"
+        ));
+    }
     check_with_privacy(
         ctx,
-        provider.as_ref().map(|p| p as &dyn Provider),
+        provider.as_ref().ok().map(|p| p as &dyn Provider),
         subagents(ctx.state_dir),
         privacy,
     )
@@ -244,7 +268,10 @@ pub fn check_with_privacy(
         return Outcome::Continue;
     }
     if privacy && (provider.is_none() || ctx.state_dir.join(HARNESS_MARKER).is_file()) {
-        return not_ready("Gateway privacy is enabled, but the premortem has no verified direct gateway route. Check the gateway key and privacy settings before retrying.".into());
+        return privacy_not_ready(
+            "Gateway privacy is enabled, but the premortem has no verified direct gateway route."
+                .into(),
+        );
     }
     if provider.is_none() && !subagents && !ctx.state_dir.join(HARNESS_MARKER).is_file() {
         return not_run(ctx.state_dir, NOT_RUN);
@@ -269,8 +296,8 @@ pub fn check_with_privacy(
         },
     };
     if privacy {
-        return not_ready(format!(
-            "{reason}. Gateway privacy is enabled, so the premortem will not fall back to the harness. Check the gateway settings before retrying."
+        return privacy_not_ready(format!(
+            "{reason}. Gateway privacy is enabled, so the premortem will not fall back to the harness."
         ));
     }
     if !subagents {
@@ -634,7 +661,10 @@ pub fn require_cover(
 
 /// The harness handoff while the step waits for a subagent's answer.
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
-    if !ctx.state_dir.join(HARNESS_MARKER).is_file() || ctx.state_dir.join(ITEMS_FILE).is_file() {
+    if privacy_enabled()
+        || !ctx.state_dir.join(HARNESS_MARKER).is_file()
+        || ctx.state_dir.join(ITEMS_FILE).is_file()
+    {
         return None;
     }
     let file: PathBuf = ctx.state_dir.join(PACKET_FILE);

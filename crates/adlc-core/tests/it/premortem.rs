@@ -203,6 +203,12 @@ fn a_failed_call_hands_over_to_the_harness() {
     };
     assert!(message.contains("premortem call failed"), "{message}");
     assert!(premortem_step::dispatch(&f.ctx(false)).is_some());
+    let outcome = premortem_step::check_with_privacy(&f.ctx(true), Some(&provider), true, true);
+    let Outcome::NotReady { message, next } = outcome else {
+        panic!("expected privacy refusal, got {outcome:?}");
+    };
+    assert!(message.contains("no verified direct gateway route"));
+    assert!(next.contains("re-pin") && next.contains("start a new"));
 
     for with_provider in [false, true] {
         let f = Fixture::new("private-failed");

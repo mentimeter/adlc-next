@@ -2000,6 +2000,77 @@ fn owner_model_refuses_changed_gateway_inputs_before_sending() {
     }
     assert!(original.requests().is_empty());
     assert!(changed.requests().is_empty());
+
+    // The privacy pin covers other question policies too, including after a process restart.
+    for questions in [
+        json!({"policy":"recommended"}),
+        json!({"policy":"stop"}),
+        json!({"policy":"owner-model","model":"acme/medium","brief":"Keep output portable."}),
+    ] {
+        let repo = support::scratch_repo("eval-privacy-pin");
+        let (_, path, _eval) = config(
+            &repo,
+            json!({"schema":"adlc.eval/1", "questions":questions}),
+        );
+        let service = Stub::start(vec![]);
+        let key = ["synthetic", "gateway", "value"].join("-");
+        let command = || {
+            let mut command = support::command();
+            command
+                .current_dir(&repo)
+                .env("ADLC_NEXT_EVAL", &path)
+                .env("ADLC_NEXT_STEP_TABLE", "stubs")
+                .env(GatewayProvider::BASE_ENV, service.url())
+                .env(GatewayProvider::PRIVACY_ENV, "1")
+                .env(ApiKey::ENV, &key)
+                .env_remove("ADLC_JUDGE_URL")
+                .env_remove("ADLC_JUDGE_API_KEY")
+                .env_remove(GatewayProvider::CURL_ENV);
+            command
+        };
+        let output = command()
+            .args(["start", "Synthetic change"])
+            .output()
+            .unwrap();
+        let started: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(started["ok"], true, "{started}");
+        let run = started["run"].as_str().unwrap();
+        let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
+        let path = dir.join("eval.json");
+        let record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(record["privacy_digest"].as_str().is_some());
+        for op in ["next", "done"] {
+            let output = command()
+                .env_remove(GatewayProvider::PRIVACY_ENV)
+                .args(["--run", run, op])
+                .output()
+                .unwrap();
+            let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
+            assert!(reply["dispatch"].is_null(), "{reply}");
+        }
+        let output = command()
+            .env_remove(GatewayProvider::PRIVACY_ENV)
+            .args(["--run", run, "status"])
+            .output()
+            .unwrap();
+        let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_ne!(status["refusal"]["code"], "eval-config-changed", "{status}");
+        let mut legacy = record;
+        legacy.as_object_mut().unwrap().remove("privacy_digest");
+        std::fs::write(path, legacy.to_string()).unwrap();
+        let output = command().args(["--run", run, "next"]).output().unwrap();
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["refusal"]["code"], "eval-config-changed", "{reply}");
+        assert!(
+            reply["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .contains("start a new run")
+        );
+        assert!(service.requests().is_empty());
+        assert!(service.catalogue_requests().is_empty());
+    }
 }
 
 #[test]
