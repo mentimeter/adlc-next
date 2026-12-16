@@ -705,6 +705,8 @@ fn a_pnpm_filter_runs_related_tests_in_the_one_package_it_names() {
         "pnpm --filter ./packages/web test",
         "pnpm --filter=./packages/web/ run test",
         "CI=1 pnpm -F web test",
+        // `!{.}` leaves out the root package, which the name does not select.
+        "pnpm --filter web --filter '!{.}' test",
     ] {
         let expected = if selected.starts_with("CI=1 ") {
             format!("CI=1 {form}")
@@ -750,6 +752,8 @@ fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
     let top = &scratch.path;
     let selector = "the workspace filter is a selector, not one plain package name or `./` folder";
     let not_one = "the workspace value matches no workspace package or more than one";
+    let many = "the test command names more than one workspace filter";
+    let range = "the files that changed since the git range filter's ref are in no workspace package other than the root, or in more than one";
     for (selected, file, expected) in [
         ("pnpm --filter web... test", WEB, selector),
         ("pnpm --filter '{packages/web}' test", WEB, selector),
@@ -764,6 +768,19 @@ fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
             WEB,
             "the test command names more than one workspace filter",
         ),
+        (
+            "pnpm --filter '!{.}' test",
+            WEB,
+            "the test command runs the script in more than one package",
+        ),
+        (
+            "pnpm --filter '!{.}' --filter web --filter api test",
+            WEB,
+            "the test command names more than one workspace filter",
+        ),
+        ("pnpm --filter '[master]' --filter '!{./}' test", WEB, many),
+        // Nothing changed since the run base.
+        ("pnpm --filter '[master]' --filter '!{.}' test", WEB, range),
         (
             "pnpm -r test",
             WEB,
@@ -806,6 +823,98 @@ fn a_pnpm_filter_that_is_not_certain_runs_the_selected_command() {
         related(top, &base, "pnpm --filter web exec vitest run", WEB),
         None
     );
+}
+
+#[test]
+fn a_pnpm_git_range_filter_runs_related_tests_in_the_one_changed_package() {
+    let form = "pnpm --dir packages/web exec vitest related src/a.ts --run --bail=1 --isolate --passWithNoTests";
+    let quoted = r#"pnpm --silent --filter "[origin/main]" --filter "!{.}" test"#;
+    let changed = "the files that changed since the git range filter's ref are in no workspace package other than the root, or in more than one";
+    let reference = "the git range filter names no plain git ref, or the core cannot read the files that changed since it";
+    let ignored = "a pnpm setting leaves out some changed files from the git range filter";
+    let edited = "export const answer = 43;\n";
+    for (label, base_files, edits, selected, expected) in [
+        ("range-one", &[][..], &[WEB][..], quoted, Ok(form)),
+        (
+            "range-equals",
+            &[],
+            &[WEB],
+            "pnpm --filter=[origin/main] --filter=!{.} test",
+            Ok(form),
+        ),
+        // A new file in the same package and a root file that `!{.}` leaves out.
+        (
+            "range-root-out",
+            &[],
+            &[WEB, "packages/web/src/new.ts", "README.md"],
+            quoted,
+            Ok(form),
+        ),
+        (
+            "range-no-exclusion",
+            &[],
+            &[WEB],
+            "pnpm --filter '[origin/main]' test",
+            Ok(form),
+        ),
+        (
+            "range-root",
+            &[],
+            &[WEB, "README.md"],
+            "pnpm --filter '[origin/main]' test",
+            Err(changed),
+        ),
+        ("range-two", &[], &[WEB, API], quoted, Err(changed)),
+        (
+            "range-untracked",
+            &[],
+            &[WEB, "packages/api/src/new.ts"],
+            quoted,
+            Err(changed),
+        ),
+        (
+            "range-unknown-ref",
+            &[],
+            &[WEB],
+            "pnpm --filter '[nope]' --filter '!{.}' test",
+            Err(reference),
+        ),
+        (
+            "range-ref-option",
+            &[],
+            &[WEB],
+            "pnpm --filter '[--all]' --filter '!{.}' test",
+            Err(reference),
+        ),
+        (
+            "range-ignore",
+            &[(".npmrc", "changed-files-ignore-pattern=**/*.md\n")],
+            &[WEB],
+            quoted,
+            Err(ignored),
+        ),
+    ] {
+        let mut extra = vec![
+            ("pnpm-workspace.yaml", PNPM_WORKSPACE),
+            ("README.md", "# Fixture\n"),
+        ];
+        extra.extend_from_slice(base_files);
+        let (scratch, base) = workspace_repo(label, &named("root", json!({})), &extra);
+        let top = &scratch.path;
+        git(top, &["update-ref", "refs/remotes/origin/main", &base]);
+        for path in edits {
+            write(top, path, edited);
+        }
+        let outcome = match related(top, &base, selected, WEB) {
+            Some(command) => Ok(command),
+            None => Err(why(top, &base, selected, WEB).unwrap()),
+        };
+        assert_eq!(
+            outcome.as_ref().map(String::as_str).map_err(|why| *why),
+            expected,
+            "{label}"
+        );
+    }
 }
 
 #[test]

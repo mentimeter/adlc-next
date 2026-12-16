@@ -304,6 +304,7 @@ pub fn reviewer_dispatches_kind(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> 
 fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
     waiting_reviewers(state)
         .into_iter()
+        .filter(|id| !state.staged.contains(id))
         .map(|id| {
             let file = dir.join(packet_file(&id));
             Handoff {
@@ -726,6 +727,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         restate: false,
         harness_model: None,
         pending_decisions: vec![],
+        staged: vec![],
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -948,6 +950,32 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.resolution_note = (!notes.is_empty()).then(|| notes.join(" "));
     }
     let Some(provider) = ctx.provider else {
+        // Round 1 of review takes the valid pre-review answers for an unchanged change
+        // outside tests (contract §6, "`mutation`: pre-review").
+        if ctx.kind == Kind::Review && state.round == 1 && state.history.is_empty() {
+            let adopted = crate::pre_review::adopt(
+                ctx.inputs,
+                &state.to,
+                &ids,
+                ctx.dispatch_proof,
+                |id, bytes| {
+                    check_answer(&answer_path(ctx.folder, 1, id), &packet, id, bytes).is_ok()
+                },
+            )?;
+            if let Some(manifest) = adopted.manifest {
+                add_evidence(
+                    state,
+                    adlc_evidence::put_evidence(
+                        ctx.top,
+                        ctx.run,
+                        adlc_evidence::EvidenceKind::ReviewPacket,
+                        manifest.to_string().as_bytes(),
+                    )
+                    .map_err(|e| e.to_string())?,
+                );
+            }
+            stage(ctx, state, adopted.answers)?;
+        }
         return start_harness(ctx, state, packets, &ids);
     };
     let results = if let Some((resolution, families)) = resolution {
@@ -1040,6 +1068,28 @@ fn waiting_reviewers(state: &State) -> Vec<String> {
 fn answer_path(folder: &str, round: u8, id: &str) -> String {
     format!(".adlc/changes/{folder}/review-r{round}-{id}.json")
 }
+/// Write each pre-review answer to its round-1 answer file, with the records that `done`
+/// reads for a reviewer: its call and its model. The agent commits the files with the other
+/// answers, and `done` checks them as any answer.
+fn stage(ctx: &StepContext, state: &mut State, answers: Vec<(String, Vec<u8>)>) -> Result<()> {
+    for (id, bytes) in answers {
+        let path = ctx.top.join(answer_path(ctx.folder, 1, &id));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| stage_error())?;
+        }
+        std::fs::write(&path, &bytes).map_err(|_| stage_error())?;
+        let role = format!("reviewer.{id}");
+        state::write(ctx.run_dir, &issued_file(ctx.kind, 1, &role), &true)?;
+        if let Some(model) = crate::pre_review::model(ctx.run_dir, &id) {
+            state::write(ctx.run_dir, &model_file(1, &id), &model)?;
+        }
+        state.staged.push(id);
+    }
+    Ok(())
+}
+fn stage_error() -> String {
+    "Cannot write a pre-review answer to the run folder under .adlc/changes. Make it writable, then call done.".into()
+}
 fn start_harness(
     ctx: &StepContext,
     state: &mut State,
@@ -1065,7 +1115,13 @@ fn start_harness(
             ),
         );
     }
-    // Prepare every full request before writing any packet file.
+    // Prepare every full request before writing any packet file. A staged reviewer has
+    // its answer already and gets no packet.
+    let ids = ids
+        .iter()
+        .filter(|id| !state.staged.contains(id))
+        .cloned()
+        .collect::<Vec<_>>();
     let packets = ids
         .iter()
         .map(|id| {
@@ -1082,7 +1138,7 @@ fn start_harness(
             "Cannot write reviewer packet. Make the run folder writable and retry done.".to_string()
         })?;
     }
-    for id in ids {
+    for id in &ids {
         clear_dispatch_issued(ctx, state.round, &format!("reviewer.{id}"))?;
     }
     state.phase = Phase::Answering;
@@ -1271,6 +1327,19 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         [problem] => Some(problem.error.clone()),
         _ => Some(incomplete_answers(&problems)),
     };
+    // A staged answer that `done` cannot take goes back to its reviewer: the next packet
+    // dispatches it. The state keeps that change, so the refusal is an action.
+    if let Some(refusal) = &refusal
+        && problems.iter().any(|p| state.staged.contains(&p.id))
+    {
+        state
+            .staged
+            .retain(|id| !problems.iter().any(|p| &p.id == id));
+        return Ok(Action::Refused {
+            next: refusal_action(refusal),
+            message: refusal.clone(),
+        });
+    }
     if let Some(refusal) = refusal {
         // A partial set is a wait, not an error: the other reviewers may still run.
         if problems.iter().all(|problem| problem.missing) {
@@ -1384,6 +1453,11 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
     file.take((MAX_ANSWER_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| cannot_read())?;
+    check_answer(&path, packet, id, &bytes)
+}
+/// The findings of a reviewer answer, after every check that `done` makes on it. `path` names
+/// the answer file in each refusal.
+fn check_answer(path: &str, packet: &Packet, id: &str, bytes: &[u8]) -> Result<Vec<Finding>> {
     if bytes.len() > MAX_ANSWER_BYTES {
         return Err(format!(
             "reviewer.{id} answer exceeds 64 KiB. Dispatch reviewer.{id} again to shorten {path} to at most 64 KiB, commit it, then call done."
@@ -1394,7 +1468,7 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
             "reviewer.{id} wrote invalid JSON. Dispatch reviewer.{id} again to rewrite {path} with the findings schema, commit it, then call done."
         )
     };
-    let raw = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    let raw = std::str::from_utf8(bytes).map_err(|_| invalid())?;
     let copied = || {
         format!(
             "reviewer.{id} copied a secret or diff into its answer. Dispatch reviewer.{id} again to rewrite {path} without them, commit it, then call done."
@@ -1403,8 +1477,8 @@ fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Resul
     if crate::scrub::evidence_text(raw) != raw {
         return Err(copied());
     }
-    let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-    let finished = crate::findings::validate_harness_reply_bytes(&bytes).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
+    let mut value: Value = serde_json::from_slice(bytes).map_err(|_| invalid())?;
+    let finished = crate::findings::validate_harness_reply_bytes(bytes).map_err(|error| format!("reviewer.{id}: {error} Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."))?;
     // A subagent that the harness stopped at its step limit can still leave a valid findings
     // list, often an empty one. Only an answer that states it finished counts as a review.
     if !finished {
@@ -1864,6 +1938,7 @@ fn start_round(state: &mut State, tree: String, reviewers: Vec<String>) {
     state.round += 1;
     state.reviewers = reviewers;
     state.history.append(&mut state.results);
+    state.staged.clear();
     state.phase = Phase::Reviewing;
 }
 /// An owner's answer to an owner handover, other than `stop`.

@@ -13,6 +13,7 @@ mod harness;
 mod hostile_config;
 mod model_fallback;
 mod pack_policy;
+mod pre_review;
 mod provenance;
 mod review_eval;
 mod reviewer_fallback;
