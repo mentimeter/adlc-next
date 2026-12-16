@@ -311,8 +311,53 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
+    let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let ctx = CheckCtx {
+        eval: None,
+        top: &repo.top,
+        run,
+        state_dir: &dir,
+        answers: &[],
+        on_done: true,
+    };
+    assert!(matches!(
+        adlc_core::review_step::check_with_privacy(&ctx, None, true),
+        Outcome::Refused(ref refusal) if refusal.code == "review-privacy"
+    ));
+    assert!(adlc_review::state::load(&dir).unwrap().is_none());
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    if std::env::var_os("ADLC_TEST_REVIEW_PRIVACY_CHILD").is_some() {
+        assert_eq!(reply["refusal"]["code"], "review-privacy", "{reply}");
+        let next = ask(&engine, "next");
+        assert_eq!(next["refusal"]["code"], "review-privacy", "{next}");
+        return;
+    }
     assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
+    for provider in [
+        None,
+        Some(&StandIn::default() as &dyn adlc_models::Provider),
+    ] {
+        assert!(matches!(
+            adlc_core::review_step::check_with_privacy(&ctx, provider, true),
+            Outcome::Refused(ref refusal) if refusal.code == "review-privacy"
+        ));
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "review::keyless_reviewer_dispatch_uses_family_rule_model",
+            "--nocapture",
+        ])
+        .env("ADLC_TEST_REVIEW_PRIVACY_CHILD", "1")
+        .env("ADLC_AI_GATEWAY_PRIVACY", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    adlc_conformance::test_env::assert_ran_one_test(&output);
     let config = adlc_models::ModelsConfig::from_config_json(Some(&policy.to_string())).unwrap();
     let role = adlc_models::Role::Reviewer("correctness".into());
     let expected = adlc_models::resolve_reviewer(
