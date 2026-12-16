@@ -206,7 +206,7 @@ fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
         eval: None,
         top: &s.top,
         run: &s.run,
-        folder: &s.run,
+        folder: &adlc_evidence::run_folder::name(&s.run, None),
         state_dir: &state,
         answers: &[],
         on_done: true,

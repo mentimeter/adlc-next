@@ -11308,6 +11308,8 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
 ```json
 {
   "run": "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH",
+  "folder": "t-5wj1yh",
+  "handle": "t-5wj1yh",
   "step": "test-first",
   "position": [3, 8],
   "instruction": "Write a test that fails for the first done-when line. …",
@@ -11326,6 +11328,8 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
   "waitingFor": "agent"
 }
 ```
+
+`folder` is the name of the [run folder](#run-folders) under `.adlc/changes/`. `handle` is the run's short name.
 
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. The core does not save this
 value in run state.

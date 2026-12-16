@@ -304,6 +304,8 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
     keys.sort_unstable();
     let mut want = vec![
         "dispatch",
+        "folder",
+        "handle",
         "instruction",
         "mayWrite",
         "position",

@@ -508,7 +508,7 @@ fn start_ignore_vectors_execute_through_serve() {
             let folder = repo
                 .0
                 .join(".adlc/changes")
-                .join(reply["run"].as_str().unwrap());
+                .join(reply["folder"].as_str().unwrap());
             fs::create_dir_all(&folder).unwrap();
             for step in ["stub-one", "stub-two", "stub-three"] {
                 fs::write(folder.join(format!("{step}.md")), "note\n").unwrap();
