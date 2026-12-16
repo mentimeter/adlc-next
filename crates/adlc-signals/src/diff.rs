@@ -825,6 +825,35 @@ pub fn read_diff(top: &Path, base: Option<&str>) -> io::Result<Diff> {
     read_diff_with(&reader, base)
 }
 
+/// Drops from `diff` each untracked file or nested repository that the ignore baseline in
+/// `run_dir` exempts now (contract §9.2, "The ignore baseline"). A path that changed since
+/// `start`, or that is tracked now, always stays.
+pub fn drop_baseline_exempt(
+    top: &Path,
+    run_dir: &Path,
+    diff: &mut Diff,
+) -> Result<(), adlc_evidence::ignore_baseline::Error> {
+    let Some(baseline) = adlc_evidence::ignore_baseline::saved(run_dir) else {
+        return Ok(());
+    };
+    if !diff
+        .files
+        .iter()
+        .any(|file| file.status == Status::Added && baseline.may_exempt(&file.path))
+    {
+        return Ok(());
+    }
+    let exempt = baseline.exempt(top)?;
+    let exempt_trimmed: HashSet<&str> = exempt
+        .iter()
+        .map(|path| path.trim_end_matches('/'))
+        .collect();
+    diff.files.retain(|file| {
+        file.status != Status::Added || !exempt_trimmed.contains(file.path.trim_end_matches('/'))
+    });
+    Ok(())
+}
+
 fn read_diff_with(reader: &Git, base: Option<&str>) -> io::Result<Diff> {
     let top = reader.top.as_path();
     let git = |args: &[&str]| reader.run(args);

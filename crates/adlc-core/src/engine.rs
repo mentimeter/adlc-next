@@ -1018,8 +1018,9 @@ impl Engine {
             next: next.clone(),
             fingerprint: None,
         };
+        let run_dir = state::run_dir(&repo.common_dir, &st.run);
         let handover = Self::count_refusal_unless(st, failure, free, || {
-            adlc_packs::changes::checkout_fingerprint(&repo.top)
+            adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(&run_dir))
         });
         let next = handover.map_or(next, |(id, text)| Self::handover_next(st, &id, &text));
         Refusal::new(code, message, next)

@@ -1466,6 +1466,51 @@ fn snapshot_supports_a_repository_without_head() {
         "new file"
     );
 }
+
+#[test]
+fn snapshot_tree_exempts_unchanged_baseline_files_hidden_by_excludes_file() {
+    let repo = Repo::default();
+    repo.write(".git/local-ignore", "scratch.txt\n");
+    support::git(
+        &repo.top,
+        &["config", "core.excludesFile", ".git/local-ignore"],
+    );
+    repo.write("scratch.txt", "owner notes\n");
+    let run_dir = repo.top.join(".git/run-review-baseline");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let baseline =
+        adlc_evidence::ignore_baseline::current(&repo.top, &repo.top.join(".git")).unwrap();
+    adlc_evidence::ignore_baseline::save(&run_dir, &baseline).unwrap();
+
+    // Without the baseline, core.excludesFile=/dev/null stages the locally hidden file.
+    let without = adlc_review::snapshot::tree(&repo.top).unwrap();
+    assert!(
+        adlc_review::snapshot::paths(&repo.top, &repo.base, &without)
+            .unwrap()
+            .contains(&"scratch.txt".into())
+    );
+
+    // With the run's baseline, the unchanged file stays out of the review tree and stays on disk.
+    let with_baseline = adlc_review::snapshot::tree_in(&repo.top, Some(&run_dir)).unwrap();
+    assert!(
+        !adlc_review::snapshot::paths(&repo.top, &repo.base, &with_baseline)
+            .unwrap()
+            .contains(&"scratch.txt".into())
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.top.join("scratch.txt")).unwrap(),
+        "owner notes\n"
+    );
+
+    // Changing the file after start puts it back into the review tree.
+    repo.write("scratch.txt", "changed after start\n");
+    let after_edit = adlc_review::snapshot::tree_in(&repo.top, Some(&run_dir)).unwrap();
+    assert!(
+        adlc_review::snapshot::paths(&repo.top, &repo.base, &after_edit)
+            .unwrap()
+            .contains(&"scratch.txt".into())
+    );
+}
 #[path = "../support/lint_packet.rs"]
 mod lint_packet;
 

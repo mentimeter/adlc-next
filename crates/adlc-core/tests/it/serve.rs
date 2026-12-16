@@ -223,7 +223,9 @@ fn serve_exits_when_its_harness_session_ends() {
                 std::fs::write(&new, "a new core").unwrap();
                 std::fs::rename(&new, exe).unwrap();
                 writeln!(input, r#"{{"id":"after","session":"s-1","op":"status"}}"#).unwrap();
-                writeln!(input, r#"{{"id":"later","session":"s-1","op":"status"}}"#).unwrap();
+                // Serve stops after it refuses "after", so it may close its input before this write.
+                // A broken pipe means it stopped; the replies below still must hold only "after".
+                let _ = writeln!(input, r#"{{"id":"later","session":"s-1","op":"status"}}"#);
                 Some(input)
             }
         };

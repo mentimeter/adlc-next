@@ -83,6 +83,12 @@ pub(crate) fn object(id: &str) -> Result<()> {
     Ok(())
 }
 pub fn tree(top: &Path) -> Result<String> {
+    tree_in(top, None)
+}
+
+/// [`tree`], dropping unchanged untracked files that `run_dir`'s ignore baseline exempts
+/// (such as files hidden only by `core.excludesFile` or an untracked `.gitignore`).
+pub fn tree_in(top: &Path, run_dir: Option<&Path>) -> Result<String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let git_dir = text(top, &["rev-parse", "--absolute-git-dir"])?;
     let index = Path::new(git_dir.trim()).join(format!(
@@ -119,6 +125,34 @@ pub fn tree(top: &Path) -> Result<String> {
             .env("GIT_INDEX_FILE", &index)
             .args(["add", "-A", "--", "."]),
     )?;
+    if let Some(run_dir) = run_dir
+        && let Some(baseline) = adlc_evidence::ignore_baseline::saved(run_dir)
+        && !baseline.is_empty()
+    {
+        let exempt = baseline
+            .exempt(top)
+            .map_err(|e| format!("{} {}", e.message, e.next))?;
+        if !exempt.is_empty() {
+            let input: Vec<u8> = exempt
+                .iter()
+                .flat_map(|path| path.trim_end_matches('/').bytes().chain([0]))
+                .collect();
+            let mut remove = git();
+            remove
+                .env("GIT_INDEX_FILE", &index)
+                .stdin(Stdio::piped())
+                .args(["update-index", "--force-remove", "-z", "--stdin"]);
+            let result = adlc_evidence::git_output(&mut remove, &input).map_err(|e| {
+                format!("Cannot run git for review: {e}. Fix the cause, then retry done.")
+            })?;
+            if !result.status.success() {
+                return Err(
+                    "Git could not build the review snapshot. Check the run base and repository, then retry done."
+                        .into(),
+                );
+            }
+        }
+    }
     let tree = String::from_utf8(output(
         git().env("GIT_INDEX_FILE", &index).args(["write-tree"]),
     )?)

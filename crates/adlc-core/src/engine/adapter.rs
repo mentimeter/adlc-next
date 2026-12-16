@@ -1655,7 +1655,7 @@ impl Engine {
                 .as_mut()
                 .filter(|failure| failure.step == step.id)
         {
-            let current = adlc_packs::changes::checkout_fingerprint(&repo.top);
+            let current = adlc_packs::changes::checkout_fingerprint_in(&repo.top, Some(dir));
             if current != failure.fingerprint {
                 failure.fingerprint = current;
                 fingerprint_changed = true;

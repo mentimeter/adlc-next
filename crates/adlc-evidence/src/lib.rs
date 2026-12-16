@@ -16,6 +16,7 @@ mod git_deadline_tests;
 mod github;
 mod grant;
 mod identity;
+pub mod ignore_baseline;
 mod memo;
 mod not_run;
 mod object_id;

@@ -423,3 +423,65 @@ fn every_pack_off_at_the_base_still_runs_the_lint_core() {
     );
     refusal(check(&s), "ignore-needs-reason");
 }
+
+#[test]
+fn static_checks_and_built_snapshot_exempt_unchanged_ignore_baseline_files() {
+    let s = scenario(false);
+    support::commit(&s.top);
+    adlc_packs::changes::record_base(&s.top, &s.state).unwrap();
+    // Build synthetic high-entropy values at run time so no credential-shaped literal is committed.
+    let synthetic = |seed: usize| -> String {
+        const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        (0..28)
+            .map(|i| CHARS[(i * 17 + seed * 7 + 3) % CHARS.len()] as char)
+            .collect()
+    };
+    let secret_v1 = format!("{{\"api_key\":\"{}\"}}\n", synthetic(1));
+    let secret_v2 = format!("{{\"api_key\":\"{}\"}}\n", synthetic(2));
+    let blanket_v1 = "/* eslint-disable */\nexport const x = 1;\n";
+    let blanket_v2 = "/* eslint-disable */\nexport const x = 2;\n";
+
+    write(&s, ".git/info/exclude", ".local-tool/\n");
+    write(&s, ".local-tool/settings.json", &secret_v1);
+    write(&s, "generated/out/.gitignore", "*\n");
+    write(&s, "generated/out/route.js", blanket_v1);
+
+    let baseline = adlc_evidence::ignore_baseline::current(&s.top, &s.top.join(".git")).unwrap();
+    adlc_evidence::ignore_baseline::save(&s.state, &baseline).unwrap();
+
+    write(&s, "src/change.ts", "export const ok = 1;\n");
+    support::commit(&s.top);
+
+    let base = adlc_packs::changes::base(&s.state).unwrap();
+    assert_eq!(
+        adlc_packs::changes::changed_files_in(&s.top, &s.state, &base).unwrap(),
+        ["src/change.ts"]
+    );
+    assert_eq!(check(&s), Verdict::Pass);
+
+    let built: Value =
+        serde_json::from_slice(&std::fs::read(s.state.join("built.json")).unwrap()).unwrap();
+    let built_paths: Vec<&str> = built["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|entry| entry["path"].as_str())
+        .collect();
+    assert_eq!(built_paths, ["src/change.ts"]);
+
+    // Editing a locally excluded file after start must stop exempting it.
+    write(&s, ".local-tool/settings.json", &secret_v2);
+    refusal(check(&s), "secret-assigned-value");
+    write(&s, ".local-tool/settings.json", &secret_v1);
+    assert_eq!(check(&s), Verdict::Pass);
+
+    // Editing a file hidden by an untracked .gitignore after start must stop exempting it.
+    write(&s, "generated/out/route.js", blanket_v2);
+    refusal(check(&s), "lint-off-blanket");
+    write(&s, "generated/out/route.js", blanket_v1);
+    assert_eq!(check(&s), Verdict::Pass);
+
+    // Staging a baseline file tracks it, so it is no longer exempt even with unchanged bytes.
+    support::git(&s.top, &["add", "-f", ".local-tool/settings.json"]);
+    refusal(check(&s), "secret-assigned-value");
+}

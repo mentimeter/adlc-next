@@ -63,12 +63,18 @@ fn hash_error(path: &str, error: &std::io::Error) -> PackError {
 
 /// Include paths as well as content, including an explicit null for deletions.
 pub(crate) fn snapshot(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
-    ChangeSnapshot::read(top, &base(run_dir)?)?.snapshot()
+    ChangeSnapshot::read_in(top, run_dir, &base(run_dir)?)?.snapshot()
 }
 
 /// Identify the current HEAD and Git-visible working files without running checkout filters.
 /// An unreadable snapshot cannot establish that two checkouts match.
 pub fn checkout_fingerprint(top: &Path) -> Option<String> {
+    checkout_fingerprint_in(top, None)
+}
+
+/// [`checkout_fingerprint`], dropping unchanged untracked files that `run_dir`'s ignore
+/// baseline exempts.
+pub fn checkout_fingerprint_in(top: &Path, run_dir: Option<&Path>) -> Option<String> {
     let commit = match adlc_evidence::batched_rev(top, "HEAD") {
         Some(commit) => commit,
         None => {
@@ -85,7 +91,7 @@ pub fn checkout_fingerprint(top: &Path) -> Option<String> {
     } else {
         commit.clone()
     };
-    let change = ChangeSnapshot::read(top, &base).ok()?;
+    let change = ChangeSnapshot::read_with_baseline(top, &base, run_dir).ok()?;
     let mut digest = Sha256::new();
     digest.update(commit.as_bytes());
     digest.update([0]);
@@ -280,6 +286,12 @@ pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     Ok(ChangeSnapshot::read(top, base)?.paths)
 }
 
+/// [`changed_files`], dropping unchanged untracked files that `run_dir`'s ignore baseline
+/// exempts (contract §9.2, "The ignore baseline").
+pub fn changed_files_in(top: &Path, run_dir: &Path, base: &str) -> Result<Vec<String>, PackError> {
+    Ok(ChangeSnapshot::read_in(top, run_dir, base)?.paths)
+}
+
 pub(crate) struct BaseFiles<'a> {
     top: &'a Path,
     entries: BTreeMap<String, Option<String>>,
@@ -444,9 +456,28 @@ pub(crate) struct ChangeSnapshot<'a> {
 
 impl<'a> ChangeSnapshot<'a> {
     pub(crate) fn read(top: &'a Path, base: &str) -> Result<Self, PackError> {
+        Self::read_with_baseline(top, base, None)
+    }
+
+    pub(crate) fn read_in(top: &'a Path, run_dir: &Path, base: &str) -> Result<Self, PackError> {
+        Self::read_with_baseline(top, base, Some(run_dir))
+    }
+
+    fn read_with_baseline(
+        top: &'a Path,
+        base: &str,
+        run_dir: Option<&Path>,
+    ) -> Result<Self, PackError> {
         #[cfg(test)]
         SNAPSHOT_READS.set(SNAPSHOT_READS.get() + 1);
-        let snapshot = signal_snapshot(top, base)?;
+        let mut snapshot = signal_snapshot(top, base)?;
+        if let Some(run_dir) = run_dir {
+            adlc_signals::drop_baseline_exempt(top, run_dir, &mut snapshot.diff).map_err(|e| {
+                let mut error = PackError::new(e.message, e.next);
+                error.kind = crate::ErrorKind::Refusal(e.code);
+                error
+            })?;
+        }
         let renames = snapshot
             .diff
             .files

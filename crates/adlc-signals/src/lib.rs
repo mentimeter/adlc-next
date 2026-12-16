@@ -21,6 +21,7 @@ pub mod steps;
 pub mod team_rules;
 pub use adlc_paths::config::ConfigError;
 pub use config_only::{config_only_between, config_only_diff};
+pub use diff::drop_baseline_exempt;
 pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};

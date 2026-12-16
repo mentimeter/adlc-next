@@ -9,7 +9,17 @@ pub fn check_fix(
     may_write: &[String],
     frozen: &[String],
 ) -> Result<String> {
-    let after = snapshot::tree(top)?;
+    check_fix_in(top, None, before, may_write, frozen)
+}
+
+pub(crate) fn check_fix_in(
+    top: &Path,
+    run_dir: Option<&Path>,
+    before: &str,
+    may_write: &[String],
+    frozen: &[String],
+) -> Result<String> {
+    let after = snapshot::tree_in(top, run_dir)?;
     let context = StepContext {
         harness: "opencode".into(),
         root: top.to_string_lossy().into_owned(),

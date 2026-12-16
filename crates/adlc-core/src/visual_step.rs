@@ -45,7 +45,8 @@ pub(crate) fn record(ctx: &CheckCtx) -> Result<(), Refusal> {
             return Ok(());
         }
     }
-    let changed = adlc_packs::changes::changed_files(ctx.top, &base).map_err(refusal)?;
+    let changed =
+        adlc_packs::changes::changed_files_in(ctx.top, ctx.state_dir, &base).map_err(refusal)?;
     let rung = visual_check::rung(ctx.top, &settings, storybook.as_ref(), &changed);
     let outcome =
         match visual_capture::capture(ctx.top, &base, &settings, &rung).map_err(refusal)? {
