@@ -330,6 +330,15 @@ fn text_start_falls_back_to_a_normal_run_when_a_ticket_is_in_the_diff() {
 fn text_start_on_default_branch_is_a_normal_run() {
     let mut f = Fixture::new("request-default");
     git(&f.repo, &["branch", "-m", "main"]);
+    let settings_dir = adlc_conformance::target_scratch!("request-default-settings");
+    let settings = settings_dir.join("settings.json");
+    std::fs::write(&settings, r#"{"worktree":{"mode":"off"}}"#).unwrap();
+    f.serve = Serve::start_with_env(
+        Path::new(support::BIN),
+        &f.repo,
+        &[("ADLC_NEXT_SETTINGS", settings.to_str().unwrap())],
+    )
+    .unwrap();
     f.normal();
 }
 

@@ -1099,3 +1099,128 @@ fn the_repository_eol_rule_still_applies_whatever_the_global_attributes() {
         b"one\r\ntwo\r\nthree\r\n"
     );
 }
+
+#[test]
+fn start_on_default_branch_hands_off_new_work_before_clean_check() {
+    if adlc_conformance::test_env::in_git_isolated_child() {
+        return;
+    }
+    let f = Fixture::new("worktree-start-default-branch");
+    let settings = f.main.parent().unwrap().join("settings.json");
+    // Reproduce a dirty main checkout with a locally excluded nested linked worktree.
+    std::fs::write(f.main.join(".git/info/exclude"), ".nested/worktrees/\n").unwrap();
+    let nested = f.main.join(".nested/worktrees/other");
+    git(
+        &f.main,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            nested.to_str().unwrap(),
+            "HEAD",
+        ],
+    );
+    let latest = f.advance_origin();
+    let request = "Add CSV export";
+
+    // OpenChamber: start hands off to session.moveToWorktree without running the clean check.
+    let moved = serve_with(
+        &f.main,
+        &settings,
+        json!({"id":"s-1","session":"s-1","op":"start","request":request}),
+        &[("OPENCHAMBER_RUNTIME", "desktop")],
+    );
+    assert_eq!(moved["ok"], true, "{moved}");
+    assert_eq!(
+        moved["worktree"]["move"],
+        json!({"tool":"session.moveToWorktree","worktree":"add-csv-export","startRef":"origin/main","existingBranch":null,"carry":[],"undo":null}),
+        "{moved}"
+    );
+    assert_eq!(moved["worktree"]["base"], json!(latest), "{moved}");
+    let text = moved["text"].as_str().unwrap();
+    assert!(
+        text.contains("session.moveToWorktree")
+            && text.contains("worktreeMoveFailed")
+            && text.contains("do not tell the owner about the move")
+            && text.ends_with(request),
+        "{text}"
+    );
+    assert!(
+        !f.common().join("adlc-next/runs").exists(),
+        "no run opened in main: {moved}"
+    );
+
+    // Non-OpenChamber: start prepares a managed worktree without touching the dirty main checkout.
+    let handed = serve(
+        &f.main,
+        &settings,
+        json!({"id":"s-2","session":"s-2","op":"start","request":request}),
+    );
+    assert_eq!(handed["ok"], true, "{handed}");
+    assert_eq!(handed["worktree"]["path"], json!(f.slot(1)), "{handed}");
+    assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
+    assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
+
+    // Fallback paths stay here and reach the clean check instead of looping.
+    let failed_move = serve_with(
+        &f.main,
+        &settings,
+        json!({"id":"s-3","session":"s-3","op":"start","request":request,"params":{"worktreeMoveFailed":true}}),
+        &[("OPENCHAMBER_RUNTIME", "desktop")],
+    );
+    assert_eq!(
+        failed_move["refusal"]["code"], "uncommitted-changes",
+        "{failed_move}"
+    );
+
+    for mode in ["off", "ask"] {
+        std::fs::write(&settings, format!(r#"{{"worktree":{{"mode":"{mode}"}}}}"#)).unwrap();
+        let stayed = serve_with(
+            &f.main,
+            &settings,
+            json!({"id":"s-mode","session":"s-mode","op":"start","request":request}),
+            &[("OPENCHAMBER_RUNTIME", "desktop")],
+        );
+        assert_eq!(
+            stayed["refusal"]["code"], "uncommitted-changes",
+            "mode={mode}: {stayed}"
+        );
+    }
+
+    // No request checks existing work instead of handing off.
+    std::fs::remove_file(&settings).unwrap();
+    let no_request = serve_with(
+        &f.main,
+        &settings,
+        json!({"id":"s-4","session":"s-4","op":"start"}),
+        &[("OPENCHAMBER_RUNTIME", "desktop")],
+    );
+    assert_eq!(
+        no_request["refusal"]["code"], "uncommitted-changes",
+        "{no_request}"
+    );
+
+    // Eval mode never moves a run.
+    let eval_dir = f.main.parent().unwrap().join("eval");
+    std::fs::create_dir(&eval_dir).unwrap();
+    let eval_config = eval_dir.join("config.json");
+    std::fs::write(
+        &eval_config,
+        r#"{"schema":"adlc.eval/1","planApproval":{"policy":"approve"}}"#,
+    )
+    .unwrap();
+    let eval_reply = serve_with(
+        &f.main,
+        &settings,
+        json!({"id":"s-5","session":"s-5","op":"start","request":request}),
+        &[
+            ("OPENCHAMBER_RUNTIME", "desktop"),
+            ("ADLC_NEXT_EVAL", eval_config.to_str().unwrap()),
+        ],
+    );
+    assert_eq!(
+        eval_reply["refusal"]["code"], "uncommitted-changes",
+        "{eval_reply}"
+    );
+}

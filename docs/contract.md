@@ -7619,6 +7619,11 @@ near misses. `this branch`, `continue`,
 
 A dirty working tree does not stop a hand-off. New work never changes the session's checkout.
 
+`start` also hands off new work on origin's default branch in the main checkout when it has a request and
+`worktree.mode` is `reuse` or `new`. That hand-off runs before the clean-tree check, so uncommitted changes or
+locally excluded linked worktrees in the main checkout do not stop it. When `worktree.mode` is `off` or `ask`, in
+eval mode, without a request, or when preparing a worktree fails, `start` stays here.
+
 `start` also hands off a merged branch, with or without a request. Its clean-tree check still applies. If the core
 cannot prepare a worktree, or is in eval mode, a request starts here as new work. Without a request, the agent asks
 the owner for the next request where it is.
@@ -7683,8 +7688,9 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
 - **New work.** The core takes the lock and fetches origin's default branch, as in step 1 of the hand-off of new work.
   The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
   For a merged branch, the move uses the checked commit when `origin/<default>` still points to an older commit.
-  If that move fails, the agent calls `start` here with the same request and `params.worktreeMoveFailed: true`.
-  The core checks the merge again and starts here as new work if the branch is still merged.
+  If a move fails and there is a request, the agent calls `start` here with the same request and
+  `params.worktreeMoveFailed: true`. The core then skips the hand-off and starts here (checking the merge again for a
+  merged branch).
 - **This branch.** The core takes the lock and refuses as in step 1 of "Continuing this branch". It lists the changed
   files: tracked changes, deleted files and untracked files that are not ignored. It records the branch, the commit,
   the request and the time in `adlc-next/moves.json` in the shared git folder. Then it detaches HEAD in the session
@@ -10972,7 +10978,8 @@ still applies. Calls admitted before the question or parent link was saved are n
 - A ticket already in the diff without a matching stopped run (`existing-work-has-ticket`).
 - No local origin HEAD, or no merge-base (`existing-work-no-base`).
 - Several merge-bases (`existing-work-many-bases`).
-- Origin's default branch (`existing-work-on-default-branch`).
+- Origin's default branch (`existing-work-on-default-branch`) when `start` stays in place, for example with
+  `worktree.mode` set to `off` or `ask`, or after a failed move.
 
 These do not fall back:
 

@@ -20,7 +20,7 @@ pub const MARKER: &str = "adlc-next-worktree";
 pub const HOLD: Duration = Duration::from_secs(12 * 60 * 60);
 /// The longest wait for `git fetch` of origin's default branch.
 pub const FETCH_LIMIT: Duration = Duration::from_secs(20);
-/// A `start` param used when OpenChamber could not carry out a merged-branch move.
+/// A `start` param used when OpenChamber could not carry out a new-work move.
 pub(crate) const MOVE_FAILED: &str = "worktreeMoveFailed";
 
 mod carry;
@@ -276,6 +276,29 @@ pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now:
         }
     };
     act(host, &facts, work, mode, request, now)
+}
+
+/// True when `repo` is the main checkout on origin's default branch (`branch`).
+pub(crate) fn is_default_branch_checkout(repo: &crate::git::Repo, branch: &str) -> bool {
+    repo.top.join(".git").is_dir() && default_branch(&repo.top).as_deref() == Some(branch)
+}
+
+/// Hands off new work on origin's default branch (`branch`) when `mode` is `reuse` or `new`.
+pub(crate) fn hand_off_default_branch(
+    host: Host,
+    repo: &crate::git::Repo,
+    branch: &str,
+    mode: WorktreeMode,
+    now: u64,
+) -> Decision {
+    if !matches!(mode, WorktreeMode::Reuse | WorktreeMode::New) {
+        return Decision::Here(Here::Off, None);
+    }
+    let failed = |why| Decision::Here(Here::Failed, Some(why));
+    match host {
+        Host::OpenChamber => new_move(repo, branch).map_or_else(failed, Decision::Move),
+        Host::Other => new_work(repo, branch, mode, now).map_or_else(failed, Decision::HandOff),
+    }
 }
 
 /// On a merged branch `off` and `ask` hand off as `reuse` does.
@@ -898,9 +921,7 @@ pub fn move_text(planned: &Move, request: &str) -> String {
                 "`startRef` {} and no `carry`. Uncommitted changes in this checkout stay here.\n2. In the new worktree, do the next step.\n\n",
                 planned.start_ref().expect("new work has a start ref")
             ));
-            if planned.refresh_tracking.is_none() {
-                text.push_str("If the move fails, tell the owner why in one line, and then do the next step here.\n\n");
-            } else if request.is_empty() {
+            if request.is_empty() {
                 text.push_str("If the move fails, tell the owner why in one line, then ask for the next request here.\n\n");
             } else {
                 text.push_str(&format!(
