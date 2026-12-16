@@ -26,6 +26,10 @@ pub struct TestFailure {
     /// target counts as frozen or changed when a frozen or changed Rust file defines a
     /// function of its name.
     pub tests: TestNames,
+    /// Frozen or changed Rust files under a `tests/` folder that are no test target of their
+    /// own. When this is not empty, a test command failed and the pack did not sort its
+    /// failed tests: any of them can use these files, so none is known to be untouched.
+    pub unclassified: Vec<String>,
 }
 
 /// Failed test names by kind (contract §6, "A test outside the change fails").
@@ -45,7 +49,8 @@ impl TestNames {
 impl TestFailure {
     /// Whether every failed target is a test that the run did not write or change.
     pub fn only_untouched(&self) -> bool {
-        (!self.untouched.is_empty() || !self.tests.untouched.is_empty())
+        self.unclassified.is_empty()
+            && (!self.untouched.is_empty() || !self.tests.untouched.is_empty())
             && !self.any_frozen()
             && self.changed.is_empty()
             && self.tests.changed.is_empty()
@@ -89,6 +94,7 @@ impl TestFailure {
             && self.changed.is_empty()
             && self.untouched.is_empty()
             && self.tests.is_empty()
+            && self.unclassified.is_empty()
     }
 
     fn to_json(&self) -> Value {
@@ -102,6 +108,7 @@ impl TestFailure {
                 "changed": self.tests.changed,
                 "untouched": self.tests.untouched,
             },
+            "unclassified": self.unclassified,
         })
     }
 
@@ -132,6 +139,19 @@ impl TestFailure {
                     .collect(),
             }
         };
+        // A record without `unclassified` sorted its tests; a path of another shape voids it.
+        let unclassified = match &value["unclassified"] {
+            Value::Null => Vec::new(),
+            paths => paths
+                .as_array()?
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .filter(|path| test_file_path(path))
+                        .map(str::to_string)
+                })
+                .collect::<Option<Vec<_>>>()?,
+        };
         Some(Self {
             tree: value["tree"].as_str()?.to_string(),
             frozen: list("frozen")?,
@@ -142,6 +162,7 @@ impl TestFailure {
                 changed: names("changed")?,
                 untouched: names("untouched")?,
             },
+            unclassified,
         })
     }
 }
@@ -153,6 +174,22 @@ pub fn target_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Whether `path` has the shape of a repository path under a `tests/` folder that the pack
+/// records: relative, with `/` separators, no `.` or `..` part, and no control character or
+/// backtick.
+pub fn test_file_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= 512
+        && path.ends_with(".rs")
+        && (path.starts_with("tests/") || path.contains("/tests/"))
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+        && !path
+            .chars()
+            .any(|c| c.is_control() || c == '`' || c == '\\')
 }
 
 /// Removes the record of an earlier check.
@@ -422,6 +459,34 @@ mod tests {
         let odd = r#"{"tree":"a","frozen":[],"changed":[],"untouched":[],"tests":{"frozen":[],"changed":[],"untouched":["x y"]}}"#;
         std::fs::write(dir.join(FILE), odd).unwrap();
         assert_eq!(last(&dir, "a"), None, "an odd test name voids the record");
+        let unsorted = TestFailure {
+            tree: "a".into(),
+            unclassified: vec!["crates/core/tests/it/settings.rs".into()],
+            ..TestFailure::default()
+        };
+        std::fs::write(dir.join(FILE), unsorted.to_json().to_string()).unwrap();
+        assert_eq!(last(&dir, "a"), Some(unsorted.clone()));
+        assert!(!unsorted.only_untouched());
+        let untouched_too = TestFailure {
+            untouched: vec!["report".into()],
+            ..unsorted
+        };
+        assert!(
+            !untouched_too.only_untouched(),
+            "an unsorted record names no untouched test"
+        );
+        for odd in [
+            "src/lib.rs",
+            "/tests/a.rs",
+            "tests/../src/a.rs",
+            "tests/a`.rs",
+            "tests\\a.rs",
+            "tests/a\n.rs",
+        ] {
+            let value = serde_json::json!({"tree":"a","frozen":[],"changed":[],"untouched":[],"unclassified":[odd]});
+            std::fs::write(dir.join(FILE), value.to_string()).unwrap();
+            assert_eq!(last(&dir, "a"), None, "an odd path voids the record: {odd}");
+        }
         std::fs::write(dir.join(FILE), b"not json").unwrap();
         assert_eq!(last(&dir, "a"), None);
         clear(&dir).unwrap();

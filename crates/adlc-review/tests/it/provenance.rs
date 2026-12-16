@@ -20,6 +20,7 @@ fn context<'a>(
         top: &repo.top,
         run_dir: &repo.dir,
         run: RUN,
+        folder: RUN,
         base: &repo.base,
         reviewers: vec!["correctness".into(), "tests".into()],
         may_write: vec!["**".into()],

@@ -191,7 +191,7 @@ pub(crate) fn rebase(
             "Call next to continue the run on its base.",
         ));
     };
-    let folder = format!(".adlc/changes/{}", st.run);
+    let folder = format!(".adlc/changes/{}", st.folder());
     crate::statements::require_clean_outside(
         repo,
         "rebase",
@@ -249,7 +249,7 @@ pub(crate) fn rebase(
         ));
     }
     let changed = changed_paths(&repo.top, &from, &to)?;
-    let rules = changed_rules(&changed, &st.run);
+    let rules = changed_rules(&changed, st.folder());
     if !rules.is_empty() {
         let listed: Vec<&str> = rules.iter().map(String::as_str).collect();
         return Err(refuse(
@@ -279,7 +279,7 @@ pub(crate) fn rebase(
     }
     let (mut signals, steps_changed) =
         crate::signals::rederive_at(&repo.top, dir, st, table, mode, &from, &to)?;
-    let lost = lost_plan_paths(&repo.top, &st.run, &to, &changed)?;
+    let lost = lost_plan_paths(&repo.top, st.folder(), &to, &changed)?;
     if !lost.is_empty() {
         let listed: Vec<&str> = lost.iter().map(String::as_str).collect();
         return Err(refuse(

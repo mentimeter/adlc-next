@@ -33,19 +33,22 @@ pub(crate) fn carried_runs(repo: &Repo, base: &str, head: &str) -> Result<Vec<St
     Ok(paths
         .split('\0')
         .filter_map(|p| {
-            p.strip_prefix(".adlc/changes/")?
-                .strip_suffix("/ticket.json")
+            let folder = p
+                .strip_prefix(".adlc/changes/")?
+                .strip_suffix("/ticket.json")?;
+            state::run_for_folder(&repo.common_dir, folder)
         })
         .filter(|id| ids::is_ticket_id(id))
         .filter(|id| {
             state::load(&repo.common_dir, id).is_ok_and(|st| st.status == RunStatus::Stopped)
         })
-        .map(str::to_owned)
         .collect())
 }
 
-pub(crate) fn refusal(id: &str) -> Refusal {
-    let folder = format!(".adlc/changes/{id}");
+/// The refusal for a branch that holds stopped run `id`, whose folder under `.adlc/changes/`
+/// is `folder`.
+pub(crate) fn refusal(id: &str, folder: &str) -> Refusal {
+    let folder = format!(".adlc/changes/{folder}");
     Refusal::new(
         "existing-work-stopped-run",
         format!(
@@ -71,8 +74,9 @@ pub(crate) fn add_certificate_notice(repo: &Repo, id: &str, text: &mut String) {
 }
 
 pub(crate) fn stop_notice(repo: &Repo, id: &str) -> String {
+    let folder = state::folder_of(&repo.common_dir, id);
     let mut notice = format!(
-        "Stopping keeps run {id}'s commits and its folder `.adlc/changes/{id}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here."
+        "Stopping keeps run {id}'s commits and its folder `.adlc/changes/{folder}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here."
     );
     add_certificate_notice(repo, id, &mut notice);
     notice

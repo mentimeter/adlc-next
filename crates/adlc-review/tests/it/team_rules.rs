@@ -244,6 +244,7 @@ fn a_control_lowers_a_correctness_finding_to_a_follow_up_and_records_it() {
         top: &repo.top,
         run_dir: &repo.dir,
         run: RUN,
+        folder: RUN,
         base: &repo.base,
         reviewers: vec!["correctness".into(), "tests".into()],
         may_write: vec!["src/**".into()],

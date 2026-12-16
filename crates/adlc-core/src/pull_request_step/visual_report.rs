@@ -42,6 +42,8 @@ pub(crate) struct VisualPage {
     pub shots: Vec<PageShot>,
     /// How many shots are `same`.
     pub same: usize,
+    /// The run's readable handle, such as `ABC-12`. The page title starts with it.
+    pub handle: Option<String>,
 }
 
 /// The order of shots on the page: findings first, then flaky shots, each by name.
@@ -154,14 +156,22 @@ impl VisualPage {
                     .filter(|bytes| visual::decode_png(bytes).is_ok())
             },
         )
+        .map(|page| Self {
+            handle: crate::state::readable_handle_in_dir(dir, run),
+            ..page
+        })
     }
 
     /// The page as one self-contained HTML document.
     pub(crate) fn render(&self) -> String {
         let mut out = String::with_capacity(64 * 1024);
+        let title = escape(&match &self.handle {
+            Some(handle) => format!("{handle} · Visual changes"),
+            None => "Visual changes".to_owned(),
+        });
         let _ = write!(
             out,
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Visual changes</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next visual check</p><h1>Visual changes</h1><p class=\"meta\">{} shots differ · {} same · rung <code>{}</code> · {} retakes · tolerance {} pixels, channel {}</p><p class=\"note\">The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p></header>",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next visual check</p><h1>{title}</h1><p class=\"meta\">{} shots differ · {} same · rung <code>{}</code> · {} retakes · tolerance {} pixels, channel {}</p><p class=\"note\">The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p></header>",
             self.shots.len(),
             self.same,
             escape(&self.rung),
@@ -411,7 +421,8 @@ mod tests {
         assert_eq!(order, [("home", false), ("new", false), ("a-noise", false)]);
         assert_eq!(page.same, 1);
 
-        let tight = VisualPage::build(&record, |_| vec![], |_| Some(vec![7; big])).unwrap();
+        let mut tight = VisualPage::build(&record, |_| vec![], |_| Some(vec![7; big])).unwrap();
+        tight.handle = Some("ABC-12".into());
         let dropped: Vec<&str> = tight
             .shots
             .iter()
@@ -420,6 +431,8 @@ mod tests {
             .collect();
         assert_eq!(dropped, ["new", "a-noise"]);
         let html = tight.render();
+        assert!(html.contains("<title>ABC-12 · Visual changes</title>"));
+        assert!(html.contains("<h1>ABC-12 · Visual changes</h1>"));
         // A dropped shot names its evidence links instead.
         assert!(
             html.contains("https://github.com/example/project/blob/"),

@@ -41,7 +41,7 @@ fn session_refusal() -> Refusal {
 fn not_carried(run: &str, why: &str) -> Refusal {
     Refusal::new(
         "stopped-run-folder",
-        format!("`.adlc/changes/{run}/` is not the folder of a stopped run in this branch: {why}."),
+        format!("Run {run} is not a stopped run whose folder this branch holds: {why}."),
         "Call start again and pass the run id that its existing-work-stopped-run refusal names.",
     )
 }
@@ -110,7 +110,10 @@ fn facts(repo: &Repo, run: &str) -> Result<Value, Refusal> {
             "no commit since the merge-base adds or changes its ticket",
         ));
     }
-    let folder = format!(".adlc/changes/{run}");
+    let folder = format!(
+        ".adlc/changes/{}",
+        crate::state::folder_of(&repo.common_dir, run)
+    );
     let entry = local::read(&repo.top, &["ls-tree", "-z", "HEAD", "--", &folder])?;
     let tree = entry
         .strip_prefix("040000 tree ")

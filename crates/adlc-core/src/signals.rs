@@ -458,7 +458,7 @@ pub(crate) fn check_existing_work_ticket(
         .as_ref()
         .map(crate::existing_work::ticket::for_ticket);
     let ticket = adlc_ticket::ticket::load(
-        &top.join(format!(".adlc/changes/{}/ticket.json", st.run)),
+        &top.join(format!(".adlc/changes/{}/ticket.json", st.folder())),
         &st.run,
     )
     .map_err(|_| {
@@ -626,7 +626,7 @@ pub(crate) fn minimal_test_base(
             ));
         }
     }
-    if has_non_test_change(top, run, minimal, "HEAD")? {
+    if has_non_test_change(top, st.folder(), minimal, "HEAD")? {
         return Err(Refusal::new(
             "not-ready",
             "Files outside tests and this run's planning folder changed since minimal.",
@@ -647,9 +647,14 @@ pub(crate) fn is_ancestor(top: &Path, before: &str, after: &str) -> Result<bool,
         .success())
 }
 
-fn has_non_test_change(top: &Path, run: &str, before: &str, after: &str) -> Result<bool, Refusal> {
+fn has_non_test_change(
+    top: &Path,
+    folder: &str,
+    before: &str,
+    after: &str,
+) -> Result<bool, Refusal> {
     let packs = adlc_packs::manifest::builtin().map_err(|error| failure(error.message))?;
-    let plan = format!(".adlc/changes/{run}/");
+    let plan = format!(".adlc/changes/{folder}/");
     let diff = adlc_signals::diff_between(top, before, after).map_err(diff_failure)?;
     Ok(diff.files.iter().any(|file| {
         std::iter::once(file.path.as_str())
@@ -664,12 +669,12 @@ fn has_non_test_change(top: &Path, run: &str, before: &str, after: &str) -> Resu
 /// or cannot decide it, so docs alone do not count.
 pub(crate) fn production_change(
     top: &Path,
-    run: &str,
+    folder: &str,
     before: &str,
     after: &str,
 ) -> Result<bool, Refusal> {
     let packs = adlc_packs::manifest::builtin().map_err(|error| failure(error.message))?;
-    let plan = format!(".adlc/changes/{run}/");
+    let plan = format!(".adlc/changes/{folder}/");
     let mut diff = adlc_signals::diff_between(top, before, after).map_err(diff_failure)?;
     diff.files.retain(|file| {
         let paths = || std::iter::once(file.path.as_str()).chain(file.status.renamed_from());
@@ -722,7 +727,7 @@ pub(crate) fn no_test_proof(
     let Some(start) = frozen_base(top, run, dir)? else {
         return Ok(None);
     };
-    if production_change(top, run, &start, "HEAD")? {
+    if production_change(top, st.folder(), &start, "HEAD")? {
         return Ok(None);
     }
     Ok(Some(
@@ -1089,14 +1094,20 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
     let mut carried = Vec::new();
     for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let path = String::from_utf8_lossy(path);
-        let Some(id) = path
+        let Some(folder) = path
             .strip_prefix(".adlc/changes/")
             .and_then(|rest| rest.strip_suffix("/ticket.json"))
-            .filter(|id| !id.contains('/') && *id != run)
+            .filter(|folder| !folder.contains('/'))
         else {
             continue;
         };
         let bytes = read(&["show", &format!("{head}:{path}")])?;
+        let Some(id) = adlc_evidence::run_folder::run_of(folder, Some(&bytes)) else {
+            continue;
+        };
+        if id == run {
+            continue;
+        }
         let parent = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .and_then(|ticket| {
@@ -1104,7 +1115,7 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
                     .as_str()
                     .map(String::from)
             });
-        carried.push((id.to_string(), parent));
+        carried.push((id, parent));
     }
     let tops: Vec<_> = carried
         .iter()
@@ -1768,7 +1779,7 @@ pub(crate) fn retract_before_record(
     if !table.signal_driven() {
         return Ok(());
     }
-    let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    let changes = repo.top.join(format!(".adlc/changes/{}", st.folder()));
     let read = |name: &str| -> Value {
         std::fs::read(changes.join(name))
             .ok()
@@ -2864,7 +2875,7 @@ pub(crate) fn why_person_notice(repo: &Repo, st: &RunState) -> Result<String, Re
     let ticket = repo
         .top
         .join(".adlc/changes")
-        .join(&st.run)
+        .join(st.folder())
         .join("ticket.json");
     if let Ok(bytes) = std::fs::read(ticket)
         && let Ok(ticket) = serde_json::from_slice::<serde_json::Value>(&bytes)
@@ -3151,15 +3162,16 @@ pub(crate) fn after_with_eval(
         eval: mode,
         top: &repo.top,
         run: &st.run,
+        folder: st.folder(),
         state_dir: &dir,
         answers: &st.answers,
         on_done: true,
     };
     let editable = crate::planning::ticket_is_editable(&ctx, step);
     let verified = if editable {
-        adlc_packs::test_record::verify_planning_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_planning_ticket(&repo.top, st.folder(), &dir)
     } else {
-        adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
     };
     verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     let sealed = adlc_packs::test_record::core_run_fields(&dir)
@@ -3195,7 +3207,7 @@ pub(crate) fn after_with_eval(
             }
         }
     }
-    let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    let changes = repo.top.join(format!(".adlc/changes/{}", st.folder()));
     let spec = std::fs::read_to_string(changes.join("spec.md")).ok();
     let planned = crate::human_gates::planned_paths(repo, st);
     if matches!(step, "plan" | "questions") && (spec.is_some() || !planned.is_empty()) {
@@ -3357,9 +3369,9 @@ pub(crate) fn after_with_eval(
         });
     if matches!(step, "plan" | "questions") || initial_approval {
         let verified = if editable {
-            adlc_packs::test_record::accept_planner_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::accept_planner_ticket(&repo.top, st.folder(), &dir)
         } else {
-            adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
         };
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let expected = adlc_packs::test_record::sealed_ticket_digest(&dir)
@@ -3382,7 +3394,7 @@ pub(crate) fn after_with_eval(
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
-                .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+                .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
             &fields["signals"],
             &steps,
             fields["size"].as_str().unwrap(),
@@ -3395,13 +3407,13 @@ pub(crate) fn after_with_eval(
                 .get_ref()
                 .is_some_and(|error| error.is::<adlc_ticket::Changed>())
             {
-                crate::planning::ticket_write_error(&repo.top, &st.run, &dir, &error)
+                crate::planning::ticket_write_error(&repo.top, st.folder(), &dir, &error)
             } else {
                 failure(error)
             }
         })?;
         if let Some(written) = written {
-            adlc_packs::test_record::seal_ticket(&repo.top, &st.run, &dir, &written)
+            adlc_packs::test_record::seal_ticket(&repo.top, st.folder(), &dir, &written)
                 .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         }
     }
@@ -3422,6 +3434,7 @@ pub(crate) fn after_with_eval(
             eval: mode,
             top: &repo.top,
             run: &st.run,
+            folder: st.folder(),
             state_dir: &dir,
             answers: &st.answers,
             on_done: true,
@@ -3457,7 +3470,7 @@ pub(crate) fn after_with_eval(
             head(&repo.top)?,
         ) && start != head
         {
-            has_non_test_change(&repo.top, &st.run, start, &head)?.then_some(head)
+            has_non_test_change(&repo.top, st.folder(), start, &head)?.then_some(head)
         } else {
             None
         };
@@ -3471,7 +3484,7 @@ pub(crate) fn after_with_eval(
             && let Some(head) = head(&repo.top)?
             && before != head
             && is_ancestor(&repo.top, before, &head)?
-            && has_non_test_change(&repo.top, &st.run, before, &head)?
+            && has_non_test_change(&repo.top, st.folder(), before, &head)?
         {
             st.minimal_head = Some(head);
             st.minimal_head_advanced = true;
@@ -4665,8 +4678,13 @@ mod stack_parent_tests {
     use super::stack_parent;
     use crate::testutil::git;
 
-    fn commit_ticket(dir: &std::path::Path, id: &str, parent: Option<&str>) -> String {
-        let folder = dir.join(".adlc/changes").join(id);
+    fn commit_ticket_in(
+        dir: &std::path::Path,
+        folder_name: &str,
+        id: &str,
+        parent: Option<&str>,
+    ) -> String {
+        let folder = dir.join(".adlc/changes").join(folder_name);
         std::fs::create_dir_all(&folder).unwrap();
         let ticket =
             serde_json::json!({"id": id, "links": {"issue": null, "stack": {"parent": parent}}});
@@ -4678,6 +4696,10 @@ mod stack_parent_tests {
         )
         .unwrap();
         git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+    }
+
+    fn commit_ticket(dir: &std::path::Path, id: &str, parent: Option<&str>) -> String {
+        commit_ticket_in(dir, id, id, parent)
     }
 
     #[test]
@@ -4696,19 +4718,23 @@ mod stack_parent_tests {
             stack_parent(&dir, &base, &one, "T-OWN").unwrap().as_deref(),
             Some("T-GRAND")
         );
-        let two = commit_ticket(&dir, "T-PARENT", Some("T-GRAND"));
+        let parent_id = "T-01M9TQMVKFTVR9BX7M4EP9QW4B";
+        let parent_folder = "ABC-12-p9qw4b";
+        let two = commit_ticket_in(&dir, parent_folder, parent_id, Some("T-GRAND"));
         assert_eq!(
             stack_parent(&dir, &base, &two, "T-OWN").unwrap().as_deref(),
-            Some("T-PARENT")
+            Some(parent_id)
         );
-        let own = commit_ticket(&dir, "T-OWN", Some("T-PARENT"));
+        let own_id = "T-01M9TQMVKFTVR9BX7M4EP9QW4C";
+        let own_folder = "242-p9qw4c";
+        let own = commit_ticket_in(&dir, own_folder, own_id, Some(parent_id));
         assert_eq!(
-            stack_parent(&dir, &base, &own, "T-OWN").unwrap().as_deref(),
-            Some("T-PARENT")
+            stack_parent(&dir, &base, &own, own_id).unwrap().as_deref(),
+            Some(parent_id)
         );
         // Two carried runs that do not name each other: no single parent.
         let other = commit_ticket(&dir, "T-OTHER", None);
-        assert_eq!(stack_parent(&dir, &base, &other, "T-OWN").unwrap(), None);
+        assert_eq!(stack_parent(&dir, &base, &other, own_id).unwrap(), None);
     }
 }
 

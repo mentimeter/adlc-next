@@ -178,6 +178,7 @@ impl Scenario {
         Ctx {
             top: &self.top,
             run: RUN,
+            folder: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + budget,
             tests_required: self.required,
@@ -2018,12 +2019,47 @@ fn a_process_that_holds_the_output_after_the_test_command_exits_gets_no_rerun() 
 #[cfg(unix)]
 #[test]
 fn a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files() {
-    // tests/common/mod.rs is no target of its own. Any failed target can use it, so the
-    // failure can be the run's own.
-    let s = passing_scenario("flaky-helper-module");
-    std::fs::create_dir_all(s.top.join("tests/common")).unwrap();
-    std::fs::write(s.top.join("tests/common/mod.rs"), "// Synthetic helper.\n").unwrap();
-    assert_no_rerun(&s);
+    // Each file is no target of its own. Any failed target can use it, so the failure in
+    // the target `passing` can be the run's own. The record says that the command failed
+    // and which file kept the core from sorting it; it names no untouched test.
+    for helper in ["tests/common/mod.rs", "tests/it/settings.rs"] {
+        let s = passing_scenario("flaky-helper-module");
+        let path = s.top.join(helper);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "// Synthetic helper.\n").unwrap();
+        let (message, next) = match steps::build(&s.ctx()) {
+            Verdict::NotReady { message, next } => (message, next),
+            other => panic!("{helper}: {other:?}"),
+        };
+        assert!(
+            message.contains("failed with exit code 101"),
+            "{helper}: {message}"
+        );
+        assert!(!message.contains("rerun of"), "{helper}: {message}");
+        assert!(
+            message.contains(&adlc_packs::steps::unclassified_text(&[helper.to_string()])),
+            "{helper}: {message}"
+        );
+        assert!(
+            !message.contains("did not write or change"),
+            "{helper}: {message}"
+        );
+        assert!(
+            next.contains(adlc_packs::steps::UNCLASSIFIED_NEXT),
+            "{helper}: {next}"
+        );
+        assert!(
+            !next.contains("`--test-report <report>`"),
+            "{helper}: {next}"
+        );
+        assert!(!s.state.join("output/build/test-rerun.log").exists());
+        assert!(!s.state.join(steps::FLAKY_FILE).exists());
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+        assert_eq!(record.unclassified, [helper], "{helper}");
+        assert!(record.untouched.is_empty() && record.tests.untouched.is_empty());
+        assert!(!record.only_untouched(), "{helper}");
+    }
 }
 
 /// A fake fail-fast `cargo` whose first run fails in library unit tests `names` of package

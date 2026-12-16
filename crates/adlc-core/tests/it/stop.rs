@@ -95,10 +95,11 @@ fn confirmation_receives_structured_fields_without_parsing_text() {
 #[test]
 fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let (path, _, run) = setup("stop-state");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     // The run folder is on the branch, so the stop commits the record.
-    std::fs::create_dir_all(path.join(format!(".adlc/changes/{run}"))).unwrap();
+    std::fs::create_dir_all(path.join(format!(".adlc/changes/{run_folder}"))).unwrap();
     std::fs::write(
-        path.join(format!(".adlc/changes/{run}/spec.md")),
+        path.join(format!(".adlc/changes/{run_folder}/spec.md")),
         "# Spec\n",
     )
     .unwrap();
@@ -124,7 +125,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
     assert_eq!(
         reply,
-        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"notice":format!("Stopping keeps run {run}'s commits and its folder `.adlc/changes/{run}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
+        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"notice":format!("Stopping keeps run {run}'s commits and its folder `.adlc/changes/{run_folder}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
     );
     let mut expected = before;
     expected.status = RunStatus::Stopped;
@@ -150,7 +151,10 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     assert_eq!(written.sha256, adlc_evidence::sha256(&record));
     let committed = git_out(
         &path,
-        &["show", &format!("HEAD:{}", decision_record::path(&run))],
+        &[
+            "show",
+            &format!("HEAD:{}", decision_record::path(saved.folder())),
+        ],
     );
     assert_eq!(committed.as_bytes(), record);
     let parsed: Value = serde_json::from_slice(&record).unwrap();
@@ -232,7 +236,8 @@ fn a_stop_adds_no_run_folder_to_a_branch_without_one() {
 
 /// Commits the run folder and certifies HEAD with an unsigned certificate. Returns the branch.
 fn certify(path: &Path, run: &str) -> String {
-    let folder = path.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = path.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
     git(path, &["add", "-A"]);
@@ -358,6 +363,7 @@ fn a_stop_in_a_feedback_round_with_new_commits_commits_the_record() {
 #[test]
 fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     let (path, _, run) = setup("stop-record-certified");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
     // The finish committed the record with the answers up to certification.
@@ -369,11 +375,15 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
         by: state::AnswerBy::Owner,
         at: 10,
     });
-    let folder = path.join(format!(".adlc/changes/{run}"));
+    let folder = path.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
     let certified_bytes = decision_record::bytes(&st);
-    std::fs::write(path.join(decision_record::path(&run)), &certified_bytes).unwrap();
+    std::fs::write(
+        path.join(decision_record::path(st.folder())),
+        &certified_bytes,
+    )
+    .unwrap();
     git(&path, &["add", "-A"]);
     git(&path, &["commit", "-q", "-m", "Certified change"]);
     let certified = git_out(&path, &["rev-parse", "HEAD"]).trim().to_owned();
@@ -419,7 +429,10 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     assert_eq!(
         git_out(
             &path,
-            &["show", &format!("HEAD:{}", decision_record::path(&run))]
+            &[
+                "show",
+                &format!("HEAD:{}", decision_record::path(st.folder()))
+            ]
         )
         .as_bytes(),
         certified_bytes,

@@ -15,14 +15,14 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     };
     let path = ctx
         .top
-        .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+        .join(format!(".adlc/changes/{}/ticket.json", ctx.folder));
     if !path.exists() {
         return Ok(());
     }
     let error = |e: adlc_packs::PackError| Refusal::new("not-ready", e.message, e.next);
-    adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+    adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
         .map_err(error)?;
-    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.folder, ctx.state_dir)
         .map_err(error)?;
     let signals = crate::signals::load(ctx.state_dir)?.ok_or_else(|| {
         Refusal::new(
@@ -54,9 +54,9 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
         Some(&baseline),
         expected.as_deref(),
     )
-    .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;
+    .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.folder, ctx.state_dir, &e))?;
     if let Some(written) = written {
-        adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
+        adlc_packs::test_record::seal_ticket(ctx.top, ctx.folder, ctx.state_dir, &written)
             .map_err(error)?;
     }
     if work["intent"]["source"] == "answer"
@@ -71,8 +71,8 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
             answer.by.as_str(),
             expected.as_deref(),
         )
-        .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &e))?;
-        adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &written)
+        .map_err(|e| crate::planning::ticket_write_error(ctx.top, ctx.folder, ctx.state_dir, &e))?;
+        adlc_packs::test_record::seal_ticket(ctx.top, ctx.folder, ctx.state_dir, &written)
             .map_err(error)?;
     }
     Ok(())
@@ -85,14 +85,14 @@ pub(crate) fn check_reserved_questions(ctx: &CheckCtx) -> Result<(), Refusal> {
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .is_some_and(|state| state.get("existingWork").is_some_and(|w| !w.is_null()));
-    reserved_question_ids(ctx.top, ctx.run, is_existing_work, ctx.answers)
+    reserved_question_ids(ctx.top, ctx.folder, is_existing_work, ctx.answers)
 }
 
 /// Refuses a `questions.json` entry with id `D1` in an existing-work run. The refusal names the
 /// lowest planner id from `D2` that the run does not use yet.
 pub(crate) fn reserved_question_ids(
     top: &std::path::Path,
-    run: &str,
+    folder: &str,
     is_existing_work: bool,
     answers: &[state::Answer],
 ) -> Result<(), Refusal> {
@@ -100,7 +100,7 @@ pub(crate) fn reserved_question_ids(
         return Ok(());
     }
     let listed: Option<Value> =
-        std::fs::read(top.join(format!(".adlc/changes/{run}/questions.json")))
+        std::fs::read(top.join(format!(".adlc/changes/{folder}/questions.json")))
             .ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok());
     let ids: Vec<&str> = listed

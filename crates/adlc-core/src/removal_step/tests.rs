@@ -201,6 +201,7 @@ fn done_refuses_a_new_test_of_removed_behavior_and_names_the_next_action() {
         eval: None,
         top: &repo,
         run: &run,
+        folder: &run,
         state_dir: &dir,
         answers: &[],
         on_done: true,

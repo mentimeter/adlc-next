@@ -700,7 +700,10 @@ pub(crate) fn prune_learn_branches(host: &dyn Host) {
 /// The default branch commit that added the run's `ticket.json`, as a squash or rebase merge
 /// does. `None` when the default branch does not hold the file.
 pub(crate) fn ticket_merge_commit(top: &Path, base: &str, ticket: &str) -> Option<String> {
-    let path = format!(".adlc/changes/{ticket}/ticket.json");
+    let path = format!(
+        ".adlc/changes/{}/ticket.json",
+        crate::state::folder_in_tree(top, base, ticket)
+    );
     let listing = crate::git::git(
         top,
         &[

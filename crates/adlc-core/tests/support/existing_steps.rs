@@ -153,7 +153,10 @@ impl Run {
         let reply = run.call(&["done"]);
         assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
         support::planning::write_plan(&run.repo.0, &run.id);
-        let folder = run.repo.0.join(format!(".adlc/changes/{}", run.id));
+        let folder = run.repo.0.join(format!(
+            ".adlc/changes/{}",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
         let path = folder.join("ticket.json");
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] =
@@ -254,11 +257,10 @@ impl Run {
     }
     pub fn ticket(&self) -> Value {
         serde_json::from_slice(
-            &std::fs::read(
-                self.repo
-                    .0
-                    .join(format!(".adlc/changes/{}/ticket.json", self.id)),
-            )
+            &std::fs::read(self.repo.0.join(format!(
+                ".adlc/changes/{}/ticket.json",
+                adlc_evidence::run_folder::name(&self.id, None)
+            )))
             .unwrap(),
         )
         .unwrap()

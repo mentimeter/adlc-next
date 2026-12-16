@@ -183,16 +183,7 @@ pub(crate) fn first(request: &str) -> Option<Reference<'_>> {
 
 /// True for a Linear issue key, such as `ABC-12`.
 pub(crate) fn linear_key(text: &str) -> bool {
-    let Some((team, number)) = text.split_once('-') else {
-        return false;
-    };
-    team.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && team.chars().all(|c| c.is_ascii_alphanumeric())
-        && team.len() <= 16
-        && number.len() <= 9
-        && !number.starts_with('0')
-        && !number.is_empty()
-        && number.bytes().all(|b| b.is_ascii_digit())
+    adlc_evidence::run_folder::linear_key(text)
 }
 
 /// The Linear issue that the request names, when it names no GitHub issue: the first
@@ -230,6 +221,22 @@ pub(crate) fn linear(request: &str) -> Option<NamedIssue> {
             linear: true,
         })
     })
+}
+
+/// The GitHub issue number that names a run, session title or worktree: a bare `#N`,
+/// `owner/repo#N`, or a GitHub issue URL. Used for naming (not issue fetching).
+pub(crate) fn github_number(request: &str) -> Option<u64> {
+    crate::session_title::issue_number(request).or_else(|| first(request).map(|r| r.number))
+}
+
+/// The folder name of a new run (contract §2, "Run folders"). A named Linear issue comes
+/// first, then the first GitHub issue, then the run's code alone. The name needs no read.
+pub(crate) fn folder_name(run: &str, request: &str) -> String {
+    use adlc_evidence::run_folder::{Issue, name};
+    if let Some(issue) = linear(request) {
+        return name(run, Some(Issue::Linear(&issue.reference)));
+    }
+    name(run, github_number(request).map(Issue::GitHub))
 }
 
 /// True when the trimmed request is one issue reference and nothing else.

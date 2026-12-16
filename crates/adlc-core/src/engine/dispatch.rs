@@ -585,6 +585,7 @@ impl Engine {
         // A moved run continues only in its new worktree, and a rebase by hand refuses with
         // its recovery (contract 7.1, "Move an approved run onto a newer base").
         if matches!(op, "next" | "done" | "answer" | "rebase") {
+            crate::branch_rename::sync(&repo, &dir, &mut st).map_err(logged)?;
             crate::base_move::check_run(&repo, &dir, &st).map_err(logged)?;
         }
         if op == "rebase" {
@@ -686,7 +687,7 @@ impl Engine {
         // Approval refresh can return a packet without entering done(). Check first,
         // before probing the revised plan or publishing it for team review.
         let approval_hygiene = if refresh_approval {
-            crate::plan_hygiene::check(&repo.top, &st.run).err()
+            crate::plan_hygiene::check(&repo.top, st.folder()).err()
         } else {
             None
         };

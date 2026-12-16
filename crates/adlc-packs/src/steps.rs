@@ -34,6 +34,8 @@ pub struct ExistingWork {
 pub struct Ctx<'a> {
     pub top: &'a Path,
     pub run: &'a str,
+    /// The name of the run's folder under `.adlc/changes/` (contract §2, "Run folders").
+    pub folder: &'a str,
     pub run_dir: &'a Path,
     pub deadline: Instant,
     /// The run may require tests even when its saved planning ticket did not.
@@ -112,7 +114,7 @@ pub fn statement_replaced_checks(
 
 /// Check the sealed ticket.
 pub fn verify_ticket(ctx: &Ctx) -> Result<(), PackError> {
-    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)
+    test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
 /// Rebuild scope evidence from the checked tree and the run's config.
@@ -154,7 +156,7 @@ fn verdict(result: Result<(), PackError>) -> Verdict {
     result.map_or_else(Verdict::from, |()| Verdict::Pass)
 }
 fn change_dir(ctx: &Ctx) -> PathBuf {
-    ctx.top.join(".adlc/changes").join(ctx.run)
+    ctx.top.join(".adlc/changes").join(ctx.folder)
 }
 fn changed(ctx: &Ctx) -> Result<Vec<String>, PackError> {
     changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)
@@ -237,8 +239,8 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 /// match its seal, and the core locks it as any passed `test-first` does.
 pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-        test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+        test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
+        test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
     })())
 }
 pub fn test_first_on_base(
@@ -252,7 +254,7 @@ fn test_first_check(
     ctx: &Ctx,
     base: Option<(&str, bool)>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
-    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     // Only the test command of this check names the tests that failed before the change.
     crate::test_failure::clear_before(ctx.run_dir)?;
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
@@ -325,7 +327,7 @@ fn test_first_check(
     frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
     test_file_checks(ctx, packs, &tests, &frozen, true)?;
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     Ok(proof)
 }
 
@@ -1110,22 +1112,22 @@ pub(crate) fn without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(),
             "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
         ));
     }
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
 /// The check of the core-verified config-only exception, without a test claim.
 pub(crate) fn config_only(ctx: &Ctx, head: &str) -> Result<(), PackError> {
     config::test_command(ctx.top, config::At::Run(ctx.run_dir))?;
-    let ticket = format!(".adlc/changes/{}/ticket.json", ctx.run);
+    let ticket = format!(".adlc/changes/{}/ticket.json", ctx.folder);
     test_record::verify_committed_metadata(ctx.top, head, ".adlc/config.json", false)?;
     test_record::verify_committed_metadata(ctx.top, head, &ticket, true)?;
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
 /// The check before build when the run does not require a test-first step.
 pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+        test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ctx.tests_required || ticket["tests"]["required"] != false {
@@ -1222,10 +1224,10 @@ struct Reruns {
     frozen_files: Vec<String>,
     changed_files: Vec<String>,
     flaky: Vec<adlc_evidence::FlakyRerun>,
-    /// Whether a frozen or changed Rust file under a `tests/` folder is no target of its
-    /// own, such as a shared helper module. Any target can then use it, so no failed
-    /// target is known to be outside the change.
-    unsure: bool,
+    /// The frozen or changed Rust files under a `tests/` folder that are no target of their
+    /// own, such as a shared helper module. Any target can use one, so while this is not
+    /// empty no failed target is known to be outside the change.
+    unsure: Vec<String>,
     /// The failed test targets of test commands that did not pass, by kind.
     failed: crate::test_failure::TestFailure,
     /// The tests that failed at `test-first` outside the run's own tests.
@@ -1252,11 +1254,16 @@ impl Reruns {
             .iter()
             .map(|file| file.path.clone())
             .collect();
-        let unsure = frozen_paths.iter().chain(changed).any(|path| {
-            Path::new(path).extension().is_some_and(|ext| ext == "rs")
+        let mut unsure: Vec<String> = Vec::new();
+        for path in frozen_paths.iter().chain(changed) {
+            if Path::new(path).extension().is_some_and(|ext| ext == "rs")
                 && (path.starts_with("tests/") || path.contains("/tests/"))
                 && crate::test_targets::cargo_target_of(path).is_none()
-        });
+                && !unsure.contains(path)
+            {
+                unsure.push(path.clone());
+            }
+        }
         let frozen = targets(&frozen_paths);
         let changed_files = changed.to_vec();
         let changed = targets(changed);
@@ -1285,7 +1292,7 @@ impl Reruns {
         ran: &command::Ran,
     ) -> Option<Vec<String>> {
         let before = self.before.as_ref()?;
-        if self.unsure
+        if !self.unsure.is_empty()
             || !matches!(check.source, CheckSource::Test { .. })
             || !matches!(ran.exit, Exit::Code(_))
         {
@@ -1307,7 +1314,9 @@ impl Reruns {
 
     /// Records the failed test targets and test names of a test command that did not pass.
     /// Returns the targets, and the names of failed tests in other targets, that the run did
-    /// not freeze or change, for the refusal.
+    /// not freeze or change, for the refusal. When a frozen or changed file under `tests/`
+    /// is no target of its own, it records only that the command failed and those files:
+    /// no failed test is then known to be outside the change.
     fn note_failure(
         &mut self,
         ctx: &Ctx,
@@ -1315,10 +1324,15 @@ impl Reruns {
         check: &CheckCommand,
         ran: &command::Ran,
     ) -> (Vec<String>, Vec<String>) {
-        if self.unsure
-            || !matches!(check.source, CheckSource::Test { .. })
-            || !matches!(ran.exit, Exit::Code(_))
-        {
+        if !matches!(check.source, CheckSource::Test { .. }) || !matches!(ran.exit, Exit::Code(_)) {
+            return (Vec::new(), Vec::new());
+        }
+        if !self.unsure.is_empty() {
+            for path in &self.unsure {
+                if !self.failed.unclassified.contains(path) {
+                    self.failed.unclassified.push(path.clone());
+                }
+            }
             return (Vec::new(), Vec::new());
         }
         let mut untouched = Vec::new();
@@ -1378,7 +1392,7 @@ impl Reruns {
         }
         // A helper module under `tests/` has no target of its own, so any failed target
         // can be one of the run's own tests.
-        if self.unsure {
+        if !self.unsure.is_empty() {
             return Rerun::None;
         }
         // Cargo prints its list on standard error. The mixed output can end with a line of
@@ -1477,7 +1491,7 @@ impl Reruns {
         ran: &command::Ran,
         exit: i32,
     ) -> Rerun {
-        if self.unsure {
+        if !self.unsure.is_empty() {
             return Rerun::None;
         }
         let output = full_output(ctx, step, check, ran);
@@ -1635,6 +1649,8 @@ fn run_checks_with(
     let mut setup_error: Option<PackError> = None;
     // Whether a test outside the run's change failed.
     let mut outside = false;
+    // The files under `tests/` that kept the pack from sorting a failed test command's tests.
+    let mut unclassified: Vec<String> = Vec::new();
     // The failed test targets and the command that reruns only them, per test command.
     let mut targeted = Vec::new();
     // Whether a done-when check failed. The test commands after it then do not start.
@@ -1697,6 +1713,13 @@ fn run_checks_with(
                     .as_deref_mut()
                     .map(|reruns| reruns.note_failure(ctx, step, &check, &ran))
                     .unwrap_or_default();
+                if let Some(reruns) = reruns.as_deref() {
+                    for path in &reruns.failed.unclassified {
+                        if !unclassified.contains(path) {
+                            unclassified.push(path.clone());
+                        }
+                    }
+                }
                 match reruns
                     .as_deref()
                     .filter(|_| step == "build")
@@ -1784,6 +1807,10 @@ fn run_checks_with(
                         backticked(&named)
                     ));
                     outside = true;
+                }
+                if !unclassified.is_empty() && matches!(check.source, CheckSource::Test { .. }) {
+                    failure.push('\n');
+                    failure.push_str(&unclassified_text(&unclassified));
                 }
                 failures.push(failure);
             }
@@ -1888,6 +1915,9 @@ fn run_checks_with(
         if outside {
             next.push_str(UNTOUCHED_NEXT);
         }
+        if !unclassified.is_empty() {
+            next.push_str(UNCLASSIFIED_NEXT);
+        }
         if let Some(setup) = setup_error {
             failures.push(setup.message);
             next.push('\n');
@@ -1912,6 +1942,21 @@ const BEFORE_CHANGE_NEXT: &str = "Do not change code or those tests for this. Fi
 /// The next action for a failure in a test that the run did not write or change
 /// (contract §6, "A test outside the change fails").
 const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still fail because of the change, so check that first. If the change cannot cause it, do not change or skip that test: call done with a report as `text` (`--test-report <report>` on the command line) that names the test and why. The core then asks the owner.";
+
+/// The sentence of a failed test command when the run froze or changed `files`, files under
+/// `tests/` that are no test target of their own (contract §6, "A test outside the change
+/// fails").
+pub fn unclassified_text(files: &[String]) -> String {
+    format!(
+        "The core cannot tell which failed tests are outside the change. This run wrote or changed {}, under a `tests/` folder but no test target of its own, so any test can use {}. The core reruns no failed test and calls none of them outside the change.",
+        backticked(files),
+        if files.len() == 1 { "it" } else { "them" }
+    )
+}
+
+/// The next action for a failed test command whose tests the core cannot sort (contract §6,
+/// "A test outside the change fails").
+pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while the core cannot tell which failed tests are the run's own. Read each failure in the log. When a failed test reads state of this machine instead of a fixture of its own, such as personal settings, the home folder or an environment variable, give the test its own fixture. Do not ask the owner to change their settings or machine so that tests pass.";
 
 /// The output of a failed check for its refusal (contract §6, "`build`: the failure text").
 /// A test command's output leaves out passing `test … ok` lines and says so, with the
@@ -2095,7 +2140,7 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     if !adlc_evidence::object_id(&commit) {
         return Err(unreadable("the run log names no commit"));
     }
-    let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.run);
+    let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.folder);
     let output = changes::git(ctx.top, &["cat-file", "blob", &object])?;
     if !output.status.success() {
         return Err(unreadable("git cannot find it"));
@@ -2886,7 +2931,7 @@ pub fn may_write_mutation() -> &'static [&'static str] {
     static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();
     GLOBS.get_or_init(|| {
         let mut globs = may_write_test_first().to_vec();
-        globs.push(".adlc/changes/{run}/mutation.json");
+        globs.push(".adlc/changes/{folder}/mutation.json");
         globs
     })
 }
@@ -2911,7 +2956,7 @@ pub fn may_write_mutation_in_use(top: &Path, run_dir: &Path) -> Vec<String> {
     if globs.is_empty() {
         return all();
     }
-    globs.push(".adlc/changes/{run}/mutation.json".into());
+    globs.push(".adlc/changes/{folder}/mutation.json".into());
     globs
 }
 fn sorted_test_files<'a>(packs: impl IntoIterator<Item = &'a manifest::Pack>) -> Vec<String> {

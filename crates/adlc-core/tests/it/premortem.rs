@@ -44,6 +44,7 @@ impl Fixture {
             eval: None,
             top: &self.top,
             run: RUN,
+            folder: RUN,
             state_dir: &self.state,
             answers: &[],
             on_done,

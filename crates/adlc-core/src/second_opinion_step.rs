@@ -33,7 +33,7 @@ pub fn terminal(dir: &Path, id: &str) -> adlc_review::Result<Option<step::Termin
     step::terminal_kind(dir, Kind::for_step(id))
 }
 pub fn may_write(ctx: &CheckCtx, id: &str) -> Vec<String> {
-    step::may_write_kind(ctx.state_dir, ctx.run, Kind::for_step(id)).unwrap_or_default()
+    step::may_write_kind(ctx.state_dir, ctx.folder, Kind::for_step(id)).unwrap_or_default()
 }
 
 /// The `confirm` kind through which the owner accepts or restarts a review wait.
@@ -123,13 +123,14 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
         crate::signing::load(ctx.top).map_err(|r| r.message)?;
         // Reviewers and the fixer keep the run's own files as they are.
-        let frozen = crate::review_step::frozen_paths(ctx.run);
+        let frozen = crate::review_step::frozen_paths(ctx.folder);
         crate::review_step::advance(
             ctx,
             &Context {
                 top: ctx.top,
                 run_dir: ctx.state_dir,
                 run: ctx.run,
+                folder: ctx.folder,
                 base: &base,
                 reviewers,
                 may_write: vec!["**".into()],
@@ -204,7 +205,10 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         brief: "{request}",
         input: Some(DispatchInput {
             label: "second-opinion handoff",
-            text: handoff.brief.replace("{run}", ctx.run),
+            text: handoff
+                .brief
+                .replace("{run}", ctx.run)
+                .replace("{folder}", ctx.folder),
             file: handoff.file,
         }),
     })

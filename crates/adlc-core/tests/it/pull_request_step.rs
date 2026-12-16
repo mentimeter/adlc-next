@@ -67,10 +67,12 @@ fn scenario_files(
         body: "Synthetic change".into(),
     }];
     edit(&repo, &mut pulls);
+    let ctx_folder = adlc_evidence::run_folder::name(run, None);
     let ctx = CheckCtx {
         eval: None,
         top: &repo.0,
         run,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -92,28 +94,9 @@ fn passes_open_pr_at_certified_head() {
 fn personal_draft_and_title_rule_change_publication_instructions() {
     use adlc_core::{engine::Engine, git::discover, state, steps};
     use serde_json::json;
-    const CHILD: &str = "TEST_PUBLICATION_SETTINGS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let repo = Repo::new();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "pull_request_step::personal_draft_and_title_rule_change_publication_instructions",
-                "--nocapture",
-            ])
-            .env(CHILD, &repo.0)
-            .env("ADLC_NEXT_SETTINGS", repo.0.join(".git/settings.json"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        adlc_conformance::test_env::assert_ran_one_test(&output);
-        return;
-    }
-    let top = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+    // The engine reads the settings file that the test gives it, not the test process's.
+    let fixture = Repo::new();
+    let top = fixture.0.clone();
     let path = top.join(".git/settings.json");
     let repo = discover(&top).unwrap();
     let pull = adlc_core::pull_request_step::step();
@@ -126,7 +109,7 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
         .unwrap();
     let minimal = steps::Step { ..*minimal };
     let table = steps::StepTable::new(vec![pull, minimal]).unwrap();
-    let engine = Engine::new(top, table);
+    let engine = Engine::new(top, table).with_settings(Some(path.clone()));
     let start =
         engine.handle(&json!({"session":"publication","op":"start","request":"Export rows"}));
     assert_eq!(start["ok"], true, "{start}");
@@ -259,6 +242,7 @@ fn held_passes_without_host() {
         eval: None,
         top: &repo.0,
         run: "unused",
+        folder: "unused",
         state_dir: &repo.0,
         answers: &[],
         on_done: true,
@@ -282,6 +266,7 @@ fn probe_does_not_call_host() {
         eval: None,
         top: &repo.0,
         run: "unused",
+        folder: "unused",
         state_dir: &repo.0,
         answers: &[],
         on_done: false,
@@ -847,6 +832,7 @@ fn repeated_check_logs_one_pull_request_event() {
         eval: None,
         top: &repo.0,
         run: "T-0000000000000000000000000A",
+        folder: "T-0000000000000000000000000A",
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -896,6 +882,7 @@ fn hold_set_while_the_step_is_open_passes_without_host() {
         eval: None,
         top: &repo.0,
         run: "T-0000000000000000000000000A",
+        folder: "T-0000000000000000000000000A",
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -1075,7 +1062,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     ]});
     commit_file(
         &repo,
-        &adlc_core::decision_record::path(run),
+        &adlc_core::decision_record::path(start["folder"].as_str().unwrap()),
         &json!({"schema": adlc_core::decision_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
     );
     let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});
