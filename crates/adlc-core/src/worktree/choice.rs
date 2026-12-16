@@ -16,6 +16,8 @@ pub const PREFIX: &str = "worktree-choice-";
 pub const THIS_BRANCH: &str = "This branch";
 pub const NEW_WORK: &str = "New work";
 pub const HERE: &str = "Here";
+pub const CONTINUE_PR: &str = "Continue PR";
+pub const RETRY_PR: &str = "Retry PR";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -24,8 +26,80 @@ struct Pending {
     session: String,
     choice: Choice,
     request: String,
+    branch: Option<String>,
+    head: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PrApproval {
+    request: String,
     branch: String,
     head: String,
+    claimed: u64,
+}
+
+fn approval_file(common_dir: &Path, key: &str) -> PathBuf {
+    file(common_dir, key).with_extension("pr-approval")
+}
+
+fn target_key(path: &Path) -> String {
+    format!("target:{}", path.display())
+}
+
+/// A closed-PR answer applies only to this session, request and exact PR head.
+pub(super) fn approve_pr(
+    repo: &Repo,
+    session: &str,
+    request: &str,
+    branch: &str,
+    head: &str,
+    now: u64,
+    target: Option<&Path>,
+) -> Result<(), Refusal> {
+    let path = approval_file(&repo.common_dir, session);
+    std::fs::create_dir_all(path.parent().expect("a folder")).map_err(io_error)?;
+    let approval = PrApproval {
+        request: request.into(),
+        branch: branch.into(),
+        head: head.into(),
+        claimed: now,
+    };
+    let bytes = serde_json::to_vec(&approval).expect("serializable");
+    adlc_evidence::write_atomic(&path, &bytes).map_err(io_error)?;
+    if let Some(target) = target {
+        adlc_evidence::write_atomic(
+            &approval_file(&repo.common_dir, &target_key(target)),
+            &bytes,
+        )
+        .map_err(io_error)?;
+    }
+    Ok(())
+}
+
+pub(super) fn approved_pr(
+    repo: &Repo,
+    session: &str,
+    request: &str,
+    branch: &str,
+    head: &str,
+    now: u64,
+) -> bool {
+    let valid = |key: &str| {
+        std::fs::read(approval_file(&repo.common_dir, key))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<PrApproval>(&bytes).ok())
+            .is_some_and(|approval| {
+                approval.request == request
+                    && approval.branch == branch
+                    && approval.head == head
+                    && now >= approval.claimed
+                    && now - approval.claimed < super::HOLD.as_secs()
+            })
+    };
+    valid(session)
+        || (repo.branch.as_deref() == Some(branch)
+            && super::carried(repo, request)
+            && valid(&target_key(&repo.top)))
 }
 
 /// The owner's answer.
@@ -35,6 +109,10 @@ pub enum Answer {
     Here,
     /// Move the request.
     Move(Work),
+    /// Re-read the PR and continue its branch, including a closed PR if the owner chose it.
+    ContinuePr { allow_closed: bool },
+    /// Ask for a separate new-work request instead of reusing the PR request.
+    DescribeNewWork,
 }
 
 fn file(common_dir: &Path, session: &str) -> PathBuf {
@@ -55,34 +133,45 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 
-fn question_text(choice: Choice, branch: &str) -> String {
+fn question_text(choice: &Choice, branch: &str) -> String {
     match choice {
         Choice::HereOrNew => "Run this request here, or as new work in its own worktree?".into(),
         Choice::BranchOrNew => {
             format!("Is this request for the branch {branch}, or is it new work?")
         }
+        Choice::ClosedPr => {
+            "This pull request is closed. Continue its branch, or describe new work?".into()
+        }
+        Choice::UnreadablePr(why) => {
+            format!("The pull request could not be read: {why}. Retry it, or describe new work?")
+        }
     }
 }
 
-fn options(choice: Choice) -> [&'static str; 2] {
+fn options(choice: &Choice) -> [&'static str; 2] {
     match choice {
         Choice::HereOrNew => [HERE, NEW_WORK],
         Choice::BranchOrNew => [THIS_BRANCH, NEW_WORK],
+        Choice::ClosedPr => [CONTINUE_PR, NEW_WORK],
+        Choice::UnreadablePr(_) => [RETRY_PR, NEW_WORK],
     }
 }
 
 /// Saves the question for this session, replacing an older one, and returns the reply.
 pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<Value, Refusal> {
-    let branch = repo
-        .branch
-        .clone()
-        .ok_or_else(|| io_error("HEAD is detached"))?;
-    let head = head(&repo.top).ok_or_else(|| io_error("cannot read HEAD"))?;
+    let branch = repo.branch.clone();
+    if branch.is_none() && matches!(choice, Choice::HereOrNew | Choice::BranchOrNew) {
+        return Err(io_error("HEAD is detached"));
+    }
+    let head = head_or_unborn(repo)?;
+    if head.is_none() && matches!(choice, Choice::HereOrNew | Choice::BranchOrNew) {
+        return Err(io_error("cannot read HEAD"));
+    }
     let id = format!("{PREFIX}{}", crate::forward::create().map_err(io_error)?.0);
     let pending = Pending {
         id: id.clone(),
         session: session.into(),
-        choice,
+        choice: choice.clone(),
         request: request.into(),
         branch: branch.clone(),
         head,
@@ -92,15 +181,22 @@ pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<
     std::fs::create_dir_all(dir).map_err(io_error)?;
     adlc_evidence::write_atomic(&path, &serde_json::to_vec(&pending).expect("serializable"))
         .map_err(io_error)?;
-    let explain = match choice {
+    let branch_name = branch.as_deref().unwrap_or("detached HEAD");
+    let explain = match &choice {
         Choice::HereOrNew => format!(
             "{HERE}: the run starts in this checkout. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch, and the owner continues there."
         ),
         Choice::BranchOrNew => format!(
-            "{THIS_BRANCH}: adlc-next moves {branch} and its uncommitted changes to a worktree of their own. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch. In both cases the owner continues there."
+            "{THIS_BRANCH}: adlc-next moves {branch_name} and its uncommitted changes to a worktree of their own. {NEW_WORK}: adlc-next prepares a worktree from the latest origin default branch. In both cases the owner continues there."
+        ),
+        Choice::ClosedPr => format!(
+            "{CONTINUE_PR}: recheck the pull request and continue its head branch. {NEW_WORK}: ask for a separate request that describes the new work."
+        ),
+        Choice::UnreadablePr(_) => format!(
+            "{RETRY_PR}: try to read the pull request again. {NEW_WORK}: ask for a separate request that describes the new work."
         ),
     };
-    let [first, second] = options(choice);
+    let [first, second] = options(&choice);
     Ok(json!({
         "ok": true,
         "text": format!(
@@ -109,8 +205,8 @@ pub fn ask(repo: &Repo, session: &str, choice: Choice, request: &str) -> Result<
         "waitingFor": "owner",
         "questions": [{
             "id": id,
-            "text": question_text(choice, &branch),
-            "options": options(choice),
+            "text": question_text(&choice, branch_name),
+            "options": options(&choice),
         }],
         "request": request,
     }))
@@ -186,12 +282,17 @@ pub fn take(
             "Pass the owner's option as text.",
         ));
     }
-    let answer = match (pending.choice, word.as_str()) {
+    let answer = match (&pending.choice, word.as_str()) {
         (Choice::HereOrNew, "here") => Answer::Here,
         (Choice::BranchOrNew, "this branch" | "branch") => Answer::Move(Work::ThisBranch),
+        (Choice::ClosedPr, "continue pr" | "continue") => Answer::ContinuePr { allow_closed: true },
+        (Choice::UnreadablePr(_), "retry pr" | "retry") => Answer::ContinuePr {
+            allow_closed: false,
+        },
+        (Choice::ClosedPr | Choice::UnreadablePr(_), "new work" | "new") => Answer::DescribeNewWork,
         (_, "new work" | "new") => Answer::Move(Work::New),
         _ => {
-            let [first, second] = options(pending.choice);
+            let [first, second] = options(&pending.choice);
             return Err(Refusal::new(
                 "unclear-answer",
                 format!("`{reply}` is not one of the options."),
@@ -200,9 +301,7 @@ pub fn take(
         }
     };
     // The answer holds only for the branch and commit the owner saw.
-    if repo.branch.as_deref() != Some(pending.branch.as_str())
-        || head(&repo.top).as_deref() != Some(pending.head.as_str())
-    {
+    if repo.branch != pending.branch || head_or_unborn(repo)? != pending.head {
         clear(repo, session);
         return Err(Refusal::new(
             "worktree-choice-stale",
@@ -212,6 +311,36 @@ pub fn take(
     }
     clear(repo, session);
     Ok((answer, pending.request))
+}
+
+/// A missing HEAD is safe to record only when it is an unborn branch, not a read failure.
+fn head_or_unborn(repo: &Repo) -> Result<Option<String>, Refusal> {
+    if let Some(head) = head(&repo.top) {
+        return Ok(Some(head));
+    }
+    let branch = repo
+        .branch
+        .as_deref()
+        .ok_or_else(|| io_error("cannot read HEAD"))?;
+    let reference = format!("refs/heads/{branch}");
+    let symbolic =
+        crate::existing_work::local::output(&repo.top, &["symbolic-ref", "--quiet", "HEAD"])
+            .map_err(|_| io_error("cannot read HEAD"))?;
+    if !symbolic.status.success()
+        || std::str::from_utf8(&symbolic.stdout).ok().map(str::trim) != Some(reference.as_str())
+    {
+        return Err(io_error("cannot read HEAD"));
+    }
+    let exists = crate::existing_work::local::output(
+        &repo.top,
+        &["show-ref", "--verify", "--quiet", &reference],
+    )
+    .map_err(|_| io_error("cannot read HEAD"))?;
+    if exists.status.code() == Some(1) {
+        Ok(None)
+    } else {
+        Err(io_error("cannot read HEAD"))
+    }
 }
 
 /// Inside a request, a found commit is kept for the rest of the read phase

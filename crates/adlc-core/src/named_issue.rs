@@ -1,4 +1,6 @@
 //! Read issue context once, before planning. Only the quoted copy goes to the planner.
+pub(crate) mod pr;
+
 use crate::git::Repo;
 use crate::state::{NamedIssue, Question};
 use serde::Deserialize;
@@ -482,9 +484,7 @@ fn gh_api(
                         return Err("gh output exceeded the read limit");
                     }
                     if !status.success() {
-                        return Err(
-                            "gh api failed; check access to the issue and gh authentication",
-                        );
+                        return Err("gh api failed; check repository access and gh authentication");
                     }
                     return output;
                 }

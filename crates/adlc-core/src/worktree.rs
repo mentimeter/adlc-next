@@ -47,6 +47,8 @@ pub enum Here {
     Eval,
     /// Creating, reusing or filling the worktree failed. The text says why.
     Failed,
+    /// The session already has the pull request branch at its verified head.
+    ExistingPr,
 }
 
 /// What a hand-off moves.
@@ -59,13 +61,17 @@ pub enum Work {
 }
 
 /// The one question the core asks before it moves a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Choice {
     /// `worktree.mode` is `ask`: run here, or as new work in a worktree.
     HereOrNew,
     /// The request does not say whether it is for this branch or new work.
     BranchOrNew,
+    /// The named pull request is closed but not merged.
+    ClosedPr,
+    /// The named pull request could not be read, with the core-owned reason.
+    UnreadablePr(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -152,12 +158,26 @@ impl Host {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Decision {
     Here(Here, Option<String>),
     HandOff(HandOff),
     Move(Move),
+    /// A managed worktree on a pull request's existing branch.
+    PrHandOff(HandOff),
+    /// An OpenChamber move to a pull request's existing branch.
+    PrMove(Move),
     Ask(Choice),
+    Refuse(crate::refusal::Refusal),
+}
+
+/// The result of selecting a pull request before ordinary worktree routing.
+#[derive(Debug, Clone, PartialEq)]
+pub enum PrRoute {
+    NoMatch,
+    SameBranch(String),
+    Decision(Decision),
+    Refusal(crate::refusal::Refusal),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -247,6 +267,14 @@ pub fn decide(cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decisi
 
 /// [`decide`] for `host`. In OpenChamber, the core creates no worktree.
 pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now: u64) -> Decision {
+    if let Ok(repo) = crate::git::discover(cwd) {
+        match decide_pr_on(host, &repo, mode, request, now, false, "") {
+            PrRoute::NoMatch => {}
+            PrRoute::SameBranch(_) => return Decision::Here(Here::ExistingPr, None),
+            PrRoute::Decision(decision) => return decision,
+            PrRoute::Refusal(refusal) => return Decision::Refuse(refusal),
+        }
+    }
     if let Ok(repo) = crate::git::discover(cwd)
         && let Some(branch) = &repo.branch
         && !state::find_run(&repo.common_dir, branch)
@@ -276,6 +304,425 @@ pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now:
         }
     };
     act(host, &facts, work, mode, request, now)
+}
+
+/// Select a whole-request PR link before applying ordinary new-work routing.
+pub fn decide_pr_on(
+    host: Host,
+    repo: &crate::git::Repo,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+    move_failed: bool,
+    session: &str,
+) -> PrRoute {
+    route_pr(
+        host,
+        repo,
+        mode,
+        request,
+        now,
+        session,
+        PrAnswer::Initial { move_failed },
+    )
+}
+
+#[derive(Clone, Copy)]
+enum PrAnswer {
+    Initial { move_failed: bool },
+    Retry { allow_closed: bool },
+}
+
+/// Rechecks the PR after the owner answers a PR question.
+pub(crate) fn answer_pr_on(
+    host: Host,
+    repo: &crate::git::Repo,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+    session: &str,
+    allow_closed: bool,
+) -> PrRoute {
+    route_pr(
+        host,
+        repo,
+        mode,
+        request,
+        now,
+        session,
+        PrAnswer::Retry { allow_closed },
+    )
+}
+
+fn pr_refusal(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> PrRoute {
+    PrRoute::Refusal(crate::refusal::Refusal::new(code, message, next))
+}
+
+fn route_pr(
+    host: Host,
+    repo: &crate::git::Repo,
+    mode: WorktreeMode,
+    request: &str,
+    now: u64,
+    session: &str,
+    answer: PrAnswer,
+) -> PrRoute {
+    use crate::named_issue::pr::{self, OriginMatch, State};
+    let Some(reference) = pr::parse(request) else {
+        return PrRoute::NoMatch;
+    };
+    match reference.origin_match(&repo.top) {
+        OriginMatch::Match => {}
+        OriginMatch::Different => return PrRoute::NoMatch,
+        OriginMatch::Unreadable => {
+            let why = "cannot identify origin's GitHub repository; check the origin remote";
+            return match answer {
+                PrAnswer::Initial { move_failed: false } | PrAnswer::Retry { .. } => {
+                    PrRoute::Decision(Decision::Ask(Choice::UnreadablePr(why.into())))
+                }
+                PrAnswer::Initial { move_failed: true } => pr_refusal(
+                    "pull-request-unreadable",
+                    why,
+                    "Check the origin remote, then send the request again.",
+                ),
+            };
+        }
+    }
+    let pull = match pr::read(&repo.top, &reference) {
+        Ok(pull) => pull,
+        Err(why) => {
+            return match answer {
+                PrAnswer::Initial { move_failed: false } | PrAnswer::Retry { .. } => {
+                    PrRoute::Decision(Decision::Ask(Choice::UnreadablePr(why)))
+                }
+                PrAnswer::Initial { move_failed: true } => pr_refusal(
+                    "pull-request-unreadable",
+                    format!("Cannot read the pull request: {why}."),
+                    "Check access to the pull request, then send the request again.",
+                ),
+            };
+        }
+    };
+    if let Some(merged_at) = &pull.merged_at {
+        return pr_refusal(
+            "pull-request-merged",
+            format!("The pull request was merged at {merged_at}."),
+            "Describe any follow-up work in a separate request for new work.",
+        );
+    }
+    if !pull.same_repository(&reference) {
+        return pr_refusal(
+            "pull-request-fork",
+            "The pull request head is not in origin's repository.",
+            "Fetch the fork's branch, create a local branch from it, and push that branch to origin. Open a pull request from it and send its link.",
+        );
+    }
+    let head = pull.head_sha.to_ascii_lowercase();
+    let branch = &pull.head_ref;
+    let approved = choice::approved_pr(repo, session, request, branch, &head, now);
+    let approved_now = matches!(answer, PrAnswer::Retry { allow_closed: true });
+    if pull.state == State::Closed && !approved && !approved_now {
+        return match answer {
+            PrAnswer::Initial { move_failed: false } | PrAnswer::Retry { .. } => {
+                PrRoute::Decision(Decision::Ask(Choice::ClosedPr))
+            }
+            PrAnswer::Initial { move_failed: true } => pr_refusal(
+                "pull-request-closed",
+                "The pull request is closed.",
+                "Send the request again and choose whether to continue its branch.",
+            ),
+        };
+    }
+    let current_branch = read(&repo.top, &["symbolic-ref", "--short", "--quiet", "HEAD"]);
+    if current_branch != repo.branch {
+        return pr_refusal(
+            "pull-request-branch-changed",
+            "The checkout branch changed while the pull request was read.",
+            "Check the current branch, then send the request again.",
+        );
+    }
+    let same_branch = current_branch.as_deref() == Some(branch.as_str());
+    if same_branch {
+        if read(
+            &repo.top,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )
+        .as_deref()
+            != Some(head.as_str())
+        {
+            return pr_refusal(
+                "pull-request-head-mismatch",
+                "The current branch does not match the pull request head.",
+                "Check and protect any local changes or unpushed commits, then pull the branch first and send the request again.",
+            );
+        }
+        if read(&repo.top, &["symbolic-ref", "--short", "--quiet", "HEAD"]).as_deref()
+            != Some(branch.as_str())
+        {
+            return pr_refusal(
+                "pull-request-branch-changed",
+                "The checkout branch changed while the pull request was read.",
+                "Check the current branch, then send the request again.",
+            );
+        }
+        if approved_now
+            && pull.state == State::Closed
+            && let Err(refusal) =
+                choice::approve_pr(repo, session, request, branch, &head, now, None)
+        {
+            return PrRoute::Refusal(refusal);
+        }
+        return PrRoute::SameBranch(head);
+    }
+    if matches!(answer, PrAnswer::Initial { move_failed: true }) {
+        return pr_refusal(
+            "pull-request-move-failed",
+            "The session did not move to the pull request branch.",
+            "Check the move failure, then send the pull request request again.",
+        );
+    }
+    let decision = match prepare_pr(host, repo, mode, request, branch, &head, now) {
+        Ok(decision) => decision,
+        Err(why) => {
+            return pr_refusal(
+                "pull-request-worktree-failed",
+                format!("Cannot prepare the pull request branch: {why}."),
+                "Check the branch and worktrees, then send the request again.",
+            );
+        }
+    };
+    if approved_now && pull.state == State::Closed {
+        let target = match &decision {
+            Decision::PrHandOff(hand_off) => Some(hand_off.path.as_path()),
+            _ => None,
+        };
+        if let Err(mut refusal) =
+            choice::approve_pr(repo, session, request, branch, &head, now, target)
+        {
+            if let Some(path) = target {
+                refusal.message = format!(
+                    "{} The pull request branch {branch} was prepared in {}.",
+                    refusal.message,
+                    path.display()
+                );
+                refusal.next = format!(
+                    "Fix the shared git storage, then open {} and send the pull request request again. Answer the closed pull request question if asked.",
+                    path.display()
+                );
+            }
+            return PrRoute::Refusal(refusal);
+        }
+    }
+    PrRoute::Decision(decision)
+}
+
+/// Reads a local branch and the worktree currently holding it, if any.
+fn local_pr_branch(
+    repo: &crate::git::Repo,
+    branch: &str,
+) -> Result<Option<(String, String)>, String> {
+    let reference = format!("refs/heads/{branch}");
+    let text = read_text(
+        &repo.top,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)%09%(worktreepath)",
+            &reference,
+        ],
+    )
+    .ok_or("cannot read local branches")?;
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let name = fields.next()?;
+            let object = fields.next()?;
+            let path = fields.next()?;
+            (name == reference).then(|| (object.to_owned(), path.to_owned()))
+        })
+        .next())
+}
+
+fn prepare_pr(
+    host: Host,
+    repo: &crate::git::Repo,
+    mode: WorktreeMode,
+    request: &str,
+    branch: &str,
+    head: &str,
+    now: u64,
+) -> Result<Decision, String> {
+    let _lock = lock(repo)?;
+    fetch(&repo.top, branch).map_err(|why| format!("cannot fetch origin/{branch}: {why}"))?;
+    let remote = format!("refs/remotes/origin/{branch}^{{commit}}");
+    if read(&repo.top, &["rev-parse", "--verify", "--quiet", &remote]).as_deref() != Some(head) {
+        return Err("origin's branch no longer matches the pull request head".into());
+    }
+    match local_pr_branch(repo, branch)? {
+        Some((local, _)) if local != head => {
+            return Err(format!(
+                "local branch {branch} differs from the pull request head; it was not changed"
+            ));
+        }
+        Some((_, path)) if !path.is_empty() => {
+            return Err(format!("branch {branch} is already checked out at {path}"));
+        }
+        None => {
+            run_git(
+                &repo.top,
+                &[
+                    "branch",
+                    "--track",
+                    "--",
+                    branch,
+                    &format!("origin/{branch}"),
+                ],
+            )?;
+        }
+        _ => {}
+    }
+    match local_pr_branch(repo, branch)? {
+        Some((local, path)) if local == head && path.is_empty() => {}
+        _ => {
+            return Err(format!(
+                "branch {branch} changed while preparing the worktree"
+            ));
+        }
+    }
+    if host == Host::OpenChamber {
+        return Ok(Decision::PrMove(Move {
+            branch: branch.into(),
+            base: head.into(),
+            notice: None,
+            carry: Some(Vec::new()),
+            refresh_tracking: None,
+        }));
+    }
+    // Use a detached managed worktree first. Checking out an existing branch must never reset it.
+    let mut target = None;
+    if mode != WorktreeMode::New {
+        for managed in list(&repo.common_dir) {
+            if managed.path == repo.top || !idle(&managed, &repo.common_dir, now) {
+                continue;
+            }
+            let old_head = read(
+                &managed.path,
+                &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            );
+            let old_branch = read(&managed.path, &["symbolic-ref", "--quiet", "HEAD"]);
+            match run_git(
+                &managed.path,
+                &[
+                    "checkout",
+                    "--quiet",
+                    "--no-overwrite-ignore",
+                    "--detach",
+                    head,
+                ],
+            ) {
+                Ok(()) => {
+                    if read(
+                        &managed.path,
+                        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                    )
+                    .as_deref()
+                        != Some(head)
+                        || read(&managed.path, &["symbolic-ref", "--quiet", "HEAD"]).is_some()
+                    {
+                        return Err(format!(
+                            "the checkout at {} changed while preparing the worktree; check it before retrying",
+                            managed.path.display()
+                        ));
+                    }
+                    target = Some((managed.path, managed.admin, true));
+                    break;
+                }
+                Err(why) => {
+                    // An ignored file can block this checkout. Skip only if the checkout is
+                    // still at its old ref and commit and remains idle.
+                    if old_head
+                        != read(
+                            &managed.path,
+                            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                        )
+                        || old_branch != read(&managed.path, &["symbolic-ref", "--quiet", "HEAD"])
+                        || !idle(&managed, &repo.common_dir, now)
+                    {
+                        return Err(format!(
+                            "could not prepare {} ({why}); check that worktree before retrying",
+                            managed.path.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let (path, admin, reused) = match target {
+        Some(target) => target,
+        None => {
+            let (path, admin) = add(repo, head)?;
+            (path, admin, false)
+        }
+    };
+    if read(&path, &["symbolic-ref", "--quiet", "HEAD"]).is_some()
+        || read(
+            &path,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )
+        .as_deref()
+            != Some(head)
+    {
+        return Err(format!(
+            "the checkout at {} changed while preparing the worktree; check it before retrying",
+            path.display()
+        ));
+    }
+    if let Err(why) = run_git(
+        &path,
+        &["checkout", "--quiet", "--no-overwrite-ignore", branch, "--"],
+    ) {
+        return Err(format!(
+            "could not check out {branch} at {} ({why}); check that worktree before retrying",
+            path.display()
+        ));
+    }
+    let expected_ref = format!("refs/heads/{branch}");
+    if read(&path, &["symbolic-ref", "--quiet", "HEAD"]).as_deref() != Some(expected_ref.as_str())
+        || read(
+            &path,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+        )
+        .as_deref()
+            != Some(head)
+    {
+        return Err(format!(
+            "the checkout at {} is no longer on branch {branch} at the pull request head; check that worktree before retrying",
+            path.display()
+        ));
+    }
+    if let Err(why) = claim(
+        &admin,
+        head,
+        now,
+        Some(Carried {
+            branch: branch.into(),
+            request: request.into(),
+        }),
+    ) {
+        return Err(format!(
+            "{why}; branch {branch} was prepared at {}, check that worktree before retrying",
+            path.display()
+        ));
+    }
+    Ok(Decision::PrHandOff(HandOff {
+        path,
+        reused,
+        branch: branch.into(),
+        base: head.into(),
+        notice: None,
+        carried: true,
+        refresh_tracking: None,
+    }))
 }
 
 /// True when `repo` is the main checkout on origin's default branch (`branch`).
@@ -896,6 +1343,38 @@ pub fn hand_off_text(hand_off: &HandOff, request: &str) -> String {
     }
     text.push_str(&start_there(request));
     text
+}
+
+/// The reply for a managed worktree on a PR branch. No checkout changes are carried.
+pub fn pr_hand_off_text(hand_off: &HandOff, request: &str) -> String {
+    let path = hand_off.path.display();
+    let mut text = format!(
+        "This request continues the pull request branch {}, so it runs in {path}. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Move this session to {path} with your session move tool.\n2. In {path}, do the next step.\n\n",
+        hand_off.branch
+    );
+    match hand_off.open_command(request) {
+        Some((command, true)) => text.push_str(&format!(
+            "If you cannot move this session, give the owner this command and stop:\n\n{command}\n\n"
+        )),
+        _ => text.push_str(&format!(
+            "If you cannot move this session, ask the owner to open {path} and send the same request there, then stop.\n\n"
+        )),
+    }
+    text.push_str(&start_there(request));
+    text
+}
+
+/// The reply for an OpenChamber move to an existing PR branch.
+pub fn pr_move_text(planned: &Move, request: &str) -> String {
+    let name = worktree_name(request)
+        .map(|name| format!("`worktree` {name}"))
+        .unwrap_or_else(|| "a short `worktree` name".into());
+    format!(
+        "This request continues the pull request branch {}, so move this session to its own worktree on that branch. The current checkout and its uncommitted changes stay here. Do not call start here.\n\n1. Call OpenChamber's session.moveToWorktree with {name}, `existingBranch` {} and an empty `carry`.\n2. In the new worktree, do the next step.\n\nIf the move fails, tell the owner why and stop. Do not call start here.\n\n{}",
+        planned.branch,
+        planned.branch,
+        start_there(request)
+    )
 }
 
 /// The `command` reply text for a move that OpenChamber makes.

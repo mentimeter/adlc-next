@@ -7749,17 +7749,18 @@ A **managed worktree** is a linked git worktree that adlc-next made. Its own git
 the session is. The core decides in the adapter's `command` operation (§8).
 
 The setting `worktree.mode` chooses the behaviour. The organisation policy lock comes first, then the personal setting,
-then `worktree.mode` in `.adlc/config.json`. The default is `reuse`.
+then `worktree.mode` in `.adlc/config.json`. The default is `reuse`. This table describes new work; pull request links
+follow the rules below in every mode.
 
 | `worktree.mode` | Effect |
 |---|---|
-| `reuse` | Hand off to an idle managed worktree. When none is idle, create one. |
-| `new` | Hand off to a new managed worktree every time. |
+| `reuse` | Hand off new work to an idle managed worktree. When none is idle, create one. |
+| `new` | Hand off new work to a new managed worktree every time. |
 | `ask` | Ask the owner each time: here, or new work in a worktree. A new-work answer hands off as with `reuse`. |
-| `off` | Start here. |
+| `off` | Start new work here. |
 
-The request starts here, as without the setting, when any of these is true. A merged branch can hand off from a
-linked worktree.
+For requests other than a pull request link selected below, the request starts here, as without the setting, when any
+of these is true. A merged branch can hand off from a linked worktree.
 
 - The arguments are empty or `bug-report`, or name settings.
 - The folder is not in a git checkout, or the checkout has a `.git` file. A linked worktree and a submodule have one.
@@ -7769,7 +7770,33 @@ linked worktree.
 - The branch has an open run.
 - The core runs in eval mode, or it cannot read the settings.
 
-**What the request is for.** With `reuse` or `new`, the core sorts the request:
+**What the request is for.** A whole-request GitHub pull request link for the origin repository selects the pull
+request rules first, in every `worktree.mode`. The link can have a final `/`, `/files` or `/commits` after its number;
+`/files` and `/commits` can also have a final `/`. Surrounding whitespace does not count. The repository comparison
+ignores case.
+
+Outside eval mode, the core reads the pull request's state and head from GitHub before it sorts the request as new
+work or creates a run. The existing-work entry checks still apply (§7.2, "Existing work: entry refusals").
+
+| Pull request or checkout | Result | Next action |
+|---|---|---|
+| Open, with a head branch in origin | Select that branch, not new work. Check its branch and commit against the pull request before starting a run. | Continue on the selected branch. |
+| Open, and the session is already on that branch at the checked head | Select existing work on this branch. | Call `start` here, subject to the entry checks. |
+| The selected branch or head no longer matches | Do not start a run. | Check the branch and pull it to the pull request head, then retry. |
+| From a fork | Refuse. Do not select a branch from origin in its place. | Bring the branch into origin and open a pull request from it, then retry. |
+| Merged | Refuse. Create no run, commit or changes folder. The refusal names the merge timestamp. | Ask for a new request. |
+| Closed without a merge | Ask the owner whether to continue the pull request's branch or describe new work. | Recheck the pull request to continue, or ask for a separate new-work request. |
+| Origin cannot be identified, or the response is unreadable or unusable | Ask the owner whether to retry or describe new work. | Fix the origin or access, then retry, or ask for a separate new-work request. |
+
+A closed pull request with a non-empty merge timestamp is merged. An inconsistent state or unusable merge timestamp is
+an unusable response. A failed move never falls back to starting new work on the default branch. If the selected branch
+cannot be reached, ask the owner to resolve that before retrying; do not start on another branch.
+
+In eval mode, a matching pull request link refuses without reading it or asking the owner. Start outside eval mode to
+check the pull request. An issue link, a pull request link for another repository, a link with another suffix, or a link
+inside a longer request keeps normal request handling.
+
+For other requests, with `reuse` or `new`, the core sorts the request:
 
 | Session branch | Request | Result |
 |---|---|---|
@@ -7788,14 +7815,15 @@ near misses. `this branch`, `continue`,
 
 A dirty working tree does not stop a hand-off. New work never changes the session's checkout.
 
-`start` also hands off new work on origin's default branch in the main checkout when it has a request and
-`worktree.mode` is `reuse` or `new`. That hand-off runs before the clean-tree check, so uncommitted changes or
-locally excluded linked worktrees in the main checkout do not stop it. When `worktree.mode` is `off` or `ask`, in
-eval mode, without a request, or when preparing a worktree fails, `start` stays here.
+For requests other than a pull request link selected above, `start` also hands off new work on origin's default branch
+in the main checkout when it has a request and `worktree.mode` is `reuse` or `new`. That hand-off runs before the
+clean-tree check, so uncommitted changes or locally excluded linked worktrees in the main checkout do not stop it.
+When `worktree.mode` is `off` or `ask`, in eval mode, without a request, or when preparing a worktree fails, `start`
+stays here.
 
-`start` also hands off a merged branch, with or without a request. Its clean-tree check still applies. If the core
-cannot prepare a worktree, or is in eval mode, a request starts here as new work. Without a request, the agent asks
-the owner for the next request where it is.
+Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
+Its clean-tree check still applies. If the core cannot prepare a worktree, or is in eval mode, a request starts here
+as new work. Without a request, the agent asks the owner for the next request where it is.
 
 **Hand-off of new work.** The core takes a lock in `adlc-next/worktrees.lock` in the shared git folder. Then:
 
@@ -7868,7 +7896,8 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
 In a linked worktree on that branch, `start` with the same request counts as about the branch's commits (§7.2) for 12
 hours after the record. The owner is not asked again.
 
-**The question.** With `ask`, and for an unclear request, the core asks one question before a run exists.
+**The question.** For requests other than a pull request link selected above, with `ask` and for an unclear request,
+the core asks one question before a run exists. Pull request questions follow the pull request table above.
 
 | Case | Question | Options |
 |---|---|---|
@@ -11139,9 +11168,21 @@ An empty reply refuses `not-an-answer`. The tests are in the `linked_material` m
 
 After a successful entry decision, `start` checks whether merging the branch into origin's latest default tip
 changes any file (§9.3, "A stale default branch at `start`"). If the merge succeeds and changes no file, the branch
-counts as merged. `start` skips the relation check and hands off as new work (§7.1, "New work in a worktree").
+counts as merged. `start` skips the relation check and hands off as new work (§7.1, "New work in a worktree"), except
+when the request is a pull request link selected there.
 
-On other branches, an absent, null, empty or whitespace-only `request` selects existing work. With non-blank text
+A whole-request pull request link for origin follows the pull request table in §7.1 ("New work in a worktree")
+before the relation check. In eval mode, every matching link refuses before the cases below.
+
+| Pull request and branch | Existing-work selection |
+|---|---|
+| Open; on its origin branch at the checked head | Select existing work. The link is about these commits; do not ask the relation question. |
+| Open; on another branch | Select the pull request's branch, not this branch or new work. Check its head before starting. |
+| Selected branch or head changed | Do not start. Check the branch and pull request head, then retry. |
+| Fork or merged | Refuse. The merged refusal names the merge timestamp and asks for a new request. |
+| Closed without a merge, or unreadable | Ask the owner for a decision before starting. In eval mode, refuse instead. |
+
+On other branches, an absent, null, empty or whitespace-only `request` selects existing work. For other non-blank text
 and a successful entry decision, the core checks whether the request is about those commits.
 
 - **Related:** Select existing work. The owner's words are the intent. The five-word rule (see intent below) does not
@@ -11179,7 +11220,8 @@ A recorded child of a session with a pending question cannot resume a run or ans
 session that holds the question. A direct holder can still name an independent run explicitly; the normal run policy
 still applies. Calls admitted before the question or parent link was saved are not covered by this rule.
 
-`start <request>` falls back to a normal run for any of these entry results:
+A selected pull request link does not fall back to a normal run. For other requests, `start <request>` falls back to
+a normal run for any of these entry results:
 
 - An unborn HEAD, no commits ahead, no patch outside exempt run data, or only setup changes (`no-existing-work`).
 - A ticket already in the diff without a matching stopped run (`existing-work-has-ticket`).
@@ -11216,8 +11258,9 @@ With no run and no pending request question, `status` keeps the same message, in
 details. Its next action says "Start a run only when the owner asks for /adlc-next." It does not direct the agent to
 call `start`.
 
-The entry decision reads local Git only. The request-to-commit check can use the judge. Normal signal judgments and ref
-publication still apply.
+The entry decision reads local Git only. Outside eval mode, the core reads a matching pull request link from GitHub
+before that decision (§7.1, "New work in a worktree"). The request-to-commit check can use the judge. Normal signal
+judgments and ref publication still apply.
 
 #### Existing work: entry refusals
 

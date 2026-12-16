@@ -623,19 +623,60 @@ impl Engine {
         }
         let host = worktree::Host::detect();
         let decision = mode.map(|mode| {
-            // An unmerged branch can go through both the merge check and the usual hand-off fetch.
+            // A PR read and fetch can both take time before a hand-off.
             announce(ReplyBudget::Work(
-                2 * worktree::FETCH_LIMIT + Duration::from_secs(5),
+                crate::named_issue::TIMEOUT + 2 * worktree::FETCH_LIMIT + Duration::from_secs(5),
             ));
+            if let Some(repo) = &repo {
+                match worktree::decide_pr_on(
+                    host,
+                    repo,
+                    mode,
+                    args,
+                    worktree::now_secs(),
+                    false,
+                    session,
+                ) {
+                    worktree::PrRoute::NoMatch => {}
+                    worktree::PrRoute::SameBranch(_) => {
+                        return Decision::Here(worktree::Here::ExistingPr, None);
+                    }
+                    worktree::PrRoute::Decision(decision) => return decision,
+                    worktree::PrRoute::Refusal(refusal) => return Decision::Refuse(refusal),
+                }
+            }
             worktree::decide_on(host, &self.cwd, mode, args, worktree::now_secs())
         });
+        if mode.is_none()
+            && let Some(repo) = &repo
+            && crate::named_issue::pr::parse(args).is_some_and(|pr| {
+                !matches!(
+                    pr.origin_match(&repo.top),
+                    crate::named_issue::pr::OriginMatch::Different
+                )
+            })
+        {
+            return Refusal::new(
+                "pull-request-unavailable",
+                "Cannot select the pull request branch while eval is active or settings cannot be read.",
+                "Check the settings and run outside eval mode, then send the request again.",
+            ).to_json();
+        }
         match (decision, &repo) {
             (Some(Decision::Ask(choice)), Some(repo)) => {
+                let pull_request = matches!(
+                    &choice,
+                    worktree::Choice::ClosedPr | worktree::Choice::UnreadablePr(_)
+                );
                 worktree::choice::ask(repo, session, choice, args).unwrap_or_else(|refusal| {
-                    Self::decision_reply(
-                        Decision::Here(worktree::Here::Failed, Some(refusal.message)),
-                        args,
-                    )
+                    if pull_request {
+                        refusal.to_json()
+                    } else {
+                        Self::decision_reply(
+                            Decision::Here(worktree::Here::Failed, Some(refusal.message)),
+                            args,
+                        )
+                    }
                 })
             }
             (Some(Decision::Ask(_)), None) | (None, _) => {
@@ -683,6 +724,47 @@ impl Engine {
                     },
                 },
             }),
+            Decision::PrHandOff(hand_off) => {
+                let command = hand_off.open_command(args);
+                json!({
+                    "ok":true,
+                    "text":crate::worktree::pr_hand_off_text(&hand_off, args),
+                    "worktree":{
+                        "path":hand_off.path,
+                        "reused":hand_off.reused,
+                        "base":hand_off.base,
+                        "branch":hand_off.branch,
+                        "command":command.map(|(command, _)| command),
+                        "move":null,
+                    },
+                })
+            }
+            Decision::PrMove(planned) => json!({
+                "ok":true,
+                "text":crate::worktree::pr_move_text(&planned, args),
+                "worktree":{
+                    "path":null,
+                    "reused":false,
+                    "base":planned.base,
+                    "branch":planned.branch,
+                    "command":null,
+                    "move":{
+                        "tool":"session.moveToWorktree",
+                        "worktree":crate::worktree::worktree_name(args),
+                        "startRef":null,
+                        "existingBranch":planned.branch,
+                        "carry":[],
+                        "undo":null,
+                    },
+                },
+            }),
+            Decision::Refuse(refusal) => refusal.to_json(),
+            Decision::Ask(_) => Refusal::new(
+                "worktree-choice-io",
+                "The worktree question was not saved for this session.",
+                "Send the request again so adlc-next can ask the question.",
+            )
+            .to_json(),
             Decision::Here(Here::Failed, Some(why)) => json!({
                 "ok":true,
                 "text":format!(
@@ -706,6 +788,40 @@ impl Engine {
         let (answer, request) = worktree::choice::take(repo, session, obj)?;
         Ok(match answer {
             Answer::Here => json!({"ok":true,"text":command_text(&request),"request":request}),
+            Answer::DescribeNewWork => json!({
+                "ok":true,
+                "waitingFor":"owner",
+                "text":"Ask the owner to describe the new work in a separate /adlc-next request. Do not start the pull request request here.",
+            }),
+            Answer::ContinuePr { allow_closed } => {
+                let mode = crate::settings::effective_worktree_mode(&self.cwd)?;
+                match worktree::answer_pr_on(
+                    worktree::Host::detect(),
+                    repo,
+                    mode,
+                    &request,
+                    worktree::now_secs(),
+                    session,
+                    allow_closed,
+                ) {
+                    worktree::PrRoute::SameBranch(_) => {
+                        json!({"ok":true,"text":command_text(&request),"request":request})
+                    }
+                    worktree::PrRoute::Decision(worktree::Decision::Ask(choice)) => {
+                        worktree::choice::ask(repo, session, choice, &request)?
+                    }
+                    worktree::PrRoute::Decision(decision) => {
+                        Self::decision_reply(decision, &request)
+                    }
+                    worktree::PrRoute::Refusal(refusal) => refusal.to_json(),
+                    worktree::PrRoute::NoMatch => Refusal::new(
+                        "pull-request-changed",
+                        "The pull request no longer matches origin.",
+                        "Check the repository and send the request again.",
+                    )
+                    .to_json(),
+                }
+            }
             Answer::Move(work) => {
                 let mode = crate::settings::effective_worktree_mode(&self.cwd)?;
                 Self::decision_reply(

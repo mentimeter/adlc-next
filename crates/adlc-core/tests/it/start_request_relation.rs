@@ -315,6 +315,112 @@ fn an_unclear_invalid_or_missing_harness_reply_asks_the_owner() {
         assert_eq!(next["questions"], packet["questions"], "{next}");
         f.assert_no_run();
     }
+    #[cfg(unix)]
+    unborn_pull_request_asks_the_owner();
+}
+
+/// A pull request whose head cannot be read must ask even before the first commit.
+#[cfg(unix)]
+fn unborn_pull_request_asks_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const LINK: &str = "https://github.com/example/project/pull/7";
+    for op in ["command", "start"] {
+        let scratch = adlc_conformance::target_scratch!("unborn-pr-question");
+        let repo = scratch.join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        support::init_repo(&repo);
+        git(
+            &repo,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/project.git",
+            ],
+        );
+        let head = std::fs::read(repo.join(".git/HEAD")).unwrap();
+        let log = scratch.join("gh.log");
+        let gh = scratch.join("gh");
+        std::fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 1\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let settings = scratch.join("settings.json");
+        let mut serve = Serve::start_with_env(
+            Path::new(support::BIN),
+            &repo,
+            &[
+                ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+                ("ADLC_NEXT_SETTINGS", settings.to_str().unwrap()),
+            ],
+        )
+        .unwrap();
+        let mut request = json!({"id":"unborn","session":"unborn","op":op});
+        if op == "command" {
+            request["arguments"] = json!(LINK);
+        } else {
+            request["request"] = json!(LINK);
+        }
+        let reply = serve
+            .ask(&request.to_string(), Duration::from_secs(65))
+            .unwrap();
+        assert_eq!(reply["waitingFor"], "owner", "{op}: {reply}");
+        assert_eq!(
+            reply["questions"][0]["options"],
+            json!(["Retry PR", "New work"]),
+            "{op}: {reply}"
+        );
+        assert!(
+            reply["run"].is_null() && reply["worktree"].is_null(),
+            "{op}: {reply}"
+        );
+        let question = reply["questions"][0]["id"].as_str().expect("question id");
+        let retried = serve.ask(
+            &json!({"id":"retry","session":"unborn","op":"answer","question":question,"text":"Retry PR"}).to_string(),
+            Duration::from_secs(65),
+        ).unwrap();
+        assert_eq!(retried["waitingFor"], "owner", "{op}: {retried}");
+        assert_eq!(
+            retried["questions"][0]["options"],
+            json!(["Retry PR", "New work"]),
+            "{op}: {retried}"
+        );
+        assert_ne!(retried["questions"][0]["id"], question, "{op}: {retried}");
+        let new = serve.ask(
+            &json!({"id":"new","session":"unborn","op":"answer","question":retried["questions"][0]["id"],"text":"New work"}).to_string(),
+            Duration::from_secs(65),
+        ).unwrap();
+        assert_eq!(new["waitingFor"], "owner", "{op}: {new}");
+        assert!(
+            new["run"].is_null() && new["worktree"].is_null(),
+            "{op}: {new}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .collect::<Vec<_>>(),
+            [
+                "api repos/example/project/pulls/7",
+                "api repos/example/project/pulls/7"
+            ],
+            "{op}"
+        );
+        assert_eq!(std::fs::read(repo.join(".git/HEAD")).unwrap(), head, "{op}");
+        assert_eq!(git(&repo, &["status", "--porcelain"]), "", "{op}");
+        assert!(!repo.join(".adlc/changes").exists(), "{op}");
+        let runs = repo.join(".git/adlc-next/runs");
+        assert!(
+            !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none(),
+            "{op}"
+        );
+    }
 }
 
 #[test]
