@@ -466,11 +466,17 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
     ]});
+    let stub = Stub::start(vec![]);
     let mut judge = HarnessJudge::answering([verdict]);
+    let key = ["synthetic", "key"].join("-");
     let mut serve = Serve::start_with_env(
         std::path::Path::new(support::BIN),
         &repo,
-        &[("ADLC_NEXT_STEP_TABLE", "builtin")],
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (adlc_models::ApiKey::ENV, &key),
+        ],
     )
     .unwrap();
     let mut ask = |op: &str, mut extra: Value| -> Value {
@@ -478,12 +484,11 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         extra["session"] = json!("synthetic");
         extra["op"] = json!(op);
         if matches!(op, "start" | "done") {
-            judge.ask(&mut serve, extra, Duration::from_secs(90))
-        } else {
-            serve
-                .ask(&extra.to_string(), Duration::from_secs(90))
-                .unwrap()
+            return judge.ask(&mut serve, extra, Duration::from_secs(90));
         }
+        serve
+            .ask(&extra.to_string(), Duration::from_secs(90))
+            .unwrap()
     };
 
     let started = ask("start", json!({"request":"Export synthetic rows"}));
@@ -505,6 +510,7 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         "{first}"
     );
     let planned = ask("done", json!({"run": run}));
+    // Without subagents the premortem records "not run" and passes.
     assert_eq!(planned["step"], "test-first", "{planned}");
 
     std::fs::create_dir_all(repo.join("tests")).unwrap();
