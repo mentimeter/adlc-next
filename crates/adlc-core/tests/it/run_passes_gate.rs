@@ -2570,7 +2570,7 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     }
     let mut run = Run::open_with_setup(
         false,
-        Some("git diff --no-index --exit-code tests/expected.rs src/app.rs"),
+        Some("git diff --no-index --ignore-all-space --exit-code tests/expected.rs src/app.rs"),
         |repo| {
             repo.commit(
                 "Cargo.toml",
@@ -2630,7 +2630,9 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
         "builtin mutation and review must be available: {late}"
     );
     assert_eq!(std::fs::read(&ticket).unwrap(), original);
-    // The late test must really fail; the ticket's skip policy cannot bypass it.
+    // A changed test that still matches the implementation must not pass test-first.
+    run.repo
+        .commit("tests/expected.rs", "pub fn value() -> u8 {  0 }\n");
     let passing = run.call(&["done"]);
     assert_eq!(passing["refusal"]["code"], "not-ready", "{passing}");
     assert!(
