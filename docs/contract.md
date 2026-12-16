@@ -17711,9 +17711,11 @@ Rules:
   hides.
 - A later check of the run's branch exempts a saved file only while its hash is unchanged.
 - Each file that a saved ignore file hides still counts when it is new or its hash changed.
-- The diff that signals read uses the same rules. It drops each file that the baseline exempts, while the file is
-  still untracked. So an unchanged saved file raises no signal, and a changed or committed one still does. The diff of
-  the `minimal` check and the paths in the late-signal notice use the same rules.
+- The diffs that signals and pack checks read (`build`, `static-checks`, `adlc-lint`, `test-first`, `mutation` and
+  `visual-check`) use the same rules. They drop each file that the baseline exempts, while the file is still untracked.
+  So an unchanged saved file raises no signal, triggers no pack check or lint finding, and stays out of `built.json`; a
+  changed or committed one still counts. The diff of the `minimal` check, the paths in the late-signal notice, the
+  checkout fingerprint and the review snapshot use the same rules.
 - A new or changed untracked ignore file counts as a change.
 - After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
   clone-local rule hides it.

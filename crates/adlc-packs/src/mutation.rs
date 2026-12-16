@@ -1676,7 +1676,7 @@ fn run_owned_tests(top: &Path, state: &Path) -> Vec<String> {
     let (Ok(base), Ok(packs)) = (changes::base(state), manifest::builtin()) else {
         return vec![];
     };
-    let Ok(paths) = changes::changed_files(top, &base) else {
+    let Ok(paths) = changes::changed_files_in(top, state, &base) else {
         return vec![];
     };
     paths
@@ -2540,8 +2540,11 @@ fn mutation_check(
     let watched = test_record::freeze(ctx.top, &watched)?;
     lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
     // The signed static-checks tree, not built.json, determines which files need checks.
-    let mut changed =
-        changes::ChangeSnapshot::read(ctx.top, ctx.built_tree.as_deref().unwrap_or(&base))?;
+    let mut changed = changes::ChangeSnapshot::read_in(
+        ctx.top,
+        ctx.run_dir,
+        ctx.built_tree.as_deref().unwrap_or(&base),
+    )?;
     let static_paths = if ctx.built_tree.is_some() {
         changed
             .paths
@@ -2652,7 +2655,7 @@ fn mutation_check(
                 .any(|form| form.switch.is_some())
         });
         watched.unchanged(ctx.top, "mutation")?;
-        let mut changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
+        let mut changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &base)?;
         if changed.snapshot()? != before {
             return Err(error(
                 "Files changed before mutant generation. Restore them, then call done again.",

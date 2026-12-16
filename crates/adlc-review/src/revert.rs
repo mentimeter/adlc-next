@@ -113,7 +113,7 @@ pub fn revert(
             )
         }
     };
-    let current = crate::snapshot::tree(top)?;
+    let current = crate::snapshot::tree_in(top, Some(run_dir))?;
     let run_data = format!(".adlc/changes/{folder}/");
     // Run data stays as it is. A protected run file still counts: the fix must not change it.
     let paths: Vec<String> = crate::snapshot::paths(top, &reviewed, &current)?
@@ -165,7 +165,7 @@ pub fn revert(
             "The core could not restore the reviewed tree: {error}"
         ));
     }
-    let after = crate::snapshot::tree(top)?;
+    let after = crate::snapshot::tree_in(top, Some(run_dir))?;
     if crate::snapshot::paths(top, &reviewed, &after)?
         .iter()
         .any(|path| paths.contains(path))

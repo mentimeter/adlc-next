@@ -248,7 +248,12 @@ impl Record {
 
     /// Without a statement commit, the test and test data files that the change adds or edits
     /// in the working tree, with their digests now, as `test-first` reads them.
-    fn in_worktree(top: &Path, base: &str, changed: Option<&[String]>) -> Result<Self, PackError> {
+    fn in_worktree(
+        top: &Path,
+        run_dir: &Path,
+        base: &str,
+        changed: Option<&[String]>,
+    ) -> Result<Self, PackError> {
         let globs = crate::steps::may_write_test_first();
         let data = crate::test_data::TestData::at_base(top, base)?;
         let at_base = committed(top, base);
@@ -256,7 +261,7 @@ impl Record {
         let mut paths = Vec::new();
         let changed = match changed {
             Some(paths) => paths.to_vec(),
-            None => crate::changes::changed_files(top, base)?,
+            None => crate::changes::changed_files_in(top, run_dir, base)?,
         };
         for path in changed {
             if !top.join(&path).is_file() {
@@ -309,7 +314,7 @@ impl Record {
         let top = ctx.top;
         let base = crate::changes::base(ctx.run_dir)?;
         let Some(commit) = ctx.frozen_at.as_deref() else {
-            return Self::in_worktree(top, &base, changed);
+            return Self::in_worktree(top, ctx.run_dir, &base, changed);
         };
         if ctx.config_only_no_test {
             config_only_holds(ctx, &base, commit)?;

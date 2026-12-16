@@ -659,7 +659,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
 }
 /// A new review state at round 1 on the current tree.
 fn fresh(ctx: &StepContext) -> Result<State> {
-    let tree = crate::snapshot::tree(ctx.top)?;
+    let tree = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     crate::config::check_at(ctx.top, ctx.base)?;
     let chosen = if ctx.kind == Kind::Review {
         let mut choices =
@@ -729,7 +729,7 @@ fn fresh(ctx: &StepContext) -> Result<State> {
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
-    let tree = crate::snapshot::tree(ctx.top)?;
+    let tree = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     if tree == state.to {
         state.restate = false;
         return Ok(Action::Pass);
@@ -761,7 +761,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.not_run_reason = Some(NO_SUBAGENTS.into());
         return Ok(Action::NotRun);
     }
-    if crate::snapshot::tree(ctx.top)? != state.to {
+    if crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))? != state.to {
         return Err(format!(
             "The change moved during {}. Restore the reviewed tree, then call done; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
             ctx.kind.id()
@@ -971,7 +971,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.results.push(result);
     }
     state.results.sort_by(|a, b| a.id.cmp(&b.id));
-    if crate::snapshot::tree(ctx.top)? != state.to {
+    if crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))? != state.to {
         return owner(
             ctx,
             state,
@@ -1181,7 +1181,7 @@ pub(crate) fn restore_for(
 /// Takes the answers of every waiting reviewer at once, in any order. A missing, unproven or
 /// invalid answer refuses `done`, names each such reviewer and takes no answer.
 fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
-    let after = crate::snapshot::tree(ctx.top)?;
+    let after = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
     let waiting = waiting_reviewers(state);
     let keep = match waiting.as_slice() {
@@ -1472,13 +1472,13 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
     state::write(ctx.run_dir, &ctx.kind.file("-findings.json"), &findings)?;
     // Leave any prior verdict reply untouched. The verifier must change it
     // from this snapshot and use this round's finding ids.
-    state.to = crate::snapshot::tree(ctx.top)?;
+    state.to = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     clear_dispatch_issued(ctx, state.round, "verifier")?;
     state.phase = Phase::Verifying;
     Ok(Action::Continue)
 }
 fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
-    let after = crate::snapshot::tree(ctx.top)?;
+    let after = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     let filename = ctx.kind.file("-verdicts.json");
     let response_path = format!(".adlc/changes/{}/{filename}", ctx.folder);
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
@@ -1629,7 +1629,7 @@ fn start_dismissal(
 }
 /// Take the dismissal check's answer, then settle the verifier's decisions.
 fn dismiss(ctx: &StepContext, state: &mut State) -> Result<Action> {
-    let after = crate::snapshot::tree(ctx.top)?;
+    let after = crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))?;
     let path = answer_path(ctx.folder, state.round, crate::dismissal::ROLE);
     let role = format!("reviewer.{}", crate::dismissal::ROLE);
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
@@ -1750,8 +1750,9 @@ fn settle(
 }
 fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     // Saved permissions cannot widen when the repository changes during a fix.
-    let after = crate::fix::check_fix(
+    let after = crate::fix::check_fix_in(
         ctx.top,
+        Some(ctx.run_dir),
         &state.to,
         &state.may_write,
         &frozen_for(state, ctx.folder),
@@ -1769,7 +1770,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Err(failure);
         }
         clear_rerun_failure(ctx.run_dir, ctx.kind)?;
-        if crate::snapshot::tree(ctx.top)? != after {
+        if crate::snapshot::tree_in(ctx.top, Some(ctx.run_dir))? != after {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }

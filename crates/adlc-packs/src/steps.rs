@@ -107,7 +107,7 @@ pub fn statement_replaced_checks(
     run_dir: &Path,
 ) -> Result<Vec<serde_json::Value>, PackError> {
     let base = changes::base(run_dir)?;
-    let files = changes::changed_files(top, &base)?;
+    let files = changes::changed_files_in(top, run_dir, &base)?;
     let plan = static_check_plan(top, run_dir, &base, &files, false)?;
     Ok(plan.replaced)
 }
@@ -122,7 +122,7 @@ pub fn statement_test_scope(
     top: &Path,
     run_dir: &Path,
 ) -> Result<Option<serde_json::Value>, PackError> {
-    let files = changes::changed_files(top, &changes::base(run_dir)?)?;
+    let files = changes::changed_files_in(top, run_dir, &changes::base(run_dir)?)?;
     let selected = config::select_test_command(top, config::At::Run(run_dir), &files)?;
     Ok(selected.and_then(|test| test.scope_evidence()))
 }
@@ -159,7 +159,7 @@ fn change_dir(ctx: &Ctx) -> PathBuf {
     ctx.top.join(".adlc/changes").join(ctx.folder)
 }
 fn changed(ctx: &Ctx) -> Result<Vec<String>, PackError> {
-    changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)
+    changes::changed_files_in(ctx.top, ctx.run_dir, &changes::base(ctx.run_dir)?)
 }
 pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> PackError {
     PackError::new(
@@ -684,8 +684,11 @@ pub(crate) fn test_file_checks(
                 if let Some(file) = &check.lint {
                     let report = guard_test_file_check(ctx, frozen, format, || {
                         limits(ctx, "test-first", &id)?;
-                        let mut changed =
-                            changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+                        let mut changed = changes::ChangeSnapshot::read_in(
+                            ctx.top,
+                            ctx.run_dir,
+                            &changes::base(ctx.run_dir)?,
+                        )?;
                         let docs = test_lint_docs(pack, file, resolved.source, &choice)?;
                         crate::lint::run_files(ctx.top, &mut changed, docs, files, None)
                     })?;
@@ -2482,7 +2485,7 @@ fn build_checked<'a>(
     full: bool,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
     let before_base = changes::base(ctx.run_dir)?;
-    let changed = changes::ChangeSnapshot::read(ctx.top, &before_base)?;
+    let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)?;
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
@@ -2633,7 +2636,7 @@ fn build_checked<'a>(
     // it below, as every run did before.
     let result = result.map_err(|mut error| {
         if error.kind != crate::ErrorKind::Setup
-            && let Ok(now) = changes::ChangeSnapshot::read(ctx.top, &before_base)
+            && let Ok(now) = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)
                 .and_then(|snapshot| snapshot.snapshot())
             && let Ok(paths) = without_check_outputs(
                 ctx.top,
@@ -2667,7 +2670,8 @@ fn build_checked<'a>(
         // included, is the tree that they started on. Tests can write files,
         // such as snapshots. Nothing between the commands and this read
         // writes the work tree, so it is the tree that the commands left.
-        let mut after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+        let mut after =
+            changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &changes::base(ctx.run_dir)?)?;
         let now = after.snapshot()?;
         let passed = if now == before { passed } else { Vec::new() };
         let moved = changes::differ(&before, &now);
@@ -2675,7 +2679,11 @@ fn build_checked<'a>(
         let paths = without_check_outputs(ctx.top, ctx.run_dir, &before, moved)?;
         if paths.len() != count {
             // The core removed a declared output, so read the tree again.
-            after = changes::ChangeSnapshot::read(ctx.top, &changes::base(ctx.run_dir)?)?;
+            after = changes::ChangeSnapshot::read_in(
+                ctx.top,
+                ctx.run_dir,
+                &changes::base(ctx.run_dir)?,
+            )?;
         }
         if !paths.is_empty() {
             return Err(code_changed(
@@ -2990,7 +2998,8 @@ pub fn may_write_mutation_in_use(top: &Path, run_dir: &Path) -> Vec<String> {
     let Ok(packs) = manifest::builtin() else {
         return all();
     };
-    let Ok(files) = changes::base(run_dir).and_then(|base| changes::changed_files(top, &base))
+    let Ok(files) =
+        changes::base(run_dir).and_then(|base| changes::changed_files_in(top, run_dir, &base))
     else {
         return all();
     };
@@ -3113,7 +3122,7 @@ fn owned_files<'a>(
 
 pub fn static_check_instruction(top: &Path, run_dir: &Path) -> Result<Option<String>, PackError> {
     let base = changes::base(run_dir)?;
-    let files = changes::changed_files(top, &base)?;
+    let files = changes::changed_files_in(top, run_dir, &base)?;
     let packs = manifest::builtin()?;
     let overrides = config::static_checks(top, config::At::Run(run_dir), packs)?;
     let resolver = Resolver::new(top, &base, &overrides);
@@ -3307,7 +3316,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {
-        let changed = changes::ChangeSnapshot::read(ctx.top, &base)?;
+        let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &base)?;
         (changed.snapshot()?, changed)
     };
     // A command that edits the tests it runs cannot prove them.
