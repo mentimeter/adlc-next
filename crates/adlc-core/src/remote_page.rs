@@ -21,9 +21,10 @@ const BOUND: &str = "What the click does (checked again before it signs):";
 const REASON: usize = 300;
 
 /// The fields of a request, apart from `action` and `run`, and the actions that take each.
-const FIELDS: [(&str, &[Action]); 11] = [
+const FIELDS: [(&str, &[Action]); 12] = [
     ("branch", &[Action::Approve]),
     ("items", &[Action::Reopen]),
+    ("head", &[Action::Reopen]),
     ("question", &[Action::Answer]),
     ("generation", &[Action::Answer]),
     ("answers", &[Action::Answer]),
@@ -111,6 +112,7 @@ pub fn parse(params: &Value) -> Result<Value, Refusal> {
         let ok = match key.as_str() {
             "branch" => text(remote_decision::plain_branch),
             "items" => list(remote::item_id),
+            "head" => text(adlc_evidence::object_id),
             "addresses" => list(remote::proxy_address),
             "question" => text(remote::handover_question),
             "generation" => text(remote::generation),
@@ -183,6 +185,7 @@ fn prepare(repo: &Repo, parsed: &Value) -> Result<remote_decision::Prepared, Ref
         branch: parsed["branch"].as_str(),
         key: None,
         items: &items,
+        head: parsed["head"].as_str(),
         question: parsed["question"].as_str(),
         generation: parsed["generation"].as_str(),
         answers: parsed["answers"].as_u64(),
@@ -211,7 +214,13 @@ fn command(parsed: &Value) -> String {
     let field = |key: &str| quote(parsed[key].as_str().unwrap_or_default());
     match parsed["action"].as_str().unwrap_or_default() {
         "approve" => format!("adlc-next approve --remote {} --run {run}", field("branch")),
-        "reopen" => format!("adlc-next reopen --remote --run {run} {}", list("items")),
+        "reopen" => match parsed["head"].as_str() {
+            Some(head) => format!(
+                "adlc-next reopen --remote --run {run} --head {head} {}",
+                list("items")
+            ),
+            None => format!("adlc-next reopen --remote --run {run} {}", list("items")),
+        },
         "answer" => format!(
             "adlc-next answer --remote --run {run} --generation {} --answers {} {} {}",
             field("generation"),

@@ -288,7 +288,19 @@ impl Engine {
         let late_test_first = step == "test-first" && st.minimal_head.is_some();
         const PROOF_TREE: &str =
             "The new test must fail on the run's starting tree. It may already pass at HEAD.";
-        if late_test_first
+        let approved_no_test = step == "test-first"
+            && crate::build_steps::approved_no_test(&crate::steps::CheckCtx {
+                eval: self.eval.as_ref(),
+                top: &repo.top,
+                run: &st.run,
+                state_dir: &state_dir,
+                answers: &st.answers,
+                on_done: false,
+            })
+            .is_some();
+        if approved_no_test {
+            instruction = crate::build_steps::NO_TEST_APPROVED_INSTRUCTION.into();
+        } else if late_test_first
             && crate::signals::no_test_proof(&repo.top, st, &state_dir)
                 .ok()
                 .flatten()

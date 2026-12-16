@@ -2240,7 +2240,8 @@ run's starting commit to HEAD:
 
 A pass without proof:
 
-- writes `no-test-proof` evidence on the `test-first` statement: `{"schema":"adlc.no-test-proof/1","reason":"…"}`;
+- writes `no-test-proof` evidence on the `test-first` statement:
+  `{"schema":"adlc.no-test-proof/1","kind":"no-production-change","reason":"…","head":"…"}`;
 - records no test scope, because no test command ran;
 - needs the ticket to match its seal, and locks it. It runs none of the other `test-first` checks, such as outside
   states, test lint or format: without production code, no state is left to prove, and `static-checks` and review
@@ -2254,6 +2255,23 @@ or to stop the run and start a new one that proves the change with a failing tes
 round. Review and mutation fixes are checked as in any run.
 
 Before `build`, nothing changes: a `test-first` with nothing built yet still needs a failing test.
+
+#### No new test
+
+A change can keep every behavior, as a refactor does. A failing test cannot exist for it, so the owner can approve
+that it needs none. The plan says so in `## Behavior choices`, as config-only existing work does:
+`- No new test: <reason>`.
+
+`test-first` then passes without a failing test when all of these hold:
+
+- the run is not existing work, which has its own config-only rule (§6, "Existing work");
+- the spec holds one nonblank `- No new test:` line;
+- the latest plan approval covers the current plan, and a person signed it.
+
+The pass writes `no-test-proof` evidence with kind `approved` and the owner's reason. Unlike a pass after a build with
+no production code, the build may change production code: the build's tests, `mutation` and review still check it. The
+gate accepts the `test-first` statement without a changed test only with a person's certified approval of a plan
+that holds the reason.
 
 #### `test-first`: outside states
 
@@ -5657,7 +5675,7 @@ It refuses, and writes nothing, in these cases:
 | `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
-| `head-moved` | The recorded head is not the certified commit. Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or commits follow the certificate, and the reopen comes from the core's page or a remote decision. |
+| `head-moved` | The recorded head is not the certified commit. Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit follows the certificate. Or commits follow it, and a remote decision names no `head`. |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
 | `bad-request` | No item, a repeated item or more than 20 items. |
@@ -5710,13 +5728,15 @@ refusing them:
   `{sha, subject}` entries, oldest first, with scrubbed subjects.
 - The round's `build`, `static-checks`, `mutation` and `review` check the adopted commits with the builder's own
   changes, as one diff since the certificate. Its certificate covers them.
-- Only a reopen from the owner's words in chat or from the terminal adopts. The core's page and a remote decision bind
-  the certified head, so they refuse `head-moved` while commits follow it. The next action names the owner's words.
-- The owner sees the commits before deciding. The `feedback` reply lists them under `reopen.adopted`, the terminal
-  prompt lists each one, and the reopen reply names them under `adopted`.
-
-Known limit: the reopen question binds the certified commit and the round, not HEAD. A relay of the owner's words can
-adopt a commit made after the owner read the listing. The round's checks and review still cover that commit.
+- Each source binds the adopted commits:
+  - the owner's relayed words: the reopen question names HEAD, so words given before a later commit refuse
+    `stale-reopen`;
+  - the core's page: it shows each adopted commit, and its binding holds them, so a later commit makes the page
+    stale;
+  - a remote decision: it names `head`. Without `head`, it refuses `head-moved` while commits follow the
+    certificate. The gate checks that the round record's `head` is the signed one;
+  - the terminal: the prompt lists each adopted commit before the person types `reopen`.
+- The `feedback` reply lists the commits under `reopen.adopted`, and the reopen reply names them under `adopted`.
 
 The round's `build` packet:
 
@@ -8491,7 +8511,7 @@ reads it, and the run never acts on it (§10, "Owner countersignature").
 | `adlc-next approve --remote BRANCH --run ID [--key PATH]` | An approval of the plan that `BRANCH` on origin holds for the run |
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
-| `adlc-next reopen --remote --run ID ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...` |
+| `adlc-next reopen --remote --run ID [--head COMMIT] ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...`. `--head` names the pull request's head after the certified commit, whose commits the round adopts (§6, "Commits made after the certificate") |
 | `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
 | `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 | `adlc-next delegate --remote --run ID [--key PATH]` | A delegation of the run's signer key, for a run whose plan the express lane or the human gate policy approves (§9.3, "Delegated run signers") |
@@ -9553,6 +9573,8 @@ the same code. It reads the pull request's feedback from GitHub as `feedback` do
 - the pull request head, which is the full certified commit;
 - the round number and the `pullRequest.feedbackRounds` limit;
 - for each picked item, its id, author, group and the first 120 characters of its first line;
+- each commit after the certificate that the round adopts, with its subject (§6, "Commits made after the
+  certificate");
 - what the round does, and that the core signs it as the owner's decision with the source chat.
 
 The agent's reason comes last, after the checked facts, labelled `Agent's reason (unverified)`. It is cut at 300
@@ -9573,7 +9595,8 @@ The buttons are `Yes, reopen this run` and `Keep the run finished`.
 - the pull request number and address;
 - the pull request head, which is the certified commit;
 - the round;
-- the picked items, each with every field that the round record keeps, its full text included.
+- the picked items, each with every field that the round record keeps, its full text included;
+- the adopted commits, when commits follow the certificate.
 
 **The click.** The page follows the rules of `confirm` above: one current page for each session, a forwarded nonce,
 single use and expiry. Then the core acts in this order:
@@ -9595,8 +9618,8 @@ Every refusal writes nothing. A changed bound value refuses `confirmation-stale`
 - a changed run, holder, branch or worktree;
 - under the run lock, a moved HEAD or a changed working tree.
 
-The other checks keep their own codes. A removed item refuses `unknown-feedback-item`. A pull request with commits
-after the certified commit, or HEAD away from it before the lock, refuses `head-moved`. A closed pull request refuses
+The other checks keep their own codes. A removed item refuses `unknown-feedback-item`. A pull request head that is
+neither the certified commit nor HEAD, or a HEAD that does not continue the certified commit, refuses `head-moved`. A closed pull request refuses
 `pull-request-closed`. A newer page refuses `confirmation-superseded`, and an expired one `confirmation-expired`.
 
 **The reply** is a summary, not a step packet. It has `run`, `round`, `items`, `steps`, `commit`, `action: reopen` and
@@ -9619,7 +9642,7 @@ decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). T
 | Field | Value |
 |---|---|
 | `run` | The id of the finished run. |
-| `question` | The run's **reopen question**: `reopen-`, the first 12 hex digits of the certified commit, `-` and the round that it opens, such as `reopen-0123456789ab-1`. The `feedback` reply names it in `reopen.question` (§6, "`pull-request`: feedback"). |
+| `question` | The run's **reopen question**: `reopen-`, the first 12 hex digits of HEAD, `-` and the round that it opens, such as `reopen-0123456789ab-1`. HEAD is the certified commit, or the last commit after it that the round adopts. The `feedback` reply names it in `reopen.question` (§6, "`pull-request`: feedback"). |
 | `items` | 1 to 20 distinct item ids from `adlc-next feedback`, as for kind `reopen`. Claude Code's tool takes them as one text, separated by spaces or commas. |
 | `reply` | The owner's words, verbatim. |
 
@@ -9656,8 +9679,14 @@ certificate, and pushes a new certificate to the same pull request. Nobody edits
 - HEAD is the certified commit or continues it.
 
 The message names the run and the pull request. The next action names `adlc-next feedback --run <id>` and the run's
-reopen question, and says to switch to a new branch for separate work, or when that pull request is merged or closed.
-The core does not read the pull request's state at `start`. A stacked run on a new branch is not refused.
+reopen question, and says to switch to a new branch for separate work.
+
+`start` does not steer when the pull request cannot take a round:
+
+- The certified commit is on origin's default branch (`refs/remotes/origin/HEAD`): the pull request merged.
+- The host says that the pull request is closed or merged.
+
+A failed host read counts as open, so `start` refuses. A stacked run on a new branch is not refused.
 Anything that the core cannot read leaves `start` alone.
 
 Commits made after the certificate join the round (§6, "Commits made after the certificate").
@@ -9677,7 +9706,7 @@ holds shell syntax or starts like an option. The agent cannot name the key.
 |---|---|
 | `approve` | `branch`, required |
 | `stop`, `archive`, `delegate`, `countersign` | none |
-| `reopen` | `items`, required: 1 to 20 item ids |
+| `reopen` | `items`, required: 1 to 20 item ids; `head`, optional: a full commit id |
 | `answer` | `question`, `generation`, `answers` (a number) and `answer`, all required |
 | `update-core` | `tag` and `target`, required; `downgrade`, optional, `true` or `false` |
 | `repin` | `routes` and `addresses`, both required |
@@ -9803,6 +9832,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `signals` | For `approve` only: the gated signals (§7.1) that the approval covers, a list of distinct ids, which may be empty. `approve --remote` always writes it. An approval without it covers no gated signal |
 | `signer`, `signerExpires` | For `approve`, optional, both or neither. For `delegate`, both required. No other action has them. `signer` is the run's signer key that the owner delegates (§9.3, "Delegated run signers"): `ssh-ed25519`, one space and the 68 base64 characters of the key, with no comment. `signerExpires` is the UTC time before which a statement that the key signs can certify. It is after `issued` and at most seven days later |
 | `commit` | For `reopen` and `countersign` only, required, 40 or 64 lowercase hex digits. For `reopen`: the certified commit. For `countersign`: the commit of the run's closing statement at the tip of its certificate chain (§10, "Owner countersignature") |
+| `head` | For `reopen` only, optional, 40 or 64 lowercase hex digits, not `commit`. HEAD of the run's branch after the certified commit: the round adopts the commits up to it |
 | `round` | For `reopen` only, required: the feedback round that the decision opens, a whole number from 1 to 20 |
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
 | `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
@@ -9861,7 +9891,8 @@ decision were there, and the next call tries again.
    generation, answers or answer.
 8. For `reopen`: `commit` is the subject of the certificate at the tip of the run's chain, `round` is the number of
    the chain's `feedback-round` statements plus one, and `question` is the reopen question of that commit. A chain
-   that does not end with a certificate binds no reopen.
+   that does not end with a certificate binds no reopen. A `head` must be the run's HEAD. Without `head`, HEAD must be
+   the certified commit.
 9. For `answer`: the run is open, `question` is an open handover question, `generation` is the generation that the
    core recorded for this instance of the question, `answers` is the number of answers that the run holds for the
    question id, and the question offers `answer`. A question that has an away,
@@ -18078,6 +18109,8 @@ A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exem
 
 - The gate requires no `pull-request` statement. The ticket's planned steps omit this personal workflow tail. The
   certificate stays the last statement.
+- A `test-first` statement with `no-test-proof` evidence adds a status comment line: `test-first passed without a
+  failing test:` and its reason. The run report marks the step `pass, no failing test needed`.
 - A run whose ticket records `build` needs a certificate and no `minimal` statement, also when its signals derive no
   step. This is a run whose planner retracted every judgment signal (§5). The ticket's checked steps are still
   required. [`required_steps`](../crates/adlc-gate/src/checks.rs) holds the rule.

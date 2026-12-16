@@ -6045,6 +6045,21 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     );
     assert_eq!(rounds(&run), 0, "a refused decision writes nothing");
 
+    // A commit made after the certificate joins the round only when the owner signs its head.
+    let adopted = run
+        .repo
+        .commit("ANSWER.md", "answer() returns the expected value.\n");
+    owner.push_signed(
+        &run.remote,
+        id,
+        &owner.key,
+        &reopen_decision(id, &certified, 1, &["review-comment-61"], '4'),
+        "20260101T000004Z",
+    );
+    let reply = run.call_with_envs(&["status"], &envs);
+    assert_eq!(remote_outcomes(&reply), ["head-moved"], "{reply}");
+    assert_eq!(rounds(&run), 0, "a refused decision writes nothing");
+
     // The owner signs from their own clone; the run reopens once.
     let clone = owner.dir.path.join("owner-clone");
     git_in(
@@ -6072,6 +6087,8 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
             "--remote",
             "--run",
             id,
+            "--head",
+            &adopted,
             "review-comment-61",
             "comment-72",
             "--key",
@@ -6104,6 +6121,7 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     );
     let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
     assert_eq!(record["remote"]["id"], signed["decision"], "{record}");
+    assert_eq!(record["head"], adopted.as_str(), "{record}");
     let picked: Vec<_> = record["items"]
         .as_array()
         .unwrap()

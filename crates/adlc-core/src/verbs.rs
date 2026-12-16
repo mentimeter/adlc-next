@@ -344,12 +344,13 @@ pub const VERBS: &[Verb] = &[
         flags: &[
             valued("--run", Values::Runs),
             flag("--remote"),
+            valued("--head", Values::Free),
             valued("--key", Values::Free),
         ],
         args: &[],
         help: "  reopen [--run ID] ITEM...
                           reopen a finished run to address feedback items, in a person's terminal
-  reopen --remote --run ID ITEM... [--key PATH]
+  reopen --remote --run ID [--head COMMIT] ITEM... [--key PATH]
                           sign a reopen for a run on another machine, in a person's terminal",
     },
     Verb {

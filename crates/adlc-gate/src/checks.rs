@@ -65,6 +65,23 @@ fn required_steps(
     Ok(required)
 }
 
+/// The kind and the reason that a `no-test-proof` evidence entry records, when the entry is
+/// valid. An entry without a kind is a run that changed no production code.
+fn no_test_proof_record(bytes: &[u8]) -> Option<(String, String)> {
+    let record: Value = serde_json::from_slice(bytes).ok()?;
+    if record["schema"] != "adlc.no-test-proof/1" {
+        return None;
+    }
+    let kind = record["kind"]
+        .as_str()
+        .unwrap_or("no-production-change")
+        .to_string();
+    let reason = record["reason"]
+        .as_str()
+        .filter(|reason| !reason.trim().is_empty())?;
+    Some((kind, reason.to_owned()))
+}
+
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
         || RECORDED_ONLY.contains(&step)
@@ -97,6 +114,9 @@ pub(crate) struct Checked {
     pub config_only_no_test: bool,
     /// The tests of `test-first` that a later commit changed. A notice; it never fails.
     pub changed_tests: Vec<String>,
+    /// The reason of a `test-first` that passed without a failing test (contract §6,
+    /// "`test-first` after `build`"). A notice; it never fails.
+    pub no_test_proof: Option<String>,
     /// The Appendix checks in spec.md differ from the approved ones. A notice; it never fails.
     pub changed_checks: bool,
     /// One comment line per flaky pass at build, in chain order.
@@ -703,10 +723,14 @@ pub(crate) fn check(
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
     let mut approved_config_reason = false;
+    // A person approved `- No new test:` in a run that is not existing work (contract §6, "No
+    // new test"). The plan approval comes before `test-first` in `latest`, so it is set first.
+    let mut approved_no_test = false;
     let mut proof_subject = None;
     let mut checks_not_frozen = false;
     let mut changed_checks = false;
     let mut changed_tests = Vec::new();
+    let mut no_test_proof = None;
     for statement in latest.values() {
         // Waivers and the statements they waive were checked with their waiver.
         if statement.predicate.step == adlc_evidence::WAIVER_STEP
@@ -772,6 +796,10 @@ pub(crate) fn check(
         if statement.predicate.result == StepResult::Pass {
             match statement.predicate.step.as_str() {
                 "test-first" => {
+                    let record = evidence_blob(reader, top, id, statement, "no-test-proof")
+                        .and_then(|bytes| no_test_proof_record(&bytes));
+                    let approved = approved_no_test
+                        && record.as_ref().is_some_and(|(kind, _)| kind == "approved");
                     let (_, changed) = test_first_tests(
                         top,
                         change_context,
@@ -779,12 +807,13 @@ pub(crate) fn check(
                         head,
                         "test-first",
                         signals.contains(SignalId::BehaviorChange),
-                        false,
+                        approved,
                         Some((mutation_tree.as_deref(), &is_test)),
                         &policy.test_data,
                         &mut findings,
                     )?;
                     changed_tests.extend(changed);
+                    no_test_proof = record.map(|(_, reason)| reason);
                 }
                 "base-proof" => proof_subject = Some((subject, *statement)),
                 _ => {}
@@ -863,6 +892,19 @@ pub(crate) fn check(
                     approval.checks.is_some_and(|approved| approved != checks)
                 });
                 express_approved = express_signed;
+                if !existing
+                    && spec
+                        .config_no_test_reason()
+                        .is_some_and(|reason| !reason.trim().is_empty())
+                    && let Some((_, entry)) = statements
+                        .iter()
+                        .zip(&report.signatures.commits)
+                        .rfind(|(s, _)| s.predicate.step == "plan-approval")
+                    && entry.outcome == adlc_evidence::Outcome::Certified
+                    && adlc_evidence::actor(top, &entry.sha)? == "person"
+                {
+                    approved_no_test = true;
+                }
                 if existing
                     && spec
                         .config_no_test_reason()
@@ -986,6 +1028,7 @@ pub(crate) fn check(
         grant: grant.map(|(id, _)| id),
         config_only_no_test,
         changed_tests,
+        no_test_proof,
         changed_checks,
         flaky,
         unproven,
@@ -1660,8 +1703,17 @@ fn remote_reopens(
             continue;
         }
         // The round holds exactly the items that the owner signed.
-        let signed = Decision::parse(decision_record.decision.as_bytes())
-            .ok()
+        let parsed = Decision::parse(decision_record.decision.as_bytes()).ok();
+        // Adopted commits need the head that the owner signed (contract §6, "Commits made
+        // after the certificate").
+        let signed_head = parsed.as_ref().and_then(|decision| decision.head.clone());
+        if record["head"].as_str() != signed_head.as_deref() {
+            violations.push(fail(
+                "its round adopts commits up to a head that the owner did not sign.",
+            ));
+            continue;
+        }
+        let signed = parsed
             .and_then(|decision| decision.items)
             .unwrap_or_default();
         let mut signed_sorted = signed.clone();
@@ -2636,7 +2688,8 @@ fn test_first_tests(
             .files
             .iter()
             .any(|f| f.status != Status::Deleted && paths.contains(&f.path));
-    let skipped = step == "base-proof" && needs_test && config_only;
+    // `config_only` at `test-first` is a person's approved `- No new test:` reason.
+    let skipped = matches!(step, "base-proof" | "test-first") && needs_test && config_only;
     if needs_test && !skipped {
         findings.push(format!(
             "No changed test at {step}; write the failing test and restart the run."
@@ -2779,6 +2832,40 @@ fn grown_at_mutation(
 mod tests {
     use super::*;
     use crate::git::test_repo as repo;
+
+    #[test]
+    fn a_no_test_proof_entry_names_its_kind_and_reason_only_when_valid() {
+        for (name, bytes, record) in [
+            (
+                "no production change",
+                &br#"{"schema":"adlc.no-test-proof/1","kind":"no-production-change","reason":"Only docs.","head":"a"}"#[..],
+                Some(("no-production-change", "Only docs.")),
+            ),
+            (
+                "approved",
+                &br#"{"schema":"adlc.no-test-proof/1","kind":"approved","reason":"A refactor.","head":"a"}"#[..],
+                Some(("approved", "A refactor.")),
+            ),
+            (
+                "other schema",
+                &br#"{"schema":"adlc.base-proof/1","reason":"Only docs."}"#[..],
+                None,
+            ),
+            (
+                "blank reason",
+                &br#"{"schema":"adlc.no-test-proof/1","reason":" "}"#[..],
+                None,
+            ),
+            ("not JSON", &b"no"[..], None),
+        ] {
+            let found = no_test_proof_record(bytes);
+            assert_eq!(
+                found.as_ref().map(|(kind, reason)| (kind.as_str(), reason.as_str())),
+                record,
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn required_statements_follow_signals_and_the_ticket() {

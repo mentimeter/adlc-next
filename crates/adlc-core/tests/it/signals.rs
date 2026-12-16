@@ -5057,6 +5057,86 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
     }
 }
 
+/// Section 6, "No new test". A person approves `- No new test:` for a change that keeps
+/// behavior, such as a refactor. `test-first` then asks for no failing test, the build may change
+/// production code, and mutation still checks the changed lines.
+#[test]
+fn an_approved_no_new_test_reason_needs_no_failing_test_and_keeps_mutation() {
+    if signing_fixture::isolated(
+        "signals::an_approved_no_new_test_reason_needs_no_failing_test_and_keeps_mutation",
+    ) {
+        return;
+    }
+    let mut r = Run::new("signals-approved-no-new-test");
+    r.key.clear();
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", "Improve the list"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    support::planning::write_plan(&r.repo, &id);
+    std::fs::write(
+        r.repo.join(format!(".adlc/changes/{id}/spec.md")),
+        support::planning::SPEC
+            .replace("cargo test", "git --version")
+            .replace(
+                "- Rows export as plain text.\n",
+                "- Rows export as plain text.\n- No new test: The change renames a private helper and keeps every behavior.\n",
+            ),
+    )
+    .unwrap();
+    let (ticket_path, mut ticket) = ticket_at(&r, &id);
+    ticket["signals"] = json!([]);
+    ticket["retractions"] = json!([
+        {"id": "unclear-request", "reason": "The spec names one outcome."},
+        {"id": "outside-dependency", "reason": "The change reads only local files."}
+    ]);
+    std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    let packet = r.done_past_premortem();
+    assert_eq!(packet["step"], "test-first", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("The approved plan says that no new test is needed."),
+        "{packet}"
+    );
+    let build = r.call(&["done"]);
+    assert_eq!(build["step"], "build", "{build}");
+    let chain = r.chain(&id);
+    let statement = chain
+        .iter()
+        .find(|s| s["predicate"]["step"] == "test-first")
+        .expect("a test-first statement");
+    assert!(
+        statement["predicate"]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "no-test-proof"),
+        "{statement}"
+    );
+    assert!(
+        r.saved(&id)["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mutation"))
+    );
+    // Production code may change at build: the approval covers it.
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::write(r.repo.join("src/export.js"), "export const rows = 1;\n").unwrap();
+    r.commit_all();
+    let checked = r.call(&["done"]);
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_ne!(checked["step"], "build", "{checked}");
+}
+
 #[test]
 fn the_planner_cannot_retract_a_rule_signal() {
     if signing_fixture::isolated("signals::the_planner_cannot_retract_a_rule_signal") {
