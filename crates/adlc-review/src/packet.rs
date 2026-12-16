@@ -880,16 +880,14 @@ impl Packet {
     /// Review rules always come from base; new run documents have no base blob yet.
     pub fn build(top: &Path, base: &str, from: &str, run: &str, round: u8) -> Result<Self> {
         let to = snapshot::tree(top)?;
-        Self::between(top, base, from, &to, run, run, round, &to)
+        Self::between(top, base, from, &to, (run, run), round, &to)
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn between(
         top: &Path,
         base: &str,
         from: &str,
         to: &str,
-        run: &str,
-        folder: &str,
+        (run, folder): (&str, &str),
         round: u8,
         documents_from: &str,
     ) -> Result<Self> {

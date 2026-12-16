@@ -223,6 +223,12 @@ pub(crate) fn linear(request: &str) -> Option<NamedIssue> {
     })
 }
 
+/// The GitHub issue number that names a run, session title or worktree: a bare `#N`,
+/// `owner/repo#N`, or a GitHub issue URL. Used for naming (not issue fetching).
+pub(crate) fn github_number(request: &str) -> Option<u64> {
+    crate::session_title::issue_number(request).or_else(|| first(request).map(|r| r.number))
+}
+
 /// The folder name of a new run (contract §2, "Run folders"). A named Linear issue comes
 /// first, then the first GitHub issue, then the run's code alone. The name needs no read.
 pub(crate) fn folder_name(run: &str, request: &str) -> String {
@@ -230,10 +236,7 @@ pub(crate) fn folder_name(run: &str, request: &str) -> String {
     if let Some(issue) = linear(request) {
         return name(run, Some(Issue::Linear(&issue.reference)));
     }
-    name(
-        run,
-        first(request).map(|reference| Issue::GitHub(reference.number)),
-    )
+    name(run, github_number(request).map(Issue::GitHub))
 }
 
 /// True when the trimmed request is one issue reference and nothing else.

@@ -4652,11 +4652,15 @@ fn signal_write_interrupted_before_rename_accepts_previous_digest() {
     assert!(resumed["step"].is_null(), "{resumed}");
 }
 
-/// Replaces the run id, the scratch folder, hex digests and times, which differ between runs.
+/// Replaces the run id, folder, scratch folder, hex digests and times, which differ between runs.
 fn normalized(value: &Value, run: &str, repo: &str) -> Value {
+    let folder = adlc_evidence::run_folder::name(run, None);
     match value {
         Value::String(text) => {
-            let text = text.replace(repo, "<repo>").replace(run, "<run>");
+            let text = text
+                .replace(repo, "<repo>")
+                .replace(run, "<run>")
+                .replace(&folder, "<folder>");
             let digest = text.strip_prefix("sha256:").unwrap_or(&text);
             let hex = digest.len() >= 7 && digest.bytes().all(|b| b.is_ascii_hexdigit());
             let time = text.len() >= 20

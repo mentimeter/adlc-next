@@ -203,6 +203,150 @@ fn code_named_like_run_data_after_build_fails_verify() {
     }
 }
 
+#[test]
+fn run_folders_certify_readable_and_legacy_forms_and_refuse_conflicts() {
+    let code = adlc_evidence::run_folder::code(ID).unwrap();
+    let other_id = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1Y0";
+    let config = r#"{"signing":{"mode":"git","emailDomain":"example.org"}}"#;
+    let ticket_for = |id: &str| {
+        json!({"schema":"adlc.ticket/1","id":id,"title":"Synthetic change","request":{"text":"Change behavior","source":{"kind":"test","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}}}).to_string()
+    };
+
+    // Valid folder forms all certify cleanly.
+    for (label, folder) in [
+        ("linear", format!("ABC-12-{code}")),
+        ("github", format!("242-{code}")),
+        ("fallback", format!("t-{code}")),
+        ("legacy", ID.to_string()),
+    ] {
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(&folder)).unwrap();
+        std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        let base = repo.commit(".adlc/config.json", config);
+        repo.commit(
+            &format!(".adlc/changes/{folder}/ticket.json"),
+            &ticket_for(ID),
+        );
+        let first = repo.commit(
+            "tests/behavior.rs",
+            "#[test] fn behavior() { assert!(false); }\n",
+        );
+        let head = repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+        let mut f = Fixture {
+            repo,
+            base,
+            head,
+            first,
+            comments: FakeComments::default(),
+        };
+        let built = f.head.clone();
+        // Committing run data in the run's own readable folder keeps the patch id.
+        f.head = f
+            .repo
+            .commit(&format!(".adlc/changes/{folder}/spec.md"), "# Spec\n");
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{label}: {}", r.text);
+    }
+
+    // Readable folder holding a ticket with another id refuses.
+    {
+        let folder = format!("ABC-12-{code}");
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(&folder)).unwrap();
+        let base = repo.commit(".adlc/config.json", config);
+        let head = repo.commit(
+            &format!(".adlc/changes/{folder}/ticket.json"),
+            &ticket_for(other_id),
+        );
+        let f = Fixture {
+            repo,
+            base,
+            head: head.clone(),
+            first: head,
+            comments: FakeComments::default(),
+        };
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert!(r.text.contains("does not hold its run"), "{}", r.text);
+    }
+
+    // Two changed folders for the same run refuse.
+    {
+        let folder = format!("ABC-12-{code}");
+        let mut f = Fixture::standard();
+        std::fs::create_dir_all(f.repo.0.join(".adlc/changes").join(&folder)).unwrap();
+        f.head = f.repo.commit(
+            &format!(".adlc/changes/{folder}/ticket.json"),
+            &ticket_for(ID),
+        );
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert!(r.text.contains("Two folders hold run"), "{}", r.text);
+    }
+
+    // One unchanged folder on base + one added folder on head for the same run refuse.
+    {
+        let folder = format!("ABC-12-{code}");
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(ID)).unwrap();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(&folder)).unwrap();
+        repo.commit(".adlc/config.json", config);
+        let base = repo.commit(&format!(".adlc/changes/{ID}/ticket.json"), &ticket_for(ID));
+        let head = repo.commit(
+            &format!(".adlc/changes/{folder}/ticket.json"),
+            &ticket_for(ID),
+        );
+        let f = Fixture {
+            repo,
+            base,
+            head: head.clone(),
+            first: head,
+            comments: FakeComments::default(),
+        };
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert!(r.text.contains("Two folders hold run"), "{}", r.text);
+    }
+
+    // A sibling folder with the same 6-char code is NOT exempt from the patch id.
+    {
+        let own = format!("ABC-12-{code}");
+        let sibling = format!("XYZ-9-{code}");
+        let repo = Repo::new();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(&own)).unwrap();
+        std::fs::create_dir_all(repo.0.join(".adlc/changes").join(&sibling)).unwrap();
+        std::fs::create_dir_all(repo.0.join("tests")).unwrap();
+        let base = repo.commit(".adlc/config.json", config);
+        repo.commit(&format!(".adlc/changes/{own}/ticket.json"), &ticket_for(ID));
+        let first = repo.commit(
+            "tests/behavior.rs",
+            "#[test] fn behavior() { assert!(false); }\n",
+        );
+        let built = repo.commit("src.rs", "fn answer() -> u8 { 42 }\n");
+        let head = repo.commit(&format!(".adlc/changes/{sibling}/spec.md"), "other\n");
+        let f = Fixture {
+            repo,
+            base,
+            head,
+            first,
+            comments: FakeComments::default(),
+        };
+        f.chain_steps(STEPS, true, |_, st| {
+            if st.predicate.step == "build" {
+                st.subject[0].digest = subject(&f.repo.0, &built, Some(&f.base)).unwrap();
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Fail, "{}", r.text);
+        assert!(r.text.contains("patch id for `build`"), "{}", r.text);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn symlink_named_like_run_data_after_build_fails_verify() {

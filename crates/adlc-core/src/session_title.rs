@@ -135,7 +135,7 @@ pub(crate) fn request_label(
         .filter(|title| !title.is_empty());
     let issue = crate::named_issue::linear(&request)
         .map(|issue| issue.reference)
-        .or_else(|| issue_number(&request).map(|number| format!("#{number}")));
+        .or_else(|| crate::named_issue::github_number(&request).map(|number| format!("#{number}")));
     match (issue, title) {
         (Some(issue), Some(title)) => format!("{issue}{SEP}{title}"),
         (Some(issue), None) => issue,
@@ -394,6 +394,7 @@ mod tests {
                 Ok(None),
                 "ABC-12",
             ),
+            ("Fix example/widgets#17", Ok(None), "#17"),
             (
                 "Start the export for #123.",
                 Err(()),

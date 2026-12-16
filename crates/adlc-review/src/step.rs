@@ -685,8 +685,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ctx.base,
         &state.from,
         &state.to,
-        ctx.run,
-        ctx.folder,
+        (ctx.run, ctx.folder),
         state.round,
         &state.documents_from,
     )?;
@@ -1112,8 +1111,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ctx.base,
         &state.from,
         &state.to,
-        ctx.run,
-        ctx.folder,
+        (ctx.run, ctx.folder),
         state.round,
         &state.documents_from,
     )?;
@@ -1416,8 +1414,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             ctx.base,
             &state.from,
             &state.to,
-            ctx.run,
-            ctx.folder,
+            (ctx.run, ctx.folder),
             state.round,
             &state.documents_from,
         )?;

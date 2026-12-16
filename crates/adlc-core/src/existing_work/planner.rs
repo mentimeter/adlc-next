@@ -184,7 +184,13 @@ mod tests {
             let template = crate::planning::outside_states_brief(dispatch.brief, level);
             for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                 let brief = crate::planning::issue_brief(
-                    &dispatch, run, run, request, state_dir, "", &template, rules,
+                    &dispatch,
+                    (run, run),
+                    request,
+                    state_dir,
+                    "",
+                    &template,
+                    rules,
                 );
                 let case = format!("{level:?}, rules {rules:?}");
                 let words = word_count(&brief);

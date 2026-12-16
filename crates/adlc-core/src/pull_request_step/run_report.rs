@@ -547,6 +547,7 @@ mod tests {
         let secret = ["ghp", "_", &"a".repeat(36)].concat();
         let report = Report {
             run: "T-1".into(),
+            handle: Some("ABC-12".into()),
             title: hostile.into(),
             commit: "a".repeat(40),
             intent: Some(format!("{hostile} {secret}")),
@@ -585,6 +586,8 @@ mod tests {
             ..Report::default()
         };
         let html = report.render();
+        assert!(html.contains("<title>ABC-12 · "), "missing handle in title");
+        assert!(html.contains("<h1>ABC-12 · "), "missing handle in heading");
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
         assert!(html.contains("&lt;script&gt;"));

@@ -53,12 +53,13 @@ never renames it.
 | No issue | `t-k7q2mp` | `t-k7q2mp` |
 
 - A Linear issue wins over a GitHub issue.
-- `start` skips a new id whose code a folder in the working tree already has.
+- `start` skips a new id whose code a folder in the working tree or an existing run in the local run store already
+  has.
 - `state.json` records the folder as `folder`. Run packets show `folder` and `handle`.
 - A folder named by the run id is also the run's folder. Runs that older cores started keep that form.
 - A readable folder belongs to a run only when its `ticket.json` holds the run id and the code matches. The gate and
   the run-data exemption ([§9.2](#92-a-statement)) apply this rule.
-- In this contract, `<id>` in a path under `.adlc/changes/` names the run's folder.
+- In this contract, `<id>`, `<run>` or `<ticket id>` in a path under `.adlc/changes/` names the run's folder.
 
 A local `--run` takes a run id, or the handle, code or folder name of one run in the clone's run store, ignoring
 case. A bare issue number selects the run with that `#N` handle. Text that fits more than one run is a usage error
@@ -17325,8 +17326,10 @@ certificate.
 - The patch id keeps every whitespace byte. So a whitespace-only rewrite of the change gets a different patch id.
 - The `patch-id-whitespace.*` vectors pin both rules.
 
-The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<run>/<file>`. `<run>` is
-this run's ticket id, and it must be safe: ASCII letters, digits and hyphens only. `<file>` is one of:
+The patch id leaves out run data and nothing else. Run data is a file `.adlc/changes/<folder>/<file>`. `<folder>` is
+this run's single verified [run folder](#run-folders) in the committed tree (a readable folder whose `ticket.json`
+holds this run's id and whose code matches, or the folder named by the run id), and it must be safe: ASCII letters,
+digits and hyphens only. Two or more folders for the run leave out nothing. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
   `second-opinion-verdicts.json`, `premortem.json` or `premortem-cover.json`.
@@ -19369,8 +19372,8 @@ A stacked pull request carries the commits of its parent run. After the parent i
 request is retargeted to the base, the diff holds two or more changed `ticket.json` files. The gate then chooses one run.
 
 The gate reads each changed ticket's run from its [run folder](#run-folders): the folder name, or the `ticket.json` id
-for a readable folder. A readable folder whose ticket id does not have its code refuses. Two changed folders that hold
-one run refuse.
+for a readable folder. A readable folder whose ticket id does not have its code refuses. Two folders for one run in
+the head tree refuse, whether one or both changed in the diff.
 
 - A changed ticket is merged when the same ticket path exists on the base commit. The gate reads a merged ticket's
   `links.stack.parent` from the base, and the child's from the head.

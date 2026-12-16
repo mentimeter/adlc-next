@@ -733,9 +733,10 @@ fn quote(value: &str) -> String {
 /// `242-export-all-rows`. The issue is the Linear key, else the GitHub issue number. Links and
 /// issue references give no words. `None` when nothing is left.
 pub fn worktree_name(request: &str) -> Option<String> {
+    let scrubbed = crate::settings::scrub_title(request.trim_start());
     let line =
         crate::settings::scrub_title(crate::settings::first_title_line(request.trim_start()));
-    let linear = crate::named_issue::linear(&line).map(|issue| issue.reference);
+    let linear = crate::named_issue::linear(&scrubbed).map(|issue| issue.reference);
     let is_key = |token: &str| {
         linear.as_deref().is_some_and(|key| {
             token
@@ -745,7 +746,7 @@ pub fn worktree_name(request: &str) -> Option<String> {
     };
     let issue = match &linear {
         Some(key) => Some(key.to_ascii_lowercase()),
-        None => crate::session_title::issue_number(&line).map(|number| number.to_string()),
+        None => crate::named_issue::github_number(&scrubbed).map(|number| number.to_string()),
     };
     let words = line
         .split_whitespace()
@@ -1092,6 +1093,11 @@ mod tests {
                 "Export rows https://linear.app/acme/issue/ABC-12 for #242",
                 Some("abc-12-export-rows-for"),
             ),
+            (
+                "Export rows\n\nhttps://linear.app/acme/issue/ABC-12",
+                Some("abc-12-export-rows"),
+            ),
+            ("Fix example/widgets#17", Some("17-fix-example-widgets")),
             (
                 "Fix https://github.com/acme/app/issues/77 now",
                 Some("77-fix-now"),

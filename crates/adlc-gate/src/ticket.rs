@@ -30,16 +30,32 @@ pub(crate) fn find(top: &Path, base: &str, head: &str, diff: &Diff) -> Result<Fo
         .collect();
     let mut runs: Vec<(String, &str, &str)> = Vec::with_capacity(paths.len());
     for (folder, path) in paths {
+        if !adlc_evidence::run_folder::valid(folder) {
+            return Err(Error {
+                message: format!("Invalid run folder name {}.", crate::report::name(folder)),
+                next: "Restore the run folder name that start gave, commit it, then retry verify."
+                    .into(),
+            });
+        }
         let bytes = match git::file(top, head, path)? {
             Some(bytes) => Some(bytes),
             None => git::file(top, base, path)?,
         };
-        let id = adlc_evidence::run_folder::run_of(folder, bytes.as_deref()).ok_or_else(|| Error {
-            message: format!(
-                "The run folder {} does not hold its run: its ticket.json id does not end in the folder's code.",
-                crate::report::name(folder)
-            ),
-            next: "Restore the run folder name and its ticket.json that start gave, commit them, then retry verify.".into(),
+        let id = adlc_evidence::run_folder::run_of(folder, bytes.as_deref()).ok_or_else(|| {
+            let message = match bytes.as_deref() {
+                None => format!(
+                    "The run folder {} has no ticket.json.",
+                    crate::report::name(folder)
+                ),
+                Some(_) => format!(
+                    "The run folder {} does not hold its run: its ticket.json id does not end in the folder's code.",
+                    crate::report::name(folder)
+                ),
+            };
+            Error {
+                message,
+                next: "Restore the run folder name and its ticket.json that start gave, commit them, then retry verify.".into(),
+            }
         })?;
         if let Some((_, other, _)) = runs.iter().find(|(run, _, _)| *run == id) {
             return Err(Error {
@@ -54,19 +70,35 @@ pub(crate) fn find(top: &Path, base: &str, head: &str, diff: &Diff) -> Result<Fo
         }
         runs.push((id, folder, path));
     }
-    match runs.as_slice() {
-        [] => Err(Error {
+    let found = match runs.as_slice() {
+        [] => return Err(Error {
             message: "Expected one changed ticket.json; run adlc-next on this branch and commit its ticket.".into(),
             next: "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode.".into(),
         }),
-        [(id, folder, path)] => Ok(Found {
+        [(id, folder, path)] => Found {
             id: id.clone(),
             folder: (*folder).into(),
             ticket: read(top, head, id, path)?,
             stacked: None,
-        }),
-        _ => stacked(top, base, head, &runs),
+        },
+        _ => stacked(top, base, head, &runs)?,
+    };
+    let in_head = adlc_evidence::run_folder::in_tree(top, head, &found.id)?;
+    if in_head.len() > 1 {
+        return Err(Error {
+            message: format!(
+                "Two folders hold run {}: {}.",
+                crate::report::name(&found.id),
+                in_head
+                    .iter()
+                    .map(|name| crate::report::name(name))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
+            next: "Keep one folder for the run, remove the other from the branch, commit, then retry verify.".into(),
+        });
     }
+    Ok(found)
 }
 
 fn stacked(

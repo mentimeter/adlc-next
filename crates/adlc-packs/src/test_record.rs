@@ -371,7 +371,7 @@ fn config_only_holds(ctx: &crate::steps::Ctx, base: &str, commit: &str) -> Resul
         .as_ref()
         .ok_or_else(|| error("Config-only proof has no existing-work record."))?;
     let config_only = |head: &str| {
-        adlc_signals::config_only_between(top, base, head, ctx.run)
+        adlc_signals::config_only_between(top, base, head, ctx.folder)
             .map_err(|e| io_error(format!("Cannot check config-only proof: {e}.")))
     };
     if boundary(ctx.run_dir) != "base-proof"
@@ -385,9 +385,9 @@ fn config_only_holds(ctx: &crate::steps::Ctx, base: &str, commit: &str) -> Resul
             "The config-only base proof no longer matches the committed change.",
         ));
     }
-    verify_ticket(top, ctx.run, ctx.run_dir)?;
+    verify_ticket(top, ctx.folder, ctx.run_dir)?;
     verify_committed_metadata(top, commit, ".adlc/config.json", false)?;
-    verify_committed_metadata(top, commit, &ticket_path(ctx.run), true)
+    verify_committed_metadata(top, commit, &ticket_path(ctx.folder), true)
 }
 
 /// The exception freezes only regular, committed metadata, never a link or draft.

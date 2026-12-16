@@ -263,11 +263,12 @@ pub(crate) fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
 
 /// The sentence that the `pull-request` instruction adds while the run waits for a tour.
 pub(crate) fn sentence(top: &Path, dir: &Path, run: &str, eval: bool) -> Option<String> {
+    let folder = crate::state::folder_in_dir(dir, run);
     let ctx = CheckCtx {
         eval: None,
         top,
         run,
-        folder: run,
+        folder: &folder,
         state_dir: dir,
         answers: &[],
         on_done: false,

@@ -421,7 +421,8 @@ mod tests {
         assert_eq!(order, [("home", false), ("new", false), ("a-noise", false)]);
         assert_eq!(page.same, 1);
 
-        let tight = VisualPage::build(&record, |_| vec![], |_| Some(vec![7; big])).unwrap();
+        let mut tight = VisualPage::build(&record, |_| vec![], |_| Some(vec![7; big])).unwrap();
+        tight.handle = Some("ABC-12".into());
         let dropped: Vec<&str> = tight
             .shots
             .iter()
@@ -430,6 +431,8 @@ mod tests {
             .collect();
         assert_eq!(dropped, ["new", "a-noise"]);
         let html = tight.render();
+        assert!(html.contains("<title>ABC-12 · Visual changes</title>"));
+        assert!(html.contains("<h1>ABC-12 · Visual changes</h1>"));
         // A dropped shot names its evidence links instead.
         assert!(
             html.contains("https://github.com/example/project/blob/"),

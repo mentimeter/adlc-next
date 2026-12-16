@@ -546,11 +546,11 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         && ctx.tests_required
         && ctx.config_only_no_test
         && let Some(work) = &ctx.existing_work
-        && adlc_signals::config_only_between(ctx.top, &proof.base, &work.head, ctx.run)
+        && adlc_signals::config_only_between(ctx.top, &proof.base, &work.head, ctx.folder)
             .map_err(|e| error(format!("Cannot check existing config changes: {e}.")))?
-        && adlc_signals::config_only_between(ctx.top, &proof.base, &proof.head, ctx.run)
+        && adlc_signals::config_only_between(ctx.top, &proof.base, &proof.head, ctx.folder)
             .map_err(|e| error(format!("Cannot check current config changes: {e}.")))?
-        && only_run_metadata_between(ctx.top, ctx.run, &work.head, &proof.head)?
+        && only_run_metadata_between(ctx.top, ctx.folder, &work.head, &proof.head)?
     {
         steps::config_only(ctx, &proof.head)?;
         proof.kind = "config-only-no-test";

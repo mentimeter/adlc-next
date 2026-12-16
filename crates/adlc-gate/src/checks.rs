@@ -765,7 +765,7 @@ pub(crate) fn check(
             && !mutation_covers(
                 reader,
                 top,
-                id,
+                (id, folder),
                 &statements,
                 statement,
                 expected.patch_id.as_deref(),
@@ -971,7 +971,7 @@ pub(crate) fn check(
                 &statements,
                 &report.signatures.commits,
             )?
-            && config_only_exemption(top, base, head, &anchor, &work.head, id)?
+            && config_only_exemption(top, base, head, &anchor, &work.head, folder)?
         {
             if config_proof_evidence(reader, top, id, ticket, proof_statement) {
                 config_only = true;
@@ -2117,7 +2117,7 @@ fn waivers(
 fn mutation_covers(
     reader: &dyn git::GitRead,
     top: &Path,
-    run: &str,
+    (run, folder): (&str, &str),
     statements: &[Statement],
     stale: &Statement,
     expected: Option<&str>,
@@ -2155,7 +2155,14 @@ fn mutation_covers(
         if evidence["staticCheckBase"].as_str() != Some(tree(checks)?.git_tree.as_str()) {
             return None;
         }
-        only_test_files(top, run, &tree(stale)?.git_tree, &mutated.git_tree, is_test).then_some(())
+        only_test_files(
+            top,
+            folder,
+            &tree(stale)?.git_tree,
+            &mutated.git_tree,
+            is_test,
+        )
+        .then_some(())
     };
     check().is_some()
 }
@@ -2164,7 +2171,7 @@ fn mutation_covers(
 /// a regular file that a pack names as a test.
 fn only_test_files(
     top: &Path,
-    run: &str,
+    folder: &str,
     before: &str,
     after: &str,
     is_test: &dyn Fn(&str) -> bool,
@@ -2217,7 +2224,7 @@ fn only_test_files(
     let paths: Vec<_> = entries.iter().map(|(path, ..)| path.clone()).collect();
     let regular = |mode: &[u8]| mode == b"100644" || mode == b"100755";
     entries.iter().all(|(path, old, new, status)| {
-        if adlc_evidence::run_data::exempt(run, path, old, new, &paths) {
+        if adlc_evidence::run_data::exempt(folder, path, old, new, &paths) {
             return true;
         }
         let changed = match status.as_slice() {
@@ -2319,15 +2326,24 @@ fn matching_subject_with_plan(
     Ok(None)
 }
 
-/// The folder of `run` in the tree of `commit`: its one folder there, or the run id when the
-/// tree holds none or more than one (contract §2, "Run folders").
-fn folder_at(top: &Path, commit: &str, run: &str) -> Result<String, Error> {
-    Ok(
-        match adlc_evidence::run_folder::in_tree(top, commit, run)?.as_slice() {
-            [folder] => folder.clone(),
-            _ => run.to_string(),
-        },
-    )
+/// The folder of `run` in the tree of `commit`: its one folder there, or `None` when the tree
+/// holds none (contract §2, "Run folders"). More than one folder refuses.
+fn folder_at(top: &Path, commit: &str, run: &str) -> Result<Option<String>, Error> {
+    match adlc_evidence::run_folder::in_tree(top, commit, run)?.as_slice() {
+        [] => Ok(None),
+        [folder] => Ok(Some(folder.clone())),
+        many => Err(error(
+            format!(
+                "Two folders hold run {}: {}.",
+                crate::report::name(run),
+                many.iter()
+                    .map(|name| crate::report::name(name))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            ),
+            "Keep one folder for the run, remove the other from the branch, commit, then retry verify.",
+        )),
+    }
 }
 
 fn config_plan_at(
@@ -2336,7 +2352,9 @@ fn config_plan_at(
     commit: &str,
     (approval, legacy): (adlc_evidence::ApprovalEvidence<'_>, bool),
 ) -> Result<bool, Error> {
-    let folder = folder_at(top, commit, run)?;
+    let Some(folder) = folder_at(top, commit, run)? else {
+        return Ok(false);
+    };
     let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{folder}/spec.md"))? else {
         return Ok(false);
     };
@@ -2578,7 +2596,9 @@ fn approved_config_at_proof(
     if !git::is_ancestor(top, &approval_subject, proof)? {
         return Ok(false);
     }
-    let folder = folder_at(top, proof, change.run)?;
+    let Some(folder) = folder_at(top, proof, change.run)? else {
+        return Ok(false);
+    };
     let path = format!(".adlc/changes/{folder}/spec.md");
     let Some(bytes) = git::file(top, proof, &path)? else {
         return Ok(false);
@@ -2621,11 +2641,11 @@ fn config_only_exemption(
     head: &str,
     proof: &str,
     recorded: &str,
-    run: &str,
+    folder: &str,
 ) -> Result<bool, Error> {
     let merge = git::merge_base(top, base, head)?;
     let config_only = |to| {
-        adlc_signals::config_only_between(top, &merge, to, run).map_err(|_| {
+        adlc_signals::config_only_between(top, &merge, to, folder).map_err(|_| {
             error(
                 "Cannot read config-only diff objects; fetch base, head and proof history.",
                 git::HISTORY_NEXT,
@@ -2637,7 +2657,7 @@ fn config_only_exemption(
     }
     // Recompute from the committed history. No pack evidence is used here.
     let only_metadata = |end| {
-        adlc_packs::base_proof::only_run_metadata_between(top, run, recorded, end)
+        adlc_packs::base_proof::only_run_metadata_between(top, folder, recorded, end)
             .map_err(|e| error(e.message, e.next))
     };
     Ok(only_metadata(proof)? && only_metadata(head)?)

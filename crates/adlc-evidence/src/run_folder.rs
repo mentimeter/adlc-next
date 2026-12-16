@@ -92,10 +92,15 @@ fn readable(folder: &str) -> Option<(&str, &str)> {
     let prefix_ok = prefix == "t"
         || (linear_key(prefix) && !prefix.bytes().any(|b| b.is_ascii_lowercase()))
         || (!prefix.is_empty()
-            && prefix.len() <= 19
             && !prefix.starts_with('0')
-            && prefix.bytes().all(|b| b.is_ascii_digit()));
+            && prefix.bytes().all(|b| b.is_ascii_digit())
+            && prefix.parse::<u64>().is_ok_and(|n| n > 0));
     (code_ok && prefix_ok).then_some((prefix, code))
+}
+
+/// True when `folder` is a readable folder name (`ABC-12-k7q2mp`, `242-k7q2mp` or `t-k7q2mp`).
+pub fn is_readable(folder: &str) -> bool {
+    readable(folder).is_some()
 }
 
 /// True when `folder` may name a run folder: a readable name, or a run id of letters, digits
@@ -208,7 +213,11 @@ pub fn in_tree(
         if !valid(name) || !belongs(name, run) {
             continue;
         }
-        if name == run || ticket_id(repo, commit, name).as_deref() == Some(run) {
+        if name == run {
+            if ticket_id(repo, commit, name).is_none_or(|id| id == run) {
+                found.push(name.to_string());
+            }
+        } else if ticket_id(repo, commit, name).as_deref() == Some(run) {
             found.push(name.to_string());
         }
     }
@@ -216,8 +225,8 @@ pub fn in_tree(
 }
 
 /// The folder of `run` under `.adlc/changes/` in the working tree at `top`. A folder named by
-/// the run id comes first. Among readable folders with the run's code, one alone counts; with
-/// more, the one whose `ticket.json` holds the run id. `None` when the tree holds none.
+/// the run id comes first. Among readable folders with the run's code, only one whose
+/// `ticket.json` holds the run id counts. `None` when the tree holds none or more than one.
 pub fn in_worktree(top: &std::path::Path, run: &str) -> Option<String> {
     let changes = top.join(".adlc").join("changes");
     if valid(run) && changes.join(run).is_dir() {
@@ -228,21 +237,19 @@ pub fn in_worktree(top: &std::path::Path, run: &str) -> Option<String> {
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| name != run && valid(name) && belongs(name, run))
         .filter(|name| changes.join(name).is_dir())
-        .collect();
-    names.sort();
-    if names.len() > 1 {
-        names.retain(|name| {
+        .filter(|name| {
             std::fs::read(changes.join(name).join("ticket.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
                 .is_some_and(|ticket| ticket["id"] == run)
-        });
-    }
+        })
+        .collect();
+    names.sort();
     (names.len() == 1).then(|| names.remove(0))
 }
 
 /// The `id` in `ticket.json` of the folder `name` at `commit`, when it is readable.
-fn ticket_id(repo: &std::path::Path, commit: &str, name: &str) -> Option<String> {
+pub(crate) fn ticket_id(repo: &std::path::Path, commit: &str, name: &str) -> Option<String> {
     let bytes = crate::git::run(
         repo,
         &[
@@ -274,6 +281,12 @@ mod tests {
                 "ABC-12",
             ),
             ("github", Some(Issue::GitHub(242)), "242-p9qw4b", "#242"),
+            (
+                "github u64 max",
+                Some(Issue::GitHub(u64::MAX)),
+                "18446744073709551615-p9qw4b",
+                "#18446744073709551615",
+            ),
             ("none", None, "t-p9qw4b", "t-p9qw4b"),
             (
                 "bad key",

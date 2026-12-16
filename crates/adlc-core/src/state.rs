@@ -719,7 +719,6 @@ pub fn folder_at(top: &Path, run: &str) -> String {
     adlc_evidence::run_folder::in_worktree(top, run).unwrap_or_else(|| run.to_string())
 }
 
-/// [`folder_of`] for the run whose state folder is `dir`.
 /// The readable handle of the run whose state is in `dir`, such as `ABC-12`. `None` for a run
 /// whose folder is its id, and for a run without a readable state.
 pub fn readable_handle_in_dir(dir: &Path, run: &str) -> Option<String> {
@@ -727,6 +726,7 @@ pub fn readable_handle_in_dir(dir: &Path, run: &str) -> Option<String> {
     adlc_evidence::run_folder::folder_handle(st.folder())
 }
 
+/// [`folder_of`] for the run whose state folder is `dir`.
 pub fn folder_in_dir(dir: &Path, run: &str) -> String {
     load_from_dir(dir, run).map_or_else(|_| run.to_string(), |st| st.folder().to_string())
 }

@@ -151,14 +151,20 @@ fn entries_match(bytes: &[u8], paths: &HashMap<&str, bool>) -> io::Result<bool> 
 
 /// Whether a diff contains only supported root configuration and this run's data.
 ///
+/// `folder` is the run's verified folder name under `.adlc/changes/` (contract §2, "Run folders").
 /// The diff must contain at least one configuration path. `Diff` does not hold
 /// unchanged file modes or tree-wide run-data safety. Use [`config_only_between`]
 /// for committed changes that need those checks.
-pub fn config_only_diff(diff: &Diff, run: &str) -> bool {
-    if run.is_empty() || !run.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+pub fn config_only_diff(diff: &Diff, folder: &str) -> bool {
+    if folder.is_empty()
+        || !folder
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
         return false;
     }
 
+    let run_prefix = format!(".adlc/changes/{folder}/");
     let mut has_config = false;
     for file in &diff.files {
         if file.binary
@@ -175,13 +181,8 @@ pub fn config_only_diff(diff: &Diff, run: &str) -> bool {
             has_config = true;
         } else if !file
             .path
-            .strip_prefix(".adlc/changes/")
-            .and_then(|rest| rest.split_once('/'))
-            // The run's folder is its id or its readable name (contract §2, "Run folders").
-            .is_some_and(|(folder, name)| {
-                adlc_evidence::run_folder::belongs(folder, run)
-                    && adlc_evidence::run_data::listed(name)
-            })
+            .strip_prefix(&run_prefix)
+            .is_some_and(adlc_evidence::run_data::listed)
         {
             return false;
         }

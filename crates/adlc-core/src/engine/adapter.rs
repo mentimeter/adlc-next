@@ -1991,7 +1991,7 @@ mod done_running_tests {
         let (top, engine, dir, run) = started("done-running-thread");
         let notes = top
             .join(".adlc/changes")
-            .join(adlc_evidence::run_folder::name(&run, None));
+            .join(state::folder_in_dir(&dir, &run));
         std::fs::create_dir_all(&notes).unwrap();
         let note = notes.join("stub-one.md");
         // The check reads the note. A pipe makes that read wait until the test writes it.

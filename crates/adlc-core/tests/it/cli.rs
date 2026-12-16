@@ -151,10 +151,8 @@ fn cli_verbs_round_trip() {
     assert_eq!(code, 1, "{refused}");
     assert_eq!(refused["refusal"]["code"], "not-ready");
 
-    let note = repo.join(format!(
-        ".adlc/changes/{}/stub-one.md",
-        adlc_evidence::run_folder::name(&run_id, None)
-    ));
+    let folder = started["folder"].as_str().unwrap();
+    let note = repo.join(format!(".adlc/changes/{folder}/stub-one.md"));
     std::fs::create_dir_all(note.parent().unwrap()).unwrap();
     std::fs::write(&note, "done\n").unwrap();
     let (code, advanced) = run(&repo, &["done", "--step", "stub-one"]);
@@ -401,6 +399,99 @@ fn grant_needs_a_terminal_and_start_refuses_a_missing_grant() {
     );
     assert_eq!(code, 1, "{reply}");
     assert_eq!(reply["refusal"]["code"], "grant", "{reply}");
+}
+
+#[test]
+fn run_selector_resolves_handle_code_folder_and_refuses_ambiguous() {
+    let repo = scratch_repo("cli-run-selector");
+    let (code, started) = run(
+        &repo,
+        &["start", "https://linear.app/acme/issue/ABC-12 Export rows"],
+    );
+    assert_eq!(code, 0, "{started}");
+    let first_id = started["run"].as_str().unwrap().to_string();
+    let first_folder = started["folder"].as_str().unwrap().to_string();
+    let first_code = adlc_evidence::run_folder::code(&first_id).unwrap();
+    assert_eq!(started["handle"], "ABC-12", "{started}");
+    assert_eq!(first_folder, format!("ABC-12-{first_code}"));
+
+    // Writing ticket.json under the readable folder lets report show its title.
+    let folder = repo.join(".adlc/changes").join(&first_folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("ticket.json"),
+        serde_json::json!({"id": first_id, "title": "Readable folder title"}).to_string(),
+    )
+    .unwrap();
+
+    for selector in [
+        first_id.as_str(),
+        "ABC-12",
+        "abc-12",
+        first_code.as_str(),
+        first_folder.as_str(),
+    ] {
+        let out = support::command()
+            .args(["report", "--run", selector])
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{selector}: {stderr}");
+        assert!(stdout.contains(&first_id), "{selector}: {stdout}");
+        assert!(
+            stdout.contains("Readable folder title"),
+            "{selector}: {stdout}"
+        );
+    }
+
+    // A second run with the same Linear handle on another branch makes --run ABC-12 ambiguous.
+    let switched = adlc_conformance::test_env::git()
+        .args(["checkout", "-qb", "second"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(switched.success());
+    let (code, second) = run(
+        &repo,
+        &[
+            "start",
+            "https://linear.app/acme/issue/ABC-12 Export more rows",
+        ],
+    );
+    assert_eq!(code, 0, "{second}");
+    let second_id = second["run"].as_str().unwrap().to_string();
+    let second_folder = second["folder"].as_str().unwrap().to_string();
+
+    let out = support::command()
+        .args(["report", "--run", "ABC-12"])
+        .current_dir(&repo)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("names more than one run"), "{stderr}");
+    assert!(stderr.contains(&first_id), "{stderr}");
+    assert!(stderr.contains(&second_id), "{stderr}");
+    assert!(stderr.contains(&first_folder), "{stderr}");
+    assert!(stderr.contains(&second_folder), "{stderr}");
+
+    // Free-form start request text containing `--run ABC-12` is neither rewritten nor refused.
+    let switched = adlc_conformance::test_env::git()
+        .args(["checkout", "-qb", "third"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(switched.success());
+    let (code, third) = run(&repo, &["start", "Explain", "--run", "ABC-12"]);
+    assert_eq!(code, 0, "{third}");
+    let third_id = third["run"].as_str().unwrap();
+    let state: Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".git/adlc-next/runs/{third_id}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["request"], "Explain --run ABC-12");
 }
 
 #[cfg(unix)]

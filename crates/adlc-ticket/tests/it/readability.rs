@@ -43,8 +43,7 @@ fn check_document(text: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     );
     let result = plan::check_step(
         &top,
-        run,
-        run,
+        (run, run),
         &dir,
         &[],
         &Lookup::from_env(&top),
@@ -165,8 +164,7 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     let digest = approval::covered_ticket(&spec::parse(&text).unwrap(), &ticket).hash();
     let result = plan::check_step_with_coverage(
         &top,
-        run,
-        run,
+        (run, run),
         &dir,
         &[("D1", "CSV")],
         &Lookup::from_env(&top),
@@ -200,8 +198,7 @@ fn all_planning_stages_refuse_long_text() {
     for stage in [Stage::Plan, Stage::Questions, Stage::Approval] {
         let result = plan::check_step(
             &top,
-            run,
-            run,
+            (run, run),
             &dir,
             &[],
             &Lookup::from_env(&top),
@@ -228,8 +225,7 @@ fn one_refusal_lists_ticket_structure_and_readability_problems() {
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     let result = plan::check_step(
         &top,
-        &run,
-        &run,
+        (&run, &run),
         &dir,
         &[],
         &Lookup::from_env(&top),

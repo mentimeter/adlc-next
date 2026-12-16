@@ -1094,14 +1094,20 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
     let mut carried = Vec::new();
     for path in paths.split(|b| *b == 0).filter(|p| !p.is_empty()) {
         let path = String::from_utf8_lossy(path);
-        let Some(id) = path
+        let Some(folder) = path
             .strip_prefix(".adlc/changes/")
             .and_then(|rest| rest.strip_suffix("/ticket.json"))
-            .filter(|id| !id.contains('/') && *id != run)
+            .filter(|folder| !folder.contains('/'))
         else {
             continue;
         };
         let bytes = read(&["show", &format!("{head}:{path}")])?;
+        let Some(id) = adlc_evidence::run_folder::run_of(folder, Some(&bytes)) else {
+            continue;
+        };
+        if id == run {
+            continue;
+        }
         let parent = serde_json::from_slice::<Value>(&bytes)
             .ok()
             .and_then(|ticket| {
@@ -1109,7 +1115,7 @@ fn stack_parent(top: &Path, base: &str, head: &str, run: &str) -> Result<Option<
                     .as_str()
                     .map(String::from)
             });
-        carried.push((id.to_string(), parent));
+        carried.push((id, parent));
     }
     let tops: Vec<_> = carried
         .iter()
@@ -4684,8 +4690,13 @@ mod stack_parent_tests {
     use super::stack_parent;
     use crate::testutil::git;
 
-    fn commit_ticket(dir: &std::path::Path, id: &str, parent: Option<&str>) -> String {
-        let folder = dir.join(".adlc/changes").join(id);
+    fn commit_ticket_in(
+        dir: &std::path::Path,
+        folder_name: &str,
+        id: &str,
+        parent: Option<&str>,
+    ) -> String {
+        let folder = dir.join(".adlc/changes").join(folder_name);
         std::fs::create_dir_all(&folder).unwrap();
         let ticket =
             serde_json::json!({"id": id, "links": {"issue": null, "stack": {"parent": parent}}});
@@ -4697,6 +4708,10 @@ mod stack_parent_tests {
         )
         .unwrap();
         git(dir, &["rev-parse", "HEAD"]).unwrap().trim().to_string()
+    }
+
+    fn commit_ticket(dir: &std::path::Path, id: &str, parent: Option<&str>) -> String {
+        commit_ticket_in(dir, id, id, parent)
     }
 
     #[test]
@@ -4715,19 +4730,23 @@ mod stack_parent_tests {
             stack_parent(&dir, &base, &one, "T-OWN").unwrap().as_deref(),
             Some("T-GRAND")
         );
-        let two = commit_ticket(&dir, "T-PARENT", Some("T-GRAND"));
+        let parent_id = "T-01M9TQMVKFTVR9BX7M4EP9QW4B";
+        let parent_folder = "ABC-12-p9qw4b";
+        let two = commit_ticket_in(&dir, parent_folder, parent_id, Some("T-GRAND"));
         assert_eq!(
             stack_parent(&dir, &base, &two, "T-OWN").unwrap().as_deref(),
-            Some("T-PARENT")
+            Some(parent_id)
         );
-        let own = commit_ticket(&dir, "T-OWN", Some("T-PARENT"));
+        let own_id = "T-01M9TQMVKFTVR9BX7M4EP9QW4C";
+        let own_folder = "242-p9qw4c";
+        let own = commit_ticket_in(&dir, own_folder, own_id, Some(parent_id));
         assert_eq!(
-            stack_parent(&dir, &base, &own, "T-OWN").unwrap().as_deref(),
-            Some("T-PARENT")
+            stack_parent(&dir, &base, &own, own_id).unwrap().as_deref(),
+            Some(parent_id)
         );
         // Two carried runs that do not name each other: no single parent.
         let other = commit_ticket(&dir, "T-OTHER", None);
-        assert_eq!(stack_parent(&dir, &base, &other, "T-OWN").unwrap(), None);
+        assert_eq!(stack_parent(&dir, &base, &other, own_id).unwrap(), None);
     }
 }
 

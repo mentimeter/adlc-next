@@ -1061,7 +1061,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
             }
             for tree in [head, proof_head, current.as_str()] {
                 let config_only =
-                    match adlc_signals::config_only_between(ctx.top, &base, tree, ctx.run) {
+                    match adlc_signals::config_only_between(ctx.top, &base, tree, ctx.folder) {
                         Ok(value) => value,
                         Err(error) => {
                             failed = Some(Outcome::NotReady {

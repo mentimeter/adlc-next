@@ -351,8 +351,7 @@ fn spec_readability_vectors_run_at_planning_stages() {
         ] {
             let result = plan::check_step(
                 &repo.0,
-                run,
-                run,
+                (run, run),
                 &dir,
                 &[],
                 &Lookup::from_env(&repo.0),
@@ -405,8 +404,7 @@ fn check_line_vectors_run_at_planning_stages() {
         ] {
             let result = plan::check_step(
                 &repo.0,
-                run,
-                run,
+                (run, run),
                 &dir,
                 &[],
                 &Lookup::from_env(&repo.0),

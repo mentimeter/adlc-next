@@ -636,11 +636,9 @@ fn stated_section(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn check_step(
     top: &Path,
-    run: &str,
-    folder: &str,
+    (run, folder): (&str, &str),
     state_dir: &Path,
     answers: &[(&str, &str)],
     lookup: &program::Lookup,
@@ -649,8 +647,7 @@ pub fn check_step(
 ) -> Result<Progress, CheckError> {
     check_step_with_coverage(
         top,
-        run,
-        folder,
+        (run, folder),
         state_dir,
         answers,
         lookup,
@@ -660,11 +657,9 @@ pub fn check_step(
 }
 
 /// The supplied digest must come from a core-verified approval.
-#[allow(clippy::too_many_arguments)]
 pub fn check_step_with_coverage(
     top: &Path,
-    run: &str,
-    folder: &str,
+    (run, folder): (&str, &str),
     state_dir: &Path,
     answers: &[(&str, &str)],
     lookup: &program::Lookup,

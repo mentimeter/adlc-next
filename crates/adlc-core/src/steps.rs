@@ -177,9 +177,9 @@ pub enum Outcome {
 /// One step. A check may run commands only when `CheckCtx::on_done` is true.
 pub struct Step {
     pub id: &'static str,
-    /// May hold `{run}`, which is replaced by the run's id.
+    /// May hold `{run}` (run id) and `{folder}` (run folder name).
     pub instruction: &'static str,
-    /// Globs; may hold `{run}`.
+    /// Globs; may hold `{run}` and `{folder}`.
     pub may_write: &'static [&'static str],
     pub why: &'static str,
     pub check: fn(&CheckCtx) -> Outcome,

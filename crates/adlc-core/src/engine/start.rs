@@ -237,8 +237,9 @@ fn failed_start_refs_note(
 }
 
 /// Makes the folder of a new run. A folder that exists means an id clash, so
-/// a new id is minted. An id whose code a change folder in `top` already uses is
-/// skipped too, so each run folder belongs to one run (contract §2, "Run folders").
+/// a new id is minted. An id whose code a change folder in `top` or an existing
+/// run in `common_dir` already uses is skipped too, so each run folder belongs
+/// to one run (contract §2, "Run folders").
 fn new_run_dir(common_dir: &Path, top: &Path) -> Result<(String, PathBuf), Refusal> {
     let runs = state::runs_dir(common_dir);
     std::fs::create_dir_all(&runs).map_err(|e| state_io(&runs, &e))?;
@@ -247,11 +248,21 @@ fn new_run_dir(common_dir: &Path, top: &Path) -> Result<(String, PathBuf), Refus
         .flatten()
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .collect();
+    let existing_codes: Vec<String> = std::fs::read_dir(&runs)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|id| adlc_evidence::run_folder::code(&id))
+        .collect();
     for _ in 0..8 {
         let run = ids::new_ticket_id();
+        let code = adlc_evidence::run_folder::code(&run);
         if folders
             .iter()
             .any(|folder| adlc_evidence::run_folder::belongs(folder, &run))
+            || code
+                .as_deref()
+                .is_some_and(|c| existing_codes.iter().any(|seen| seen == c))
         {
             continue;
         }

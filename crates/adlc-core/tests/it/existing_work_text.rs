@@ -298,12 +298,13 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
     assert!(!brief.contains("## Outside states"));
     assert!(!brief.contains("outside-dependency"));
     let run = reply["run"].as_str().unwrap().to_owned();
+    let folder = reply["folder"].as_str().unwrap().to_owned();
     reply.as_object_mut().unwrap().remove("id");
     let normalized = reply
         .to_string()
         .replace(f.repo.to_str().unwrap(), "{repo}")
-        .replace(&adlc_evidence::run_folder::name(&run, None), "{folder}")
-        .replace(&run, "{run}");
+        .replace(&run, "{run}")
+        .replace(&folder, "{folder}");
     let mut expected: Value =
         serde_json::from_str(include_str!("../support/normal_start_packet.json")).unwrap();
     expected["dispatch"]["title"] = json!("P1 Plan · Write the plan");

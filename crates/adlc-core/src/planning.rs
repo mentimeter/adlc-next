@@ -172,11 +172,9 @@ Return the files uncommitted; don't call done. The coordinator commits and calls
 
 /// An issue brief without links.
 #[cfg(test)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn issue_brief(
     dispatch: &Dispatch,
-    run: &str,
-    folder: &str,
+    (run, folder): (&str, &str),
     request: &str,
     state_dir: &std::path::Path,
     ticket_shape: &str,
@@ -601,8 +599,7 @@ fn check_with_ticket_write(
     };
     let checked = plan::check_step_with_coverage(
         ctx.top,
-        ctx.run,
-        ctx.folder,
+        (ctx.run, ctx.folder),
         ctx.state_dir,
         &answers,
         &Lookup::from_env(ctx.top),
@@ -1612,7 +1609,15 @@ pub(crate) mod tests {
             personal_brief(dispatch.brief, level).into_owned()
         };
         if issue {
-            issue_brief(dispatch, RUN, RUN, request, state_dir, shape, &template, "")
+            issue_brief(
+                dispatch,
+                (RUN, RUN),
+                request,
+                state_dir,
+                shape,
+                &template,
+                "",
+            )
         } else {
             dispatch.brief_with_context(
                 RUN,
@@ -1862,8 +1867,7 @@ pub(crate) mod tests {
         };
         let brief = issue_brief(
             &dispatch,
-            RUN,
-            RUN,
+            (RUN, RUN),
             "Do #17",
             &state,
             "",
