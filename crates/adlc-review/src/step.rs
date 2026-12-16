@@ -192,6 +192,9 @@ pub struct Handoff {
     pub role: String,
     pub brief: String,
     pub file: PathBuf,
+    /// The gateway model that the handoff names itself, such as the cheap reviewer model of a
+    /// review eval trial. `None` lets the core choose the role's model.
+    pub model: Option<String>,
 }
 pub fn dispatch(dir: &Path) -> Result<Option<Handoff>> {
     dispatch_kind(dir, Kind::Review)
@@ -202,6 +205,11 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     };
     if state.phase == Phase::Answering {
         return Ok(reviewer_handoffs(dir, &state).into_iter().next());
+    }
+    if evaluates(&state)
+        && let Some(handoff) = eval_handoffs(dir, kind)?.into_iter().next()
+    {
+        return Ok(Some(handoff));
     }
     let (role, brief) = match state.phase {
         Phase::Verifying => ("verifier", verify::BRIEF),
@@ -232,14 +240,41 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         role: role.into(),
         brief,
         file: dir.join(kind.file("-findings.json")),
+        model: None,
     }))
+}
+/// Whether the step waits for the answers of an open review eval batch.
+pub fn eval_waits(dir: &Path, kind: Kind) -> Result<bool> {
+    Ok(match state::load_kind(dir, kind)? {
+        Some(state) if evaluates(&state) => !eval_handoffs(dir, kind)?.is_empty(),
+        _ => false,
+    })
+}
+/// Whether the step may wait for a review eval: it passed, or the owner accepted it.
+fn evaluates(state: &State) -> bool {
+    state.phase == Phase::Passed || (state.phase == Phase::Owner && state.accepted)
+}
+/// The reviewer dispatches of the open review eval batch (contract §11.2, "Review eval in a
+/// run"). `{run}` in each brief stays for the caller to fill.
+fn eval_handoffs(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
+    Ok(crate::eval_harness::dispatches(dir, "{run}", kind)?
+        .into_iter()
+        .map(|dispatch| Handoff {
+            role: dispatch.role,
+            brief: dispatch.brief,
+            file: dispatch.file,
+            model: Some(dispatch.model).filter(|model| !model.is_empty()),
+        })
+        .collect())
 }
 /// Every reviewer dispatch of the round that waits for answers, one handoff each, in
 /// reviewer order. The main agent dispatches them in parallel. Empty in any other phase.
 pub fn reviewer_dispatches_kind(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
     Ok(match state::load_kind(dir, kind)? {
         Some(state) if state.phase == Phase::Answering => reviewer_handoffs(dir, &state),
-        _ => vec![],
+        Some(state) if evaluates(&state) => eval_handoffs(dir, kind)?,
+        Some(_) => vec![],
+        None => vec![],
     })
 }
 fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
@@ -254,6 +289,7 @@ fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
                     .replace("{round}", &state.round.to_string())
                     .replace("{id}", &id),
                 file,
+                model: None,
             }
         })
         .collect()
@@ -267,6 +303,7 @@ pub fn may_write(dir: &Path, folder: &str) -> Result<Vec<String>> {
 }
 pub fn may_write_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(match state::load_kind(dir, kind)? {
+        Some(state) if evaluates(&state) => crate::eval_harness::may_write(dir, run, kind)?,
         Some(state) if state.phase == Phase::Answering => waiting_reviewers(&state)
             .iter()
             .map(|id| answer_path(folder, state.round, id))
@@ -1673,33 +1710,41 @@ fn owner(ctx: &StepContext, state: &mut State, reason: &str) -> Result<Action> {
 /// A review of a change to team rules passes only with a review eval of the
 /// reviewed tree (contract §11.2, "Review eval in a run"). The eval's report is
 /// `review-eval` evidence of the review statement. Without a rule change the
-/// eval skips, records nothing and makes no model call.
+/// eval skips, records nothing and makes no model call. Uncached trials run
+/// through the harness, in batches of reviewer dispatches.
 fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
     if state.review_eval.as_deref() == Some(state.to.as_str()) {
         return Ok(Action::Pass);
     }
     let base_config = crate::rules::base_text(ctx.top, ctx.base, ".adlc/config.json")?;
     let config = crate::eval::cheap_config(base_config.as_deref())?;
-    // The cap only limits spend, so the working tree may raise it.
-    let working =
-        adlc_paths::config::read_regular_to_string(&ctx.top.join(".adlc/config.json")).ok();
-    let max_cost_usd = crate::eval::max_cost(&[base_config.as_deref(), working.as_deref()]);
-    let report = crate::eval::run(&crate::eval::Eval {
+    let step = crate::eval_harness::run(&crate::eval_harness::Run {
         top: ctx.top,
+        run: ctx.run,
         base: ctx.base,
         head: &state.to,
-        provider: ctx.provider,
         config: &config,
-        work_dir: &ctx.run_dir.join("review-eval"),
-        options: crate::eval::Options {
-            max_cost_usd,
-            ..crate::eval::Options::default()
-        },
+        run_dir: ctx.run_dir,
+        kind: ctx.kind,
     })?;
+    let report = match step {
+        crate::eval_harness::Step::Done(report) => *report,
+        crate::eval_harness::Step::Dispatched => return Ok(Action::Continue),
+        crate::eval_harness::Step::Waiting(paths) => {
+            let next = "Dispatch every review eval entry that has not answered, as given, commit the answers, then call done.".to_string();
+            return Ok(Action::WaitingForReviewers {
+                message: format!(
+                    "The review eval of this change to team rules waits for {} reviewer answer(s): {}. {next}",
+                    paths.len(),
+                    paths.join(", ")
+                ),
+                next,
+            });
+        }
+    };
     if report.outcome == crate::eval::Outcome::Partial {
-        // Cached trials keep their results, so a retry pays only for the rest.
         return Err(format!(
-            "The review eval of this change to team rules stopped before every trial ran: {} Raise review.evalMaxCost in .adlc/config.json above {max_cost_usd:.2} (ask the owner when the config is frozen), or set AI_GATEWAY_API_KEY, then call done.",
+            "The review eval of this change to team rules stopped before every trial ran: {} Call done to run the remaining trials.",
             report.reasons.join(" ")
         ));
     }

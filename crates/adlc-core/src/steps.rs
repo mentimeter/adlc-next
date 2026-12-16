@@ -14,7 +14,9 @@ pub struct DispatchInput {
 
 pub struct Dispatch {
     pub role: String,
-    pub model: Option<&'static str>,
+    /// The gateway model that the step names for this dispatch, such as the cheap reviewer
+    /// model of a review eval trial. `None` lets the core resolve the role's model.
+    pub model: Option<String>,
     pub effort: Option<&'static str>,
     pub brief: &'static str,
     pub input: Option<DispatchInput>,

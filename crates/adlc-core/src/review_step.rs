@@ -34,6 +34,12 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
                 "The review needs an owner decision. Relay the owner question in this packet without deciding it yourself, then follow the next packet. If the packet has no question, call done. Do not dispatch a reviewer, the verifier or the fixer.".into(),
             );
         }
+        Phase::Passed
+            if adlc_review::step::eval_waits(dir, adlc_review::step::Kind::Review)
+                .unwrap_or(false) =>
+        {
+            "The review passed, and the review eval of this change to team rules waits for reviewer trials. Dispatch every entry as given, each in a fresh-context subagent. Do not change code yourself."
+        }
         Phase::Passed => {
             return Some(
                 "The last review round passed. Call done: the core records the pass, or reviews only code that changed since. Do not dispatch a reviewer, the verifier or the fixer before done returns a dispatch.".into(),
@@ -299,7 +305,7 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     let handoff = step::dispatch(ctx.state_dir).ok()??;
     Some(Dispatch {
         role: handoff.role,
-        model: None,
+        model: handoff.model,
         effort: None,
         brief: "{request}",
         input: Some(DispatchInput {
@@ -326,7 +332,7 @@ pub fn reviewer_dispatches(ctx: &CheckCtx, step_id: &str) -> Vec<Dispatch> {
         .into_iter()
         .map(|handoff| Dispatch {
             role: handoff.role,
-            model: None,
+            model: handoff.model,
             effort: None,
             brief: "{request}",
             input: Some(DispatchInput {

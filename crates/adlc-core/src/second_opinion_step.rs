@@ -200,7 +200,7 @@ pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     let handoff = step::dispatch_kind(ctx.state_dir, Kind::SecondOpinion).ok()??;
     Some(Dispatch {
         role: handoff.role,
-        model: None,
+        model: handoff.model,
         effort: None,
         brief: "{request}",
         input: Some(DispatchInput {

@@ -61,6 +61,15 @@ pub fn listed(file: &str) -> bool {
     if NAMES.contains(&file) {
         return true;
     }
+    // A review eval answer in a run. Its number is never used twice in a run.
+    if let Some(digits) = file
+        .strip_prefix("review-eval-")
+        .and_then(|name| name.strip_suffix(".json"))
+    {
+        return digits
+            .parse::<u16>()
+            .is_ok_and(|n| n >= 1 && n.to_string() == digits);
+    }
     let Some((digits, id)) = file
         .strip_prefix("review-r")
         .and_then(|name| name.strip_suffix(".json"))
@@ -367,6 +376,8 @@ mod tests {
             "review-r5-second-opinion.json",
             "review-r6-security.json",
             "review-r255-tests.json",
+            "review-eval-1.json",
+            "review-eval-65535.json",
         ] {
             assert!(listed(name), "{name}");
             assert!(!listed(&name.to_uppercase()), "{name}");
@@ -383,6 +394,10 @@ mod tests {
             "review-r+6-security.json",
             "review-r 6-security.json",
             "review-r1-unknown.json",
+            "review-eval-0.json",
+            "review-eval-01.json",
+            "review-eval-65536.json",
+            "review-eval-x.json",
         ] {
             assert!(!listed(name), "{name}");
         }

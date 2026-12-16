@@ -3,6 +3,7 @@
 use crate::support;
 use adlc_models::{ModelReply, ModelRequest, ModelsConfig, Provider, ProviderError, Usage};
 use adlc_review::eval::{self, Eval, Options, Outcome};
+use adlc_review::step::{Action, Kind};
 use serde_json::json;
 use std::sync::Mutex;
 use support::{Repo, git};
@@ -322,10 +323,15 @@ fn a_blocked_eval_in_a_run_goes_to_the_owner() {
     assert_eq!(eval_evidence(&repo).len(), 1);
 }
 
-/// Finds nothing and charges $5 a call, so the default $2 cap stops an eval.
-struct Costly;
+/// Charges $5 a call, so the default $2 cap would stop an eval that called it.
+struct Costly {
+    eval_calls: Mutex<usize>,
+}
 impl Provider for Costly {
     fn send(&self, request: &ModelRequest) -> Result<ModelReply, ProviderError> {
+        if request.system.contains(eval::CITE_RULE) {
+            *self.eval_calls.lock().unwrap() += 1;
+        }
         Ok(ModelReply {
             answer: json!({"findings": []}),
             usage: Usage {
@@ -339,19 +345,8 @@ impl Provider for Costly {
     }
 }
 
-#[test]
-fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting() {
-    let mut repo = Repo::default();
-    example(
-        &repo,
-        "bug",
-        "src/bug.rs",
-        json!({"kind":"bug","path":"src/bug.rs","line":1}),
-    );
-    repo.base = commit(&repo, "Example");
-    std::fs::write(repo.dir.join("base"), &repo.base).unwrap();
-    repo.write("REVIEW.md", "Base rules only.\nAlso name errors.\n");
-    let error = adlc_review::step::advance(&adlc_review::step::Context {
+fn advance_with(repo: &Repo, provider: &dyn Provider) -> Result<Action, String> {
+    adlc_review::step::advance(&adlc_review::step::Context {
         top: &repo.top,
         run_dir: &repo.dir,
         run: support::RUN,
@@ -363,10 +358,113 @@ fn a_capped_eval_in_a_run_refuses_and_names_the_cap_setting() {
         changed_checks: vec![],
         signals: vec!["behavior-change".into()],
         config: &ModelsConfig::builtin(),
-        provider: Some(&Costly),
+        provider: Some(provider),
         autofix: Default::default(),
     })
-    .unwrap_err();
-    assert!(error.contains("stopped before every trial ran"), "{error}");
-    assert!(error.contains("Raise review.evalMaxCost"), "{error}");
+}
+
+/// The open batch's reviewer dispatches, as (role, answer path, model).
+fn eval_dispatches(repo: &Repo) -> Vec<(String, String, Option<String>)> {
+    let handoffs = adlc_review::step::reviewer_dispatches_kind(&repo.dir, Kind::Review).unwrap();
+    let paths = adlc_review::step::may_write(&repo.dir, support::RUN).unwrap();
+    assert_eq!(handoffs.len(), paths.len());
+    handoffs
+        .into_iter()
+        .zip(paths)
+        .map(|(handoff, path)| {
+            let packet = std::fs::read_to_string(&handoff.file).unwrap();
+            assert!(packet.contains(eval::CITE_RULE), "{packet}");
+            assert!(packet.contains(&path), "{packet}");
+            assert!(handoff.brief.contains(".adlc/changes/{run}/review-eval-"));
+            (handoff.role, path, handoff.model)
+        })
+        .collect()
+}
+
+#[test]
+fn an_eval_in_a_run_runs_uncached_trials_through_the_harness() {
+    let mut repo = Repo::default();
+    example(
+        &repo,
+        "bug",
+        "src/bug.rs",
+        json!({"kind":"bug","path":"src/bug.rs","line":1}),
+    );
+    repo.base = commit(&repo, "Example");
+    std::fs::write(repo.dir.join("base"), &repo.base).unwrap();
+    repo.write("REVIEW.md", "Base rules only.\nAlso name errors.\n");
+    let provider = Costly {
+        eval_calls: Mutex::new(0),
+    };
+    // One example, two sides and three trials: six trials, in batches of three.
+    assert_eq!(advance_with(&repo, &provider), Ok(Action::Continue));
+    let first = eval_dispatches(&repo);
+    let roles = first
+        .iter()
+        .map(|(role, ..)| role.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        roles,
+        ["reviewer.correctness", "reviewer.security"]
+            .repeat(adlc_review::eval_harness::BATCH_TRIALS)
+    );
+    // Each trial names the base's cheap reviewer model.
+    let config = eval::cheap_config(None).unwrap();
+    let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
+    for (role, _, model) in &first {
+        let id = role.strip_prefix("reviewer.").unwrap();
+        let cheap = adlc_models::resolve_reviewer(
+            &config,
+            &adlc_models::Role::Reviewer(id.into()),
+            &builder,
+        );
+        assert_eq!(cheap.strength, Some(adlc_models::Strength::Cheap));
+        assert_eq!(model.as_deref(), Some(cheap.model.as_str()));
+    }
+    // Without answers the step waits and names each answer path.
+    let Ok(Action::WaitingForReviewers { message, .. }) = advance_with(&repo, &provider) else {
+        panic!("expected a wait");
+    };
+    for (_, path, _) in &first {
+        assert!(message.contains(path.as_str()), "{message}");
+    }
+    // An answer that the core cannot take refuses and names its path.
+    let (_, path, _) = &first[0];
+    for (answer, problem) in [
+        ("not json", "Invalid reviewer reply"),
+        (
+            r#"{"findings":[]}"#,
+            "does not state that the review finished",
+        ),
+        (
+            r#"{"findings":[{"severity":"high","path":"src/other.rs","line":1,"text":"x"}],"complete":true}"#,
+            "does not cite a changed line",
+        ),
+    ] {
+        repo.write(path, answer);
+        let error = advance_with(&repo, &provider).unwrap_err();
+        assert!(error.contains(problem), "{error}");
+        assert!(error.contains(path.as_str()), "{error}");
+    }
+    for (_, path, _) in &first {
+        repo.write(path, r#"{"findings":[],"complete":true}"#);
+    }
+    commit(&repo, "Eval answers");
+    // Answers are run data: the review stays passed, and the next batch uses new numbers.
+    assert_eq!(advance_with(&repo, &provider), Ok(Action::Continue));
+    let second = eval_dispatches(&repo);
+    assert_eq!(second.len(), first.len());
+    assert!(
+        second
+            .iter()
+            .all(|(_, path, _)| !first.iter().any(|(_, old, _)| old == path))
+    );
+    for (_, path, _) in &second {
+        repo.write(path, r#"{"findings":[],"complete":true}"#);
+    }
+    assert_eq!(advance_with(&repo, &provider), Ok(Action::Pass));
+    assert_eq!(eval_evidence(&repo).len(), 1);
+    assert!(eval_dispatches(&repo).is_empty());
+    // The provider ran the review, never an eval trial, so the cost cap did not apply.
+    assert_eq!(*provider.eval_calls.lock().unwrap(), 0);
 }

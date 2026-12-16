@@ -4,6 +4,7 @@ pub mod config;
 pub mod controls;
 pub mod dismissal;
 pub mod eval;
+pub mod eval_harness;
 pub mod external;
 pub mod findings;
 pub mod fix;
