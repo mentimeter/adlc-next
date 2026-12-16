@@ -612,10 +612,16 @@ impl Engine {
                 ));
             }
         };
-        let runs = StoreLookup::new(repo, &self.table, session, parent)
+        let (runs, mut stale_warning) =
+            StoreLookup::for_guard(repo, &self.table, session, parent, self.eval.is_none());
+        let mut runs = runs
             .with_eval(self.eval.as_ref())
             .with_harness(harness)
             .with_scratchpad(scratchpad);
+        if self.eval.is_none() {
+            let binding_warning = runs.skip_stale_bindings();
+            stale_warning = stale_warning.or(binding_warning);
+        }
         // A harness that names no scratchpad gets the core's folder for the session, but
         // only when a run governs the session (contract section 8, "Agent notes").
         let core_pad = if scratchpad.is_none() && !runs.governing_runs().is_empty() {
@@ -628,30 +634,8 @@ impl Engine {
         } else {
             runs
         };
-        // A run that a newer core saved is not this core's to judge. Outside an eval, the call
-        // passes with a warning, as when the core is down (contract section 8, "A core older
-        // than the run").
-        let stale = |refusals: &[Refusal]| {
-            self.eval.is_none()
-                && !refusals.is_empty()
-                && refusals
-                    .iter()
-                    .all(|refusal| refusal.code == "core-too-old")
-        };
-        // The lookup denies when a run does not load. Read the causes only then.
-        let damaged: Vec<_> = if runs.denied() {
-            state::damaged_runs(&repo.common_dir).collect()
-        } else {
-            Vec::new()
-        };
-        if stale(&damaged) {
-            return Ok(stale_allow(&damaged[0]));
-        }
-        let refusals = runs.table_binding_refusals();
-        if stale(&refusals) {
-            return Ok(stale_allow(&refusals[0]));
-        }
-        if let Some(refusal) = refusals.into_iter().next() {
+        // All known runs still have to allow the call when a newer writer was skipped.
+        if let Some(refusal) = runs.table_binding_refusals().into_iter().next() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
             );
@@ -707,6 +691,11 @@ impl Engine {
         }
         let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);
+        if reply["decision"] == "allow"
+            && let Some(refusal) = &stale_warning
+        {
+            reply["warning"] = json!(stale_warning_text(refusal));
+        }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
@@ -2160,17 +2149,12 @@ fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval
     st.questions.iter().any(|q| q.id == id).then_some(covered)
 }
 
-/// The `tool-before` reply when a newer core saved a run: the call passes, and the warning says
-/// why the guard did not check it and how to update.
-fn stale_allow(refusal: &Refusal) -> Value {
-    json!({
-        "ok": true,
-        "decision": "allow",
-        "warning": format!(
-            "{} This adlc-next is older than the run, so the guard let this call through without a check. Update adlc-next: run /adlc-next-update in the chat, or adlc-next update in the shell.",
-            refusal.message
-        ),
-    })
+/// Warn why the guard did not check a newer run and how to update.
+fn stale_warning_text(refusal: &Refusal) -> String {
+    format!(
+        "{} This adlc-next is older than the run, so the guard let this call through without checking that run. Update adlc-next: run /adlc-next-update in the chat, or adlc-next update in the shell.",
+        refusal.message
+    )
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

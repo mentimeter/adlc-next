@@ -61,7 +61,8 @@ impl ParentWatch {
 /// The executable file that started serve, as it was at the start. An install renames a new
 /// file onto the same path, so the file there changes identity (contract §8, "The serve verb").
 pub struct ExeIdentity {
-    path: PathBuf,
+    // None means Linux reported that the executable was already unlinked.
+    path: Option<PathBuf>,
     file: FileId,
 }
 
@@ -93,17 +94,36 @@ impl FileId {
 }
 
 impl ExeIdentity {
-    /// The running executable now. `None` when its path or its file cannot be read: serve then
-    /// never reports a replaced core.
+    /// The running executable now. `None` when its identity cannot be read: serve then
+    /// cannot report a replaced core.
     pub fn record() -> Option<Self> {
-        let path = crate::update::running_exe().ok()?;
-        let file = FileId::of(&path)?;
-        Some(Self { path, file })
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            // procfs follows the executable held by the kernel, even after an atomic rename.
+            let file = FileId::of(Path::new("/proc/self/exe"))?;
+            let path = std::env::current_exe().ok()?;
+            let path = (!path.as_os_str().as_bytes().ends_with(b" (deleted)")).then_some(path);
+            Some(Self { path, file })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let path = crate::update::running_exe().ok()?;
+            let file = FileId::of(&path)?;
+            Some(Self {
+                path: Some(path),
+                file,
+            })
+        }
     }
 
     /// Whether the path now holds another file, or no file. One metadata call.
     fn replaced(&self) -> bool {
-        FileId::of(&self.path).as_ref() != Some(&self.file)
+        self.path
+            .as_ref()
+            .and_then(|path| FileId::of(path))
+            .as_ref()
+            != Some(&self.file)
     }
 }
 

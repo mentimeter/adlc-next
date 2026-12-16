@@ -6399,6 +6399,9 @@ loads a changed `undo.mjs` without a restart, for example after doctor installs 
 - Each copy is a file with its own name in a private temporary folder that the loader makes. So the runtime never
   returns a cached module. The loader removes the folder when OpenCode closes the plugin.
 - New calls go to the new copy. The after hook of a call goes to the copy that checked the call.
+- The loader keeps one tool-call tracker for its copies. A `done` from a new copy waits for unfinished calls of the
+  same message that an older copy admitted. Calls from another session or message do not delay it. The tracker is
+  released when the plugin closes.
 - The old copy finishes the calls that it started, then closes, after 10 minutes at the latest. Its core and the
   wakes that it scheduled stop with it. The new copy starts its own core and reads the events from then on.
 - The forward nonces stay in the process, so the new copy forwards them (§7.1, "Plan approval in the chat").
@@ -13689,10 +13692,10 @@ down.
 A run that a newer core saved is not for an older core to judge (§13, "The run's writer"). So `tool-before` does not
 refuse the call:
 
-- When every run that blocks the decision has a writer newer than the core, the reply is `ok: true`,
-  `decision: "allow"` and a `warning`. A blocking run is one that governs the caller and fails its step table
-  check, or one whose state does not load.
-- The warning holds the `core-too-old` message. It says that the guard let the call through without a check, and
+- The core skips a run that it cannot judge because its writer is newer. It still checks every other known governing
+  run and every other guard. Only when those checks allow the call does it reply `ok: true`, `decision: "allow"` and a
+  `warning`.
+- The warning holds the `core-too-old` message. It says that the guard let the call through without checking that run, and
   that `/adlc-next-update` in the chat or `adlc-next update` in the shell updates the core.
 - Any other refusal, and any `deny` decision, still blocks the call. When one blocking run is not newer, the call
   is denied as before.
@@ -14593,13 +14596,15 @@ agent command.
   - Windows has only the first rule.
 - Serve also stops when an install replaced its executable file, so a harness switches to the new core without a
   restart:
-  - At its start, serve records the file at the path of the running executable: its device and inode on Unix, its
-    length and its modification time.
-  - Before it handles each request, serve reads these facts again. When they differ, or the path holds no file, it
-    does not handle the request. It replies `core-replaced` with the request's `id`, and exits 0 without reading
-    more lines.
-  - So no request after the replacement runs in the old core, and a retry on a new serve is safe.
-  - When serve cannot record the file at its start, it makes no such check.
+  - On Linux, serve records the running file's device, inode, length and modification time through `/proc/self/exe`.
+    If that link already says the file was deleted, serve treats it as replaced. On other platforms, serve records
+    the file at the path of the running executable, with its device and inode on Unix, length and modification time.
+  - Before it handles each request, serve checks the path against the recorded file. When they differ, the path holds
+    no file, or Linux reported a deleted executable, serve does not handle the request. It replies `core-replaced`
+    with the request's `id`, and exits 0 without reading more lines. A retry of that refused request is safe.
+  - A replacement after the check can occur while a request runs; that request finishes on the old core. On platforms
+    other than Linux, a replacement before serve records the path can also go undetected. When serve cannot record
+    the file at its start, it makes no replacement check.
 - The `serve_exits_when_its_harness_session_ends` test in [serve.rs](../crates/adlc-core/tests/it/serve.rs) pins
   these stop rules.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and

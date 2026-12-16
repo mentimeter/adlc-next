@@ -35,7 +35,24 @@ test("a changed undo.mjs reaches the next hook call, and a broken one keeps the 
     const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
     const marked = code.replace("return { content: JSON.stringify(r) };", "return { content: JSON.stringify({ ...r, reloaded: true }) };");
     assert.notEqual(marked, code);
-    await writeFile(file, marked);
+    // A write admitted by the old copy stays open across the install. A done in the
+    // same message must wait for its after hook; another session must not wait.
+    const write = await fake.holdCall({ tool: "write", args: { filePath: "note.md" } });
+    try {
+      await writeFile(file, marked);
+      await pause();
+      assert.equal((await fake.drive(status)).result.reloaded, true);
+      const done = fake.drive({ args: { action: "done" } });
+      const other = await fake.drive({ session: "other", args: { action: "done" } });
+      assert.equal(other.result.reloaded, true);
+      const otherMessage = await fake.drive({ messageID: "m-2", args: { action: "done" } });
+      assert.equal(otherMessage.result.reloaded, true);
+      assert.equal(closed.length, 2, "the new copy started while the old write was open");
+      assert.equal(await Promise.race([done.then(() => "done"), new Promise(r => setTimeout(() => r("waiting"), 150))]), "waiting");
+      write.release();
+      await write.result;
+      assert.equal((await done).result.reloaded, true);
+    } finally { write.release(); await write.result; }
     await pause();
     assert.equal((await fake.drive(status)).result.reloaded, true);
     // The old copy had no call in progress, so it closed and stopped its core.

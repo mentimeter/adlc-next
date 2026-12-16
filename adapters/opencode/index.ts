@@ -13,7 +13,7 @@ const CHECK = 1000, RETIRE = 600000;
 export default {
   id: "adlc-next",
   async setup(ctx) {
-    const old = new Set(), owners = new Map();
+    const old = new Set(), owners = new Map(), shared = { calls: new Map() };
     let folder, current, stamp, checked = Date.now(), failed;
     const look = (seen = statSync(source, { throwIfNoEntry: false })) => `${seen?.size}:${seen?.mtimeMs}`;
     const read = (text = readFileSync(source)) => ({ text, hash: createHash("sha256").update(text).digest("hex") });
@@ -30,7 +30,7 @@ export default {
         file = null;
       }
       const { plugin } = await import(pathToFileURL(file ?? source).href);
-      return { hash, file, adlc: plugin(ctx, import.meta.url), busy: 0 };
+      return { hash, file, adlc: plugin(ctx, import.meta.url, shared), busy: 0 };
     };
     const close = copy => {
       if (copy.closed) return;
@@ -97,6 +97,8 @@ export default {
       for (const c of commands(current)) e.add({ ...c, execute: input => use(input.sessionID, (_, copy) => command(copy, c.name).execute(input)) });
     });
     current.adlc.observe();
-    return () => { for (const copy of [...old, current]) close(copy); if (folder) rmSync(folder, { recursive: true, force: true }); };
+    return () => {
+      for (const copy of [...old, current]) close(copy); shared.calls.clear(); if (folder) rmSync(folder, { recursive: true, force: true });
+    };
   },
 };

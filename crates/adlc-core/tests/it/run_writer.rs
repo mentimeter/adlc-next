@@ -119,4 +119,66 @@ fn a_core_older_than_the_run_writer_refuses_contract() {
             assert!(text.contains("adlc-next update"), "{name}: {text}");
         }
     }
+
+    // Another governing run still decides the call, whether the newer state loads or not.
+    let other = "T-0000000000000000000000000A";
+    let other_dir = dir.parent().unwrap().join(other);
+    std::fs::create_dir_all(&other_dir).unwrap();
+    let mut healthy = state(&dir);
+    healthy["run"] = json!(other);
+    healthy["status"] = json!("open");
+    healthy["writer"] = json!({"version": "0.0.1", "build": "0.0.1+commit.0"});
+    std::fs::write(other_dir.join("state.json"), healthy.to_string()).unwrap();
+    std::fs::copy(
+        dir.join("step-table.json"),
+        other_dir.join("step-table.json"),
+    )
+    .unwrap();
+    let read = json!({"session": healthy["session"], "op": "tool-before", "tool": "read", "args": {"filePath": "src/lib.rs"}});
+    for status in ["open", "a-future-status"] {
+        let mut newer = state(&dir);
+        newer["status"] = json!(status);
+        std::fs::write(dir.join("state.json"), newer.to_string()).unwrap();
+        for (tool, args, expected) in [
+            (
+                "write",
+                json!({"filePath": "src/lib.rs", "content": "x"}),
+                "deny",
+            ),
+            ("read", json!({"filePath": "src/lib.rs"}), "allow"),
+        ] {
+            let request = json!({"session": newer["session"], "op": "tool-before", "tool": tool, "args": args});
+            let reply = support::handle(&engine, &request);
+            assert_eq!(reply["decision"], expected, "{status} {tool}: {reply}");
+            if expected == "allow" {
+                assert!(
+                    reply["warning"].as_str().unwrap().contains("999.0.0"),
+                    "{reply}"
+                );
+            }
+        }
+        // A damaged known run must deny even a read that its healthy state permits.
+        std::fs::write(other_dir.join("step-table.json"), "not json").unwrap();
+        let reply = support::handle(&engine, &read);
+        assert_eq!(reply["decision"], "deny", "{status}: {reply}");
+        assert!(
+            reply["reason"].as_str().unwrap().contains("step-table"),
+            "{reply}"
+        );
+        std::fs::copy(
+            dir.join("step-table.json"),
+            other_dir.join("step-table.json"),
+        )
+        .unwrap();
+        let mut damaged = healthy.clone();
+        damaged["status"] = json!("unknown");
+        std::fs::write(other_dir.join("state.json"), damaged.to_string()).unwrap();
+        let reply = support::handle(&engine, &read);
+        assert_eq!(reply["decision"], "deny", "{status}: {reply}");
+        std::fs::write(other_dir.join("state.json"), healthy.to_string()).unwrap();
+    }
+    let mut cycle = read.clone();
+    cycle["parentSession"] = cycle["session"].clone();
+    let reply = support::handle(&engine, &cycle);
+    assert_eq!(reply["decision"], "deny", "{reply}");
 }

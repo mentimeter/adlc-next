@@ -63,7 +63,7 @@ function heldNonces(directory) {
 }
 
 // `url` is the module URL of index.ts: binary.json lies beside it.
-export function plugin(ctx, url) {
+export function plugin(ctx, url, shared = {}) {
   const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
   const bin = () => coreBinary(url);
   const abort = new AbortController();
@@ -74,7 +74,8 @@ export function plugin(ctx, url) {
     AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
     ctx.session.get({ sessionID }).then(ok, no);
   });
-  const calls = toolCalls();
+  // The loader keeps the bookkeeping through code reloads, until the plugin closes.
+  const calls = toolCalls(shared.calls ??= new Map());
   const usage = usageReports(ctx, core.ask, look, abort.signal);
   const chat = chatCommand(bin, opts);
   const titles = sessionTitles(ctx, abort.signal);
@@ -334,8 +335,7 @@ function budget(r, p, head) {
 
 // The tool calls that OpenCode has started and not finished, by call. `done` waits for the calls of its
 // own message, so it reads their effects. A call that the guard has not admitted within 10 s is dropped.
-function toolCalls() {
-  const calls = new Map();
+function toolCalls(calls) {
   const id = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]);
   const scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const tracked = e => !["adlc_next", "execute"].includes(e.tool);

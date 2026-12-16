@@ -256,4 +256,119 @@ fn serve_exits_when_its_harness_session_ends() {
             assert!(rest.is_empty(), "{name}: {rest}");
         }
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    replaced_before_serve_records_its_identity();
+}
+
+// Hold the dynamic loader after it mapped the old executable, but before Rust starts.
+// This makes replacement before ExeIdentity::record deterministic.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn replaced_before_serve_records_its_identity() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let repo = scratch_repo("serve-replaced-at-launch");
+    let folder = adlc_conformance::target_scratch!("serve-launch-gate");
+    let exe = folder.path.join("adlc-next");
+    let gate = folder.path.join("gate");
+    let ready = folder.path.join("ready");
+    let source = folder.path.join("gate.c");
+    let library = folder.path.join("gate.so");
+    std::fs::copy(BIN, &exe).unwrap();
+    std::fs::write(
+        &source,
+        r#"
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((constructor)) static void pause_before_main(void) {
+    unsetenv("LD_PRELOAD");
+    int ready = open(getenv("ADLC_TEST_READY"), O_CREAT | O_WRONLY, 0600);
+    if (ready >= 0) close(ready);
+    int gate = open(getenv("ADLC_TEST_GATE"), O_RDONLY);
+    if (gate >= 0) { char byte; (void)read(gate, &byte, 1); close(gate); }
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&library)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let template = support::command();
+    let mut command = Command::new(&exe);
+    for (key, value) in template.get_envs() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let mut child = command
+        .arg("serve")
+        .current_dir(&repo)
+        .env("LD_PRELOAD", &library)
+        .env("ADLC_TEST_GATE", &gate)
+        .env("ADLC_TEST_READY", &ready)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + TIMEOUT;
+    while !ready.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready.exists() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the dynamic loader did not reach the launch gate");
+    }
+    let new = folder.path.join("new");
+    std::fs::write(&new, "replacement").unwrap();
+    std::fs::rename(&new, &exe).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&gate)
+        .unwrap()
+        .write_all(b"x")
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        r#"{{"id":"launch","session":"s-1","op":"start","request":"Change a file"}}"#
+    )
+    .unwrap();
+    drop(input);
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = output.read_line(&mut line).map(|_| line);
+        let _ = sent.send(result);
+    });
+    let line = match received.recv_timeout(TIMEOUT) {
+        Ok(result) => result.unwrap(),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("serve did not answer after the launch gate: {error}");
+        }
+    };
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], "launch", "{reply}");
+    assert_refusal(&reply, "core-replaced");
+    assert!(child.wait().unwrap().success());
+    assert!(!repo.join(".git/adlc-next/runs").exists());
 }
