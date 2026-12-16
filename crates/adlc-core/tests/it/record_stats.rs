@@ -3,12 +3,25 @@ use crate::support::{git, scratch_repo};
 use serde_json::{Value, json};
 use std::path::Path;
 
-fn step(name: &str, phase: u8, wall: u64, entries: Value) -> Value {
+/// A step as the core wrote it before it left out defaults, or `slim`, with them left out.
+fn step(slim: bool, name: &str, phase: u8, wall: u64, entries: Value) -> Value {
+    if slim {
+        return json!({"step": name, "phase": phase, "startedAt": 1, "wallMs": wall, "ownerWaitMs": 100,
+            "coreMs": 50, "refusals": {"plan-rules": 1}, "usage": entries});
+    }
     json!({"step": name, "phase": phase, "wallMs": wall, "ownerWaitMs": 100, "agentMs": 0, "coreMs": 50,
         "refusals": {"plan-rules": 1}, "rounds": [{"startedAt": 1, "wallMs": wall}], "usage": entries})
 }
 
-fn usage(alias: &str, input: u64, cost: Option<f64>) -> Value {
+fn usage(slim: bool, alias: &str, input: u64, cost: Option<f64>) -> Value {
+    if slim {
+        let cost = cost.map_or_else(
+            || json!({"value": null, "complete": false}),
+            |cost| json!(cost),
+        );
+        return json!({"role": "builder", "model": alias, "costUsd": cost,
+            "tokens": {"input": input, "output": 10, "cacheRead": 90}});
+    }
     json!({"role": "builder", "source": "harness", "model": {"alias": alias, "resolved": null},
         "tokens": {"input": input, "output": 10, "reasoning": 0, "cacheRead": 90, "cacheWrite": 0},
         "tokensComplete": true, "costUsd": {"value": cost, "complete": cost.is_some()}})
@@ -50,16 +63,41 @@ fn stats(dir: &Path, args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn stats_over_two_commits_groups_by_step_model_and_month() {
+    // Records with every field and slim records give the same totals.
+    let full = records_by_step_model_and_month(false);
+    let slim = records_by_step_model_and_month(true);
+    assert_eq!(full, slim);
+}
+
+/// The `--by step`, `--by model` and `--by month` replies over the same runs, in one form.
+fn records_by_step_model_and_month(slim: bool) -> [Value; 3] {
     let dir = scratch_repo("record-stats");
     let dir = &dir.path;
     std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "--quiet", "-m", "Base"]);
     let section = |build_wall, cost| {
-        json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": [
-            step("plan", 1, 1000, json!([usage("team/frontier", 10, Some(1.5))])),
-            step("build", 4, build_wall, json!([usage("team/mid", 100, cost)])),
-        ]})
+        let steps = json!([
+            step(
+                slim,
+                "plan",
+                1,
+                1000,
+                json!([usage(slim, "team/frontier", 10, Some(1.5))])
+            ),
+            step(
+                slim,
+                "build",
+                4,
+                build_wall,
+                json!([usage(slim, "team/mid", 100, cost)])
+            ),
+        ]);
+        if slim {
+            json!({"steps": steps})
+        } else {
+            json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": steps})
+        }
     };
     commit_record(
         dir,
@@ -145,6 +183,7 @@ fn stats_over_two_commits_groups_by_step_model_and_month() {
         "{text}"
     );
     assert!(text.contains("+ Some values are unknown."), "{text}");
+    [by_step, by_model, by_month]
 }
 
 #[test]

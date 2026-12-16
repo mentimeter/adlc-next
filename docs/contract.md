@@ -5287,7 +5287,7 @@ The revert:
    stages a path that only the working tree holds, then restores the index and the working tree from the snapshot.
    It never touches run data.
 3. The step's tries reset. The refusal keeps the failure and names the restored paths and the finding ids. Its next
-   action is the exact commit: `git commit -m "Revert the review fix that failed its checks" -- <paths>`, then
+   action is the exact commit: `git commit -m "chore(adlc): revert the review fix that failed its checks" -- <paths>`, then
    `done`.
 4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
    the run does not fix"). This holds at every autofix level: a reverted finding never becomes a follow-up.
@@ -9247,7 +9247,8 @@ Each reason has a `by` field:
 - `core` gives `run` and `byStep`. Each holds calls, input tokens, output tokens and cost. It counts only billed
   calls: it skips spend lines with `model` `harness` (§7.4, "Spend lines").
 - `harness` gives `run`, `byStep` and `byRole`. Each holds separate input, output, reasoning, cache-read and
-  cache-write amounts. Each also holds cost, message count, failure count and completeness.
+  cache-write amounts. Each also holds cost, message count, failure count and completeness. Each role of `byRole`
+  also lists `models`: the models that its messages name.
 
 Totals follow these rules:
 
@@ -10754,61 +10755,69 @@ Run stats:
 builds it from the run folder, with the code that `status` uses for `timing` and `usage` (§7.1). It holds no session id
 and no person's name.
 
+The core leaves out each field that has its default value, so the section stays short. The formatted record writes
+each step on one line.
+
 ```json
 "stats": {
-  "coveredUntil": "finish",
-  "usageStatus": "recorded",
   "steps": [
-    {
-      "step": "plan", "phase": 1,
-      "wallMs": 377139, "ownerWaitMs": 0, "agentMs": 352698, "coreMs": 24441,
-      "refusals": {"plan-rules": 1},
-      "rounds": [{"startedAt": 1797352639529, "wallMs": 377139}],
-      "usage": [{
-        "role": "planner", "source": "harness",
-        "model": {"alias": "team/frontier", "resolved": null},
-        "tokens": {"input": 48, "output": 7733, "reasoning": 4796, "cacheRead": 2486398, "cacheWrite": 152879},
-        "tokensComplete": true,
-        "costUsd": {"value": 1.51, "complete": true}
-      }]
-    }
+    {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
   ],
   "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}]
 }
 ```
 
-- `coveredUntil` is `finish`. The section covers the steps from the start of the run to the moment of the finish. A step
-  that is open at the finish runs to that moment. The `pull-request` step and the rounds of a later feedback round are
-  not in it. Only steps of P1 to P5 are listed, in the order of their first round.
-- Each step has `step`, its `phase`, `wallMs`, `ownerWaitMs`, `agentMs`, `coreMs`, `refusals`, `rounds` and `usage`.
+| Field | Left out when |
+|---|---|
+| `coveredUntil` | It is `finish`, its only value |
+| `usageStatus` | It is `recorded` |
+| `reapprovals` | It is empty |
+| `ownerWaitMs` of a step | It is 0 |
+| `refusals` of a step | It is empty |
+| `rounds` of a step | The step has one round. The step then has `startedAt` |
+| `source` of a usage entry | It is `harness` |
+| `tokensComplete` of a usage entry | It is true |
+| A count in `tokens` | It is 0 or unknown |
+| `model` of a usage entry | The totals cannot name a model |
+
+A reader of the section takes a left-out field as its default. It also reads a section that the core wrote with every
+field: `model` as `{alias, resolved}`, `costUsd` as `{value, complete}` and the fields `agentMs` and `rounds` with one
+round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_model_and_month` in
+[record_stats.rs](../crates/adlc-core/tests/it/record_stats.rs) and the `-slim` vectors of
+[run-stats-block.jsonl](../conformance/vectors/run-state/run-stats-block.jsonl) pin this.
+
+- The section covers the steps from the start of the run to the moment of the finish. A step that is open at the finish
+  runs to that moment. The `pull-request` step and the rounds of a later feedback round are not in it. Only steps of P1
+  to P5 are listed, in the order of their first round.
+- Each step has `step`, its `phase`, `wallMs`, `coreMs` and `usage`, and the fields of the table when they are not
+  their default.
   - `wallMs` is the sum of the step's rounds. A round starts at the first accepted packet that names the step. It ends
     at the first accepted reply that names another step, or that finishes or stops the run. `wallMs` includes the owner
     wait and the core time. `null` means that a round has no known length.
   - `ownerWaitMs` is the time that the run waited for the owner during the step. A wait starts at the accepted reply
     that waits for the owner, and ends at the first later accepted reply that waits for the agent, or that stops the
     run. The wait counts for the step that the first reply names.
-  - `agentMs` is `wallMs` less `ownerWaitMs` and `coreMs`, or `null` when either is unknown. It is the time that the
-    agent and its subagents had.
   - `coreMs` is the core time of the step, as in "`status`: timing". `null` means that a log line has no `ms`.
   - `refusals` counts the refusals while the step was open, by cause. `unknown` counts the refusals whose line names no
     cause.
-  - `rounds` lists each round, with `startedAt` in Unix milliseconds and its `wallMs`. A step that the run repeats has
-    more than one round, and the step totals above sum them.
+  - `rounds` lists each round of a step that the run repeats, with `startedAt` in Unix milliseconds and its `wallMs`.
+    The step totals above sum them.
   - `usage` lists the step's model use, or is `null` when the usage files cannot be read. A role of the harness has one
-    entry, with `source` `harness`. A role and model of the core's own model calls have one entry, with `source`
-    `core`. A judgment check that a harness subagent answered is only in the harness entry. An entry has `role`,
-    `source`, `model`, `tokens`, `tokensComplete` and `costUsd`.
-- `model.alias` is the model name that the dispatch or the call used. It is `null` when the totals cannot name one:
-  the main session, or a role with more than one alias in the step. `model.resolved` is `null`. The usage files do not
-  name a resolved model.
-- `tokens` holds the raw counts: `input`, `output`, `reasoning`, `cacheRead` and `cacheWrite`. A count that the source
-  does not report is `null`. A core call reports `input` and `output` only. `tokensComplete` is false when a count is
-  unknown.
+    entry. A role and model of the core's own model calls have one entry, with `source` `core`. A judgment check that a
+    harness subagent answered is only in the harness entry. An entry has `role`, `model`, `costUsd` and `tokens`.
+- A role of the harness is the role of the brief that its subagent got. The core reads the brief of each packet's
+  `dispatch`, of each entry of its `dispatches`, such as parallel reviewers, and of a refusal's `dispatch`. A refusal's
+  brief belongs to the step of the last packet.
+- `model` is the model name that the dispatch or the call used. A role with no dispatch, such as the main session,
+  takes the one model that its messages name, such as `provider/id`. The entry has no `model` when the totals cannot
+  name one: a role with more than one model in the step.
+- `tokens` holds the raw counts: `input`, `output`, `reasoning`, `cacheRead` and `cacheWrite`. A core call reports
+  `input` and `output` only. `tokensComplete: false` marks an entry with an unknown count.
 - `costUsd` is the cost that the harness or the provider reported, with the raw tokens beside it. It is not repriced.
-  `complete` is false when a message has no known cost, and then `value` is the sum of the known costs. A missing
-  price gives `complete: false`.
-- `usageStatus` is `recorded`, `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or
-  `unreadable` (the usage files cannot be read; each step has `usage: null`).
+  It is a number when every message has a known cost. Else it is `{value, complete: false}`, and `value` is the sum of
+  the known costs. A missing price gives `complete: false`.
+- `usageStatus` is `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or `unreadable` (the
+  usage files cannot be read; each step has `usage: null`). The usage of every other section is recorded.
 - `reapprovals` lists each repeat plan approval, in order. It has `cause`, a signal id such as `trust-root-change` or
   `gate-lapsed`, and `paths`, the changed paths that raised the signal. It holds at most 20 paths for each approval.
   The core logs one `approval-reopened` line for each cause when a signal that the last approval does not record
@@ -16806,7 +16815,7 @@ The line joins these commands with ` && `, in this order. A command with an empt
 
 1. `git add -- <add>`
 2. `git restore --source=<source> --staged --worktree -- <paths>`
-3. `git commit -m "Restore files outside the reviewer answers" -- <commit>`
+3. `git commit -m "chore(adlc): restore files outside the reviewer answers" -- <commit>`
 
 The guard allows the call only when:
 

@@ -1682,7 +1682,7 @@ fn decide_scoped_commit(
     paths: &[String],
     test_config_repair: TestConfigRepair,
 ) -> Decision {
-    let next = "Run git add -- <paths> or git commit -m \"Step files\" -- <paths> from the repository root, alone or joined by `&&`, using only unprotected paths in this step's mayWrite. Name changed files, not a folder that holds a protected file.";
+    let next = "Run git add -- <paths> or git commit -m \"chore(adlc): commit step files\" -- <paths> from the repository root, alone or joined by `&&`, using only unprotected paths in this step's mayWrite. Name changed files, not a folder that holds a protected file.";
     if !root_workdir(&ctx.root, args) {
         return deny(
             "Scoped commits must run from the repository root.".into(),

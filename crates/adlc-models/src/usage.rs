@@ -473,12 +473,17 @@ struct RoleTotals {
     aggregate: Aggregate,
     attribution: BTreeMap<&'static str, u64>,
     context: Context,
+    /// The models that the role's messages name, such as `provider/id`.
+    models: BTreeSet<String>,
 }
 
 impl RoleTotals {
     fn add(&mut self, record: &UsageRecord, role: AssignedRole<'_>) {
         self.aggregate.add(record);
         self.context.add(record);
+        if let Some(model) = &record.model {
+            self.models.insert(model.clone());
+        }
         *self
             .attribution
             .entry(role.by.or(role.reason).unwrap_or("holder"))
@@ -489,6 +494,7 @@ impl RoleTotals {
         let mut result = self.aggregate.json();
         result["context"] = self.context.json();
         result["attribution"] = json!(self.attribution);
+        result["models"] = json!(self.models);
         result
     }
 }

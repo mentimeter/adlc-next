@@ -13,7 +13,7 @@ use serde_json::json;
 use std::path::Path;
 
 /// The commit message of the restore.
-pub const MESSAGE: &str = "Revert the review fix that failed its checks";
+pub const MESSAGE: &str = "chore(adlc): revert the review fix that failed its checks";
 /// The evidence of a statement whose step had a fix reverted: `{"schema", "reverted"}`.
 pub const EVIDENCE: &str = "fix-reverted";
 /// The schema of [`EVIDENCE`].
