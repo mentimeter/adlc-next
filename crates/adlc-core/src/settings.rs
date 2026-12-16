@@ -33,6 +33,26 @@ pub enum QuestionsLevel {
     EveryChoice,
 }
 
+/// What a run does with the description of a pull request that the branch had before the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DescriptionChoice {
+    /// The run rewrites the description by the guide.
+    Update,
+    /// The run keeps the authors' text. The core still writes its footer block.
+    Keep,
+}
+
+impl DescriptionChoice {
+    /// The choice that an owner answer or a setting value names, ignoring case.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "update" => Some(Self::Update),
+            "keep" => Some(Self::Keep),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Settings {
     pub pull_request_hold: bool,
@@ -46,6 +66,9 @@ pub struct Settings {
     /// The personal `pullRequest.artifacts`, or `None` when the personal file does not set
     /// it. It wins over the run base's `pullRequest.artifacts`.
     pub pull_request_artifacts: Option<bool>,
+    /// The personal `pullRequest.description`: whether a run keeps the description of a pull
+    /// request that the branch had before the run. `None` asks the owner in planning.
+    pub pull_request_description: Option<DescriptionChoice>,
     pub pull_request_title_rule: String,
     pub pull_request_description_rule: String,
     pub branch_name_rule: String,
@@ -71,6 +94,7 @@ impl Default for Settings {
             pull_request_draft: false,
             pull_request_issue_comment: false,
             pull_request_artifacts: None,
+            pull_request_description: None,
             pull_request_title_rule: String::new(),
             pull_request_description_rule: String::new(),
             branch_name_rule: String::new(),
@@ -285,6 +309,29 @@ fn definitions() -> Vec<Definition> {
                 ),
             ],
         },
+        Definition {
+            key: "pullRequest.description",
+            title: "Earlier pull request description",
+            meaning: "Choose what a run does with the description of a pull request that the branch already had. The core always adds its own footer block.",
+            default: json!("ask"),
+            options: vec![
+                option(
+                    json!("ask"),
+                    "Ask",
+                    "Ask with the planning questions in each run that finds one.",
+                ),
+                option(
+                    json!("update"),
+                    "Update",
+                    "Let the run rewrite the description by the guide.",
+                ),
+                option(
+                    json!("keep"),
+                    "Keep",
+                    "Keep the description as its authors wrote it.",
+                ),
+            ],
+        },
         text(
             "pullRequest.titleRule",
             "Pull request title rule",
@@ -476,7 +523,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, pullRequest.artifacts, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, pullRequest.artifacts, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -801,6 +848,9 @@ impl Settings {
                             .expect("known setting");
                         selected(&value, definition, path)?.and_then(|value| value.as_bool())
                     },
+                    pull_request_description: DescriptionChoice::parse(&text(
+                        "pullRequest.description",
+                    )?),
                     pull_request_title_rule: text("pullRequest.titleRule")?,
                     pull_request_description_rule: text("pullRequest.descriptionRule")?,
                     branch_name_rule: text("branch.nameRule")?,
