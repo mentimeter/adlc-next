@@ -1841,7 +1841,13 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
         return;
     };
     assert_recovery_message(&r[0]);
-    assert_eq!(r[1], json!([60000, 0, 10000, 600000, 60000]), "{r:?}");
+    // The last limit is the first answer of the second process: while done runs its checks, the
+    // plugin asks it for status to show the running check in the session title.
+    assert_eq!(
+        r[1],
+        json!([60000, 0, 10000, 600000, 60000, 60000]),
+        "{r:?}"
+    );
 }
 
 /// A git on PATH that sleeps once, on the first call after repository discovery.

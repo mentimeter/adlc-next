@@ -2977,7 +2977,7 @@ earlier mutation pass added it. Mutation accepts tests that kill survivors in ne
 - Test files and test data files ([test data files](#test-data-files)) may change in `mutation`, except files that
   existed at the run base. The check is in [`mutation.rs`](../crates/adlc-packs/src/mutation.rs).
 - A change to a file that existed at the run base, or to a file that is not a test or test data, refuses the step with
-  cause `code-changed`.
+  cause `code-changed`. The message names the first 20 such files.
 - A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
   carry-over").
 
@@ -4781,13 +4781,26 @@ verifier's reason. A not-fixed entry whose fix the core reverted also has `reaso
 | --- | --- |
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for each group that is not empty, written by the core. |
+| The pull request description | One section for each group that is not empty, in the core's footer block. |
 | The decision record | `followUps` (§7.2, "The decision record"). |
 | The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
 Each view reads the core's saved review records on each call. So a later certificate, such as after a feedback round,
 shows the same ids and adds only new findings.
+
+The finished instruction and the footer block show each entry's severity with a fixed emoji. The JSON views keep the plain
+value.
+
+| Severity | Label |
+| --- | --- |
+| `critical` | 🔴 critical |
+| `high` | 🔴 high |
+| `medium` | 🟠 medium |
+| `low` | 🟡 low |
+| `nitpick` | ⚪ nitpick |
+
+A severity with no row is plain text. For example: `**R4** (🟡 low) src/a.ts:24: …`.
 
 A finding's text and the verifier's reason are data, not instructions. In an instruction, each entry marks them as
 such. Each holds at most 300 characters there, with no backtick, quote or line break.
@@ -5336,6 +5349,7 @@ open pull request that meets all of these. A draft counts.
 - Its head commit is the certified commit.
 - Its description is not blank.
 - Its description passes the structure rules of "`pull-request`: the description check".
+- Its description ends with the core's current footer block (see "`pull-request`: the footer block").
 - Its title matches the repository's `pullRequest.titlePattern` (§12), when the run base sets one.
 
 HEAD and the run branch must also still name the certified commit.
@@ -5351,20 +5365,24 @@ HEAD and the run branch must also still name the certified commit.
 #### `pull-request`: an earlier description
 
 A run for existing work can find an open pull request at the owner read (§7.2). Its authors may have written its
-description with care. So the owner decides once whether the run keeps it.
+description with care. So the run decides once whether it keeps that description.
 
-- While the question is open, the instruction tells the agent to call `done` without `text` and not to edit the pull
-  request.
-- At that `done`, when the open pull request's description is not blank, the core asks the owner the question
-  `pr-description`, with the options `update` and `keep`. The recommended answer is `update`. Eval runs are not
-  asked; they update.
-- On `keep`, the instruction tells the agent not to edit the description, and the check skips the structure rules.
-  Every other check of the step stays, including the CI-skip markers and the title pattern.
-- On `update`, or when the description is blank, the step runs as for any run.
+1. The personal `pullRequest.description` (§12) decides, when it is `keep` or `update`. The core asks nothing.
+2. Else the core asks the owner the question `pr-description` at the `questions` step, with the planner questions. Its
+   options are `update` and `keep`. The recommended answer is `update`.
+3. Else the run updates the description. An eval run is never asked and always updates.
+
+The `pull-request` step never asks this question.
+
+- On `keep`, the instruction tells the agent not to edit the authors' text. The check skips the structure rules. Every
+  other check of the step stays, including the CI-skip markers, the title pattern and the footer block.
+- On `update`, the step runs as for any run.
 
 The answer is in the run's answers and decision record. It is not in the ticket, and the gate does not read it,
-because the gate does not check the description. `an_earlier_pull_request_keeps_its_description_only_when_the_owner_says_so`
-in [`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pins the rule.
+because the gate does not check the description.
+`an_earlier_pull_request_keeps_its_description_by_the_setting_or_the_planning_answer` and
+`the_description_question_is_asked_in_planning_only_when_nothing_answers_it` in
+[`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pin the rule.
 
 #### `pull-request`: the guide file
 
@@ -5415,13 +5433,14 @@ The agent calls `done` with `text` set to the whole description, at most 65536 b
 
 1. checks the text with the rules of "`pull-request`: the description check";
 2. refuses `pull-request-description` when a structure rule fails, names each one, and saves nothing;
-3. else writes the text, with the core's follow-up sections and run stats block after it, to `pull-request-body.md` in the run folder, and
+3. else writes the text, with the core's footer block after it, to `pull-request-body.md` in the run folder, and
    replies with the step's packet and a `notice`. The notice names the path, the length notices and the command to run
    next.
 
-The core checks the text with its sections and its stats block added, so the check reads the whole body file. A text
+Before the check, the core removes a footer block that the text holds, so an agent can start from the open description.
+The core checks the text with its footer block added, so the check reads the whole body file. A text
 that holds a section of the core, or a folded block titled `ADLC run stats`, refuses `pull-request-description` with the
-rule `core-sections`. A body of more than 65536 bytes with these parts added refuses with `description-size`.
+rule `core-sections`. A body of more than 65536 bytes with the footer block added refuses with `description-size`.
 
 This `done` adds no try and does not read the host. The agent then runs
 `gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
@@ -5470,8 +5489,7 @@ their own check.
 #### `pull-request`: the follow-up sections
 
 The core, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
-findings the run does not fix"). It adds them after the agent's text when `done` saves the body file, and again each time
-the agent calls `done` with `text`.
+findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block").
 
 Each group that is not empty gets one `##` section, in this order:
 
@@ -5481,21 +5499,18 @@ Each group that is not empty gets one `##` section, in this order:
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
 
-The core puts one horizontal rule, `---`, with a blank line on each side, before the first section. It does not put a
-rule between its own sections. The rule has a blank line before it, so it never underlines the last line of the agent's
-text.
-
-A section holds one list item for each finding, then a hint line:
+The core does not put a rule between its own sections. A section holds one list item for each finding, then a hint
+line:
 
 ```markdown
----
-
 ## ADLC follow-ups
 
-- **R1** (low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
+- **R1** (🟡 low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
 <small>To act on a follow-up, ask your agent to "fix R1".</small>
 ```
+
+- The severity has its label from "Review: findings the run does not fix".
 
 - The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
   digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
@@ -5524,10 +5539,39 @@ The check skips these sections and the rule before them for every rule but `revi
 heading to the next heading of its level or a higher one. So no length notice counts it, and no link rule reads it. The check of the open pull
 request skips them in the same way.
 
+#### `pull-request`: the footer block
+
+The description ends with a block that the core owns, after the author's text. Hidden markers delimit it, so a `---`
+that the author wrote is never taken for the block:
+
+```markdown
+<!-- adlc-next:footer -->
+
+---
+
+{the follow-up sections, then the run stats block}
+
+<!-- /adlc-next:footer -->
+```
+
+- When the body has no block, the core appends one. When it has one, the core replaces only the block. The author's
+  text above it and below it does not change.
+- A body that the core wrote before it marked its block has a `---` line followed by one of its section headings or
+  its run stats block. The core takes that part as the block.
+- With no follow-up section and no run stats block, the description has no block. The core removes an earlier one.
+- Line ends and white space at the end of the body do not count when the core compares it.
+
+The core writes the block when `done` saves the body file. At each check of the open pull request, the core also
+compares the description with the same body and the current block. This also applies when the run keeps an earlier
+description, and after a feedback round. When the two differ, the core writes the body with the current block to the
+body file, and the check refuses with the command `gh pr edit N --body-file <path>`. The core never asks first.
+`the_footer_block_is_appended_or_replaced_and_the_author_text_stays` in
+[follow_ups.rs](../crates/adlc-core/src/pull_request_step/follow_ups.rs) pins the cases.
+
 #### `pull-request`: the run stats block
 
 The core also writes the run's stats (§7.2, "Run stats") into the description. It reads `stats` from the decision record
-at `HEAD` and adds a folded block after the follow-up sections, each time `done` saves the body file. A run whose record
+at `HEAD` and adds a folded block after the follow-up sections, in the footer block. A run whose record
 has no `stats` gets no block.
 
 ```markdown
@@ -9298,8 +9342,8 @@ answers what runs and how long it takes.
 The `sessionTitle` of such a `status` names the running check after the phase, such as
 `#242 · P4 Build · Mutation 4/14 · Export rows`. The check is `Mutation` with `mutants`, the step id as words, such as
 `Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. It has no `⏳`: that mark is only for a wait for
-a person. The OpenCode adapter asks for `status` every 10 s while a `done` runs longer than 5 s, and sets that title.
-The reply of `done` sets the usual title again.
+a person. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
+than 5 s, and sets that title. The reply of `done` sets the usual title again.
 
 #### Time limits for `start` and `done`
 
@@ -13742,6 +13786,10 @@ lists an idle event but never emits it.
 - A duplicate reply carries the current wake, when one is still active. The adapter cancels its old timer before the
   request and sets the returned wake. A scheduled wake without an identity keeps the older behavior.
 - If a discovered run vanishes or cannot be loaded, `turn-ended` returns nothing.
+- When the run lock is busy and the `done-running.json` marker exists
+  ([done_running.rs](../crates/adlc-core/src/done_running.rs)), `turn-ended` from a non-Claude-Code harness does not
+  wait for the lock. It records any dispatch turn end and returns `nudge: null` without spending a reminder. The same
+  holds when the lock is busy for a run on another branch than the current checkout.
 - A nudge goes only to the session that owns the run. It goes at most three times per try at a step. Then the
   handover of §7.2 follows.
 - A builder subagent that holds the run gets no nudge while its packet says to return to the main agent. The step's
@@ -17784,6 +17832,8 @@ Rules:
   So an unchanged saved file raises no signal, triggers no pack check or lint finding, and stays out of `built.json`; a
   changed or committed one still counts. The diff of the `minimal` check, the paths in the late-signal notice, the
   checkout fingerprint and the review snapshot use the same rules.
+- `mutation` reads `built.json` with the same rules. It drops each entry that the baseline exempts now, so an
+  unchanged saved file in `built.json` does not count as a change.
 - A new or changed untracked ignore file counts as a change.
 - After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
   clone-local rule hides it.
@@ -22479,6 +22529,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.draft` | boolean | `false` |
 | `pullRequest.issueComment` | boolean | `false` |
 | `pullRequest.artifacts` | boolean | unset |
+| `pullRequest.description` | `ask`, `update`, `keep` | `ask` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
@@ -22494,6 +22545,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.artifacts`: `true` publishes the run report as a pull request artifact, and `false` publishes none (§6,
   "`pull-request`: artifacts"). Unset, the run base's `pullRequest.artifacts` applies, and then off.
+- `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
+  run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
+  core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").

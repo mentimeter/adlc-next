@@ -346,6 +346,31 @@ pub(crate) fn write(
     Ok(path)
 }
 
+/// The folded run stats block from the committed record, or empty when it has no `stats`.
+fn run_stats_block(top: &Path, dir: &Path, run: &str) -> String {
+    crate::decision_record::committed_stats(top, &crate::state::folder_in_dir(dir, run))
+        .map(|stats| crate::run_stats::block(&stats))
+        .unwrap_or_default()
+}
+
+/// The follow-up sections, then the run stats block.
+fn join_footer(sections: &str, stats: &str) -> String {
+    match (sections.is_empty(), stats.is_empty()) {
+        (false, false) => format!("{sections}\n{stats}"),
+        (true, _) => stats.to_owned(),
+        (_, true) => sections.to_owned(),
+    }
+}
+
+/// The contents of the core's footer block: the follow-up sections for the review findings
+/// that the run does not fix, then the run stats block. Empty when the run has neither.
+pub(crate) fn core_footer(top: &Path, dir: &Path, run: &str, certified: Option<&str>) -> String {
+    join_footer(
+        &super::follow_ups::sections(top, dir, certified),
+        &run_stats_block(top, dir, run),
+    )
+}
+
 /// Check `text` and, when no rule refuses, save it as the body file. Returns the notice for
 /// the reply: the saved path, the length notices and the command to run next.
 pub(crate) fn save_description(
@@ -357,20 +382,13 @@ pub(crate) fn save_description(
 ) -> Result<String, Refusal> {
     let facts = Facts::read(top, dir, run);
     let path = crate::path_text::run_path(&dir.join(BODY_FILE));
-    // The core adds its follow-up sections to the agent's text, then checks the whole.
+    // An agent that starts from the open description may copy the core's footer block. The
+    // core drops it and writes its own.
+    let text = &super::follow_ups::strip(text);
     let sections = super::follow_ups::sections(top, dir, facts.certified.as_deref());
-    // The folded run stats block follows the sections. It comes from the committed record.
-    let stats =
-        crate::decision_record::committed_stats(top, &crate::state::folder_in_dir(dir, run))
-            .map(|stats| crate::run_stats::block(&stats))
-            .unwrap_or_default();
-    // Both go after one rule, in the order: sections, then the block.
-    let core = match (sections.is_empty(), stats.is_empty()) {
-        (false, false) => format!("{sections}\n{stats}"),
-        (true, _) => stats.clone(),
-        (_, true) => sections.clone(),
-    };
-    let full = super::follow_ups::append(text, &core);
+    let stats = run_stats_block(top, dir, run);
+    let core = join_footer(&sections, &stats);
+    let full = super::follow_ups::apply(text, &core);
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {
         report.refusals.insert(0, problem);
@@ -380,7 +398,7 @@ pub(crate) fn save_description(
             rule: "description-size",
             line: None,
             fix: format!(
-                "With the core's follow-up sections, the description is {} bytes. Shorten your text so that the whole stays under {MAX_DESCRIPTION_BYTES} bytes.",
+                "With the core's footer block, the description is {} bytes. Shorten your text so that the whole stays under {MAX_DESCRIPTION_BYTES} bytes.",
                 full.len()
             ),
         });

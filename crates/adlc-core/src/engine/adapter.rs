@@ -1156,28 +1156,24 @@ impl Engine {
             return Ok(silent);
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        // The Claude Code stop hook has a deadline, and `done` holds the run lock while it
-        // runs. A busy lock with a `done` marker is a running done: the turn end waits for it
-        // and spends no reminder (contract §8, "The Claude Code adapter").
+        // `done` holds the run lock while it works. A busy lock with a `done` marker is a
+        // running done: `turn-ended` does not wait for the lock and spends no reminder.
+        // Only the Claude Code stop hook gets the wait nudge (contract §8).
         let claude_code = obj.get("harness").and_then(Value::as_str) == Some("claude-code");
-        let taken = if claude_code {
-            match state::try_lock(&dir) {
-                Ok(lock) => Some(lock),
-                Err(error) if error.code == "run-busy" => None,
-                Err(_) if !dir.exists() => return Ok(silent),
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
+        let taken = match state::try_lock(&dir) {
+            Ok(lock) => Some(lock),
+            Err(error) if error.code == "run-busy" => None,
+            Err(_) if !dir.exists() => return Ok(silent),
+            Err(error) => return Err(error),
         };
-        if claude_code
-            && taken.is_none()
+        if taken.is_none()
             && let Some(step) = crate::done_running::running_step(&dir)
         {
             record_dispatch_turn_end();
-            // Only the holder hears about it, once per stop. A stop that follows a block of this
-            // hook passes, so the agent can end its turn and wait.
-            if st.session != session
+            // Only the holder's Claude Code stop hook hears about it, once per stop.
+            // Other harnesses, other sessions and repeated Claude Code stops pass silently.
+            if !claude_code
+                || st.session != session
                 || obj.get("stopHookActive").and_then(Value::as_bool) == Some(true)
             {
                 return Ok(silent);
@@ -1186,6 +1182,17 @@ impl Engine {
             return Ok(
                 json!({"ok":true,"nudge":crate::done_running::nudge(&step, mutant.as_deref())}),
             );
+        }
+        // A busy lock on a run of another branch belongs to a sibling worktree. A non-Claude
+        // turn-ended arriving in this worktree must not block waiting on another worktree's lock.
+        if !claude_code
+            && taken.is_none()
+            && matches!(
+                (repo.branch.as_deref(), st.branch.as_deref()),
+                (Some(here), Some(run)) if here != run
+            )
+        {
+            return Ok(silent);
         }
         let _lock = match taken {
             Some(lock) => lock,
@@ -1908,6 +1915,16 @@ mod done_running_tests {
             json!({"op":"turn-ended","session":"s-2","harness":"claude-code"}),
         );
         assert_eq!(other["nudge"], Value::Null, "{other}");
+        // Non-Claude-Code harnesses (such as OpenCode) do not block on the running done's
+        // lock, return silent, and spend no reminder.
+        for session in ["s-1", "s-2"] {
+            let reply = ask(
+                &engine,
+                json!({"op":"turn-ended","session":session,"turnId":format!("oc-{session}")}),
+            );
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["nudge"], Value::Null, "{reply}");
+        }
         // done returns: the marker goes before the lock.
         drop(marker);
         drop(lock);
@@ -2153,6 +2170,53 @@ mod done_running_tests {
         assert!(reply.get("runningCheck").is_none(), "{reply}");
         let view = crate::dashboard::collect(&top, None, false, now_millis()).unwrap();
         assert!(view.runs[0].running_check.is_none());
+    }
+
+    /// A sibling worktree's non-Claude `turn-ended` for a session whose run is busy (with or
+    /// without a `done` marker) returns silent instead of blocking on the other worktree's lock.
+    #[test]
+    fn opencode_turn_ended_does_not_block_on_a_busy_sibling_worktree_lock() {
+        let (top, _engine, dir, run) = started("done-running-sibling-worktree");
+        let sibling = top.path.parent().unwrap().join(format!(
+            "{}-sibling",
+            top.path.file_name().unwrap().to_string_lossy()
+        ));
+        let added = adlc_conformance::test_env::git()
+            .current_dir(&top)
+            .args(["worktree", "add", "-b", "sibling"])
+            .arg(&sibling)
+            .output()
+            .unwrap();
+        assert!(
+            added.status.success(),
+            "git worktree add failed: {}",
+            String::from_utf8_lossy(&added.stderr)
+        );
+        let sibling_engine = Engine::new(sibling.clone(), crate::steps::stubs());
+        let lock = state::lock(&dir).unwrap();
+        for (with_marker, session, turn_id) in [
+            (true, "s-1", "evt-marker-holder"),
+            (true, "s-2", "evt-marker-other"),
+            (false, "s-1", "evt-locked-other-branch"),
+        ] {
+            let marker = with_marker
+                .then(|| crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one")));
+            let reply = ask(
+                &sibling_engine,
+                json!({"op":"turn-ended","session":session,"turnId":turn_id}),
+            );
+            assert_eq!(reply["ok"], true, "{turn_id}: {reply}");
+            assert_eq!(reply["nudge"], Value::Null, "{turn_id}: {reply}");
+            drop(marker);
+        }
+        drop(lock);
+        assert_eq!(nudges(&dir, &run), (0, 0));
+        let _ = adlc_conformance::test_env::git()
+            .current_dir(&top)
+            .args(["worktree", "remove", "--force"])
+            .arg(&sibling)
+            .status();
+        let _ = std::fs::remove_dir_all(&sibling);
     }
 
     /// `done` removes its marker when it returns.

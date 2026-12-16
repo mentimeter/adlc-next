@@ -110,7 +110,7 @@ export function plugin(ctx, url, shared = {}) {
     judgeDispatch: ctx.options?.judgeDispatch !== false,
   };
   const tool = () => agentTool(ctx, {
-    ask: core.ask, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
+    ask: core.ask, checking: core.checking, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
   });
   const command = () => ({
     name: "adlc-next",
@@ -151,14 +151,14 @@ export function plugin(ctx, url, shared = {}) {
 const FIRST_ANSWER = 60000;
 
 // Keep usage, turn ends, and other workflow calls on the main process. A quick check goes to a second process
-// while the main process holds any request that is not a quick check, so a long done cannot hold up the tool
-// checks of parallel subagents, even before done announces its limit.
+// while the main process holds a done, a turn end or a request that announced an extended limit, so a long done
+// cannot hold up the tool checks of parallel subagents, even before done announces its limit.
 const quickCheck = (op, args = {}) => op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
 function coreRouter(bin, opts, wakes, notices, signal) {
   const main = coreConnection(bin, opts, notices, signal, wakes);
   let quick, serial = 0;
   const connection = (op, args = {}) => {
-    const busy = [...main.pending.values()].some(p => !p.check);
+    const busy = [...main.pending.values()].some(p => p.budgetPhase > 0 || p.op === "done" || p.op === "turn-ended");
     if (quickCheck(op, args) && (busy || quick?.pending.size)) {
       quick ??= coreConnection(bin, opts, notices, signal);
       return quick.connection();
@@ -173,7 +173,7 @@ function coreRouter(bin, opts, wakes, notices, signal) {
       const id = ++serial, { pending } = c;
       return await new Promise((resolve, reject) => {
         pending.set(id, {
-          op, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000, check: quickCheck(op, args),
+          op, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000,
           canPublish: /^(start|done)$/.test(op),
         });
         if (pending.size === 1) c.arm();
@@ -184,7 +184,9 @@ function coreRouter(bin, opts, wakes, notices, signal) {
       return ask(session, op, args, undefined, after, true);
     }
   };
-  return { connection, ask, stop: () => { main.stop(); quick?.stop(); } };
+  // A done that announced its work limit is running its checks.
+  const checking = () => [...main.pending.values()].some(p => p.op === "done" && p.budgetPhase > 0);
+  return { connection, ask, checking, stop: () => { main.stop(); quick?.stop(); } };
 }
 
 // The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
@@ -504,7 +506,7 @@ function chatCommand(bin, opts) {
 
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
-function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
+function agentTool(ctx, { ask, checking, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
   const text = () => ({ type: "string" });
   const execute = async ({ action, ...args }, context) => {
     const { sessionID } = context;
@@ -535,7 +537,7 @@ function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonce
           requests.delete(sessionID);
         }
       };
-      const stopPolling = action === "done" ? pollCheckTitle(ctx, ask, titles, sessionID, context.signal) : () => {};
+      const stopPolling = action === "done" ? pollCheckTitle(ctx, ask, checking, titles, sessionID, context.signal) : () => {};
       let r;
       try {
         r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
@@ -578,7 +580,7 @@ function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonce
 // While a done call runs longer than 5 s, ask for status every 10 s and set the title that names the running
 // check, such as `P4 Build · Mutation 4/14`. Status goes to the second process while done holds the first. The
 // done reply sets the usual title again. `options.checkTitlePoll` shortens the waits for tests.
-function pollCheckTitle(ctx, ask, titles, sessionID, signal) {
+function pollCheckTitle(ctx, ask, checking, titles, sessionID, signal) {
   const { after = 5000, every = 10000 } = ctx.options?.checkTitlePoll ?? {};
   const started = Date.now();
   let last, stopped = false, asking = false;
@@ -586,7 +588,7 @@ function pollCheckTitle(ctx, ask, titles, sessionID, signal) {
   // the last ask.
   const tick = async () => {
     const now = Date.now();
-    if (stopped || asking || now - started < after || (last !== undefined && now - last < every)) return;
+    if (stopped || asking || !checking() || now - started < after || (last !== undefined && now - last < every)) return;
     asking = true;
     last = now;
     try {

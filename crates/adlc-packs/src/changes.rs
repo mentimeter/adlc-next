@@ -163,6 +163,45 @@ pub(crate) fn load_built(run_dir: &Path) -> Result<Value, PackError> {
     serde_json::from_slice(&bytes).map_err(|e| state_error(format!("Invalid built.json: {e}.")))
 }
 
+/// [`load_built`], dropping each entry that `run_dir`'s ignore baseline exempts now
+/// (contract §9.2, "The ignore baseline"). A `built.json` can hold such an entry when a
+/// `build` that ignored the baseline saved it.
+pub(crate) fn load_built_in(top: &Path, run_dir: &Path) -> Result<Value, PackError> {
+    let mut built = load_built(run_dir)?;
+    let Some(baseline) = adlc_evidence::ignore_baseline::saved(run_dir) else {
+        return Ok(built);
+    };
+    let Some(files) = built["files"].as_array_mut() else {
+        return Ok(built);
+    };
+    let path = |file: &Value| {
+        file["path"]
+            .as_str()
+            .map(|path| path.trim_end_matches('/').to_owned())
+    };
+    if !files
+        .iter()
+        .filter_map(path)
+        .any(|file| baseline.may_exempt(&file))
+    {
+        return Ok(built);
+    }
+    let exempt: BTreeSet<String> = baseline
+        .exempt(top)
+        .map_err(baseline_error)?
+        .into_iter()
+        .map(|path| path.trim_end_matches('/').to_owned())
+        .collect();
+    files.retain(|file| path(file).is_none_or(|file| !exempt.contains(&file)));
+    Ok(built)
+}
+
+fn baseline_error(e: adlc_evidence::ignore_baseline::Error) -> PackError {
+    let mut error = PackError::new(e.message, e.next);
+    error.kind = crate::ErrorKind::Refusal(e.code);
+    error
+}
+
 pub(crate) fn save_built(run_dir: &Path, snapshot: &Value) -> Result<(), PackError> {
     adlc_evidence::write_atomic(
         &run_dir.join("built.json"),
@@ -472,11 +511,8 @@ impl<'a> ChangeSnapshot<'a> {
         SNAPSHOT_READS.set(SNAPSHOT_READS.get() + 1);
         let mut snapshot = signal_snapshot(top, base)?;
         if let Some(run_dir) = run_dir {
-            adlc_signals::drop_baseline_exempt(top, run_dir, &mut snapshot.diff).map_err(|e| {
-                let mut error = PackError::new(e.message, e.next);
-                error.kind = crate::ErrorKind::Refusal(e.code);
-                error
-            })?;
+            adlc_signals::drop_baseline_exempt(top, run_dir, &mut snapshot.diff)
+                .map_err(baseline_error)?;
         }
         let renames = snapshot
             .diff
