@@ -232,8 +232,9 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
         Engine::new(repo.path.clone(), adlc_core::planning::table()).with_eval(Some(mode.clone()));
     let started = start(&engine);
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&repo, run);
-    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let long = format!("{}.", vec!["word"; 34].join(" "));
     let spec = support::planning::SPEC.replace("Keep exported rows readable.", &long);
     std::fs::write(&path, &spec).unwrap();
@@ -250,12 +251,19 @@ fn eval_approval_covers_a_long_plan_only_at_its_current_digest() {
     let discovered = git::discover(&repo).unwrap();
     let dir = state::run_dir(&discovered.common_dir, run);
     adlc_ticket::approval::decide(&dir, &covered, &[]).unwrap();
-    adlc_packs::test_record::accept_planner_ticket(&repo, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     let check = || {
+        let ctx_folder = adlc_evidence::run_folder::name(run, None);
         adlc_core::planning::check_approval(&CheckCtx {
             eval: Some(&mode),
             top: &repo,
             run,
+            folder: &ctx_folder,
             state_dir: &dir,
             answers: &[],
             on_done: true,
@@ -309,7 +317,12 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     adlc_evidence::append(&repo, run, st, &adlc_evidence::Signer::Eval { key: None }).unwrap();
     let discovered = git::discover(&repo).unwrap();
     let dir = state::run_dir(&discovered.common_dir, run);
-    adlc_packs::test_record::accept_planner_ticket(&repo, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     let record: Value =
         serde_json::from_slice(&std::fs::read(dir.join("eval.json")).unwrap()).unwrap();
     assert!(record["public_key"].as_str().unwrap().starts_with("ssh-"));
@@ -319,10 +332,12 @@ fn configured_eval_key_refuses_unsigned_approval_and_changed_key() {
     );
     let reply = ask(&e, "next", json!({}));
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let ctx_folder = adlc_evidence::run_folder::name(run, None);
     let outcome = adlc_core::planning::check_approval(&CheckCtx {
         eval: Some(&mode),
         top: &repo,
         run,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: false,
@@ -1515,9 +1530,10 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
         }
 
         let run = started["run"].as_str().unwrap();
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         support::planning::write_plan(&repo, run);
         std::fs::write(
-            repo.join(format!(".adlc/changes/{run}/questions.json")),
+            repo.join(format!(".adlc/changes/{run_folder}/questions.json")),
             json!([question]).to_string(),
         )
         .unwrap();
@@ -2330,6 +2346,7 @@ fn pull_request_open_overrides_the_personal_setting() {
             eval: Some(&mode),
             top: &repo,
             run: reply["run"].as_str().unwrap(),
+            folder: reply["run"].as_str().unwrap(),
             state_dir: &dir,
             answers: &[],
             on_done: true,
@@ -2487,10 +2504,16 @@ fn a_failed_ticket_write_stops_and_persists_settlement_progress() {
     .with_eval(Some(mode));
     let started = start(&e);
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&repo, run);
     let dir = state::run_dir(&git::discover(&repo).unwrap().common_dir, run);
-    adlc_packs::test_record::accept_planner_ticket(&repo, run, &dir).unwrap();
-    let ticket = repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
+    let ticket = repo.join(format!(".adlc/changes/{run_folder}/ticket.json"));
     let before = std::fs::read(&ticket).unwrap();
     // The atomic ticket writer cannot replace this directory with its temp file.
     std::fs::create_dir(ticket.with_extension("json.tmp")).unwrap();
@@ -2562,10 +2585,11 @@ fn eval_run_ignores_owner_away() {
     };
     let started = cli("start");
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&repo, run);
     let q = json!({"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."});
     std::fs::write(
-        repo.join(format!(".adlc/changes/{run}/questions.json")),
+        repo.join(format!(".adlc/changes/{run_folder}/questions.json")),
         json!([q]).to_string(),
     )
     .unwrap();
@@ -2646,7 +2670,7 @@ fn done_answers_rebuild_dispatch_and_drop_owner_wait() {
     let discovered = git::discover(&repo).unwrap();
     adlc_packs::test_record::accept_planner_ticket(
         &repo,
-        run,
+        &adlc_evidence::run_folder::name(run, None),
         &state::run_dir(&discovered.common_dir, run),
     )
     .unwrap();

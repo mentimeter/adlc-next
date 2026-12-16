@@ -120,6 +120,7 @@ impl Run {
             &json!({"session":"review-statement", "op":"start", "request":"Edit guide.md"}),
         );
         let id = started["run"].as_str().unwrap().to_string();
+        let id_folder = adlc_evidence::run_folder::name(&id, None);
         let mut ticket: Value = serde_json::from_str(include_str!(
             "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
         ))
@@ -129,11 +130,11 @@ impl Run {
         ticket["steps"] = json!(["review"]);
         ticket["decisions"] = json!([]);
         repo.write(
-            &format!(".adlc/changes/{id}/ticket.json"),
+            &format!(".adlc/changes/{id_folder}/ticket.json"),
             &ticket.to_string(),
         );
         repo.write(
-            &format!(".adlc/changes/{id}/spec.md"),
+            &format!(".adlc/changes/{id_folder}/spec.md"),
             support::planning::SPEC,
         );
         repo.write("guide.md", "# Synthetic guide\n");
@@ -143,7 +144,12 @@ impl Run {
             id,
             base,
         };
-        adlc_packs::test_record::accept_planner_ticket(&run.repo.top, &run.id, &run.dir()).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(
+            &run.repo.top,
+            &adlc_evidence::run_folder::name(&run.id, None),
+            &run.dir(),
+        )
+        .unwrap();
         run.commit();
         run
     }
@@ -240,10 +246,10 @@ impl Run {
             "static-checks".to_string(),
         ];
         let written = adlc_ticket::set_run_fields(
-            &self
-                .repo
-                .top
-                .join(format!(".adlc/changes/{}/ticket.json", self.id)),
+            &self.repo.top.join(format!(
+                ".adlc/changes/{}/ticket.json",
+                adlc_evidence::run_folder::name(&self.id, None)
+            )),
             &json!([]),
             &steps,
             "small",
@@ -253,8 +259,13 @@ impl Run {
         )
         .unwrap();
         if let Some(written) = written {
-            adlc_packs::test_record::seal_ticket(&self.repo.top, &self.id, &self.dir(), &written)
-                .unwrap();
+            adlc_packs::test_record::seal_ticket(
+                &self.repo.top,
+                &adlc_evidence::run_folder::name(&self.id, None),
+                &self.dir(),
+                &written,
+            )
+            .unwrap();
         }
         self.commit();
     }
@@ -280,10 +291,12 @@ impl Run {
     fn stage_builtin_review(&mut self) {
         self.prepare_builtin_ticket();
         let dir = self.dir();
+        let ctx_folder = adlc_evidence::run_folder::name(&self.id, None);
         let ctx = CheckCtx {
             eval: None,
             top: &self.repo.top,
             run: &self.id,
+            folder: &ctx_folder,
             state_dir: &dir,
             answers: &[],
             on_done: true,
@@ -297,7 +310,10 @@ impl Run {
         let state = adlc_review::state::load(&self.dir()).unwrap().unwrap();
         let verdicts = state.verifier_findings().iter().map(|f| json!({"id":f.id,"verdict":verdict,"reason":"Read the code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
         self.repo.write(
-            &format!(".adlc/changes/{}/review-verdicts.json", self.id),
+            &format!(
+                ".adlc/changes/{}/review-verdicts.json",
+                adlc_evidence::run_folder::name(&self.id, None)
+            ),
             &json!({"verdicts":verdicts}).to_string(),
         );
     }
@@ -342,8 +358,13 @@ fn builtin_review_refuses_an_unreadable_approval_before_packet_lookup() {
             "\n---",
             "\n## Changed tests\n- `tests/ready.rs`: Rename the test.\n\n---",
         );
-        run.repo
-            .write(&format!(".adlc/changes/{}/spec.md", run.id), &spec);
+        run.repo.write(
+            &format!(
+                ".adlc/changes/{}/spec.md",
+                adlc_evidence::run_folder::name(&run.id, None)
+            ),
+            &spec,
+        );
         run.commit();
         let covered = adlc_core::planning::covered_plan(&run.repo.top, &run.id).unwrap();
         let statement =
@@ -392,7 +413,10 @@ fn review_statement_keeps_patch_id_after_run_data_commit() {
     )
     .unwrap();
     run.repo.write(
-        &format!(".adlc/changes/{}/review-r2-security.json", run.id),
+        &format!(
+            ".adlc/changes/{}/review-r2-security.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         "Reviewed the change.\n",
     );
     run.commit();
@@ -449,7 +473,12 @@ fn keyless_review_runs_harness_reviewers_and_records_a_rich_pass() {
     );
     // One packet names all three reviewers, so the agent dispatches them in parallel.
     let ids = ["correctness", "security", "tests"];
-    let paths = ids.map(|id| format!(".adlc/changes/{}/review-r1-{id}.json", run.id));
+    let paths = ids.map(|id| {
+        format!(
+            ".adlc/changes/{}/review-r1-{id}.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        )
+    });
     let roles = reply["dispatches"]
         .as_array()
         .unwrap()
@@ -544,7 +573,10 @@ fn keyless_confirmed_finding_goes_to_verifier_fixer_and_the_fix_passes() {
             json!([])
         };
         run.repo.write(
-            &format!(".adlc/changes/{}/review-r1-{id}.json", run.id),
+            &format!(
+                ".adlc/changes/{}/review-r1-{id}.json",
+                adlc_evidence::run_folder::name(&run.id, None)
+            ),
             &json!({"findings":findings,"complete":true}).to_string(),
         );
     }
@@ -713,7 +745,10 @@ fn clean_crlf_review_is_independent_of_global_autocrlf() {
         return;
     }
     let run = Run::new(clean, false);
-    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    let spec = format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     // Reproduce a source fixture checked out with Windows line endings.
     run.repo.write(
         &spec,
@@ -846,7 +881,10 @@ fn a_dismissal_writes_one_rich_pass_statement_with_no_owner_handoff() {
     let state = adlc_review::state::load(&run.dir()).unwrap().unwrap();
     let verdicts = state.verifier_findings().iter().map(|f| json!({"id":f.id,"verdict":"dismissed","reason":"Read the cited code and ran the synthetic check","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}})).collect::<Vec<_>>();
     run.repo.write(
-        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
+        &format!(
+            ".adlc/changes/{}/review-verdicts.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"verdicts":verdicts}).to_string(),
     );
     run.commit();
@@ -925,12 +963,15 @@ fn a_fixed_round_statement_keeps_its_counts_and_the_fix_review_mark() {
 fn a_committed_verdict_file_stays_and_a_stale_one_refuses() {
     let run = Run::new(finding, false);
     // The branch already holds a verdict file from an earlier round.
-    let path = run
-        .repo
-        .top
-        .join(format!(".adlc/changes/{}/review-verdicts.json", run.id));
+    let path = run.repo.top.join(format!(
+        ".adlc/changes/{}/review-verdicts.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     run.repo.write(
-        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
+        &format!(
+            ".adlc/changes/{}/review-verdicts.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         "{\"verdicts\":[]}",
     );
     run.repo.write("src/a.rs", "changed\n");
@@ -959,10 +1000,12 @@ fn a_committed_verdict_file_stays_and_a_stale_one_refuses() {
 fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
     let run = Run::new(clean, false);
     let dir = run.dir();
+    let ctx_folder = adlc_evidence::run_folder::name(&run.id, None);
     let ctx = CheckCtx {
         eval: None,
         top: &run.repo.top,
         run: &run.id,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -994,10 +1037,12 @@ fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
 fn changed_worktree_after_review_is_refused_without_statement() {
     let run = Run::new(clean, false);
     let dir = run.dir();
+    let ctx_folder = adlc_evidence::run_folder::name(&run.id, None);
     let ctx = CheckCtx {
         eval: None,
         top: &run.repo.top,
         run: &run.id,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,

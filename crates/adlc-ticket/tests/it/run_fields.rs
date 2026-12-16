@@ -269,7 +269,7 @@ fn answer_sync_uses_the_before_hooks_digest_and_keeps_the_typed_refusal() {
     let edit = b"unsealed edit after the before hook";
     let error = adlc_ticket::plan::check_step(
         top,
-        run,
+        (run, run),
         &state,
         &[("D1", "Yes")],
         &adlc_ticket::program::Lookup::from_env(top),
@@ -320,7 +320,7 @@ fn a_recorded_answer_asks_for_no_ticket_write_at_a_reopened_approval() {
     // A late signal reopens plan approval after the core locked the ticket.
     let progress = adlc_ticket::plan::check_step(
         top,
-        run,
+        (run, run),
         &state,
         &[("D1", "Yes")],
         &adlc_ticket::program::Lookup::from_env(top),
@@ -366,7 +366,7 @@ fn an_answer_can_link_to_a_new_changed_tests_section() {
     assert!(matches!(
         check_step(
             top,
-            run,
+            (run, run),
             &state,
             &answers,
             &lookup,
@@ -387,7 +387,7 @@ fn an_answer_can_link_to_a_new_changed_tests_section() {
         ),
     )
     .unwrap();
-    let plan = check_plan(top, run, &lookup).unwrap();
+    let plan = check_plan(top, run, run, &lookup).unwrap();
     let problems = check_decisions(&plan, &state, &answers);
     assert!(problems.is_empty(), "{problems:?}");
 }

@@ -246,6 +246,7 @@ esac
         let mut fx =
             Fixture::with_table(Some("git@github.com:example/widgets.git"), false, "builtin");
         let (issue, brief, run) = fx.start(&format!("Do #17 then #18. {}", "word ".repeat(300)));
+        let run_folder = support::planning::folder(&fx.repo.0, &run);
         let text = fs::read_to_string(&issue).expect("start should save issue.md");
         assert!(
             text.lines()
@@ -263,7 +264,7 @@ esac
         );
         fx.check_call("example/widgets");
 
-        let folder = fx.repo.0.join(format!(".adlc/changes/{run}"));
+        let folder = fx.repo.0.join(format!(".adlc/changes/{run_folder}"));
         fs::create_dir_all(&folder).unwrap();
         let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
         ticket["id"] = json!(run);
@@ -486,9 +487,11 @@ esac
         assert_eq!(
             brief
                 .replace(with_origin.repo.0.to_str().unwrap(), "<repo>")
+                .replace(&adlc_evidence::run_folder::name(&run, None), "<run>")
                 .replace(&run, "<run>"),
             other_brief
                 .replace(no_origin.repo.0.to_str().unwrap(), "<repo>")
+                .replace(&adlc_evidence::run_folder::name(&other_run, None), "<run>")
                 .replace(&other_run, "<run>")
         );
     }
@@ -654,7 +657,8 @@ fn plan_files_commit_after_init_unignores_them() {
     let reply = ask(&mut serve, "start");
     assert_packet(&reply, "plan", [1, 7]);
     let run = reply["run"].as_str().unwrap();
-    let relative = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let relative = format!(".adlc/changes/{run_folder}");
     let folder = repo.0.join(&relative);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), SPEC).unwrap();
@@ -1231,6 +1235,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
         let run = started["run"].as_str().unwrap().to_owned();
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         let mut questions = two_formats();
         questions[0]["recommended"] = json!("TSV");
         if free {
@@ -1403,7 +1408,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         if case == "custom-scope" {
             let path = model
                 .repo
-                .join(format!(".adlc/changes/{run}/questions.json"));
+                .join(format!(".adlc/changes/{run_folder}/questions.json"));
             let original = std::fs::read(&path).unwrap();
             let mut altered: Value = serde_json::from_slice(&original).unwrap();
             altered[0]["scopeOnly"] = json!(false);
@@ -1560,7 +1565,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         );
         let question_file = model
             .repo
-            .join(format!(".adlc/changes/{run}/questions.json"));
+            .join(format!(".adlc/changes/{run_folder}/questions.json"));
         let saved_questions = std::fs::read(&question_file).unwrap();
         let changed_questions = if matches!(
             case,
@@ -1992,6 +1997,7 @@ fn failed_replacement_keeps_state_ticket_seal_and_approval_files() {
         for fault in ["packet", "ticket-write", "seal-write"] {
             let (mut model, run) =
                 away_model(&format!("away-rollback-{at_approval}-{fault}"), "5m");
+            let run_folder = adlc_evidence::run_folder::name(&run, None);
             if at_approval {
                 away_approval(&mut model, &run);
             } else {
@@ -2008,14 +2014,16 @@ fn failed_replacement_keeps_state_ticket_seal_and_approval_files() {
                 let path = if fault == "ticket-write" {
                     model
                         .repo
-                        .join(format!(".adlc/changes/{run}/ticket.json.tmp"))
+                        .join(format!(".adlc/changes/{run_folder}/ticket.json.tmp"))
                 } else {
                     dir.join("ticket-seal.json.tmp")
                 };
                 std::fs::create_dir(path).unwrap();
             }
             let paths = [
-                model.repo.join(format!(".adlc/changes/{run}/ticket.json")),
+                model
+                    .repo
+                    .join(format!(".adlc/changes/{run_folder}/ticket.json")),
                 dir.join("state.json"),
                 dir.join("ticket-seal.json"),
                 dir.join("ticket-sealed.json"),
@@ -2220,6 +2228,7 @@ fn planner_cannot_relabel_an_away_answer_as_the_owner() {
 #[test]
 fn old_away_answer_without_original_question_refuses_without_changes() {
     let (mut model, run) = away_model("away-old-question", "5m");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     age_question(&model, &run);
     model.one(Call::send("next"));
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
@@ -2227,7 +2236,9 @@ fn old_away_answer_without_original_question_refuses_without_changes() {
     let mut state = run_state(&model, &run);
     state.as_object_mut().unwrap().remove("planning_questions");
     std::fs::write(&state_path, state.to_string()).unwrap();
-    let ticket_path = model.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let ticket_path = model
+        .repo
+        .join(format!(".adlc/changes/{run_folder}/ticket.json"));
     let paths = [state_path, ticket_path, dir.join("log.jsonl")];
     let before: Vec<_> = paths
         .iter()
@@ -2486,9 +2497,10 @@ fn recording_an_owner_answer_records_the_core_ticket_digest() {
     let mut model = Model::builtin("planning-ticket-seal");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     questions(&mut model, run);
     answer(&mut model, "D1", "CSV");
-    let path = format!(".adlc/changes/{run}/ticket.json");
+    let path = format!(".adlc/changes/{run_folder}/ticket.json");
     let frozen = adlc_packs::test_record::freeze(&model.repo, std::slice::from_ref(&path)).unwrap();
     let record: Value = serde_json::from_slice(
         &std::fs::read(
@@ -2524,6 +2536,7 @@ fn a_recommended_answer_that_the_spec_states_needs_no_planner() {
         ),
     ] {
         let (mut model, run) = start(label);
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         valid_files(&mut model, &run);
         write(&mut model, &run, "spec.md", &stated);
         write(
@@ -2563,7 +2576,7 @@ fn a_recommended_answer_that_the_spec_states_needs_no_planner() {
                 &stated.replace("- Rows export as CSV.", &format!("- Rows export: {d1}.")),
             );
         }
-        support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+        support::planning::commit(&model.repo, &format!(".adlc/changes/{run_folder}"));
         let reply = model.one(Call::send("done"));
         assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
     }
@@ -2617,6 +2630,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         json!({"request":"Export rows", "capabilities":{"modelPerDispatch":true}}),
     ));
     let run = reply["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     valid_files(&mut model, &run);
     write(
         &mut model,
@@ -2633,7 +2647,7 @@ fn broken_models_config_rolls_back_done_and_logs_the_refusal() {
         "specSection":null,"noChange":true
     }]);
     save_ticket(&mut model, &run, &value);
-    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run_folder}"));
     let discovered = adlc_core::git::discover(&model.repo).unwrap();
     let mut state = adlc_core::state::load(&discovered.common_dir, &run).unwrap();
     state.answers.push(adlc_core::state::Answer {
@@ -2985,15 +2999,21 @@ fn start(label: &str) -> (Model, String) {
     (model, run)
 }
 fn write(model: &mut Model, run: &str, file: &str, text: &str) {
+    let run_folder = support::planning::folder(&model.repo, run);
     model.replay(vec![Call::write(
-        format!(".adlc/changes/{run}/{file}"),
+        format!(".adlc/changes/{run_folder}/{file}"),
         text,
     )]);
 }
 fn ticket(model: &Model, run: &str) -> Value {
+    let run_folder = support::planning::folder(&model.repo, run);
     serde_json::from_str(
-        &std::fs::read_to_string(model.repo.join(format!(".adlc/changes/{run}/ticket.json")))
-            .unwrap(),
+        &std::fs::read_to_string(
+            model
+                .repo
+                .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+        )
+        .unwrap(),
     )
     .unwrap()
 }
@@ -3296,6 +3316,7 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let reply = model.one(Call::send_with("start", json!({"request":request})));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     let run = reply["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     assert!(
         brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
@@ -3312,7 +3333,7 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
             .unwrap()
     );
     assert_eq!(std::fs::read(&path).unwrap(), request.as_bytes());
-    let change_dir = model.repo.join(format!(".adlc/changes/{run}"));
+    let change_dir = model.repo.join(format!(".adlc/changes/{run_folder}"));
     assert!(!change_dir.join("request.md").exists());
     assert!(!change_dir.exists() || std::fs::read_dir(&change_dir).unwrap().next().is_none());
     let run = run.to_string();
@@ -3442,11 +3463,12 @@ fn edited_answer_after_questions_is_refused_at_approval() {
             .unwrap()
             .contains("ticket.json")
     );
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     assert!(
         reply["refusal"]["next"]
             .as_str()
             .unwrap()
-            .contains(&format!("Restore .adlc/changes/{run}/ticket.json")),
+            .contains(&format!("Restore .adlc/changes/{run_folder}/ticket.json")),
         "{reply}"
     );
     assert_eq!(model.one(Call::send("status"))["step"], "plan-approval");
@@ -4086,7 +4108,10 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
     let message = shown["systemMessage"].as_str().unwrap();
     assert!(
         message.starts_with("adlc-next: this prompt approves the plan above. Full spec: ")
-            && message.ends_with(&format!("{run}/spec.md")),
+            && message.ends_with(&format!(
+                "{}/spec.md",
+                adlc_evidence::run_folder::name(&run, None)
+            )),
         "{message}"
     );
     assert!(!message.contains("## Intent"), "{message}");

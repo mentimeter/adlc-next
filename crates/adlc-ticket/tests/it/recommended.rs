@@ -20,7 +20,7 @@ fn check(question: Value) -> Result<plan::Progress, plan::CheckError> {
     std::fs::write(change.join("questions.json"), json!([question]).to_string()).unwrap();
     plan::check_step(
         &top,
-        run,
+        (run, run),
         &state,
         &[],
         &Lookup::from_env(&top),

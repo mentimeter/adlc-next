@@ -36,14 +36,14 @@ fn check_document(text: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
     std::fs::write(dir.join("spec.md"), text).unwrap();
     let parsed = spec::parse(text).unwrap();
     let digest = approval::covered_ticket(&parsed, &ticket).hash();
-    let checked = plan::check_plan(&top, run, &Lookup::from_env(&top)).unwrap();
+    let checked = plan::check_plan(&top, run, run, &Lookup::from_env(&top)).unwrap();
     assert_eq!(
         approval::covered_ticket(&checked.spec, &checked.ticket).hash(),
         digest
     );
     let result = plan::check_step(
         &top,
-        run,
+        (run, run),
         &dir,
         &[],
         &Lookup::from_env(&top),
@@ -164,7 +164,7 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     let digest = approval::covered_ticket(&spec::parse(&text).unwrap(), &ticket).hash();
     let result = plan::check_step_with_coverage(
         &top,
-        run,
+        (run, run),
         &dir,
         &[("D1", "CSV")],
         &Lookup::from_env(&top),
@@ -194,11 +194,11 @@ fn all_planning_stages_refuse_long_text() {
     let text = include_str!("../fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(33)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
-    assert!(plan::check_plan(&top, run, &Lookup::from_env(&top)).is_ok());
+    assert!(plan::check_plan(&top, run, run, &Lookup::from_env(&top)).is_ok());
     for stage in [Stage::Plan, Stage::Questions, Stage::Approval] {
         let result = plan::check_step(
             &top,
-            run,
+            (run, run),
             &dir,
             &[],
             &Lookup::from_env(&top),
@@ -225,7 +225,7 @@ fn one_refusal_lists_ticket_structure_and_readability_problems() {
     std::fs::write(dir.join("spec.md"), &text).unwrap();
     let result = plan::check_step(
         &top,
-        &run,
+        (&run, &run),
         &dir,
         &[],
         &Lookup::from_env(&top),

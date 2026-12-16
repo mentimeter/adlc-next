@@ -650,8 +650,11 @@ fn a_session_outside_the_run_tree_writes_and_switches_branches_freely() {
             // The holder stays guarded, even when its open step cannot be read.
             let holder = tool_before(&mut model, "s-1", None, "src/lib.rs");
             assert_eq!(holder["decision"], "deny", "{label}: {holder}");
+            // The reason names the run's folder, or its id when the open step is unknown.
+            let reason = holder["reason"].as_str().unwrap_or_default();
             assert!(
-                holder["reason"].as_str().unwrap_or_default().contains(&run),
+                reason.contains(&run)
+                    || reason.contains(&adlc_evidence::run_folder::name(&run, None)),
                 "{label}: {holder}"
             );
         }

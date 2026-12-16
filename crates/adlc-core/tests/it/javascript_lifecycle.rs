@@ -36,6 +36,7 @@ fn javascript_test_first_build_static_and_mutation_without_typescript_tools() {
     ));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     adlc_evidence::not_run(&adlc_evidence::NotRun {
         repo: &model.repo,
         ticket: &run,
@@ -55,10 +56,10 @@ fn javascript_test_first_build_static_and_mutation_without_typescript_tools() {
     let spec = "# Fee\n\n## Intent\nCharge a fee at weight 30.\n\n## Done when\nThe fee starts at 30.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `node --test --test-name-pattern=boundary test/fee.test.mjs`\n";
     model.replay(vec![
         Call::write(
-            format!(".adlc/changes/{run}/ticket.json"),
+            format!(".adlc/changes/{run_folder}/ticket.json"),
             ticket.to_string(),
         ),
-        Call::write(format!(".adlc/changes/{run}/spec.md"), spec),
+        Call::write(format!(".adlc/changes/{run_folder}/spec.md"), spec),
     ]);
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     assert_eq!(model.one(Call::send("done"))["step"], "plan-approval");

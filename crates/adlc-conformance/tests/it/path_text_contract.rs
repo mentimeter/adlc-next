@@ -50,6 +50,7 @@ fn refusals_and_briefs_name_paths_with_slashes() {
     let started = ask(&mut serve, "start", json!({"request":"Export rows"}));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
 
     // A run file is the repository folder, then `/` and its path in the repository.
     let brief = started["dispatch"]["brief"].as_str().unwrap();
@@ -63,7 +64,7 @@ fn refusals_and_briefs_name_paths_with_slashes() {
     assert!(!brief.contains(".git\\"), "{brief}");
 
     // A nested extra in the run folder is named with `/` between each part.
-    let folder = format!(".adlc/changes/{run}");
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(change.join("notes").join("deep")).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(

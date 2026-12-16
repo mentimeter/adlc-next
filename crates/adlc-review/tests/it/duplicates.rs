@@ -60,6 +60,7 @@ fn advance(repo: &Repo, provider: &TwoReviewers) -> adlc_review::Result<Action> 
         top: &repo.top,
         run_dir: &repo.dir,
         run: RUN,
+        folder: RUN,
         base: &repo.base,
         reviewers: vec!["correctness".into(), "tests".into()],
         may_write: vec!["src/**".into()],

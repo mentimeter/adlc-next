@@ -17,8 +17,8 @@ pub(crate) const MAX_DESCRIPTION_BYTES: usize = 65_536;
 const GUIDE: &str = include_str!("guide.md");
 
 /// The run's spec path in a commit.
-pub(crate) fn spec_path(run: &str) -> String {
-    format!(".adlc/changes/{run}/spec.md")
+pub(crate) fn spec_path(folder: &str) -> String {
+    format!(".adlc/changes/{folder}/spec.md")
 }
 
 /// What the description rules and the guide read from the run. Reading is best effort: a
@@ -68,7 +68,7 @@ impl Facts {
         facts.finding_ids = crate::review_findings::ids(dir);
         facts.certified = super::certified_commit(top, run);
         if let Some(certified) = &facts.certified {
-            let spec = spec_path(run);
+            let spec = spec_path(&crate::state::folder_in_dir(dir, run));
             if super::commit_has(top, certified, &spec) {
                 facts.spec_url = super::blob_url(top, certified, &spec);
                 facts.spec = Some(spec);
@@ -360,9 +360,10 @@ pub(crate) fn save_description(
     // The core adds its follow-up sections to the agent's text, then checks the whole.
     let sections = super::follow_ups::sections(top, dir, facts.certified.as_deref());
     // The folded run stats block follows the sections. It comes from the committed record.
-    let stats = crate::decision_record::committed_stats(top, run)
-        .map(|stats| crate::run_stats::block(&stats))
-        .unwrap_or_default();
+    let stats =
+        crate::decision_record::committed_stats(top, &crate::state::folder_in_dir(dir, run))
+            .map(|stats| crate::run_stats::block(&stats))
+            .unwrap_or_default();
     // Both go after one rule, in the order: sections, then the block.
     let core = match (sections.is_empty(), stats.is_empty()) {
         (false, false) => format!("{sections}\n{stats}"),

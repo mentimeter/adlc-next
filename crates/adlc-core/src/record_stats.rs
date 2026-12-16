@@ -192,11 +192,11 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
         };
         let blob = fields.split(' ').nth(3).unwrap_or_default();
         let parts: Vec<&str> = path.split('/').collect();
-        let [".adlc", "changes", run, "decision-record.json"] = parts.as_slice() else {
+        let [".adlc", "changes", folder, "decision-record.json"] = parts.as_slice() else {
             continue;
         };
-        seen.insert((*run).to_owned());
-        if with_stats.contains(*run) || !adlc_evidence::object_id(blob) {
+        if !adlc_evidence::object_id(blob) {
+            seen.insert((*folder).to_owned());
             continue;
         }
         read += 1;
@@ -204,19 +204,27 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
             break;
         }
         let Ok(text) = crate::git::git_read(top, &["cat-file", "blob", blob]) else {
+            seen.insert((*folder).to_owned());
             continue;
         };
         if text.len() > MAX_RECORD_BYTES {
+            seen.insert((*folder).to_owned());
             continue;
         }
         let Ok(mut record) = serde_json::from_str::<Value>(&text) else {
+            seen.insert((*folder).to_owned());
             continue;
         };
+        let run = record["run"].as_str().unwrap_or(folder).to_owned();
+        seen.insert(run.clone());
+        if with_stats.contains(&run) {
+            continue;
+        }
         let stats = record["stats"].take();
         if stats["steps"].is_array() {
-            with_stats.insert((*run).to_owned());
+            with_stats.insert(run.clone());
             found.push(Found {
-                run: (*run).to_owned(),
+                run,
                 month: month.clone(),
                 stats,
             });

@@ -36,9 +36,10 @@ fn settle(label: &str, policy: Value, broken_models: bool) -> (Value, state::Run
     );
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&repo, &run);
     std::fs::write(
-        repo.join(format!(".adlc/changes/{run}/questions.json")),
+        repo.join(format!(".adlc/changes/{run_folder}/questions.json")),
         json!([{
             "id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],
             "recommended":"CSV","reason":"Portable."

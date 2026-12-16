@@ -131,7 +131,7 @@ impl Transition {
         let path = repo
             .top
             .join(".adlc/changes")
-            .join(&st.run)
+            .join(st.folder())
             .join("ticket.json");
         let ticket = path
             .symlink_metadata()

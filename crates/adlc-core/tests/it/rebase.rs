@@ -156,7 +156,10 @@ fn a_run_at_plan_moves_onto_the_newest_default_branch() {
         ],
     );
     // An uncommitted plan file in the run folder survives the move.
-    let spec = r.repo.0.join(format!(".adlc/changes/{}/spec.md", r.run));
+    let spec = r.repo.0.join(format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&r.run, None)
+    ));
     std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
     std::fs::write(&spec, "# Draft\n").unwrap();
     // A pending approval prompt and a team-review skip do not carry over.
@@ -443,7 +446,10 @@ fn plan_files_that_name_a_lost_path_refuse() {
         &other,
         &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
     );
-    let spec = r.repo.0.join(format!(".adlc/changes/{}/spec.md", r.run));
+    let spec = r.repo.0.join(format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&r.run, None)
+    ));
     std::fs::create_dir_all(spec.parent().unwrap()).unwrap();
     std::fs::write(
         &spec,

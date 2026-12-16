@@ -116,7 +116,8 @@ fn setup_with_start(
         .as_str()
         .unwrap()
         .to_string();
-    let dir = repo.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let dir = repo.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
@@ -376,6 +377,7 @@ fn approval_preserves_state_written_during_confirmation() {
 #[test]
 fn owner_approval_records_the_checks_contract() {
     let (_engine, repo, run, _) = setup();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let discovered = git::discover(&repo).unwrap();
     let commit = approve(&discovered, &run, &mut Yes).unwrap();
     assert_eq!(
@@ -399,7 +401,7 @@ fn owner_approval_records_the_checks_contract() {
         &repo,
         &[
             "show",
-            &format!("{}:.adlc/changes/{run}/spec.md", head.trim()),
+            &format!("{}:.adlc/changes/{run_folder}/spec.md", head.trim()),
         ],
     );
     let spec = adlc_ticket::spec::parse(&spec).unwrap();
@@ -486,10 +488,11 @@ fn approval_refuses_busy_run_without_writing_statement() {
 #[test]
 fn approval_preserves_plan_error_after_confirmation() {
     let (_, repo, run, _) = setup();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let discovered = git::discover(&repo).unwrap();
     let mut confirm = During(|| {
         std::fs::write(
-            repo.join(format!(".adlc/changes/{run}/spec.md")),
+            repo.join(format!(".adlc/changes/{run_folder}/spec.md")),
             "invalid spec",
         )
         .unwrap();
@@ -534,6 +537,7 @@ fn approval_rechecks_decisions_against_reloaded_answers() {
 fn approval_rechecks_open_question_and_digest_after_confirmation() {
     for change in ["stopped", "finished", "question", "digest", "approved"] {
         let (_, repo, run, _) = setup();
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         let discovered = git::discover(&repo).unwrap();
         let dir = state::run_dir(&discovered.common_dir, &run);
         let mut confirm = During(|| {
@@ -543,7 +547,7 @@ fn approval_rechecks_open_question_and_digest_after_confirmation() {
                 "finished" => st.status = state::RunStatus::Finished,
                 "question" => st.questions.clear(),
                 "digest" => {
-                    let spec = repo.join(format!(".adlc/changes/{run}/spec.md"));
+                    let spec = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
                     let text = std::fs::read_to_string(&spec).unwrap();
                     std::fs::write(spec, text.replace("Rows are exported.", "Rows are saved."))
                         .unwrap();
@@ -636,7 +640,8 @@ fn git_mode_rejects_junk_signature_header_on_person_approval() {
 #[test]
 fn plan_approval_tool_before_reads_from_any_folder() {
     let (engine, repo, run, _) = setup();
-    let folder = repo.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = repo.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(folder.join("sub")).unwrap();
     std::fs::create_dir_all(folder.join("g")).unwrap();
     std::fs::write(folder.join("sub/.git"), "gitdir: ../g\n").unwrap();
@@ -648,14 +653,14 @@ fn plan_approval_tool_before_reads_from_any_folder() {
         let reply = ask(
             &engine,
             "tool-before",
-            json!({"tool":"bash", "args":{"command":command,"workdir":format!(".adlc/changes/{run}/sub")}}),
+            json!({"tool":"bash", "args":{"command":command,"workdir":format!(".adlc/changes/{run_folder}/sub")}}),
         );
         assert_eq!(reply["decision"], decision, "{command}: {reply}");
     }
     let reply = ask(
         &engine,
         "tool-before",
-        json!({"tool":"bash", "args":{"command":format!("PATH=.adlc/changes/{run} cat spec.md")}}),
+        json!({"tool":"bash", "args":{"command":format!("PATH=.adlc/changes/{run_folder} cat spec.md")}}),
     );
     assert_eq!(reply["decision"], "deny", "{reply}");
     assert!(read_chain(&repo, &run).unwrap().is_empty());
@@ -801,6 +806,7 @@ fn approve_is_a_serve_operation_that_records_the_owners_words() {
 #[test]
 fn terminal_approval_writes_person_digest_and_pushes_then_stale_plan_fails() {
     let (engine, repo, run, _) = setup();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let remote = repo.join("remote.git");
     git_cmd(
         &repo,
@@ -823,7 +829,7 @@ fn terminal_approval_writes_person_digest_and_pushes_then_stale_plan_fails() {
     let st: Statement = serde_json::from_slice(&chain[0].1).unwrap();
     assert_eq!(st.predicate.evidence[0].name, "approved-plan");
     assert!(planning::has_approval(&repo, &run).unwrap());
-    let spec = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let text = std::fs::read_to_string(&spec).unwrap();
     std::fs::write(spec, text.replace("Rows are exported.", "Rows are saved.")).unwrap();
     assert!(!planning::has_approval(&repo, &run).unwrap());
@@ -1443,6 +1449,7 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
     let (_, _repo, _, reply) = setup();
     assert!(reply.get("approvalPrompt").is_none(), "{reply}");
     let (engine, repo, run, reply) = setup_chat();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let prompt = &reply["approvalPrompt"];
     assert_eq!(prompt["tool"], "question", "{reply}");
     let question = &prompt["args"]["questions"][0];
@@ -1451,7 +1458,7 @@ fn packet_carries_the_approval_prompt_only_with_the_capability() {
     let spec = git::discover(&repo)
         .unwrap()
         .top
-        .join(format!(".adlc/changes/{run}/spec.md"));
+        .join(format!(".adlc/changes/{run_folder}/spec.md"));
     let text = question["question"].as_str().unwrap();
     // The first approval's question holds the plan summary, so it needs no reply text.
     assert!(text.starts_with("Approve this plan?"), "{text}");
@@ -1676,6 +1683,7 @@ fn chat_approval_writes_a_person_statement_with_chat_source() {
 #[test]
 fn chat_approval_refuses_a_prompt_that_is_not_the_core_prompt() {
     let (_, repo, run, reply) = setup_chat();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let covered = planning::covered_plan(&repo, &run).unwrap();
     let exact = reply["approvalPrompt"]["args"].clone();
     let before = chain_len(&repo, &run);
@@ -1728,7 +1736,7 @@ fn chat_approval_refuses_a_prompt_that_is_not_the_core_prompt() {
         assert!(!planning::has_approval(&repo, &run).unwrap(), "{row}");
     }
     provenance_next(&repo);
-    let spec_path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec_path = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let spec = std::fs::read_to_string(&spec_path).unwrap();
     std::fs::write(
         &spec_path,
@@ -2164,8 +2172,9 @@ fn typed_chat_does_not_retry_a_failed_judge_endpoint() {
 #[test]
 fn typed_chat_refuses_old_covered_plan_text_before_calling_a_judge() {
     let (_, repo, run, packet) = setup_chat();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let judge = Stub::start(vec![]);
-    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let spec = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
@@ -2382,13 +2391,14 @@ fn approve_chat_reads_one_answer_on_stdin_without_a_terminal() {
 #[test]
 fn approval_reply_text_shows_the_plan_once_without_ids() {
     let (_, repo, run, reply) = setup_chat();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let text = reply["questions"][0]["text"].as_str().unwrap();
     let covered = planning::covered_plan(&repo, &run).unwrap();
     assert!(covered.decisions.is_empty(), "the fixture has no decisions");
     let spec = git::discover(&repo)
         .unwrap()
         .top
-        .join(format!(".adlc/changes/{run}/spec.md"));
+        .join(format!(".adlc/changes/{run_folder}/spec.md"));
     assert_eq!(
         text,
         format!(
@@ -2462,17 +2472,21 @@ fn a_plan_that_would_fail_signing_gets_no_prompt() {
 #[test]
 fn a_stale_prompt_answer_signs_nothing_and_a_typed_approve_signs() {
     let (engine, repo, run, packet) = setup_chat();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let discovered = git::discover(&repo).unwrap();
     let stale = packet["forward"].clone();
     let old_id = packet["questions"][0]["id"].as_str().unwrap().to_string();
-    let path = repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let spec = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
         spec.replace("Empty input works.", "Empty input is rejected."),
     )
     .unwrap();
-    git_cmd(&repo, &["add", "--", &format!(".adlc/changes/{run}")]);
+    git_cmd(
+        &repo,
+        &["add", "--", &format!(".adlc/changes/{run_folder}")],
+    );
     git_cmd(&repo, &["commit", "-qm", "chore(plan): update plan files"]);
     let fresh = ask(&engine, "done", json!({}));
     assert_eq!(fresh["step"], "plan-approval", "{fresh}");
@@ -2771,8 +2785,9 @@ fn terminal_prompts_show_hidden_characters_as_escapes() {
 #[test]
 fn a_chat_approval_is_refused_while_a_planner_question_has_no_answer() {
     let (engine, repo, run, packet) = setup();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     std::fs::write(
-        repo.join(format!(".adlc/changes/{run}/questions.json")),
+        repo.join(format!(".adlc/changes/{run_folder}/questions.json")),
         r#"[{"id":"D1","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,
     )
     .unwrap();
@@ -2790,7 +2805,7 @@ fn a_chat_approval_is_refused_while_a_planner_question_has_no_answer() {
     assert!(!planning::has_approval(&repo, &run).unwrap());
     assert!(read_chain(&repo, &run).unwrap().is_empty());
     // Without the question, the same chat approval is recorded.
-    std::fs::remove_file(repo.join(format!(".adlc/changes/{run}/questions.json"))).unwrap();
+    std::fs::remove_file(repo.join(format!(".adlc/changes/{run_folder}/questions.json"))).unwrap();
     assert_eq!(ask(&engine, "approve", request)["ok"], true);
     assert!(planning::has_approval(&repo, &run).unwrap());
 }

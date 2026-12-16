@@ -184,7 +184,7 @@ pub fn plan_message(repo: &Repo, st: &RunState, _covered: &Covered, _code: &str)
     crate::approve::prompt_notices(repo, st).ok()?;
     Some(format!(
         "adlc-next: this prompt approves the plan above. Full spec: {}",
-        crate::approve::spec_path(repo, &st.run).display()
+        crate::approve::spec_path(repo, st.folder()).display()
     ))
 }
 

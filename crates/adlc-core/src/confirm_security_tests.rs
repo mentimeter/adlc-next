@@ -103,7 +103,10 @@ fn security_setting_counter_reset_refuses_without_changing_the_setting() {
 
 fn prepare_review(repo: &Repo, run: &str) {
     let dir = state::run_dir(&repo.common_dir, run);
-    let plan = repo.top.join(".adlc/changes").join(run);
+    let plan = repo
+        .top
+        .join(".adlc/changes")
+        .join(state::folder_of(&repo.common_dir, run));
     std::fs::create_dir_all(&plan).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"

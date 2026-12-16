@@ -16,8 +16,9 @@ fn questions() -> (Model, String) {
     let mut model = Model::builtin("plan-hygiene-questions");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&model.repo, &run);
-    let dir = model.repo.join(format!(".adlc/changes/{run}"));
+    let dir = model.repo.join(format!(".adlc/changes/{run_folder}"));
     fs::write(
         dir.join("questions.json"),
         r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
@@ -40,6 +41,7 @@ fn revised_approval_done_checks_extras_before_probing_the_new_plan() {
     let case = planning_hygiene_vectors::case("planning/stage-hygiene.jsonl", "approval-done");
     assert_eq!(case.str("source"), "committed");
     let (mut model, run) = questions();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let first = model.one(Call::send("done"));
     assert_eq!(first["step"], "plan-approval", "{first}");
     let first_id = first["questions"][0]["id"].as_str().unwrap().to_owned();
@@ -48,7 +50,7 @@ fn revised_approval_done_checks_extras_before_probing_the_new_plan() {
     let packet = answer(&mut model, &change_id, "Keep local caching out of scope.");
     assert_eq!(packet["dispatch"]["role"], "planner", "{packet}");
 
-    let folder = format!(".adlc/changes/{run}");
+    let folder = format!(".adlc/changes/{run_folder}");
     let dir = model.repo.join(&folder);
     fs::write(
         dir.join("spec.md"),
@@ -72,7 +74,7 @@ fn revised_approval_done_checks_extras_before_probing_the_new_plan() {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains(&format!(".adlc/changes/{run}/{}", case.str("path")))
+            .contains(&format!(".adlc/changes/{run_folder}/{}", case.str("path")))
     );
     assert_eq!(fs::read_to_string(&extra).unwrap(), "scratch");
     planning_hygiene_vectors::assert_allowed(&case, &dir);
