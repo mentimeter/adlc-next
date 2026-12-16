@@ -45,8 +45,8 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 - **At plan approval**, the agent writes the core's plan text once, and the plugin opens the spec. The agent then
   asks the core's one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the
   nonces that the core issued before that prompt opened. The core decides what the answer means.
-- **For session titles**, the plugin sets the title that the core supplies. If you rename a session after the first
-  30 seconds, the plugin keeps your title.
+- **For session titles**, the plugin sets the title that the core supplies. If you rename the session after that, the
+  plugin keeps your title for the rest of the run.
 
 ### When the core is not available
 

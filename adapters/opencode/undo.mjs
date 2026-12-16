@@ -687,8 +687,8 @@ export function taskNames(env = process.env, post = (url, init) => fetch(url, in
 
 export function sessionTitles(ctx, signal) {
   const titles = new Map(), writes = new Map(), active = new Map();
-  const apply = (sessionID, title, run, check = false) => {
-    if (signal.aborted || (!check && typeof title !== "string")) return;
+  const apply = (sessionID, title, run) => {
+    if (signal.aborted || typeof title !== "string") return;
     const key = `session-title:${sessionID}`;
     writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
       // Another copy of this plugin can write the same record. Storage is the truth; memory
@@ -699,19 +699,16 @@ export function sessionTitles(ctx, signal) {
       if (owner && active.has(sessionID) && active.get(sessionID) !== owner) return;
       if (owner && stored?.run && stored.run !== owner && active.get(sessionID) !== owner) return;
       if ((last?.released && (!owner || last.run === owner)) || last?.locked ||
-          (check ? !last?.grace || last.run !== owner : last?.title === title && last.run === owner)) return;
-      if (check) title = last.title;
+          (last?.title === title && last.run === owner)) return;
       const { title: current } = await ctx.session.get({ sessionID });
-      // A live title that another copy just applied is not a rename by the owner.
-      const changed = last && current !== last.title && current !== title;
-      const locked = !check && changed && Date.now() >= last.grace;
-      if (!locked && (!check || changed)) await ctx.session.update({ sessionID, title });
+      // OpenCode names only an untitled session, and drops its name when the session is renamed meanwhile. So after
+      // the first write, a live title that differs is the owner's. A live title that another copy just applied is not.
+      const locked = !!last && current !== last.title && current !== title;
+      if (!locked) await ctx.session.update({ sessionID, title });
       const saved = locked ? { ...last, locked } : {
         title, run: owner, previous: last ? last.previous ?? "New session" : current,
-        grace: check || changed ? 0 : last?.grace ?? Date.now() + 30000,
       };
       titles.set(sessionID, saved);
-      if (!last) setTimeout(() => apply(sessionID, null, owner, true), 30000).unref();
       await ctx.storage?.set(key, saved);
     }).catch(() => {}));
   };

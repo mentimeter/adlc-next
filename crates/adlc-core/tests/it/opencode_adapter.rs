@@ -806,30 +806,36 @@ fn opencode_session_titles_follow_tool_replies_and_skip_unchanged_titles() {
     );
 }
 
+/// A rename at any time after the first title stops all later title writes.
 #[test]
-fn opencode_session_titles_keep_hand_set_titles_after_the_grace_period() {
-    let Some(replies) = fake_scaled_with(
-        "session-titles",
-        1.0,
-        json!({"manualClock":true}),
-        &[
-            json!({"args":{"action":"start"}}),
-            json!({"kind":"advance-clock","ms":30000}),
-            json!({"kind":"set-title","title":"My title"}),
-            json!({"args":{"action":"next"}}),
-            json!({"kind":"current-title"}),
-            json!({"kind":"set-title","title":"#123 · plan"}),
-            json!({"args":{"action":"done"}}),
-            json!({"kind":"session-updates"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(replies[4], "My title", "{replies:?}");
-    assert_eq!(
-        replies[7],
-        json!([{"sessionID":"s-1","title":"#123 · plan"}])
-    );
+fn opencode_session_titles_keep_hand_set_titles() {
+    for ms in [0, 5000, 30000] {
+        let Some(replies) = fake_scaled_with(
+            "session-titles",
+            1.0,
+            json!({"manualClock":true}),
+            &[
+                json!({"args":{"action":"start"}}),
+                json!({"kind":"advance-clock","ms":ms}),
+                json!({"kind":"set-title","title":"My title"}),
+                json!({"args":{"action":"next"}}),
+                json!({"kind":"advance-clock","ms":30000}),
+                json!({"args":{"action":"status"}}),
+                json!({"kind":"current-title"}),
+                json!({"kind":"set-title","title":"#123 · plan"}),
+                json!({"args":{"action":"done"}}),
+                json!({"kind":"session-updates"}),
+            ],
+        ) else {
+            return;
+        };
+        assert_eq!(replies[6], "My title", "{ms}: {replies:?}");
+        assert_eq!(
+            replies[9],
+            json!([{"sessionID":"s-1","title":"#123 · plan"}]),
+            "{ms}: {replies:?}"
+        );
+    }
 }
 
 #[test]
