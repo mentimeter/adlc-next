@@ -2977,7 +2977,7 @@ earlier mutation pass added it. Mutation accepts tests that kill survivors in ne
 - Test files and test data files ([test data files](#test-data-files)) may change in `mutation`, except files that
   existed at the run base. The check is in [`mutation.rs`](../crates/adlc-packs/src/mutation.rs).
 - A change to a file that existed at the run base, or to a file that is not a test or test data, refuses the step with
-  cause `code-changed`.
+  cause `code-changed`. The message names the first 20 such files.
 - A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
   carry-over").
 
@@ -17716,6 +17716,8 @@ Rules:
   So an unchanged saved file raises no signal, triggers no pack check or lint finding, and stays out of `built.json`; a
   changed or committed one still counts. The diff of the `minimal` check, the paths in the late-signal notice, the
   checkout fingerprint and the review snapshot use the same rules.
+- `mutation` reads `built.json` with the same rules. It drops each entry that the baseline exempts now, so an
+  unchanged saved file in `built.json` does not count as a change.
 - A new or changed untracked ignore file counts as a change.
 - After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
   clone-local rule hides it.
