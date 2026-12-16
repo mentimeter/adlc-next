@@ -2315,6 +2315,8 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         ("verifier".into(), Role::Verifier),
         ("fixer".into(), Role::Fixer),
         ("second-opinion".into(), Role::SecondOpinion),
+        ("premortem".into(), Role::Premortem),
+        ("approver".into(), Role::Approver),
         ("judge".into(), Role::Judge),
         ("tour".into(), Role::Tour),
         ("reviewer".into(), Role::Reviewer(String::new())),
@@ -2333,7 +2335,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         let fallback = provider
             .as_ref()
             .and_then(|provider| {
-                if role.reads_repo() || resolution.strength.is_none() {
+                if role.reads_repo() {
                     return None;
                 }
                 let candidates = adlc_models::call::fallback_candidates(

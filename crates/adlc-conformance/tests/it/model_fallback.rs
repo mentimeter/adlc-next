@@ -484,6 +484,37 @@ fn per_role_setting_names_the_fallback_model() {
             serde_json::from_str(std::fs::read_to_string(&log).unwrap().trim()).unwrap();
         assert_eq!(event["to"], "umbrella/backup");
     }
+    for role in [Role::Reviewer("test".into()), Role::SecondOpinion] {
+        for missing in [false, true] {
+            let config = three_models(
+                json!({role.as_str(): {"model":"acme/first", "fallback":"umbrella/backup"}}),
+            );
+            let resolution = adlc_models::resolve(&config, &role);
+            let catalogue = if missing {
+                Response::json(200, json!({"data":[{"id":"umbrella/backup"}]}))
+            } else {
+                all_listed()
+            };
+            let stub = Stub::with_catalogue(
+                vec![Response::text(503, "unavailable".into()), ok_reply()],
+                catalogue,
+            );
+            let answer = fallback_run(
+                &stub,
+                &config,
+                &resolution,
+                Some(Instant::now() + adlc_models::call::review_step_budget()),
+                None,
+            );
+            assert_eq!(answer.resolution.model.as_str(), "umbrella/backup");
+            if missing {
+                assert_eq!(model_requests(&stub), ["umbrella/backup"]);
+            } else {
+                assert_eq!(model_requests(&stub), ["acme/first", "umbrella/backup"]);
+                assert!(answer.reply.is_ok());
+            }
+        }
+    }
 }
 
 #[test]
@@ -506,6 +537,8 @@ fn per_role_fallback_setting_is_checked() {
         json!({"reviewer.test":{"strength":"mid","fallback":true}}),
         json!({"reviewer":{"strength":"mid","fallback":false}}),
         json!({"second-opinion":{"strength":"frontier","fallback":"acme/other"}}),
+        json!({"reviewer.test":{"model":"acme/first","fallback":"umbrella/backup"}}),
+        json!({"second-opinion":{"model":"acme/first","fallback":"umbrella/backup"}}),
     ] {
         assert!(parse(roles.clone()).is_ok(), "{roles}");
     }

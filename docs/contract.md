@@ -12443,9 +12443,9 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
   the repository runs through the harness.
 - The approver never shares the planner's family. An unpinned approver moves to the next model of its strength from
   another family. A pinned approver in the planner's family, or no such model, means a person decides.
-- An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned model
-  stays. The run output and doctor then show an advisory note. When only one family is available, the statement says
-  so.
+- An unpinned reviewer moves to another configured model family when it shares the builder's family. A pinned reviewer
+  with an explicit model fallback uses that fallback when it is from another family. Otherwise the pin stays and the
+  run output and doctor show an advisory note. When only one family is available, the statement says so.
 - The family of a model is the text before the first `/` of its id. A model under a `models.virtualFamilies` prefix
   is its own family, named by its full id (§12). Every family comparison uses this rule, also for a model that the
   harness reports.
@@ -12459,7 +12459,7 @@ For packet-only roles resolved from a strength, the core walks the remaining mod
   it calls the resolved model.
 - Reviewers prefer a family other than the builder's. `second-opinion` keeps its existing family rule.
 - A fallback never moves to another strength.
-- A pinned resolution never falls back.
+- A pinned resolution falls back only when it has an explicit model fallback.
 - The judge keeps its preferred-attempt rule (see "The judge" below). Its fallback source makes at most one fallback
   call, and never after a timeout.
 
@@ -12492,7 +12492,7 @@ A role setting can change the candidates with `fallback` (§12):
 |---|---|
 | Absent or `true` | The remaining models of the role's strength, as above |
 | `false` | None. The core calls only the resolved model, also when the catalogue does not list it |
-| A model id | Only that model, at the role's strength limits and effort. `second-opinion` skips it when it shares the builder's family |
+| A model id | Only that model, at the role's limits and effort. `second-opinion` skips the builder's family. A reviewer outside the builder's family skips a fallback in that family |
 
 The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event. The event has `ts`, `role`, `from`,
 `to` and a reason of at most 500 bytes. Spend records name each called model.
@@ -22184,8 +22184,8 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 
 - A role points to a strength (`cheap`, `mid`, `frontier`) or to a model.
 - A role object has `strength` or `model`, an optional `effort` and an optional `fallback`.
-- `fallback` is `false`, `true` or a model id. Only `reviewer`, `reviewer.<id>` and `second-opinion` with a strength
-  take it. The core refuses it on a pinned role and on any other role. §7.4 gives its effect.
+- `fallback` is `false`, `true` or a model id. Only `reviewer`, `reviewer.<id>` and `second-opinion` take it. A pinned
+  role takes only a model id as its explicit fallback. §7.4 gives its effect.
 - The policy maps each strength to a model per provider. It may set an effort level.
 - `models.virtualFamilies` lists model id prefixes for gateway aliases. Each entry is a nonempty string without `/`,
   white space or control characters. A model under a listed prefix is its own family, named by its full id (§7.4). So
@@ -22196,8 +22196,12 @@ The core names roles: `planner`, `builder`, `reviewer.<id>`, `verifier`, `fixer`
 - `review` and `second-opinion` read the `models` settings from `.adlc/config.json` at the run base, not from the
   working tree. So a change cannot pick its own reviewer models or families.
 
-The built-in model settings equal the settings that `init` writes. Both use one shared default list. That list is
-checked offline against the saved gateway catalogue.
+The built-in model settings equal the settings that `init` writes. Both use one shared default list. Its strength models
+are checked offline against the saved gateway catalogue. An existing `models` section keeps its own roles and strengths;
+new built-in role pins do not override it. The `judge` keeps its preferred endpoint and gateway discovery rules.
+
+The requested DeepSeek defaults for the `correctness` and `contract` reviewers are not active. They depend on direct-call
+privacy protection. Until that protection is available, these roles use the existing strength and family rules.
 
 The eval-only `eval-owner` is not a configurable role. Its model and brief come only from the process-start eval
 config (§7.5). No repository strength or effort override applies to it.
