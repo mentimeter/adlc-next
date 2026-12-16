@@ -741,3 +741,51 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
     );
     assert_eq!(fs::read_to_string(top.join("calls")).unwrap(), "full\n");
 }
+
+#[test]
+fn doctor_finds_the_coverage_tools_of_a_pack_where_the_measurement_looks() {
+    let scratch = scratch("coverage-doctor-tools");
+    let top = &scratch.path;
+    script(top, "folder", "printf '%s\\n' \"$PWD/tools\"");
+    fs::create_dir_all(top.join("tools/bin")).unwrap();
+    let packs = manifest::builtin().unwrap();
+    let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
+    let form = pack.mutation.related[0].coverage.as_mut().unwrap();
+    form.tools = Some(manifest::CoverageTools {
+        dir: words("./folder"),
+        relative: "bin".into(),
+    });
+    let names = [form.merge[0].clone(), form.report[0].clone()];
+    let fix = form.fix.clone();
+    assert_eq!(fix, "Run `rustup component add llvm-tools`.");
+    let found = |pack: &Pack| tools(top, pack, Duration::from_secs(10));
+    for (name, present, expected) in [
+        (
+            "neither tool",
+            &[][..],
+            Tools::Missing {
+                programs: names.to_vec(),
+                fix: fix.clone(),
+            },
+        ),
+        (
+            "only the merge tool",
+            &names[..1],
+            Tools::Missing {
+                programs: names[1..].to_vec(),
+                fix: fix.clone(),
+            },
+        ),
+        ("both tools", &names[..], Tools::Found),
+    ] {
+        for tool in present {
+            fs::write(top.join("tools/bin").join(tool), "").unwrap();
+        }
+        assert_eq!(found(&pack), expected, "{name}");
+    }
+    // A pack whose related forms have no coverage form needs no tools.
+    for related in &mut pack.mutation.related {
+        related.coverage = None;
+    }
+    assert_eq!(found(&pack), Tools::NoForm);
+}

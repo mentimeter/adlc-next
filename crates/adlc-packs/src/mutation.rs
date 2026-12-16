@@ -140,6 +140,7 @@ struct Classic<'a> {
 }
 pub(crate) mod carry;
 pub(crate) mod coverage;
+pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod parallel;

@@ -6441,8 +6441,25 @@ host, the selected model and the gateway fallback.
 - It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
   folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
   not run adds nothing to the line.
-- It never runs a pack command.
+- It never runs a pack command, apart from the coverage `tools.dir` command below.
 - Missing tools do not fail doctor.
+
+**Mutation coverage tools.** Mutation measures which tests reach a mutant with the pack's coverage form (see "Mutation:
+covering tests"). Without its programs, a mutant that the switched build cannot decide runs every test of its command.
+For each detected pack with a coverage form, doctor finds the form's merge and report programs as the measurement
+does: with `tools`, it runs the `tools.dir` command, with a limit of 5 seconds, and looks in the folder that it prints.
+
+- It prints `mutation-coverage <id>: ok` when it finds both programs.
+- Otherwise it prints `mutation-coverage <id>: warning: <programs> not found, so mutation cannot measure which tests
+  reach a mutant. A mutant that the switched build cannot decide then runs every test of its command, which can take
+  hours. Fix: <fix>`. For the `rust` pack, the programs are `llvm-profdata` and `llvm-cov`, and the fix names
+  `rustup component add llvm-tools`.
+- A pack without a coverage form prints no line. The warning does not fail doctor.
+
+`doctor_warns_when_mutation_cannot_find_the_coverage_tools` in
+[`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) and
+`doctor_finds_the_coverage_tools_of_a_pack_where_the_measurement_looks` in
+[`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) pin this.
 
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the

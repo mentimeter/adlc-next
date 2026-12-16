@@ -220,3 +220,47 @@ fn doctor_run_static_checks_dry_runs_a_files_command_with_tracked_files() {
         "static-check-run typescript/typecheck: ok"
     );
 }
+
+#[test]
+fn doctor_warns_when_mutation_cannot_find_the_coverage_tools() {
+    use adlc_packs::mutation::CoverageTools;
+    let top = crate::testutil::temp_dir("doctor-mutation-coverage");
+    let rust = |path: &std::path::Path| path == top.join("Cargo.toml");
+    let node = |path: &std::path::Path| path == top.join("package.json");
+    let missing = || CoverageTools::Missing {
+        programs: vec!["llvm-profdata".into(), "llvm-cov".into()],
+        fix: "Run `rustup component add llvm-tools`.".into(),
+    };
+    for (name, is_file, tools, expected) in [
+        (
+            "a Rust repository without the tools",
+            &rust as &dyn Fn(&std::path::Path) -> bool,
+            missing(),
+            vec![
+                "mutation-coverage rust: warning: llvm-profdata and llvm-cov not found, so mutation cannot measure which tests reach a mutant. A mutant that the switched build cannot decide then runs every test of its command, which can take hours. Fix: Run `rustup component add llvm-tools`.",
+            ],
+        ),
+        (
+            "a Rust repository with the tools",
+            &rust,
+            CoverageTools::Found,
+            vec!["mutation-coverage rust: ok"],
+        ),
+        // A pack without a coverage form has no line.
+        (
+            "a pack without a coverage form",
+            &node,
+            CoverageTools::NoForm,
+            vec![],
+        ),
+        (
+            "no detected pack",
+            &|_: &std::path::Path| false,
+            missing(),
+            vec![],
+        ),
+    ] {
+        let lines = super::mutation_coverage_lines(&top, is_file, |_| tools.clone()).unwrap();
+        assert_eq!(lines, expected, "{name}");
+    }
+}
