@@ -491,6 +491,11 @@ impl Engine {
             )
         });
         crate::eval::check_run(self.eval.as_ref(), &repo, &st).map_err(logged)?;
+        if matches!(op, "next" | "done" | "answer")
+            && let Some(mode) = &self.eval
+        {
+            mode.check_privacy(&repo, &st).map_err(logged)?;
+        }
         if op == "done"
             && let Some(mode) = &self.eval
         {

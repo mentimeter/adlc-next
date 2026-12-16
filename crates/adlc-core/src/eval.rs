@@ -20,6 +20,14 @@ use std::{
 pub(crate) const OWNER_SETTLE_LIMIT: Duration = Duration::from_secs(120);
 const OWNER_PACKET_LIMIT: usize = 64 * 1024;
 
+fn privacy_changed() -> Refusal {
+    Refusal::new(
+        "eval-config-changed",
+        "The eval run's AI Gateway privacy setting differs from its start, or its privacy pin is missing.",
+        "Resume with the original ADLC_AI_GATEWAY_PRIVACY setting. If the run has no privacy pin, stop it and start a new run.",
+    )
+}
+
 fn invalid(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "eval-config",
@@ -153,6 +161,8 @@ pub struct EvalMode {
     /// Unsalted digest of the gateway inputs at process start. It stays in memory and
     /// only detects a change inside this process; records use [`EvalMode::gateway_digest`].
     gateway_snapshot: Option<String>,
+    /// The privacy setting at process start, including an unset setting.
+    privacy_snapshot: String,
 }
 #[derive(Debug)]
 struct EvalKey {
@@ -219,12 +229,14 @@ pub struct Record {
     pub public_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gateway_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy_digest: Option<String>,
 }
 
 /// Bind the service and credential/transport selection, never their raw values.
 /// This is not a fingerprint of the executable, proxy, TLS roots or remote service.
 fn gateway_inputs() -> Vec<(&'static str, Option<Vec<u8>>)> {
-    [
+    let mut inputs: Vec<_> = [
         (
             adlc_models::GatewayProvider::BASE_ENV,
             Some(adlc_models::GatewayProvider::DEFAULT_BASE),
@@ -243,11 +255,27 @@ fn gateway_inputs() -> Vec<(&'static str, Option<Vec<u8>>)> {
                 .map(|value| value.as_encoded_bytes().to_vec()),
         )
     })
-    .collect()
+    .collect();
+    if let Some(value) = std::env::var_os(adlc_models::GatewayProvider::PRIVACY_ENV)
+        .filter(|value| !value.is_empty())
+    {
+        inputs.push((
+            adlc_models::GatewayProvider::PRIVACY_ENV,
+            Some(value.as_encoded_bytes().to_vec()),
+        ));
+    }
+    inputs
 }
 
 fn gateway_snapshot() -> String {
     adlc_evidence::sha256(&serde_json::to_vec(&gateway_inputs()).expect("gateway inputs"))
+}
+
+fn privacy_snapshot() -> String {
+    let value = std::env::var_os(adlc_models::GatewayProvider::PRIVACY_ENV)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.as_encoded_bytes().to_vec());
+    adlc_evidence::sha256(&serde_json::to_vec(&value).expect("privacy setting"))
 }
 
 /// The run id salts the pin and the config digest binds it to one config, so equal
@@ -355,6 +383,7 @@ impl EvalMode {
             config,
             key,
             gateway_snapshot,
+            privacy_snapshot: privacy_snapshot(),
         })
     }
     /// The gateway pin that `eval.json` holds for `run`. None unless the questions
@@ -364,7 +393,7 @@ impl EvalMode {
             .as_ref()
             .map(|_| salted_gateway_digest(run, &self.digest))
     }
-    /// The process-independent part of the record. `gateway_digest` is left out; see
+    /// The process-independent part of the record. Route pins are left out; see
     /// [`EvalMode::run_record`].
     pub fn record(&self) -> Record {
         Record {
@@ -381,17 +410,31 @@ impl EvalMode {
             key_digest: self.key.as_ref().map(|k| k.digest.clone()),
             public_key: self.key.as_ref().map(|k| k.public_key.clone()),
             gateway_digest: None,
+            privacy_digest: None,
         }
     }
-    /// The record that `eval.json` holds for `run`, with its gateway pin.
+    fn privacy_digest(&self, run: &str) -> String {
+        adlc_evidence::sha256(
+            &serde_json::to_vec(&(
+                "adlc.eval-privacy/1",
+                run,
+                &self.digest,
+                &self.privacy_snapshot,
+            ))
+            .expect("privacy inputs"),
+        )
+    }
+    /// The record that `eval.json` holds for `run`, with its route pins.
     pub fn run_record(&self, run: &str) -> Record {
         Record {
             gateway_digest: self.gateway_digest(run),
+            privacy_digest: Some(self.privacy_digest(run)),
             ..self.record()
         }
     }
     pub fn write_record(&self, dir: &Path, run: &str) -> Result<(), Refusal> {
         self.check_gateway_process()?;
+        self.check_privacy_process()?;
         std::fs::write(
             dir.join("eval.json"),
             serde_json::to_vec(&self.run_record(run)).expect("record"),
@@ -409,6 +452,19 @@ impl EvalMode {
                 "The eval owner's gateway inputs changed after process start.",
                 "Restore the original gateway address, credential and curl selection, then restart.",
             ));
+        }
+        Ok(())
+    }
+    fn check_privacy_process(&self) -> Result<(), Refusal> {
+        if self.privacy_snapshot != privacy_snapshot() {
+            return Err(privacy_changed());
+        }
+        Ok(())
+    }
+    pub(crate) fn check_privacy(&self, repo: &Repo, st: &RunState) -> Result<(), Refusal> {
+        self.check_privacy_process()?;
+        if read_record(repo, st)?.privacy_digest != Some(self.privacy_digest(&st.run)) {
+            return Err(privacy_changed());
         }
         Ok(())
     }
@@ -605,9 +661,10 @@ pub fn check_process(mode: Option<&EvalMode>, repo: &Repo, st: &RunState) -> Res
     }
     if let Some(mode) = mode {
         mode.check(repo)?;
-        // The gateway pin is checked only before a model call; see `check_gateway`.
+        // Route pins are checked separately before dispatch or model work.
         let saved = Record {
             gateway_digest: None,
+            privacy_digest: None,
             ..read_record(repo, st)?
         };
         if saved != mode.record() {
