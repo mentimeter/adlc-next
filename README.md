@@ -9,6 +9,33 @@ You approve the plan when it matters, and you decide whether to merge.
 > [Claude Code](https://code.claude.com), on macOS (Apple silicon) and Linux.
 > It supports Rust and TypeScript repositories. Start with a small repository and review every result.
 
+## Quick start
+
+You need:
+
+- macOS on Apple silicon, or Linux (x64 or arm64).
+- git, Rust 1.95 or newer from [rustup](https://rustup.rs), and the [GitHub CLI](https://cli.github.com) (`gh`),
+  signed in.
+- [OpenCode](https://opencode.ai), or OpenChamber connected to an OpenCode server.
+
+To install, paste this line into the agent's chat:
+
+```text
+Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh and tell me each "adlc-next:" line it prints.
+```
+
+- The [install script](install.sh) builds `adlc-next`, installs it and runs doctor. The first build takes 3 to 5
+  minutes.
+- After the first install, restart OpenCode once. The script's last lines tell you how.
+- To update, paste the same line again. Running OpenCode sessions switch to the new core on their next call, so no
+  restart is needed.
+- To build a known commit, put `ADLC_REF=<commit>` before `sh`: `… install.sh | ADLC_REF=<commit> sh`.
+
+> **Trust.** The script builds whatever `main` holds when you run it, which can be newer than any release. To build a
+> commit that you checked, set `ADLC_REF` to that commit.
+
+Then continue with [try a first change](docs/getting-started.md), from step 2.
+
 ## Why it exists
 
 Software processes were built to catch human mistakes: people forget, get tired and skip steps.
