@@ -43,6 +43,24 @@ fn existing_work_signal_and_base_proof_have_explanations() {
     assert_eq!(step["step"], "base-proof");
     assert!(step["why"].as_str().is_some_and(|s| !s.is_empty()));
 }
+/// Personal settings that hold the pull request and turn the default-branch hand-off off, so
+/// a `start` on a fixture's default branch runs in place, as these tests expect.
+fn in_place_settings() -> &'static std::path::Path {
+    static SETTINGS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    SETTINGS.get_or_init(|| {
+        // scratch: allow; a static never drops, so the test processes share one small folder.
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("signals-settings-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(
+            &path,
+            r#"{"pullRequest":{"hold":true},"worktree":{"mode":"off"}}"#,
+        )
+        .unwrap();
+        path
+    })
+}
 impl Run {
     fn new(label: &str) -> Self {
         let answer = json!({"verdicts": [
@@ -153,7 +171,7 @@ impl Run {
             env.push(("PATH", path.as_str()));
         }
         env.extend(self.env.iter().map(|(name, value)| (*name, value.as_str())));
-        let settings = support::held_settings();
+        let settings = in_place_settings();
         let settings = settings.to_str().unwrap();
         env.push(("ADLC_NEXT_SETTINGS", settings));
         let mut serve = Serve::start_with_env(Path::new(support::BIN), &self.repo, &env).unwrap();
