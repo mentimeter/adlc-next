@@ -224,6 +224,17 @@ impl Repo {
         {
             git(&self.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         }
+        // With an origin, `main` is the default branch, and `start` there would hand new work off to
+        // a worktree. Fixture runs start in place, so turn the hand-off off for the repository.
+        let config = self.0.join(".adlc/config.json");
+        if !config.exists() {
+            std::fs::create_dir_all(self.0.join(".adlc")).unwrap();
+            std::fs::write(&config, r#"{"worktree":{"mode":"off"}}"#).unwrap();
+            let exclude = self.0.join(".git/info/exclude");
+            let mut text = std::fs::read_to_string(&exclude).unwrap_or_default();
+            text.push_str("\n.adlc/config.json\n");
+            std::fs::write(exclude, text).unwrap();
+        }
         remote
     }
 }

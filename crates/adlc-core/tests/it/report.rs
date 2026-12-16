@@ -79,7 +79,9 @@ fn reports_no_run_in_or_outside_git() {
 #[test]
 fn reports_branch_run_refusal_and_only_five_events() {
     let (root, dir, run) = setup("report-current", "Fallback title");
-    let ticket = root.join(".adlc/changes").join(&run);
+    let ticket = root
+        .join(".adlc/changes")
+        .join(adlc_evidence::run_folder::name(&run, None));
     fs::create_dir_all(&ticket).unwrap();
     fs::write(
         ticket.join("ticket.json"),
