@@ -10,7 +10,7 @@ pub mod signing;
 
 pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The text that agent text shows for `file` in the run folder of `run`, when the Git common
@@ -136,10 +136,16 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 /// disabled before explicit test overrides.
 pub fn command() -> Command {
     let mut command = adlc_conformance::core::isolated_command(BIN);
-    // Existing scenarios stop at certification. Full lifecycle tests opt in to
-    // their own settings and switchable pull-request host through Serve.
+    command.env("ADLC_NEXT_SETTINGS", held_settings());
+    command
+}
+
+/// A personal settings file that holds the pull request. Existing scenarios stop at
+/// certification. Full lifecycle tests opt in to their own settings and switchable pull-request
+/// host through Serve.
+pub fn held_settings() -> &'static Path {
     static SETTINGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let settings = SETTINGS.get_or_init(|| {
+    SETTINGS.get_or_init(|| {
         // scratch: allow; a static never drops, so all test processes share one small folder.
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("held-settings");
         std::fs::create_dir_all(&dir).unwrap();
@@ -156,9 +162,7 @@ pub fn command() -> Command {
             }
         }
         path
-    });
-    command.env("ADLC_NEXT_SETTINGS", settings);
-    command
+    })
 }
 
 pub fn handle(

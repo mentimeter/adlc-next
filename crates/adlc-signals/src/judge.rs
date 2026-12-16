@@ -14,19 +14,21 @@ pub const NOT_CONFIGURED: &str = "judge not configured (unavailable); add conser
 pub const REPLY_INVALID: &str = "judge reply invalid; add conservatively";
 pub const REPLY_MISSING: &str = "judge reply missing; add conservatively";
 pub const GATED: &str = "a harness judge cannot leave out a signal that gates an owner or security step; add conservatively";
-/// Steps that a person answers or that guard security. A harness judge never removes them.
+/// Steps that a person answers or that guard security. A harness judge never removes a signal
+/// that adds one, except `unclear-request`.
 /// `premortem` is not one: it asks no person, and `sensitive-code` keeps its gated steps.
 pub const GATED_STEPS: &[&str] = &["questions", "plan-approval", "second-opinion", "consent"];
 
-/// Whether a harness judge may leave this signal out: only when the signal adds no gated step
-/// and no `security` reviewer.
+/// Whether a harness judge may leave this signal out. It may leave out `unclear-request`, and
+/// every signal that adds no gated step and no `security` reviewer.
 pub fn harness_may_drop(id: SignalId) -> bool {
-    !crate::steps::added_by(id)
-        .iter()
-        .any(|step| GATED_STEPS.contains(step))
-        && !crate::reviewers::for_signal(id)
+    id == SignalId::UnclearRequest
+        || !crate::steps::added_by(id)
             .iter()
-            .any(|reviewer| reviewer == "security")
+            .any(|step| GATED_STEPS.contains(step))
+            && !crate::reviewers::for_signal(id)
+                .iter()
+                .any(|reviewer| reviewer == "security")
 }
 const UNAVAILABLE: &str = "judge unavailable; add conservatively";
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -412,8 +414,9 @@ mod tests {
                 .collect::<Vec<_>>()})
             .to_string()
         };
-        let gated = |signals: Vec<Signal>| signals.iter().all(|s| s.reason == GATED);
-        assert!(gated(checked(
+        // A usable reply of `none` verdicts leaves out every request signal.
+        let left_out = |signals: Vec<Signal>| signals.is_empty();
+        assert!(left_out(checked(
             &undecided,
             Source::Request,
             Some(&verdicts("clear"))
@@ -423,26 +426,37 @@ mod tests {
         assert_eq!(added.len(), undecided.len());
         assert!(reasons(&added).iter().all(|r| *r == REPLY_INVALID));
         let padded = format!("{}{}", verdicts("clear"), " ".repeat(HARNESS_REPLY_LIMIT));
-        assert!(gated(checked(&undecided, Source::Request, Some(&padded))));
+        assert!(left_out(checked(
+            &undecided,
+            Source::Request,
+            Some(&padded)
+        )));
         let huge = format!("{}\n{}", verdicts("clear"), "x".repeat(HARNESS_REPLY_LIMIT));
         let added = checked(&undecided, Source::Request, Some(&huge));
         assert!(reasons(&added).iter().all(|r| *r == REPLY_INVALID));
     }
 
     #[test]
-    fn a_harness_judge_may_drop_only_signals_without_owner_or_security_steps() {
+    fn a_harness_judge_may_drop_unclear_request_and_signals_without_owner_or_security_steps() {
         for (id, may) in [
             (SignalId::BehaviorChange, true),
             (SignalId::OutsideDependency, true),
-            (SignalId::UnclearRequest, false),
+            (SignalId::UnclearRequest, true),
             (SignalId::SensitiveCode, false),
+            (SignalId::OwnershipChange, false),
             (SignalId::TrustRootChange, false),
             (SignalId::ExistingWork, false),
             (SignalId::LintIgnore, false),
         ] {
             assert_eq!(harness_may_drop(id), may, "{id:?}");
         }
-        let undecided = undecided();
+        // A security-gated signal stays after `none`; `unclear-request` and the others go.
+        let mut undecided = undecided();
+        undecided.push(Undecided {
+            id: SignalId::SensitiveCode,
+            question: "Does the change touch sensitive code?",
+            files: vec![],
+        });
         let none = json!({"verdicts": undecided
             .iter()
             .map(|u| json!({"signal": u.id, "verdict": "none", "reason": "clear"}))
@@ -450,7 +464,7 @@ mod tests {
         .to_string();
         let kept = checked(&undecided, Source::Request, Some(&none));
         assert_eq!(kept.len(), 1, "{kept:?}");
-        assert_eq!(kept[0].id, SignalId::UnclearRequest);
+        assert_eq!(kept[0].id, SignalId::SensitiveCode);
         assert_eq!(kept[0].reason, GATED);
     }
 

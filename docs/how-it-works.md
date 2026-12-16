@@ -184,8 +184,8 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 - **Second opinion** is one more review, by a model from another family.
 - The **judge** decides signals that rules cannot decide.
 
-With an AI Gateway key, the core calls the models of these roles directly. Without it, reviewers run as harness
-subagents with a fresh context, and `second-opinion` does not run.
+With an AI Gateway key, the core calls the reviewer models directly. Without it, reviewers run as harness subagents
+with a fresh context, and `second-opinion` does not run. The judge always runs as a harness subagent.
 
 When more than one model family is configured, the core moves a reviewer to a family other than the builder's.
 A reviewer that you pin to one model stays, and the run notes that it shares the builder's family.

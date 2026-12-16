@@ -3,7 +3,7 @@ mod builder_session;
 use crate::fixture;
 use crate::pull_server;
 use crate::support;
-use adlc_conformance::core::Serve;
+use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_models::stub::{Response, Stub};
 use fixture::{Repo, git};
 use serde_json::{Value, json};
@@ -28,13 +28,15 @@ fn commit(repo: &Path) {
         ],
     );
 }
-fn ask(serve: &mut Serve, op: &str) -> Value {
+/// One call. The harness judge answers the dispatches of `start` and `done`.
+fn ask(serve: &mut Serve, judge: &mut HarnessJudge, op: &str) -> Value {
+    let request =
+        json!({"id":op,"session":"lifecycle","op":op,"request":"Charge freight at weight 30"});
+    if matches!(op, "start" | "done") {
+        return judge.ask(serve, request, Duration::from_secs(180));
+    }
     serve
-        .ask(
-            &json!({"id":op,"session":"lifecycle","op":op,"request":"Charge freight at weight 30"})
-                .to_string(),
-            Duration::from_secs(180),
-        )
+        .ask(&request.to_string(), Duration::from_secs(180))
         .unwrap()
 }
 fn scenario(pack: &str, held: bool) {
@@ -137,17 +139,17 @@ fn scenario_with_usage(
         );
     }
     let server = pull_server::Server::new();
+    let mut judge = HarnessJudge::answering([
+        json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if unclear { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
+    ]);
     let mut replies = vec![
-        reply(
-            json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if unclear { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
-        ),
         reply(
             json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
         ),
         reply(json!({"findings":[]})),
     ];
     if owner_model {
-        replies.insert(1, reply(json!({"answer":"Yes"})));
+        replies.insert(0, reply(json!({"answer":"Yes"})));
     }
     let models = Stub::start(replies);
     let settings = repo.0.join(".git/settings.json");
@@ -202,7 +204,7 @@ fn scenario_with_usage(
         env.push(("CARGO_TARGET_DIR", target.to_str().unwrap()));
     }
     let mut serve = Serve::start_with_env(Path::new(support::BIN), &repo.0, &env).unwrap();
-    let started = ask(&mut serve, "start");
+    let started = ask(&mut serve, &mut judge, "start");
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo.0, run);
@@ -224,12 +226,12 @@ fn scenario_with_usage(
     )
     .unwrap();
     if unclear {
-        let first = ask(&mut serve, "done");
+        let first = ask(&mut serve, &mut judge, "done");
         assert!(
             support::planning::commit_after_refusal(&repo.0, &first),
             "{first}"
         );
-        let questioned = ask(&mut serve, "done");
+        let questioned = ask(&mut serve, &mut judge, "done");
         assert_eq!(questioned["step"], "questions", "{questioned}");
         assert_eq!(questioned["waitingFor"], "agent", "{questioned}");
         assert!(questioned["questions"].is_null(), "{questioned}");
@@ -240,17 +242,17 @@ fn scenario_with_usage(
         assert_eq!(ticket["decisions"][0]["answer"], "Yes");
         ticket["decisions"][0]["noChange"] = json!(true);
         std::fs::write(ticket_path, ticket.to_string()).unwrap();
-        let first = ask(&mut serve, "done");
+        let first = ask(&mut serve, &mut judge, "done");
         assert!(
             support::planning::commit_after_refusal(&repo.0, &first),
             "{first}"
         );
-        let approved = ask(&mut serve, "done");
+        let approved = ask(&mut serve, &mut judge, "done");
         assert_eq!(approved["step"], "plan-approval", "{approved}");
         assert_eq!(approved["waitingFor"], "agent", "{approved}");
         assert!(approved["questions"].is_null(), "{approved}");
     }
-    let first = ask(&mut serve, "done");
+    let first = ask(&mut serve, &mut judge, "done");
     let planned = if unclear {
         first
     } else if eval {
@@ -259,16 +261,16 @@ fn scenario_with_usage(
             support::planning::commit_after_refusal(&repo.0, &first),
             "{first}"
         );
-        let approved = ask(&mut serve, "done");
+        let approved = ask(&mut serve, &mut judge, "done");
         assert_eq!(approved["step"], "plan-approval", "{approved}");
         assert!(approved["questions"].is_null(), "{approved}");
-        ask(&mut serve, "done")
+        ask(&mut serve, &mut judge, "done")
     } else {
         assert!(
             support::planning::commit_after_refusal(&repo.0, &first),
             "{first}"
         );
-        ask(&mut serve, "done")
+        ask(&mut serve, &mut judge, "done")
     };
     // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");
@@ -280,10 +282,16 @@ fn scenario_with_usage(
             .unwrap()
             .contains(&json!("pull-request"))
     );
-    assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
+    assert_eq!(
+        ask(&mut serve, &mut judge, "done")["refusal"]["code"],
+        "not-ready"
+    );
     if eval {
-        assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
-        let retried = ask(&mut serve, "done");
+        assert_eq!(
+            ask(&mut serve, &mut judge, "done")["refusal"]["code"],
+            "not-ready"
+        );
+        let retried = ask(&mut serve, &mut judge, "done");
         assert_eq!(retried["ok"], false, "{retried}");
         assert_eq!(retried["refusal"]["code"], "not-ready", "{retried}");
         assert_eq!(retried["waitingFor"], "agent", "{retried}");
@@ -314,7 +322,7 @@ fn scenario_with_usage(
     std::fs::create_dir_all(repo.0.join(test).parent().unwrap()).unwrap();
     std::fs::write(repo.0.join(test), test_text).unwrap();
     commit(&repo.0);
-    let red = ask(&mut serve, "done");
+    let red = ask(&mut serve, &mut judge, "done");
     assert_eq!(red["step"], "build", "{red}");
     let original = std::fs::read_to_string(repo.0.join(source)).unwrap();
     std::fs::write(
@@ -326,7 +334,7 @@ fn scenario_with_usage(
     .unwrap();
     commit(&repo.0);
     for step in ["static-checks", "mutation"] {
-        let packet = ask(&mut serve, "done");
+        let packet = ask(&mut serve, &mut judge, "done");
         assert_eq!(packet["step"], step, "{packet}");
     }
     let dir = repo.0.join(format!(".git/adlc-next/runs/{run}"));
@@ -338,7 +346,7 @@ fn scenario_with_usage(
         let broken = repo.0.join("tests/broken.rs");
         std::fs::write(&broken, "fn broken( {\n").unwrap();
         commit(&repo.0);
-        let failed = ask(&mut serve, "done");
+        let failed = ask(&mut serve, &mut judge, "done");
         assert_eq!(failed["refusal"]["code"], "not-ready", "{failed}");
         let message = failed["refusal"]["message"].as_str().unwrap();
         assert!(message.contains("Static check `rust/format`"), "{failed}");
@@ -356,7 +364,7 @@ fn scenario_with_usage(
                         != "mutation"
                 })
         );
-        let status = ask(&mut serve, "status");
+        let status = ask(&mut serve, &mut judge, "status");
         assert_ne!(
             status["mutation"], stale,
             "failed call exposed stale totals"
@@ -364,7 +372,7 @@ fn scenario_with_usage(
         std::fs::remove_file(broken).unwrap();
         commit(&repo.0);
     }
-    let packet = ask(&mut serve, "done");
+    let packet = ask(&mut serve, &mut judge, "done");
     assert_eq!(packet["step"], "review", "{packet}");
     if pack == "rust" {
         let report: Value =
@@ -389,7 +397,7 @@ fn scenario_with_usage(
         .unwrap();
         commit(&repo.0);
     }
-    let mut reviewed = ask(&mut serve, "done");
+    let mut reviewed = ask(&mut serve, &mut judge, "done");
     if pack == "rust" {
         assert_eq!(reviewed["dispatch"]["role"], "verifier", "{reviewed}");
         let state: Value =
@@ -422,7 +430,7 @@ fn scenario_with_usage(
                 "messages":[]
             })).unwrap();
         }
-        reviewed = ask(&mut serve, "done");
+        reviewed = ask(&mut serve, &mut judge, "done");
     }
     if usage_case == Some("review-tree") {
         assert!(eval);
@@ -458,14 +466,17 @@ fn scenario_with_usage(
         );
         let allowed = serve.ask(&json!({"id":"pr-create-hook","session":"lifecycle","op":"tool-before","tool":"bash","args":{"command":"gh pr create --head change --title \"Synthetic change\" --body \"Description\""}}).to_string(), Duration::from_secs(30)).unwrap();
         assert_eq!(allowed["decision"], "allow", "{allowed}");
-        assert_eq!(ask(&mut serve, "done")["refusal"]["code"], "not-ready");
+        assert_eq!(
+            ask(&mut serve, &mut judge, "done")["refusal"]["code"],
+            "not-ready"
+        );
         // The verifier dismissed the review finding, so the description lists it as disputed.
         server.open_with(
             &git(&repo.0, &["rev-parse", "HEAD"]),
             run,
             "\n## Disputed\n\n- R1 (medium): the verifier found the boundary covered.\n",
         );
-        let passed = ask(&mut serve, "done");
+        let passed = ask(&mut serve, &mut judge, "done");
         assert_eq!(passed["ok"], true, "{passed}");
         assert!(passed["step"].is_null(), "{passed}");
         let record: Value =
@@ -475,7 +486,7 @@ fn scenario_with_usage(
         assert_eq!(record["headRef"], "change");
         assert_eq!(record["headSha"], git(&repo.0, &["rev-parse", "HEAD"]));
     }
-    assert_eq!(ask(&mut serve, "status")["finished"], true);
+    assert_eq!(ask(&mut serve, &mut judge, "status")["finished"], true);
     if eval {
         let review = adlc_review::state::load(&dir).unwrap().unwrap();
         let review_notice = review
@@ -572,7 +583,7 @@ fn scenario_with_usage(
         .unwrap();
     let build = chain.iter().rfind(|s| s.predicate.step == "build").unwrap();
     assert_eq!(static_base, build.subject[0].digest.git_tree);
-    assert_eq!(totals, ask(&mut serve, "status")["mutation"]);
+    assert_eq!(totals, ask(&mut serve, &mut judge, "status")["mutation"]);
     assert!(evidence["selected"].as_u64().unwrap() > 0);
     assert_eq!(evidence["run"], evidence["selected"]);
     assert_eq!(evidence["carriedOver"], 0);
@@ -703,7 +714,7 @@ fn scenario_with_usage(
         if unclear {
             counts["questions"] = json!({policy:1});
         }
-        let status = ask(&mut serve, "status");
+        let status = ask(&mut serve, &mut judge, "status");
         assert_eq!(status["interventions"], counts, "{status}");
         let state: Value =
             serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap()).unwrap();

@@ -1,5 +1,6 @@
 use crate::fixture as signing_fixture;
 use crate::support;
+use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -9,6 +10,10 @@ use std::process::Command;
 struct Run {
     repo: PathBuf,
     stub: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    judge: std::cell::RefCell<HarnessJudge>,
+    /// More environment for `start` and `done`.
+    env: Vec<(&'static str, String)>,
     key: String,
     table: &'static str,
     // Keep the guard last so its dependents drop first.
@@ -47,14 +52,7 @@ impl Run {
         Self::with_judge(label, answer)
     }
     fn with_judge(label: &str, answer: Value) -> Self {
-        let stub = Stub::start(vec![Response::json(
-            200,
-            json!({
-                "model": "synthetic/judge",
-                "choices": [{"message": {"content": answer.to_string()}}],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1}
-            }),
-        )]);
+        let stub = Stub::start(vec![]);
         let scratch = support::scratch_repo(label);
         let repo = scratch.path.clone();
         support::signing::signal_repo(&repo);
@@ -78,6 +76,8 @@ impl Run {
         Self {
             repo,
             stub,
+            judge: std::cell::RefCell::new(HarnessJudge::answering([answer])),
+            env: vec![],
             key: ["test", "key"].join("-"),
             table: "signals-fixture",
             _scratch: scratch,
@@ -106,6 +106,9 @@ impl Run {
             // approval is signed").
             return self.call(&["status"]);
         }
+        if matches!(args.first(), Some(&"start" | &"done")) {
+            return self.judged(args, path);
+        }
         let mut command = support::command();
         if let Some(path) = path {
             command.env("PATH", path);
@@ -125,6 +128,53 @@ impl Run {
             && support::planning::commit_after_refusal(&self.repo, &reply)
         {
             return self.call(args);
+        }
+        reply
+    }
+    /// `start` or `done` through `serve`, so the harness judge can answer its dispatches.
+    fn judged(&self, args: &[&str], path: Option<&std::ffi::OsStr>) -> Value {
+        // The CLI calls of these tests run in the session `cli`.
+        let mut request = json!({"id": args[0], "op": args[0], "session": "cli"});
+        match args {
+            ["start"] => {}
+            ["start", text @ ..] => request["request"] = json!(text.join(" ")),
+            ["done"] => {}
+            ["done", "--step", step] => request["step"] = json!(step),
+            _ => panic!("unsupported call {args:?}"),
+        }
+        let url = self.stub.url();
+        let path = path.map(|path| path.to_string_lossy().into_owned());
+        let mut env = vec![
+            ("ADLC_NEXT_STEP_TABLE", self.table),
+            ("ADLC_AI_GATEWAY_URL", url.as_str()),
+            ("AI_GATEWAY_API_KEY", self.key.as_str()),
+        ];
+        if let Some(path) = &path {
+            env.push(("PATH", path.as_str()));
+        }
+        env.extend(self.env.iter().map(|(name, value)| (*name, value.as_str())));
+        let settings = support::held_settings();
+        let settings = settings.to_str().unwrap();
+        env.push(("ADLC_NEXT_SETTINGS", settings));
+        let mut serve = Serve::start_with_env(Path::new(support::BIN), &self.repo, &env).unwrap();
+        // A test that clears `key` runs with no judge at all: no provider and no harness judge.
+        let mut reply = if self.key.is_empty() {
+            serve
+                .ask(&request.to_string(), std::time::Duration::from_secs(120))
+                .unwrap()
+        } else {
+            self.judge
+                .borrow_mut()
+                .ask(&mut serve, request, std::time::Duration::from_secs(120))
+        };
+        // The CLI reply has no request id.
+        if let Some(reply) = reply.as_object_mut() {
+            reply.remove("id");
+        }
+        if args.first() == Some(&"done")
+            && support::planning::commit_after_refusal(&self.repo, &reply)
+        {
+            return self.judged(args, None);
         }
         reply
     }
@@ -222,114 +272,12 @@ impl Run {
 }
 
 #[cfg(unix)]
-fn short_gateway_deadline(run: &Run, args: &[&str]) -> Value {
-    use std::os::unix::fs::PermissionsExt;
-    let curl = run.repo.join(".git/short-curl");
-    std::fs::write(&curl, "#!/bin/sh\nexec curl \"$@\" --max-time 0.5\n").unwrap();
-    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = support::command()
-        .current_dir(&run.repo)
-        .args(args)
-        .env("ADLC_NEXT_SESSION", "signals-test")
-        .env("ADLC_NEXT_STEP_TABLE", run.table)
-        .env(adlc_models::GatewayProvider::BASE_ENV, run.stub.url())
-        .env(adlc_models::GatewayProvider::CURL_ENV, curl)
-        .env(adlc_models::ApiKey::ENV, &run.key)
-        .output()
-        .unwrap();
-    serde_json::from_slice(&out.stdout)
-        .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr)))
-}
-
-#[cfg(unix)]
-fn judge_completion(verdicts: Value) -> Response {
-    Response::json(
-        200,
-        json!({
-            "model":"example/language-model", "usage":{"prompt_tokens":3,"completion_tokens":2,"cost":0.01},
-            "choices":[{"message":{"content":json!({"verdicts":verdicts}).to_string()}}]
-        }),
-    )
-}
-
-#[cfg(unix)]
-#[test]
-fn judge_timeout_archives_paid_existing_work_start() {
-    if signing_fixture::isolated("signals::judge_timeout_archives_paid_existing_work_start") {
-        return;
-    }
-    check_paid_existing_work_start(false);
-}
-
-#[cfg(unix)]
-#[test]
-fn judge_timeout_preserves_spend_without_an_active_ticket_when_archive_is_blocked() {
-    if signing_fixture::isolated(
-        "signals::judge_timeout_preserves_spend_without_an_active_ticket_when_archive_is_blocked",
-    ) {
-        return;
-    }
-    check_paid_existing_work_start(true);
-}
-
-#[cfg(unix)]
-#[test]
-fn publication_failure_archives_paid_start() {
-    if signing_fixture::isolated("signals::publication_failure_archives_paid_start") {
-        return;
-    }
-    let mut r = Run::new("signals-publication-failure-spend");
-    let root = r.repo.join(".git/adlc-next");
-    let missing_remote = r.repo.join(".git/missing-remote.git");
-    signing_fixture::git(
-        &r.repo,
-        &["remote", "add", "origin", missing_remote.to_str().unwrap()],
-    );
-    // A clone with origin takes its run base from a local ref of origin's branch.
-    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    r.stub = Stub::start(vec![judge_completion(json!([
-        {"signal":"behavior-change","verdict":"add","reason":"behavior"},
-        {"signal":"unclear-request","verdict":"none","reason":"clear"}
-    ]))]);
-
-    let reply = r.call(&["start", "Edit README.md"]);
-    assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
-    assert_eq!(r.stub.requests().len(), 1, "the judge reply was billed");
-    let runs: Vec<_> = std::fs::read_dir(root.join("runs"))
-        .unwrap()
-        .map(|e| e.unwrap())
-        .collect();
-    assert!(
-        !runs
-            .iter()
-            .any(|e| adlc_core::ids::is_ticket_id(&e.file_name().to_string_lossy())),
-        "no partial ticket directory: {runs:?}"
-    );
-    let archives: Vec<_> = std::fs::read_dir(root.join("refused-starts"))
-        .expect("paid start evidence was lost")
-        .map(|e| e.unwrap().path())
-        .collect();
-    assert_eq!(archives.len(), 1);
-    assert!(archives[0].is_file());
-    let spend = adlc_models::summary(&archives[0]).unwrap();
-    assert_eq!(spend.run.calls, 1);
-    assert_eq!(spend.run.cost_usd, 0.01);
-    assert!(
-        reply["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains(&format!(" Paid usage is in {}.", archives[0].display())),
-        "{reply}"
-    );
-}
-
-#[cfg(unix)]
 #[test]
 fn failed_start_refs_with_origin_are_removed_and_named() {
     if signing_fixture::isolated("signals::failed_start_refs_with_origin_are_removed_and_named") {
         return;
     }
-    let mut r = Run::new("failed-start-refs-origin");
+    let r = Run::new("failed-start-refs-origin");
     let missing_remote = r.repo.join(".git/missing-remote.git");
     signing_fixture::git(
         &r.repo,
@@ -337,10 +285,11 @@ fn failed_start_refs_with_origin_are_removed_and_named() {
     );
     // A clone with origin takes its run base from a local ref of origin's branch.
     signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    r.stub = Stub::start(vec![judge_completion(json!([
-        {"signal":"behavior-change","verdict":"add","reason":"behavior"},
-        {"signal":"unclear-request","verdict":"none","reason":"clear"}
-    ]))]);
+    r.judge
+        .replace(HarnessJudge::answering([json!({"verdicts": json!([
+            {"signal":"behavior-change","verdict":"add","reason":"behavior"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear"}
+        ])})]));
     let reply = r.call(&["start", "Edit README.md"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
     let next = reply["refusal"]["next"].as_str().unwrap();
@@ -364,7 +313,7 @@ fn failed_start_refs_without_origin_are_removed() {
     if signing_fixture::isolated("signals::failed_start_refs_without_origin_are_removed") {
         return;
     }
-    let mut r = Run::new("failed-start-refs-local");
+    let r = Run::new("failed-start-refs-local");
     // Evidence writes run no clone hooks, so a trusted git wrapper outside the
     // checkout makes the run's state path unwritable once the cert ref exists.
     let tools = adlc_conformance::fixture::Scratch::temp("adlc-failed-start-git");
@@ -393,10 +342,11 @@ fn failed_start_refs_without_origin_are_removed() {
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
-    r.stub = Stub::start(vec![judge_completion(json!([
-        {"signal":"behavior-change","verdict":"add","reason":"behavior"},
-        {"signal":"unclear-request","verdict":"none","reason":"clear"}
-    ]))]);
+    r.judge
+        .replace(HarnessJudge::answering([json!({"verdicts": json!([
+            {"signal":"behavior-change","verdict":"add","reason":"behavior"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear"}
+        ])})]));
     let reply = r.call_with_path(&["start", "Edit README.md"], Some(&path));
     assert_eq!(reply["ok"], false, "{reply}");
     assert!(
@@ -418,133 +368,6 @@ fn failed_start_refs_without_origin_are_removed() {
         "",
         "{reply}"
     );
-}
-
-#[cfg(unix)]
-fn check_paid_existing_work_start(block_archive: bool) {
-    let mut r = Run::new("signals-refused-start-spend");
-    let root = r.repo.join(".git/adlc-next");
-    if block_archive {
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("refused-starts"), "Blocked archive fixture").unwrap();
-    }
-    signing_fixture::git(&r.repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    signing_fixture::git(
-        &r.repo,
-        &[
-            "symbolic-ref",
-            "refs/remotes/origin/HEAD",
-            "refs/remotes/origin/main",
-        ],
-    );
-    std::fs::write(r.repo.join("Guide.mdx"), "# A guide\n").unwrap();
-    r.commit_all();
-    r.stub = Stub::start(vec![
-        judge_completion(json!([{"signal":"behavior-change","verdict":"none","reason":"copy"}])),
-        Response::stall(std::time::Duration::from_secs(1)),
-    ]);
-    let reply = short_gateway_deadline(&r, &["start", "Check these commits"]);
-    assert_eq!(reply["refusal"]["code"], "judge-timeout", "{reply}");
-    assert_eq!(
-        r.stub.requests().len(),
-        2,
-        "the diff was billed before the request timed out"
-    );
-    let runs: Vec<_> = std::fs::read_dir(root.join("runs"))
-        .unwrap()
-        .map(|e| e.unwrap())
-        .collect();
-    assert!(
-        !runs
-            .iter()
-            .any(|e| adlc_core::ids::is_ticket_id(&e.file_name().to_string_lossy())),
-        "no partial ticket directory: {runs:?}"
-    );
-    let path = if block_archive {
-        assert_eq!(runs.len(), 1);
-        let path = runs[0].path();
-        assert!(
-            path.is_file(),
-            "fallback spend archive must be a file: {path:?}"
-        );
-        path
-    } else {
-        assert!(runs.is_empty());
-        let archives: Vec<_> = std::fs::read_dir(root.join("refused-starts"))
-            .expect("paid start evidence was lost")
-            .collect();
-        assert_eq!(archives.len(), 1);
-        archives.into_iter().next().unwrap().unwrap().path()
-    };
-    let spend = adlc_models::summary(&path).unwrap();
-    assert_eq!(spend.run.calls, 1);
-    assert_eq!(spend.run.cost_usd, 0.01);
-}
-
-fn judged_start_frames(name: &str, phased: bool) {
-    if std::env::var_os("ADLC_PHASED_SERVE_CHILD").is_none() {
-        let answer = json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"docs"},{"signal":"unclear-request","verdict":"none","reason":"clear"}]});
-        let stub = Stub::start(vec![Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        )]);
-        let output = Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                format!("signals::{name}").as_str(),
-                "--nocapture",
-            ])
-            .env("ADLC_PHASED_SERVE_CHILD", "1")
-            .env(adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-"))
-            .env(adlc_models::GatewayProvider::BASE_ENV, stub.url())
-            .env(adlc_models::GatewayProvider::CURL_ENV, "curl")
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        adlc_conformance::test_env::assert_ran_one_test(&output);
-        assert_eq!(stub.requests().len(), 1);
-        return;
-    }
-    let repo = support::scratch_repo("serve-start-judge");
-    let engine =
-        adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::signals_fixture());
-    let mut request = json!({"id":1,"session":"signals-test","op":"start","request":"Edit README.md","replyBudget":true});
-    if phased {
-        request["replyPhases"] = json!(true);
-    }
-    let mut out = Vec::new();
-    adlc_core::serve::serve(&engine, format!("{request}\n").as_bytes(), &mut out).unwrap();
-    let lines: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let frames = &lines[..lines.len() - 1];
-    let expected = if phased {
-        vec![
-            json!({"id":1,"replyTimeoutMs":20000,"stage":"git"}),
-            json!({"id":1,"replyTimeoutMs":155000,"stage":"judge"}),
-        ]
-    } else {
-        vec![json!({"id":1,"replyTimeoutMs":155000})]
-    };
-    assert_eq!(frames, expected, "{lines:?}");
-    assert_eq!(lines.last().unwrap()["ok"], true, "{lines:?}");
-}
-
-#[test]
-fn phased_judged_start_sends_git_then_judge_frames() {
-    judged_start_frames("phased_judged_start_sends_git_then_judge_frames", true);
-}
-
-#[test]
-fn legacy_judged_start_sends_only_its_original_frame() {
-    judged_start_frames("legacy_judged_start_sends_only_its_original_frame", false);
 }
 
 #[test]
@@ -585,50 +408,6 @@ fn a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin() {
         "{lines:?}"
     );
     assert_eq!(lines[1]["refusal"]["code"], "not-ready", "{lines:?}");
-}
-
-#[cfg(unix)]
-#[test]
-fn done_judge_timeout_leaves_no_pass_statement_and_retries_cleanly() {
-    if signing_fixture::isolated(
-        "signals::done_judge_timeout_leaves_no_pass_statement_and_retries_cleanly",
-    ) {
-        return;
-    }
-    let mut r = Run::new("signals-done-timeout");
-    r.table = "builtin";
-    let start = r.call(&["start", "Edit README.md"]);
-    let id = start["run"].as_str().unwrap();
-    std::fs::write(r.repo.join("README.md"), "# Updated\n").unwrap();
-    r.commit_all();
-    assert_eq!(r.call(&["done"])["step"], "static-checks");
-    std::fs::write(r.repo.join("Guide.mdx"), "# A guide\n").unwrap();
-    r.commit_all();
-    r.stub = Stub::start(vec![
-        Response::stall(std::time::Duration::from_secs(1)),
-        judge_completion(json!([{"signal":"behavior-change","verdict":"none","reason":"copy"}])),
-    ]);
-    let before = r.chain(id);
-    let reply = short_gateway_deadline(&r, &["done"]);
-    assert_eq!(reply["refusal"]["code"], "judge-timeout", "{reply}");
-    assert_eq!(
-        r.chain(id),
-        before,
-        "a refused step must not issue a passing statement"
-    );
-    assert_eq!(r.call(&["status"])["step"], "static-checks");
-    let retry = r.call(&["done"]);
-    assert_eq!(retry["ok"], true, "{retry}");
-    assert!(retry["step"].is_null(), "{retry}");
-    assert_eq!(r.call(&["status"])["finished"], true);
-    assert_eq!(r.stub.requests().len(), 2);
-    assert_eq!(
-        r.chain(id)
-            .iter()
-            .filter(|s| s["predicate"]["step"] == "static-checks")
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -856,12 +635,14 @@ fn signal_start_saves_ignore_baseline_after_repair() {
     std::fs::write(r.repo.join(".opencode/package.json"), "{}\n").unwrap();
     let started = r.call(&["start", "Edit README.md"]);
     assert_eq!(started["ok"], true, "{started}");
+    // The repair happens before the judge, so the first reply, the judge dispatch, reports it.
+    let first = r.judge.borrow().refusals[0].clone();
     assert!(
-        started["notice"]
+        first["refusal"]["message"]
             .as_str()
             .unwrap()
             .contains("repaired and committed .gitignore"),
-        "{started}"
+        "{first}"
     );
     let id = started["run"].as_str().unwrap();
     assert!(
@@ -975,7 +756,7 @@ fn docs_only_diff_is_minimal() {
     r.commit_all();
     let done = r.call(&["done"]);
     assert!(done["step"].is_null(), "{done}");
-    assert_eq!(r.stub.requests().len(), 1);
+    assert_eq!(r.judge.borrow().signal_packets(), 1);
     let c = r.chain(id);
     assert_eq!(c.len(), 1);
     assert_eq!(c[0]["predicate"]["step"], "minimal");
@@ -1756,46 +1537,43 @@ fn judge_unavailable_adds_signals() {
 }
 
 #[test]
-fn judge_log_and_spend_name_the_answering_model() {
-    if signing_fixture::isolated("signals::judge_log_and_spend_name_the_answering_model") {
+fn start_asks_only_the_harness_judge_even_with_a_provider_route() {
+    if signing_fixture::isolated(
+        "signals::start_asks_only_the_harness_judge_even_with_a_provider_route",
+    ) {
         return;
     }
-    for source in ["jev", "fallback", "pinned"] {
-        let mut run = Run::new("signals-judge-source");
-        let model = match source {
-            "jev" => adlc_models::JEV,
-            "pinned" => "acme/pinned",
-            _ => "acme/small",
-        };
-        let answer = json!({"verdicts":[
-            {"signal":"behavior-change","verdict":"none","reason":"docs"},
-            {"signal":"unclear-request","verdict":"none","reason":"clear"}
-        ]});
-        let mut replies = vec![];
-        if source == "fallback" {
-            replies.push(Response::json(
-                400,
-                json!({"error":"decision model requires another API"}),
-            ));
-        }
-        replies.push(Response::json(200, json!({"model":model,"choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}})));
+    // Each row sets up a route that a provider judge would use. None of them gets a call.
+    for route in ["gateway-key", "pinned", "endpoint"] {
+        let mut run = Run::new("signals-judge-route");
         run.stub = Stub::with_catalogue(
-            replies,
+            vec![],
             Response::json(200, json!({"data":[{"id":adlc_models::JEV}]})),
         );
         let mut config = json!({"models":{"strengths":{"cheap":"acme/small"}}});
-        if source == "pinned" {
+        if route == "pinned" {
             config["models"]["roles"] = json!({"judge":"acme/pinned"});
+        }
+        if route == "endpoint" {
+            run.env.push((
+                adlc_models::judge_endpoint::URL_ENV,
+                run.stub.url().to_string(),
+            ));
+            run.env.push((
+                adlc_models::judge_endpoint::KEY_ENV,
+                ["synthetic", "judge", "key"].join("-"),
+            ));
         }
         std::fs::create_dir_all(run.repo.join(".adlc")).unwrap();
         std::fs::write(run.repo.join(".adlc/config.json"), config.to_string()).unwrap();
         run.commit_all();
         let started = run.call(&["start", "Edit README.md"]);
-        assert_eq!(started["ok"], true, "{started}");
-        let dir = run.repo.join(format!(
-            ".git/adlc-next/runs/{}",
-            started["run"].as_str().unwrap()
-        ));
+        assert_eq!(started["ok"], true, "{route}: {started}");
+        assert_eq!(started["step"], "minimal", "{route}: {started}");
+        let id = started["run"].as_str().unwrap();
+        assert_eq!(run.saved(id)["startJudge"], "harness", "{route}");
+        assert_eq!(run.judge.borrow().signal_packets(), 1, "{route}");
+        let dir = run.repo.join(format!(".git/adlc-next/runs/{id}"));
         let log: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
             .unwrap()
             .lines()
@@ -1805,27 +1583,12 @@ fn judge_log_and_spend_name_the_answering_model() {
             .iter()
             .filter(|event| event["event"] == "judge")
             .collect();
-        assert_eq!(judges.len(), 1, "{log:?}");
-        assert_eq!(judges[0]["model"], model);
-        assert_eq!(judges[0]["source"], source);
-        if source == "fallback" {
-            assert!(judges[0]["note"].as_str().unwrap().contains("HTTP 400"));
-        }
-        let spend: Vec<Value> = std::fs::read_to_string(dir.join("spend.jsonl"))
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(spend.len(), 1);
-        assert_eq!(spend[0]["model"], model);
-        assert_eq!(
-            run.stub.requests().len(),
-            if source == "fallback" { 2 } else { 1 }
-        );
-        assert_eq!(
-            run.stub.catalogue_requests().len(),
-            usize::from(source != "pinned")
-        );
+        assert_eq!(judges.len(), 1, "{route}: {log:?}");
+        assert_eq!(judges[0]["source"], "harness", "{route}");
+        assert!(judges[0]["model"].is_null(), "{route}");
+        assert!(!dir.join("spend.jsonl").exists(), "{route}");
+        assert!(run.stub.requests().is_empty(), "{route}");
+        assert!(run.stub.catalogue_requests().is_empty(), "{route}");
     }
 }
 
@@ -1917,7 +1680,11 @@ fn spec_paths_add_sensitive_code(after_questions: bool) {
         "questions"
     };
     assert_eq!(packet["step"], next_step, "{packet}");
-    assert_eq!(r.stub.requests().len(), 1, "only start asks the judge");
+    assert_eq!(
+        r.judge.borrow().signal_packets(),
+        1,
+        "only start asks the judge"
+    );
 }
 
 #[test]
@@ -2921,7 +2688,7 @@ fn builtin_docs_run_executes_static_checks_after_minimal() {
     assert_eq!(finished["ok"], true, "{finished}");
     assert!(finished["step"].is_null(), "{finished}");
     assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
-    assert_eq!(r.stub.requests().len(), 1);
+    assert_eq!(r.judge.borrow().signal_packets(), 1);
 }
 
 #[test]
@@ -3539,7 +3306,7 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     assert!(reply["step"].is_null(), "{reply}");
     assert!(!r.repo.join(format!(".adlc/changes/{id}")).exists());
     assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
-    assert_eq!(r.stub.requests().len(), 1);
+    assert_eq!(r.judge.borrow().signal_packets(), 1);
 }
 
 #[test]
@@ -4747,11 +4514,7 @@ fn start_says_when_the_judge_is_unavailable() {
         notice.contains("the run takes the steps that they switch on"),
         "{notice}"
     );
-    for fix in [
-        "AI_GATEWAY_API_KEY",
-        "ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY",
-        "adlc-next doctor",
-    ] {
+    for fix in ["judgeDispatch", "OpenCode plugin", "adlc_next MCP tool"] {
         assert!(notice.contains(fix), "{fix}: {notice}");
     }
     // The notice changes nothing: the fail-closed lane stays.

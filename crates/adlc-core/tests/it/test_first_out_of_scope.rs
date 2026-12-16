@@ -1,7 +1,7 @@
 use crate::support;
-use adlc_conformance::core::Serve;
+use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_core::engine::FLAIL_LIMIT;
-use adlc_models::stub::{Response, Stub};
+use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
@@ -10,6 +10,8 @@ struct Fixture {
     run: String,
     serve: Serve,
     _stub: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    judge: HarnessJudge,
     // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
 }
@@ -63,10 +65,7 @@ impl Fixture {
             {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
             {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
         ]});
-        let stub = Stub::start(vec![Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        )]);
+        let stub = Stub::start(vec![]);
         let key = ["synthetic", "key"].join("-");
         let serve = Serve::start_with_env(
             std::path::Path::new(support::BIN),
@@ -83,6 +82,7 @@ impl Fixture {
             run: String::new(),
             serve,
             _stub: stub,
+            judge: HarnessJudge::answering([verdict]),
             _scratch: scratch,
         };
         let started = f.ask("start", json!({"request":"Export synthetic rows"}));
@@ -113,6 +113,11 @@ impl Fixture {
         extra["id"] = json!(op);
         extra["session"] = json!("synthetic");
         extra["op"] = json!(op);
+        if matches!(op, "start" | "done") {
+            return self
+                .judge
+                .ask(&mut self.serve, extra, Duration::from_secs(90));
+        }
         self.serve
             .ask(&extra.to_string(), Duration::from_secs(90))
             .unwrap()

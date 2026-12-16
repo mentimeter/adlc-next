@@ -1037,17 +1037,14 @@ General rules:
 - A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
-  The `judge` row in §7.4 defines its model and fallback.
+  A harness judge makes it (see "The judge through the harness" below).
 - A judgment only decides the signals that rules left undecided. It never removes a signal that a rule added.
-- Without a provider, `start` and `done` can ask the judge through the harness (see "The judge through the harness"
-  below).
+- The core makes no model call for a signal judgment, also when a gateway key or a judge URL is set.
 
 #### The judge through the harness
 
-A harness judge answers a judgment when the adapter reports `judgeDispatch` (§8). For the signal judgments, it
-answers only when no provider route for the judge exists (§7.4); a provider route wins. The existing-work relation
-(§7.1, "Existing work: selecting it") always uses the harness judge, also when a gateway key or a judge URL is set.
-It answers at two points:
+A harness judge answers a judgment when the adapter reports `judgeDispatch` (§8). It is the only judge for the signal
+judgments and for the existing-work relation (§7.1, "Existing work: selecting it"). It answers at two points:
 
 | Point | Judgments | The call that the agent repeats | Dispatch title |
 |---|---|---|---|
@@ -1088,6 +1085,8 @@ Rules for the reply check:
 - A harness judge is an agent that the run controls. So its `none` never leaves out a signal that gates an owner or
   security step. Such a signal adds `questions`, `plan-approval`, `second-opinion` or `consent`, or the `security`
   reviewer. The core adds it even after `none`.
+- `unclear-request` is the one exception: a harness `none` leaves it out. The planner can still raise it with open
+  questions or its own hint.
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
@@ -1107,14 +1106,13 @@ Of the signals that a judgment can decide, the harness can leave out these:
 | `behavior-change` | Yes |
 | `outside-dependency` | Yes |
 | `removal` | Yes |
-| `unclear-request` | No: it adds `questions` and `plan-approval` |
+| `unclear-request` | Yes |
 
 Records:
 
-- `signals.json` records `startJudge`: `model` when a provider answered the `start` judgment, `harness` when a
-  subagent did. It is absent when no judge answered or no judgment was needed.
-- `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no provider route and no
-  harness judge. The ticket records the same `judge` field once (§3).
+- `signals.json` records `startJudge: "harness"` when a subagent answered the `start` judgment. It is absent when no
+  judge answered or no judgment was needed.
+- `signals.json` records `judge: "unavailable"` when `start` needed a judgment and had no harness judge. The ticket records the same `judge` field once (§3).
 - `signals.json` records `outsideFacts` when no judge existed and the code facts in scope left out
   `outside-dependency` (§5, "`outside-dependency`").
 - `log.jsonl` gets a `judge` event with `source: "harness"` for each harness judgment, at `start` and at `done`.
@@ -1135,21 +1133,19 @@ Other rules:
 - A `judge-dispatch` refusal at `done` does not count toward the step's refusal limit and does not change run state.
   The repeated `done` runs the step's check again; the packet matches when the checked snapshot is the same.
 - In eval mode, a `judge-dispatch` refusal does not settle owner moments.
-- The harness judge never changes the model fallback of the provider route (§7.4).
 - The `start` record in run state does not keep `judgeReplies`.
 
 A signal reason names the cause when no judge answered:
 
 | Cause | Reason |
 |---|---|
-| No provider route and no harness judge | `judge not configured (unavailable); add conservatively` |
+| No harness judge | `judge not configured (unavailable); add conservatively` |
 | No judge, and no file in scope for `outside-dependency` | `judge not configured (unavailable); no file in scope to check for an outside dependency; add conservatively` |
 | No judge, and the scope for `outside-dependency` cannot be read | `judge not configured (unavailable); cannot read the scope (<cause>); add conservatively` |
-| A provider call failed | `judge unavailable; add conservatively` |
-| A provider or harness reply was invalid | `judge reply invalid; add conservatively` |
+| A harness reply was invalid | `judge reply invalid; add conservatively` |
 | A harness reply was empty | `judge reply missing; add conservatively` |
 | A packet was too large for the harness | `judge packet too large; add conservatively` |
-| A harness `none` for a gated signal | `a harness judge cannot leave out a signal that gates an owner or security step; add conservatively` |
+| A harness `none` for a signal that gates an owner or security step, other than `unclear-request` | `a harness judge cannot leave out a signal that gates an owner or security step; add conservatively` |
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harness"` pin the reply check.
 
@@ -1157,19 +1153,19 @@ The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "harn
 
 When `signals.json` records `judge: "unavailable"`, the `start` reply has a `notice`. The notice says:
 
-- that no signal judge is available: no provider key is set, and the harness runs no judge subagent;
+- that no signal judge is available: the harness runs no judge subagent;
 - which signals `start` added without a judgment, by the `judge not configured` reasons in the table above, and that
   the run takes the steps that they switch on. With no such signal, it says that `start` decided the signals by rules
   alone;
-- how to make the judge available: set `AI_GATEWAY_API_KEY`, or `ADLC_JUDGE_URL` with `ADLC_JUDGE_API_KEY`, where the
-  agent starts, then start a new run. It names `adlc-next doctor`.
+- how to make the judge available: use an adapter that reports `judgeDispatch` (§8), such as the OpenCode plugin or
+  the `adlc_next` MCP tool in Claude Code, then start a new run.
 
 The notice does not change the signals or the steps. Without a judge, the lane choice stays conservative.
 
 #### A Done-when list without a judge
 
 When no judge exists, a request with an explicit Done-when list does not get `unclear-request` from the request
-judgment. "No judge" means no provider route and no harness judge: the first row of the table above. The list names
+judgment. "No judge" means no harness judge: the first row of the table above. The list names
 the outcome, so the conservative fallback has nothing to add.
 
 The request text holds a Done-when list when both of these are true:
@@ -1183,7 +1179,7 @@ Limits of this rule:
 
 - It applies only to `unclear-request`. Every other undecided signal is added conservatively, as before.
 - Without a judge, the code facts in scope decide `outside-dependency` by their own rule (§5, "`outside-dependency`").
-- A provider route or a harness judge still decides `unclear-request`. A harness `none` still cannot leave it out.
+- A harness judge decides `unclear-request`. Its `none` leaves the signal out.
 - The planner can still raise `unclear-request` with open questions or its own hint.
 
 The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none"` pin this rule.
@@ -1277,9 +1273,9 @@ Request rules match whole words. They ignore case, and skip paths and text in ba
   `APIs`, `endpoints`, `services` and `queues`.
 - If none of these match, these words join the same request judgment: `list`, `lookup`, `fetch`, `sync`, `record`,
   `lists`, `lookups` and `records`.
-- If a provider route or a harness judge exists but its answer is unavailable, the core adds the signal.
+- If a harness judge exists but its answer is unavailable, the core adds the signal.
 
-Without a judge, the code facts in scope decide that judgment. "No judge" means no provider route and no harness judge.
+Without a judge, the code facts in scope decide that judgment. "No judge" means no harness judge.
 The scope is the files that `start` can read for the change:
 
 - Each path that the request names and that exists in the worktree. A path holds a `.` or a `/`. It is relative,
@@ -9164,21 +9160,14 @@ this margin.
 
 For `start`:
 
-- `start` allows for two signal judgments: one for the request and one for an existing diff. They share one deadline.
-- The request-to-commit relation goes through the harness judge (§5, "The judge through the harness"). It makes no
-  call in `start` and needs no window of its own.
-- The deadline allows for one catalogue lookup, a preferred attempt and the resolved fallback. For a pin, it allows
-  one call only.
-- `start` caps that deadline at 180 s. This limits how long tool hooks wait behind it. Then `start` adds 10 s for
-  the reply.
-- The default judge gets 145 s, and the adapter waits 155 s.
-- A `start` that reads a named issue allows up to 20 s for `gh` before the judge window.
+- The signal judgments and the request-to-commit relation go through the harness judge (§5, "The judge through the
+  harness"). `start` makes no model call for them, so they need no window in `start`.
+- A `start` that reads a named issue allows up to 20 s for `gh`.
 
 For `done`:
 
 - `done` allows for the open step's commands or review calls.
 - A review fix that runs tests and then starts the next round can use both budgets.
-- When the step can judge the diff, `done` adds a diff judgment budget.
 - `done` adds 60 s for output and state work.
 - The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
 - A `done` that only settles a pending eval-owner question gets 130 s.
@@ -9198,7 +9187,6 @@ refusal and cleanup.
 | Git reads after the wait | After the lock is acquired | 20 s | 15 s |
 | Issue | Only when `start` fetches a named issue, before `gh` | 25 s | 20 s |
 | Git reads after the issue | Only when `start` fetches a named issue | 20 s | 15 s |
-| Judge | Only when a judge runs | Judge window plus 10 s | Judge window plus 5 s |
 
 - Reads disable optional Git locks. The Git deadline does not interrupt a wait for the branch start lock.
 - A timeout refuses `start-git-timeout`. The refusal names the step and the limit. It asks for `git status` and
@@ -9237,18 +9225,12 @@ Other rules for the Git deadline:
 
 - A `start` or `done` with an `origin` starts a separate 600 s reply window when it reaches publication.
 - A phased `start` clears its Git deadline at publication. Git's network calls have no separate timeout.
-- With no judge and no origin, evidence signing and ref writes run inside the 20 s Git stage. The core does not kill
+- With no origin, evidence signing and ref writes run inside the 20 s Git stage. The core does not kill
   them, so the adapter may report a late start.
 - Cleanup or other unbounded work may also exceed the adapter's window.
 - None of this changes the step's check budget.
 
-#### Judge timeouts and model choice
-
-- If the final judge attempt times out, the core refuses `judge-timeout`. The refusal names the limit and points to
-  `models.roles.judge`.
-- A timeout on the preferred attempt can still fall back if time is left.
-- `done` judges the checked diff before it records a passing statement. A judge timeout does not advance or certify
-  the step.
+#### Judge model choice
 
 The catalogue can list the preferred judge as a decision model or another non-language model. The core then skips it
 on the chat route. The fallback answers directly, with no failed call and no failure note.
@@ -9258,12 +9240,7 @@ on the chat route. The fallback answers directly, with no failed call and no fai
 
 #### Failed `start`
 
-- A `start` refused for timeout keeps paid usage on disk for manual accounting. The file is
-  `adlc-next/refused-starts/<run>.jsonl` under the Git common directory.
-- Not built yet: the core does not read these files back.
-- If that archive is blocked, the core keeps only the spend file outside the ticket namespace. The refusal names it.
-- Any other failed `start` that already wrote a spend entry keeps it the same way. A billed reply keeps its spend
-  entry, whatever refused the start.
+`start` makes no model call, so a failed `start` has no paid usage to keep.
 
 A failed `start` also removes the local evidence refs that it created for its ticket:
 
@@ -12763,7 +12740,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
 | `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
 | `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
-| `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval. The existing-work relation uses only a harness judge (§5, "The judge through the harness") |
+| `judge` | Direct call for chat approval; a harness subagent for signals | For chat approval: System One endpoint, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider for chat approval; `judgeDispatch` for signals | Typed judgments for signals and chat approval. The signal judgments and the existing-work relation use only a harness judge (§5, "The judge through the harness") |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -12859,12 +12836,13 @@ The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event
 
 #### The judge
 
+The judge for signals at `start` and `done` runs only as a harness subagent (§5, "The judge through the harness"). It
+reads only its packet and returns its typed answer, which the core checks. The rest of this section is about chat
+approval.
+
 A pinned judge uses the gateway. It skips the preferred model and the fallback.
 
-Without any provider route, the judge for signals at `start` and `done` can run as a harness subagent instead (§5, "The judge
-through the harness"). It reads only its packet and returns its typed answer, which the core checks.
-
-For signals and chat approval, an unpinned judge uses the first of these that applies:
+For chat approval, an unpinned judge uses the first of these that applies:
 
 1. The System One endpoint, when both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` are set.
 2. Jev, when the gateway lists it.
@@ -12877,14 +12855,6 @@ For the System One endpoint:
 - Loopback HTTP is for test fixtures only.
 - `ADLC_JUDGE_MODEL` selects the endpoint model. It defaults to `jev-latest` when unset or empty.
 
-For signals through the endpoint:
-
-- The signal state holds the request, the files and the truncation flag.
-- Each undecided signal gets a `noul` question.
-- A probability below 0.20 means none. A probability of at least 0.70 means add. Any other value means unsure.
-- An invalid signal answer falls back.
-- A state over 32 KiB skips the endpoint and uses the cheap fallback.
-
 For chat approval through the endpoint:
 
 - The state is the prompt-and-answer JSON.
@@ -12894,15 +12864,6 @@ For chat approval through the endpoint:
 
 For chat approval, a failure or an unusable answer signs nothing, with no fallback call. Chat approval uses the first
 model selected for the judge role. It never tries another model after a call.
-
-For signals, the judge tries its preferred model at most once. That call has no effort override and the cheap call
-limit.
-
-- If the call fails or returns an unusable typed answer, the resolved cheap judge answers once through the gateway.
-- If discovery reports that model missing or non-language, the judge uses the next available model of that strength,
-  when one exists. Otherwise it calls the resolved model.
-- A configured judge strength changes that fallback.
-- When no preferred call is made, the resolved judge can use the strength fallback rule above.
 
 Records and limits:
 
@@ -13180,13 +13141,13 @@ logs `eval-stop`.
 In eval, a `config` refusal that comes with a settlement saves the settled state and does not roll it back. So the core
 does not repeat an owner moment that it already settled.
 
-#### Signals without a judge key
+#### Signals without a judge
 
-An eval run without a provider key gets the conservative signals of §5, unless the adapter reports `judgeDispatch`.
-A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge"). The code
-facts in scope decide `outside-dependency` (§5, "`outside-dependency`").
-These signals often add `questions` and `plan-approval`. So read the results of keyless eval runs with this in mind,
-and compare them only with runs that used the same judge route.
+An eval run whose adapter does not report `judgeDispatch` gets the conservative signals of §5, also with a provider
+key. A Done-when list in the request still leaves out `unclear-request` (§5, "A Done-when list without a judge"). The
+code facts in scope decide `outside-dependency` (§5, "`outside-dependency`").
+These signals often add `questions` and `plan-approval`. So read the results of eval runs without a judge with this in
+mind, and compare them only with runs that used the same judge route.
 
 #### Unattended runs
 

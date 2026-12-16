@@ -386,13 +386,8 @@ fn test_first_refuses_a_lint_error_in_a_new_test() {
 
 #[test]
 fn mutation_added_type_error_is_refused_by_final_static_checks() {
-    let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":json!({"verdicts":[
-                {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
-                {"signal":"unclear-request","verdict":"add","reason":"Synthetic planning fixture"}
-            ]}).to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-    )]);
+    // The replayed model reports no judge capability, so the core adds both signals.
+    let models = adlc_models::stub::Stub::start(vec![]);
     let Some((mut model, run)) = at_test_first_with_models(false, false, false, Some(&models))
     else {
         return;

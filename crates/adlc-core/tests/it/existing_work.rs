@@ -78,6 +78,16 @@ impl Fixture {
         assert_eq!(reply["ok"], true, "{reply}");
         reply["run"].as_str().unwrap().into()
     }
+    /// `start`, with a harness judge that answers its packets with `answer`.
+    fn start_judged(&mut self, answer: Value) -> String {
+        let reply = adlc_conformance::core::HarnessJudge::answering([answer]).ask(
+            &mut self.serve,
+            json!({"op": "start", "session": "synthetic", "id": "1"}),
+            Duration::from_secs(30),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+        reply["run"].as_str().unwrap().into()
+    }
     fn dir(&self, run: &str) -> PathBuf {
         self.repo.join(".git/adlc-next/runs").join(run)
     }
@@ -790,17 +800,8 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
         }
         let mut f = Fixture::with_config(label, "Add CSV export for invoices", &config.to_string());
         let server = pull_server::Server::new();
-        // A judge that finds the request clear, so existing work is the only approval signal.
-        let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
-            200,
-            json!({
-                "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
-                "choices":[{"message":{"content":json!({"verdicts":[
-                    {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
-                    {"signal":"unclear-request","verdict":"none","reason":"clear request"}
-                ]}).to_string()}}]
-            }),
-        )]);
+        // The gateway gets no call: the harness judge answers.
+        let models = adlc_models::stub::Stub::start(vec![]);
         f.host_with(
             &server,
             &[
@@ -811,7 +812,12 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
         server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Add CSV export for invoices","title":"Export invoices","draft":false,"user":{"login":"writer"}}]));
         server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200,
             json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":f.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
-        let run = f.start();
+        // A judge that finds the request clear, so existing work is the only approval signal.
+        let run = f.start_judged(json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
+            {"signal":"unclear-request","verdict":"none","reason":"clear request"}
+        ]}));
+        assert!(models.requests().is_empty(), "{label}");
         assert_eq!(
             f.ask("done", json!({}))["dispatch"]["role"],
             "planner",

@@ -426,11 +426,9 @@ impl Engine {
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
-        let judge = judge_diff
-            .then(|| crate::signals::Judge::for_repo(&repo.top))
-            .flatten();
-        // Without a provider, the diff judgment goes through the harness when the adapter can run it.
-        let harness_judge = if judge_diff && judge.is_none() {
+        // The diff judgment goes only through the harness, when the adapter can run it.
+        let judge: Option<crate::signals::Judge> = None;
+        let harness_judge = if judge_diff {
             let replies = crate::signals::harness_judge::replies(
                 obj.get(crate::signals::harness_judge::REPLIES_FIELD),
             )?;

@@ -455,6 +455,135 @@ impl Drop for Serve {
 
 /// True when `reply` is a refusal of contract section 7.2: `ok` is false and
 /// `refusal` holds a non-empty `code`, `message` and `next`, and an audience.
+/// A test stand-in for the harness judge subagent (contract section 5, "The judge through the
+/// harness"). It answers each `judge-dispatch` refusal from a queue, the way a stub gateway
+/// answers each paid judge call.
+///
+/// - A signal packet takes the next queued answer, a `{"verdicts": [...]}` object. The reply keeps
+///   only the verdicts for the packet's signals. An empty queue, or a `None` entry, sends no
+///   reply, so the core spends the try and adds the signals.
+/// - A relation packet gets `{"relation": <relation>}`, `unclear` unless set.
+#[derive(Default)]
+pub struct HarnessJudge {
+    answers: std::collections::VecDeque<Option<Value>>,
+    /// The relation reply for existing work.
+    pub relation: Option<String>,
+    /// The text of each packet that the core dispatched, in order.
+    pub packets: Vec<String>,
+    /// Each `judge-dispatch` refusal, in order.
+    pub refusals: Vec<Value>,
+}
+
+impl HarnessJudge {
+    /// A judge that answers the next signal packets with these verdict objects, in order.
+    pub fn answering(answers: impl IntoIterator<Item = Value>) -> Self {
+        Self {
+            answers: answers.into_iter().map(Some).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// Queue one more answer. `None` sends no reply for that packet.
+    pub fn push(&mut self, answer: Option<Value>) {
+        self.answers.push_back(answer);
+    }
+
+    /// The number of signal packets that the core dispatched.
+    pub fn signal_packets(&self) -> usize {
+        self.packets
+            .iter()
+            .filter(|packet| !is_relation_packet(packet))
+            .count()
+    }
+
+    /// Ask `serve` for `request`, and answer each `judge-dispatch` refusal by repeating the call
+    /// with `judgeReplies`. A `start` request reports the `judgeDispatch` capability.
+    pub fn ask(&mut self, serve: &mut Serve, mut request: Value, timeout: Duration) -> Value {
+        if request["op"] == "start" {
+            if !request["capabilities"].is_object() {
+                request["capabilities"] = serde_json::json!({});
+            }
+            request["capabilities"]["judgeDispatch"] = Value::Bool(true);
+        }
+        for _ in 0..8 {
+            let reply = serve
+                .ask(&request.to_string(), timeout)
+                .unwrap_or_else(|e| panic!("{e}"));
+            if reply["refusal"]["code"] != "judge-dispatch" {
+                return reply;
+            }
+            let brief = reply["refusal"]["dispatch"]["brief"].as_str().unwrap_or("");
+            let path = brief
+                .split_once("Read the file ")
+                .and_then(|(_, rest)| rest.split_once(" and follow it."))
+                .map(|(path, _)| PathBuf::from(path))
+                .unwrap_or_else(|| panic!("the judge brief names no packet file: {reply}"));
+            let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let packet = std::fs::read_to_string(&path)
+                .unwrap_or_else(|e| panic!("cannot read the judge packet {}: {e}", path.display()));
+            let answer = if is_relation_packet(&packet) {
+                let relation = self.relation.as_deref().unwrap_or("unclear");
+                Some(serde_json::json!({"relation": relation}).to_string())
+            } else {
+                self.answers
+                    .pop_front()
+                    .flatten()
+                    .map(|answer| verdicts_for(&packet, &answer).to_string())
+            };
+            self.packets.push(packet);
+            self.refusals.push(reply);
+            if !request["judgeReplies"].is_object() {
+                request["judgeReplies"] = serde_json::json!({});
+            }
+            if let Some(answer) = answer {
+                request["judgeReplies"][&id] = Value::String(answer);
+            }
+        }
+        panic!("the core kept refusing judge-dispatch: {request}");
+    }
+}
+
+/// A signal judge answer that adds `behavior-change` and leaves out `unclear-request`.
+pub fn behavior_change_verdict() -> Value {
+    serde_json::json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
+        {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
+    ]})
+}
+
+fn is_relation_packet(packet: &str) -> bool {
+    !packet.starts_with("You are the signal judge.")
+}
+
+/// The verdicts of `answer` for the signals that `packet` asks about.
+fn verdicts_for(packet: &str, answer: &Value) -> Value {
+    let asked: Vec<String> = packet
+        .lines()
+        .rev()
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .and_then(|data| {
+            data["undecided"].as_array().map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item["signal"].as_str().map(str::to_string))
+                    .collect()
+            })
+        })
+        .unwrap_or_default();
+    let verdicts: Vec<Value> = answer["verdicts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|verdict| {
+            verdict["signal"]
+                .as_str()
+                .is_some_and(|signal| asked.iter().any(|a| a == signal))
+        })
+        .cloned()
+        .collect();
+    serde_json::json!({ "verdicts": verdicts })
+}
+
 pub fn is_refusal(reply: &Value) -> bool {
     reply["ok"] == Value::Bool(false)
         && matches!(

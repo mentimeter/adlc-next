@@ -1,5 +1,5 @@
 use super::{commit, reply, support};
-use adlc_conformance::core::Serve;
+use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, path::PathBuf, time::Duration};
@@ -9,6 +9,8 @@ struct BuilderRun {
     run: String,
     serve: Serve,
     _stub: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    judge: HarnessJudge,
     // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
 }
@@ -125,19 +127,20 @@ impl BuilderRun {
         commit(&top);
         let settings = top.join(".git/settings.json");
         std::fs::write(&settings, r#"{"pullRequest":{"hold":true}}"#).unwrap();
-        let replies = vec![reply(json!({"verdicts":[
+        let mut judge = HarnessJudge::answering([json!({"verdicts":[
             {"signal":"behavior-change","verdict":if test_first {"add"} else {"none"},"reason":"Synthetic behavior"},
             {"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}
-        ]}))];
-        let stub = Stub::start([replies, vec![
-            reply(if !second_signal && !test_first {
-                json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"Synthetic docs"}]})
-            } else {
-                json!({"findings":[]})
-            }),
-            reply(json!({"findings":[]})),
-            reply(json!({"findings":[]})),
-        ]].concat());
+        ]})]);
+        let mut replies = vec![reply(json!({"findings":[]})), reply(json!({"findings":[]}))];
+        if !second_signal && !test_first {
+            // The diff judgment of a minimal run.
+            judge.push(Some(
+                json!({"verdicts":[{"signal":"behavior-change","verdict":"none","reason":"Synthetic docs"}]}),
+            ));
+        } else {
+            replies.push(reply(json!({"findings":[]})));
+        }
+        let stub = Stub::start(replies);
         let token = ["synthetic", "fixture", "key"].join("-");
         let serve = Serve::start_with_env(
             Path::new(support::BIN),
@@ -156,6 +159,7 @@ impl BuilderRun {
             run: String::new(),
             serve,
             _stub: stub,
+            judge,
             _scratch: scratch,
         };
         let mut started = fixture.ask("s", "start", json!({
@@ -180,6 +184,11 @@ impl BuilderRun {
     fn ask(&mut self, session: &str, op: &str, mut extra: Value) -> Value {
         extra["session"] = json!(session);
         extra["op"] = json!(op);
+        if matches!(op, "start" | "done") {
+            return self
+                .judge
+                .ask(&mut self.serve, extra, Duration::from_secs(90));
+        }
         self.serve
             .ask(&extra.to_string(), Duration::from_secs(90))
             .unwrap()

@@ -192,9 +192,7 @@ So a cloud session needs no key for the judge. See
 
 - A shell `adlc-next start` has no field for the reply. It adds those signals conservatively, so the run can have more
   steps. Use the `adlc_next` tool.
-- `AI_GATEWAY_API_KEY`, or `ADLC_JUDGE_URL` with `ADLC_JUDGE_API_KEY`, still gives the judge a direct route, and a direct
-  route wins. Keep each key in the environment's secret settings where they are offered. Do not commit a key. See
-  [configuration](../../docs/configuration.md).
+- The signal judge does not use `AI_GATEWAY_API_KEY` or `ADLC_JUDGE_URL`. The subagent is its only route.
 
 ### Update the core in a running cloud session
 

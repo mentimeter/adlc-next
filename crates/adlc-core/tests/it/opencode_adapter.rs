@@ -1843,47 +1843,6 @@ fn opencode_done_has_a_longer_but_finite_request_deadline() {
     assert_eq!(r[1], json!([60000, 0, 10000, 600000, 60000]), "{r:?}");
 }
 
-#[test]
-fn opencode_start_waits_past_ten_seconds_for_a_slow_judge() {
-    use adlc_models::{
-        ApiKey, GatewayProvider,
-        stub::{Response, Stub},
-    };
-    use std::time::Duration;
-
-    let repo = scratch_repo("shim-slow-judge");
-    // The first request gets real time; start's old limit scales down to one second.
-    let stub = Stub::start(vec![Response::stall(Duration::from_secs(2))]);
-    let Some(replies) = drive(
-        "slow-judge",
-        Path::new(BIN),
-        &repo,
-        &[
-            json!({"args":{"action":"start","request":"Edit README.md"},"harness":{
-                "clockScale":0.1,"realFirst":1,"coreEnv":{
-                    "ADLC_NEXT_STEP_TABLE":"signals-fixture",
-                    (ApiKey::ENV):(["synthetic", "key"].join("-")),
-                    (GatewayProvider::BASE_ENV):stub.url(), (GatewayProvider::CURL_ENV):"curl"
-                }
-            }}),
-            json!({"args":{"action":"status"}}),
-            json!({"args":{"action":"done"}}),
-            json!({"kind":"timers"}),
-        ],
-    ) else {
-        return;
-    };
-    assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
-    assert_eq!(
-        replies[1]["result"]["run"], replies[0]["result"]["run"],
-        "{replies:?}"
-    );
-    assert_eq!(stub.requests().len(), 1);
-    let timers = replies[3].as_array().unwrap();
-    assert!(timers.contains(&json!(155_000)), "{timers:?}");
-    assert!(!timers.contains(&json!(1_890_000)), "{timers:?}");
-}
-
 /// A git on PATH that sleeps once, on the first call after repository discovery.
 /// It lives outside every checkout, so the core's trusted lookup keeps it.
 #[cfg(unix)]
@@ -1912,25 +1871,19 @@ fn slow_preflight_git(
 
 #[cfg(unix)]
 fn slow_preflight_start(label: &str, repo: &Path, request: &str) -> Option<(Vec<Value>, bool)> {
-    use adlc_models::{
-        ApiKey, GatewayProvider,
-        stub::{Response, Stub},
-    };
     let (dir, marker) = slow_preflight_git(label, "1");
     let path = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
-    let stub = Stub::start(vec![Response::stall(std::time::Duration::from_secs(1))]);
-    // Start's first timer scales to one second; the phased Git window scales to two.
+    // Start's first timer scales to one second; the phased Git window scales to two. The
+    // judge subagent answers through the harness.
     let replies = drive(
         label,
         Path::new(BIN),
         repo,
         &[
-            json!({"args":{"action":"start","request":request},"harness":{
+            json!({"judge":"add","args":{"action":"start","request":request},"harness":{
                 "clockScale":0.1,"realFirst":1,"realTimeouts":[20000],"coreEnv":{
                     "PATH":path,
-                    "ADLC_NEXT_STEP_TABLE":"signals-fixture",
-                    (ApiKey::ENV):(["synthetic", "key"].join("-")),
-                    (GatewayProvider::BASE_ENV):stub.url(), (GatewayProvider::CURL_ENV):"curl"
+                    "ADLC_NEXT_STEP_TABLE":"signals-fixture"
                 }
             }}),
             json!({"kind":"timers"}),
@@ -1953,7 +1906,8 @@ fn opencode_start_with_a_slow_git_preflight_gets_its_budget_before_the_first_tim
     assert_eq!(replies[0]["result"]["ok"], true, "{replies:?}");
     let timers = replies[1].as_array().unwrap();
     assert!(timers.contains(&json!(20_000)), "{timers:?}");
-    assert!(timers.contains(&json!(155_000)), "{timers:?}");
+    // The core makes no model call at start, so it sends no judge window.
+    assert!(!timers.contains(&json!(155_000)), "{timers:?}");
 }
 
 #[cfg(unix)]

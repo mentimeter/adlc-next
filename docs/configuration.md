@@ -297,8 +297,8 @@ This table lists the common variables.
 
 | Variable | What it does |
 |---|---|
-| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Without it, reviewers run as harness subagents, `second-opinion` does not run, and the judge needs its own endpoint. Without a judge, signals that need a judgment are added, unless the adapter can [run the judge as a subagent](contract.md#the-judge-through-the-harness). |
-| `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
+| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Without it, reviewers run as harness subagents, `second-opinion` does not run, and chat approval needs the judge endpoint. The signal judge does not use it: it runs as a [harness subagent](contract.md#the-judge-through-the-harness). |
+| `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint for chat approval, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
 | `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
 | `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |
 | `ADLC_AI_GATEWAY_URL` | Optional. The HTTPS base URL of the AI Gateway. The default is `https://ai-gateway.vercel.sh/v1`. |
@@ -325,6 +325,6 @@ keep them for the whole run. A run refuses `next`, `done`, `answer` and `approve
 Review and second-opinion take their model route from the values that the run started with. Their statements name the
 gateway host, or the harness. A run from an older core holds no such values, so its review asks you to start a new run.
 
-The judge decides signals that rules cannot decide. When the judge endpoint fails, the core tries a cheap model through
-the AI Gateway. When no judge can answer, the core adds the unclear signals. Then more runs ask questions and need plan
-approval.
+The judge decides signals that rules cannot decide. It runs only as a harness subagent, when the adapter can
+[run the judge as a subagent](contract.md#the-judge-through-the-harness). When no judge can answer, the core adds the
+unclear signals. Then more runs ask questions and need plan approval.

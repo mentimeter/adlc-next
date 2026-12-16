@@ -78,48 +78,6 @@ fn missing_curl_names_the_install_action() {
 }
 
 #[test]
-#[cfg(unix)]
-fn slow_judge_returns_a_retryable_start_refusal() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let repo = scratch_repo("provider-start-timeout");
-    let curl = repo.join(".git/slow-curl");
-    // Simulate the provider deadline without waiting out a real model's limit.
-    std::fs::write(&curl, "#!/bin/sh\ncat >/dev/null\nsleep 1\nexit 28\n").unwrap();
-    std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let out = support::command()
-        .current_dir(&repo)
-        .args(["start", "Edit README.md"])
-        .env("ADLC_NEXT_STEP_TABLE", "signals-fixture")
-        .env(ApiKey::ENV, secret())
-        .env(GatewayProvider::BASE_ENV, "http://127.0.0.1/v1")
-        .env(GatewayProvider::CURL_ENV, curl)
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(reply["refusal"]["code"], "judge-timeout", "{reply}");
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    assert!(
-        next.contains("models.roles.judge") && next.contains("60 s"),
-        "{next}"
-    );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        reply["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("timed out")
-    );
-    assert!(reply["refusal"]["next"].as_str().unwrap().contains("retry"));
-    assert_eq!(
-        std::fs::read_dir(repo.join(".git/adlc-next/runs"))
-            .unwrap()
-            .count(),
-        0
-    );
-}
-
-#[test]
 fn debug_spend_failure_recovers_paid_reply() {
     paid_reply_survives_evidence_failure("spend.jsonl");
 }

@@ -1028,10 +1028,7 @@ fn settings_and_repository_config_have_no_eval_key() {
 
 #[test]
 fn start_refuses_a_minimal_eval_without_leaving_run_state() {
-    use adlc_models::{
-        ApiKey, GatewayProvider,
-        stub::{Response, Stub},
-    };
+    use adlc_models::{ApiKey, GatewayProvider, stub::Stub};
     let repo = support::scratch_repo("eval-minimal");
     let (_, path, _eval) = config(
         &repo,
@@ -1041,52 +1038,43 @@ fn start_refuses_a_minimal_eval_without_leaving_run_state() {
         {"signal":"behavior-change","verdict":"none","reason":"Only documentation changes"},
         {"signal":"unclear-request","verdict":"none","reason":"The request is clear"}
     ]});
-    let models = Stub::start(vec![Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdicts.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1,"cost":0.01}}),
-    )]);
-    let output = support::command()
-        .current_dir(&repo)
-        .env("ADLC_NEXT_EVAL", path)
-        .env("ADLC_NEXT_STEP_TABLE", "builtin")
-        .env(GatewayProvider::BASE_ENV, models.url())
-        .env(ApiKey::ENV, ["synthetic", "judge", "credential"].join("-"))
-        .args(["start", "Fix a typo in the documentation"])
-        .output()
-        .unwrap();
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(models.requests().len(), 1);
+    let models = Stub::start(vec![]);
+    let key = ["synthetic", "judge", "credential"].join("-");
+    let settings = support::held_settings().to_str().unwrap();
+    let mut serve = adlc_conformance::core::Serve::start_with_env(
+        std::path::Path::new(support::BIN),
+        &repo,
+        &[
+            ("ADLC_NEXT_SETTINGS", settings),
+            ("ADLC_NEXT_EVAL", path.to_str().unwrap()),
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (GatewayProvider::BASE_ENV, &models.url()),
+            (ApiKey::ENV, &key),
+        ],
+    )
+    .unwrap();
+    // The harness judge answers; the gateway key is never used.
+    let mut judge = adlc_conformance::core::HarnessJudge::answering([verdicts]);
+    let reply = judge.ask(
+        &mut serve,
+        json!({"id":"start","op":"start","session":"cli","request":"Fix a typo in the documentation"}),
+        std::time::Duration::from_secs(60),
+    );
+    assert!(models.requests().is_empty());
+    assert_eq!(judge.signal_packets(), 1);
     assert_eq!(reply["ok"], false, "{reply}");
     assert_eq!(reply["refusal"]["code"], "eval-minimal", "{reply}");
     assert_eq!(
         reply["refusal"]["message"],
         "An eval run cannot take the minimal path: `verify --allow-eval` needs a plan approval, and this path has no plan."
     );
-    let common_dir = git::discover(&repo).unwrap().common_dir;
-    let archives: Vec<_> = std::fs::read_dir(common_dir.join("adlc-next/refused-starts"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(archives.len(), 1);
-    let archive = &archives[0];
-    assert!(archive.is_file());
-    assert_eq!(archive.extension().unwrap(), "jsonl");
-    assert!(adlc_core::ids::is_ticket_id(
-        archive.file_stem().unwrap().to_str().unwrap()
-    ));
+    // No call was paid, so no usage is archived.
     assert_eq!(
         reply["refusal"]["next"],
-        format!(
-            "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run. Paid usage is in {}.",
-            archive.display()
-        )
+        "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run."
     );
-    let spend = adlc_models::summary(archive).unwrap();
-    assert_eq!(spend.run.calls, 1);
-    assert_eq!(spend.run.tokens_in, 1);
-    assert_eq!(spend.run.tokens_out, 1);
-    assert!(spend.run.cost_complete);
-    assert_eq!(spend.run.cost_usd, 0.01);
+    let common_dir = git::discover(&repo).unwrap().common_dir;
+    assert!(!common_dir.join("adlc-next/refused-starts").exists());
     let runs = state::runs_dir(&common_dir);
     assert!(!runs.exists() || runs.read_dir().unwrap().next().is_none());
     assert!(!repo.join(".adlc/changes").exists());

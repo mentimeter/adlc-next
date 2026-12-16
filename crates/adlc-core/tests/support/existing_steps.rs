@@ -17,6 +17,8 @@ pub struct Run {
     pub base: String,
     pub id: String,
     pub models: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    pub judge: std::cell::RefCell<adlc_conformance::core::HarnessJudge>,
     pub tail: bool,
     host: pull_server::Server,
 }
@@ -121,16 +123,10 @@ impl Run {
                 "Document verified answer behavior for callers",
             ],
         );
+        let judge = adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":[
+            {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
+        ]})]);
         let mut responses = Vec::new();
-        responses.push(Response::json(
-            200,
-            json!({
-                "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
-                "choices":[{"message":{"content":json!({"verdicts":[
-                    {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
-                ]}).to_string()}}]
-            }),
-        ));
         responses.extend((0..8).map(|_| {
             Response::json(
                 200,
@@ -147,6 +143,7 @@ impl Run {
             base,
             id: String::new(),
             models,
+            judge: std::cell::RefCell::new(judge),
             host,
             tail: false,
         };
@@ -223,9 +220,15 @@ impl Run {
             // A named builder gets the brief without a fallback role preamble.
             packet["harness"] = json!({"modelNaming":"gateway","agents":["builder"]});
         }
-        let mut reply = serve
-            .ask(&packet.to_string(), std::time::Duration::from_secs(30))
-            .unwrap();
+        let mut reply = if matches!(args[0], "start" | "done") {
+            self.judge
+                .borrow_mut()
+                .ask(&mut serve, packet, std::time::Duration::from_secs(30))
+        } else {
+            serve
+                .ask(&packet.to_string(), std::time::Duration::from_secs(30))
+                .unwrap()
+        };
         if args == ["start"]
             && reply["questions"][0]["id"]
                 .as_str()

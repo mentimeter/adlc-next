@@ -6,6 +6,7 @@ use crate::fixture;
 mod gate_server;
 use crate::support;
 
+use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_evidence::{Statement, StepResult};
 use adlc_models::stub::{Response, Stub};
 use fixture::{Repo, git};
@@ -18,6 +19,8 @@ struct Run {
     base: String,
     id: String,
     models: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    judge: std::cell::RefCell<HarnessJudge>,
     _source: Option<Repo>,
 }
 
@@ -350,32 +353,19 @@ impl Run {
             );
         }
         git(&repo.0, &["checkout", "-q", "-b", "change"]);
-        let mut replies = vec![Response::json(
-            200,
-            json!({
-                "model":"synthetic/judge",
-                "choices":[{"message":{"content":json!({"verdicts":[
-                    {"signal":"behavior-change","verdict":if behavior_change && !minimal { "add" } else { "none" },"reason":"synthetic request"},
-                    {"signal":"unclear-request","verdict":if minimal { "none" } else { "add" },"reason":"synthetic request"}
-                ]}).to_string()}}],
-                "usage":{"prompt_tokens":1,"completion_tokens":1}
-            }),
-        )];
+        let mut judge = HarnessJudge::answering([json!({"verdicts":[
+            {"signal":"behavior-change","verdict":if behavior_change && !minimal { "add" } else { "none" },"reason":"synthetic request"},
+            {"signal":"unclear-request","verdict":if minimal { "none" } else { "add" },"reason":"synthetic request"}
+        ]})]);
         if start == Start::Deferred {
             for verdict in ["none", "add"] {
-                replies.push(Response::json(
-                    200,
-                    json!({
-                        "model":"synthetic/judge",
-                        "choices":[{"message":{"content":json!({"verdicts":[
-                            {"signal":"behavior-change","verdict":verdict,"reason":"synthetic diff"}
-                        ]}).to_string()}}],
-                        "usage":{"prompt_tokens":1,"completion_tokens":1}
-                    }),
-                ));
+                judge.push(Some(json!({"verdicts":[
+                    {"signal":"behavior-change","verdict":verdict,"reason":"synthetic diff"}
+                ]})));
             }
         }
         // Behavior changes run correctness and tests; trust-root changes run second-opinion.
+        let mut replies = vec![];
         replies.extend((0..2).map(|_| {
             Response::json(
                 200,
@@ -393,6 +383,7 @@ impl Run {
             base,
             id: String::new(),
             models,
+            judge: std::cell::RefCell::new(judge),
             _source: source,
         };
         let started = run.call(&[
@@ -551,6 +542,9 @@ impl Run {
         self.call_with_envs(args, extra.as_slice())
     }
     fn call_with_envs(&self, args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Value {
+        if matches!(args.first(), Some(&"start" | &"done")) {
+            return self.judged(args, extra);
+        }
         let mut command = support::command();
         command
             .current_dir(&self.repo.0)
@@ -570,6 +564,56 @@ impl Run {
             && support::planning::commit_after_refusal(&self.repo.0, &reply)
         {
             return self.call_with_envs(args, extra);
+        }
+        reply
+    }
+    /// `start` or `done` through `serve`, so the harness judge can answer its dispatches.
+    fn judged(&self, args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Value {
+        // The CLI calls of these tests run in the session `cli`.
+        let mut request = json!({"id": args[0], "op": args[0], "session": "cli"});
+        match args {
+            ["start" | "done"] => {}
+            ["start", text @ ..] => request["request"] = json!(text.join(" ")),
+            ["done", "--step", step] => request["step"] = json!(step),
+            ["done", flag, text]
+                if ["--test-report", "--description", "--frozen-test-wrong"].contains(flag) =>
+            {
+                request["text"] = json!(text)
+            }
+            _ => panic!("unsupported call {args:?}"),
+        }
+        let url = self.models.url();
+        let key = ["synthetic", "key"].join("-");
+        let settings = support::held_settings().to_str().unwrap();
+        let extra: Vec<(&str, String)> = extra
+            .iter()
+            .map(|(name, value)| (*name, value.to_string_lossy().into_owned()))
+            .collect();
+        let mut env = vec![
+            ("ADLC_NEXT_SETTINGS", settings),
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (adlc_models::GatewayProvider::BASE_ENV, url.as_str()),
+            (adlc_models::ApiKey::ENV, key.as_str()),
+        ];
+        env.extend(extra.iter().map(|(name, value)| (*name, value.as_str())));
+        let mut serve =
+            Serve::start_with_env(std::path::Path::new(support::BIN), &self.repo.0, &env).unwrap();
+        let mut reply =
+            self.judge
+                .borrow_mut()
+                .ask(&mut serve, request, std::time::Duration::from_secs(600));
+        // The CLI reply has no request id.
+        if let Some(reply) = reply.as_object_mut() {
+            reply.remove("id");
+        }
+        let extra: Vec<(&str, &std::ffi::OsStr)> = extra
+            .iter()
+            .map(|(name, value)| (*name, std::ffi::OsStr::new(value.as_str())))
+            .collect();
+        if args.first() == Some(&"done")
+            && support::planning::commit_after_refusal(&self.repo.0, &reply)
+        {
+            return self.judged(args, &extra);
         }
         reply
     }
@@ -721,10 +765,14 @@ impl Run {
                 "review must record its evidence"
             );
         } else {
+            assert!(
+                self.models.requests().is_empty(),
+                "a documentation run must call no model"
+            );
             assert_eq!(
-                self.models.requests().len(),
+                self.judge.borrow().signal_packets(),
                 1,
-                "a documentation run must use exactly its initial judge call"
+                "a documentation run must use exactly its initial judge dispatch"
             );
             assert!(packet["step"].is_null(), "{packet}");
             assert!(
@@ -750,8 +798,8 @@ impl Run {
                 .any(|(_, statement)| statement.predicate.step == "second-opinion");
             assert_eq!(
                 model_calls,
-                if second_opinion { 2 } else { 1 },
-                "the whole non-review run must use one judge call and one call per second-opinion"
+                usize::from(second_opinion),
+                "the whole non-review run must call a model only for its second-opinion"
             );
         }
         let server = gate_server::Server::new();
@@ -3290,9 +3338,10 @@ fn committed_test_first_passes_verify() {
     }
     assert_eq!(
         run.models.requests().len(),
-        3,
-        "one judge and both reviewers must call the gateway; the premortem never does"
+        2,
+        "both reviewers must call the gateway; the judge and the premortem never do"
     );
+    assert_eq!(run.judge.borrow().signal_packets(), 1);
     for step in ["build", "static-checks", "mutation", "review"] {
         assert!(
             run.chain()

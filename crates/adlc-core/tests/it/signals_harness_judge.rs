@@ -97,9 +97,9 @@ fn verdicts(items: &[(&str, &str)]) -> String {
 }
 
 #[test]
-fn a_clear_reply_through_the_harness_leaves_out_only_ungated_signals() {
+fn a_clear_reply_through_the_harness_leaves_out_both_signals() {
     if signing_fixture::isolated(
-        "signals_harness_judge::a_clear_reply_through_the_harness_leaves_out_only_ungated_signals",
+        "signals_harness_judge::a_clear_reply_through_the_harness_leaves_out_both_signals",
     ) {
         return;
     }
@@ -122,9 +122,9 @@ fn a_clear_reply_through_the_harness_leaves_out_only_ungated_signals() {
     let run = started["run"].as_str().unwrap();
     let signals = signals(&repo, run);
     assert_eq!(reason(&signals, "behavior-change"), None, "{signals}");
-    // `unclear-request` gates `questions` and `plan-approval`, so an agent's `none` cannot remove it.
-    let unclear = reason(&signals, "unclear-request").expect("unclear-request stays");
-    assert!(unclear.contains("cannot leave out"), "{unclear}");
+    // A harness judge may leave out `unclear-request`, although it gates `questions`.
+    assert_eq!(reason(&signals, "unclear-request"), None, "{signals}");
+    assert_eq!(started["step"], "minimal", "{started}");
     assert_eq!(signals["startJudge"], "harness", "{signals}");
     let log =
         std::fs::read_to_string(repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"))).unwrap();
@@ -291,36 +291,35 @@ fn the_judge_gets_one_try_per_packet() {
     assert_eq!(signals["startJudge"], "harness", "{signals}");
 }
 
-/// A run that started with a provider judge, then a `serve` without a provider key for `done`.
+/// A `minimal` run that a harness judge started, with a committed change, and a `serve` for
+/// `done`. The start has a gateway key, which the judge never uses.
 fn minimal_run(label: &str) -> (adlc_conformance::fixture::Scratch, Serve, Stub) {
     let repo = support::scratch_repo(label);
     let answer = json!({"verdicts": [
         {"signal": "behavior-change", "verdict": "none", "reason": "docs"},
         {"signal": "unclear-request", "verdict": "none", "reason": "clear"}
     ]});
-    let judge = Stub::start(vec![adlc_models::stub::Response::json(
-        200,
-        json!({
-            "model": "synthetic/judge",
-            "choices": [{"message": {"content": answer.to_string()}}],
-            "usage": {"prompt_tokens": 1, "completion_tokens": 1}
-        }),
-    )]);
+    let gateway = Stub::start(vec![]);
     // `serve` prepares the repository; this test needs its own processes.
-    drop(serve(&repo, &judge));
+    drop(serve(&repo, &gateway));
     let key = ["test", "key"].join("-");
     let mut keyed = Serve::start_with_env(
         Path::new(support::BIN),
         &repo,
         &[
             ("ADLC_NEXT_STEP_TABLE", "signals-fixture"),
-            ("ADLC_AI_GATEWAY_URL", &judge.url()),
+            ("ADLC_AI_GATEWAY_URL", &gateway.url()),
             ("AI_GATEWAY_API_KEY", &key),
         ],
     )
     .unwrap();
-    let started = start(&mut keyed, "Edit README.md", json!({}));
+    let started = adlc_conformance::core::HarnessJudge::answering([answer]).ask(
+        &mut keyed,
+        json!({"id": "start", "op": "start", "session": "harness-judge", "request": "Edit README.md"}),
+        Duration::from_secs(30),
+    );
     assert_eq!(started["step"], "minimal", "{started}");
+    assert!(gateway.requests().is_empty());
     drop(keyed);
     std::fs::write(repo.join("Guide.mdx"), "# A guide\n").unwrap();
     for args in [
@@ -503,9 +502,9 @@ fn without_any_judge_a_done_when_list_leaves_out_unclear_request() {
 }
 
 #[test]
-fn a_harness_judge_still_decides_unclear_request_for_a_done_when_list() {
+fn a_harness_judge_decides_unclear_request_for_a_done_when_list() {
     if signing_fixture::isolated(
-        "signals_harness_judge::a_harness_judge_still_decides_unclear_request_for_a_done_when_list",
+        "signals_harness_judge::a_harness_judge_decides_unclear_request_for_a_done_when_list",
     ) {
         return;
     }
@@ -520,8 +519,7 @@ fn a_harness_judge_still_decides_unclear_request_for_a_done_when_list() {
     let started = start(&mut serve, DONE_WHEN, json!({"judgeReplies": {id: reply}}));
     assert_eq!(started["ok"], true, "{started}");
     let signals = signals(&repo, started["run"].as_str().unwrap());
-    let unclear = reason(&signals, "unclear-request").expect("unclear-request stays");
-    assert!(unclear.contains("cannot leave out"), "{unclear}");
+    assert_eq!(reason(&signals, "unclear-request"), None, "{signals}");
 }
 
 /// Starts a run with no judge at all, with `files` committed in the repository first.

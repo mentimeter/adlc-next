@@ -35,16 +35,7 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
         &run.repo.0,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
-    let models = adlc_models::stub::Stub::start(vec![adlc_models::stub::Response::json(
-        200,
-        json!({
-            "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
-            "choices":[{"message":{"content":json!({"verdicts":[
-                {"signal":"behavior-change","verdict":"add","reason":"same synthetic diff"},
-                {"signal":"unclear-request","verdict":"none","reason":"clear request"}
-            ]}).to_string()}}]
-        }),
-    )]);
+    let models = adlc_models::stub::Stub::start(vec![]);
     let mut serve = adlc_conformance::core::Serve::start_with_env(
         std::path::Path::new(support::BIN),
         &run.repo.0,
@@ -54,7 +45,16 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
         ],
     )
     .unwrap();
-    let started = serve.ask(&json!({"op":"start","session":"normal-comparison","request":"Make answer return forty-two"}).to_string(), std::time::Duration::from_secs(30)).unwrap();
+    // The signal judge answers through the harness.
+    let started = adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"same synthetic diff"},
+        {"signal":"unclear-request","verdict":"none","reason":"clear request"}
+    ]})])
+    .ask(
+        &mut serve,
+        json!({"op":"start","session":"normal-comparison","request":"Make answer return forty-two"}),
+        std::time::Duration::from_secs(30),
+    );
     assert_eq!(started["ok"], true, "{started}");
     let normal: Value = serde_json::from_slice(
         &std::fs::read(

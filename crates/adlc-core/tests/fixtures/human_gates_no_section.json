@@ -291,7 +291,7 @@
     ],
     "size": "standard",
     "startHead": "<hex>",
-    "startJudge": "model",
+    "startJudge": "harness",
     "steps": [
       "minimal",
       "plan"
