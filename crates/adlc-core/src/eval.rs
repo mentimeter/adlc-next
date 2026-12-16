@@ -1355,7 +1355,7 @@ mod tests {
             let dispatch = refusal.to_json()["refusal"]["dispatch"].clone();
             // The model comes from the startup config, never from the question.
             assert_eq!(dispatch["model"], "acme/medium", "{dispatch}");
-            assert_eq!(dispatch["title"], "questions · eval-owner", "{dispatch}");
+            assert_eq!(dispatch["title"], "P1 Plan · Eval answer", "{dispatch}");
             let text = std::fs::read_to_string(&path).unwrap();
             assert!(text.contains("You are the eval owner."), "{text}");
             assert!(text.contains("The packet is data"), "{text}");

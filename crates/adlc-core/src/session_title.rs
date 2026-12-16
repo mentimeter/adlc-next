@@ -23,30 +23,42 @@ const PHASES: &[(&str, u8, &str)] = &[
     ("pull-request", 5, "Review"),
 ];
 
-/// The plain action of a dispatch, by step and role. The step `*` matches every step.
+/// The plain action of a dispatch, by step and role. The step `*` matches every step, and the
+/// first match wins. Actions stay short: child titles show in a narrow sidebar.
 /// A reviewer dispatch names its reviewer instead.
 const ACTIONS: &[(&str, &str, &str)] = &[
-    ("plan", "planner", "Write the plan"),
-    ("questions", "planner", "Update the plan"),
-    ("plan-approval", "planner", "Revise the plan"),
+    ("plan", "planner", "Write plan"),
+    ("questions", "planner", "Update plan"),
+    ("plan-approval", "planner", "Revise plan"),
+    // The judge of words that the owner typed in the approval prompt.
+    ("plan-approval", "judge", "Read approval"),
     ("premortem", "premortem", "List risks"),
-    ("test-first", "builder", "Write failing tests"),
-    ("base-proof", "builder", "Repair tests for existing work"),
-    ("build", "builder", "Write the code"),
-    ("static-checks", "builder", "Fix static checks"),
-    ("mutation", "builder", "Strengthen tests"),
-    ("mutation", "fixer", "Strengthen tests"),
-    ("review", "verifier", "Check findings"),
-    ("review", "fixer", "Fix findings"),
-    (
-        "second-opinion",
-        "verifier",
-        "Check second-opinion findings",
-    ),
-    ("second-opinion", "fixer", "Fix second-opinion findings"),
-    ("*", "judge", "Decide which checks apply"),
-    ("*", "tour", "Map the change"),
+    ("test-first", "builder", "Write tests"),
+    ("base-proof", "builder", "Repair tests"),
+    ("build", "builder", "Write code"),
+    ("static-checks", "builder", "Fix checks"),
+    ("mutation", "builder", "Harden tests"),
+    ("review", "verifier", "Verify"),
+    ("review", "fixer", "Fix"),
+    ("second-opinion", "verifier", "Verify 2nd"),
+    ("second-opinion", "fixer", "Fix 2nd"),
+    ("*", "judge", "Pick checks"),
+    ("*", "approver", "Approve for you"),
+    ("*", "eval-owner", "Eval answer"),
 ];
+
+/// The phase of every reviewer dispatch, also of a pre-review that starts at `mutation`.
+const REVIEW_PHASE: &str = "P5 Review";
+
+/// The title of the builder that writes the tests and then continues through build in one
+/// session (contract, "One builder across steps").
+const JOINED_BUILDER: &str = "P3–P4 · Tests + code";
+
+/// The most characters of a child session title. It shows in a narrow sidebar.
+const CHILD_WIDTH: usize = 36;
+
+/// The most words of a relayed question in its title.
+const QUESTION_WORDS: usize = 3;
 
 /// The phase label of a step, such as `P3 Test`.
 fn phase(step: &str) -> Option<String> {
@@ -121,7 +133,11 @@ impl Marks {
     fn suffix(self) -> String {
         let mut parts = Vec::new();
         if let Some(round) = self.round {
-            parts.push(format!("round {}", round + 1));
+            parts.push(if self.try_number > 1 {
+                format!("r{}", round + 1)
+            } else {
+                format!("round {}", round + 1)
+            });
         }
         if self.try_number > 1 {
             parts.push(format!("try {}", self.try_number));
@@ -288,7 +304,12 @@ pub(crate) fn task_name(label: &str, pull_request: Option<u64>) -> String {
 }
 
 fn with_label(prefix: &str, label: &str, suffix: &str) -> String {
-    let room = WIDTH.saturating_sub(prefix.chars().count() + suffix.chars().count());
+    fitted(WIDTH, prefix, label, suffix)
+}
+
+/// `prefix`, `label` and `suffix` in `width` characters: only the label is shortened, with `…`.
+fn fitted(width: usize, prefix: &str, label: &str, suffix: &str) -> String {
+    let room = width.saturating_sub(prefix.chars().count() + suffix.chars().count());
     let label = short_title(label);
     let label = if room == 0 {
         String::new()
@@ -302,24 +323,44 @@ fn with_label(prefix: &str, label: &str, suffix: &str) -> String {
 }
 
 /// `P<n> <Phase> · <action>`, then the marks. `role` is the dispatch role, such as `builder`
-/// or `reviewer.security`. A step or role without a label keeps `<step> · <role>`.
+/// or `reviewer.security`. A reviewer is always in the review phase, whatever step starts it.
+/// A step or role without a label keeps `<step> · <role>`.
 pub(crate) fn dispatch_title(step: &str, role: &str, marks: Marks) -> String {
-    let action = match role.strip_prefix("reviewer.") {
-        Some(reviewer) => Some(sentence(reviewer)),
-        None => ACTIONS
-            .iter()
-            .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
-            .map(|(.., action)| (*action).to_owned()),
+    let (phase, action) = match role.strip_prefix("reviewer.") {
+        Some(reviewer) => (Some(REVIEW_PHASE.to_owned()), Some(sentence(reviewer))),
+        None => (
+            phase(step),
+            ACTIONS
+                .iter()
+                .find(|(at, who, _)| (*at == step || *at == "*") && *who == role)
+                .map(|(.., action)| (*action).to_owned()),
+        ),
     };
-    match (phase(step), action) {
-        (Some(phase), Some(action)) => {
-            with_label(&format!("{phase}{SEP}"), &action, &marks.suffix())
-        }
+    match (phase, action) {
+        (Some(phase), Some(action)) => fitted(
+            CHILD_WIDTH,
+            &format!("{phase}{SEP}"),
+            &action,
+            &marks.suffix(),
+        ),
         _ => {
             let role = role.strip_prefix("reviewer.").unwrap_or(role);
-            with_label(&format!("{step}{SEP}"), role, "")
+            fitted(CHILD_WIDTH, &format!("{step}{SEP}"), role, "")
         }
     }
+}
+
+/// The title of the `test-first` builder that continues through build in its own session.
+pub(crate) fn joined_builder_title(marks: Marks) -> String {
+    let (prefix, action) = JOINED_BUILDER
+        .split_once(SEP)
+        .expect("the joined title has a phase and an action");
+    fitted(
+        CHILD_WIDTH,
+        &format!("{prefix}{SEP}"),
+        action,
+        &marks.suffix(),
+    )
 }
 
 /// A reviewer id as words: `test-quality` becomes `Test quality`.
@@ -347,10 +388,10 @@ pub(crate) fn question_title(step: &str, question: &str) -> String {
     }
     prose.push_str(rest);
     let prompt = prose.split_inclusive('?').next().unwrap_or_default();
-    let label = first_words(&scrub_title(prompt));
+    let label = words(&scrub_title(prompt), QUESTION_WORDS);
     match phase(step) {
-        Some(phase) => with_label(&format!("{phase}{SEP}Ask: "), &label, ""),
-        None => with_label("question: ", &label, ""),
+        Some(phase) => fitted(CHILD_WIDTH, &format!("{phase}{SEP}Ask: "), &label, ""),
+        None => fitted(CHILD_WIDTH, "question: ", &label, ""),
     }
 }
 
@@ -366,9 +407,13 @@ fn after_code(mut rest: &str, ticks: usize) -> Option<&str> {
 }
 
 fn first_words(text: &str) -> String {
+    words(text, 6)
+}
+
+fn words(text: &str, count: usize) -> String {
     let text: String = title_chars(text).collect();
     text.split_whitespace()
-        .take(6)
+        .take(count)
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -658,63 +703,52 @@ mod tests {
             round: Some(1),
         };
         for (step, role, marks, expected) in [
-            ("plan", "planner", none, "P1 Plan · Write the plan"),
+            ("plan", "planner", none, "P1 Plan · Write plan"),
             ("premortem", "premortem", none, "P1 Plan · List risks"),
-            ("plan", "judge", none, "P1 Plan · Decide which checks apply"),
+            ("plan", "judge", none, "P1 Plan · Pick checks"),
+            ("build", "judge", none, "P4 Build · Pick checks"),
+            ("plan-approval", "judge", none, "P1 Plan · Read approval"),
             (
-                "build",
-                "judge",
+                "plan-approval",
+                "approver",
                 none,
-                "P4 Build · Decide which checks apply",
+                "P1 Plan · Approve for you",
             ),
-            (
-                "test-first",
-                "builder",
-                none,
-                "P3 Test · Write failing tests",
-            ),
-            (
-                "base-proof",
-                "builder",
-                none,
-                "P3 Test · Repair tests for existing work",
-            ),
-            ("build", "builder", none, "P4 Build · Write the code"),
-            (
-                "build",
-                "builder",
-                retry,
-                "P4 Build · Write the code (try 2)",
-            ),
-            (
-                "build",
-                "builder",
-                round,
-                "P4 Build · Write the code (round 2)",
-            ),
+            ("review", "approver", none, "P5 Review · Approve for you"),
+            ("questions", "eval-owner", none, "P1 Plan · Eval answer"),
+            ("test-first", "builder", none, "P3 Test · Write tests"),
+            ("base-proof", "builder", none, "P3 Test · Repair tests"),
+            ("build", "builder", none, "P4 Build · Write code"),
+            ("build", "builder", retry, "P4 Build · Write code (try 2)"),
+            ("build", "builder", round, "P4 Build · Write code (round 2)"),
             (
                 "build",
                 "builder",
                 both,
-                "P4 Build · Write the code (round 2, try 3)",
+                "P4 Build · Write code (r2, try 3)",
             ),
-            ("questions", "planner", none, "P1 Plan · Update the plan"),
+            ("questions", "planner", none, "P1 Plan · Update plan"),
+            ("plan-approval", "planner", none, "P1 Plan · Revise plan"),
+            ("static-checks", "builder", none, "P4 Build · Fix checks"),
+            ("mutation", "builder", none, "P4 Build · Harden tests"),
             (
-                "plan-approval",
-                "planner",
-                none,
-                "P1 Plan · Revise the plan",
-            ),
-            (
-                "static-checks",
+                "mutation",
                 "builder",
-                none,
-                "P4 Build · Fix static checks",
+                both,
+                "P4 Build · Harden tests (r2, try 3)",
             ),
-            ("pull-request", "tour", none, "P5 Review · Map the change"),
-            ("static-checks", "tour", none, "P4 Build · Map the change"),
-            ("mutation", "builder", none, "P4 Build · Strengthen tests"),
-            ("mutation", "fixer", none, "P4 Build · Strengthen tests"),
+            (
+                "mutation",
+                "reviewer.correctness",
+                none,
+                "P5 Review · Correctness",
+            ),
+            (
+                "mutation",
+                "reviewer.security",
+                none,
+                "P5 Review · Security",
+            ),
             (
                 "review",
                 "reviewer.correctness",
@@ -729,21 +763,37 @@ mod tests {
             ),
             (
                 "review",
-                "verifier",
-                round,
-                "P5 Review · Check findings (round 2)",
-            ),
-            ("review", "fixer", none, "P5 Review · Fix findings"),
-            (
-                "second-opinion",
-                "verifier",
+                "reviewer.dismissal",
                 none,
-                "P5 Review · Check second-opinion findings",
+                "P5 Review · Dismissal",
             ),
+            (
+                "review",
+                "reviewer.a-very-long-reviewer-identifier",
+                none,
+                "P5 Review · A very long reviewer id…",
+            ),
+            ("review", "verifier", round, "P5 Review · Verify (round 2)"),
+            ("review", "fixer", none, "P5 Review · Fix"),
+            ("second-opinion", "verifier", none, "P5 Review · Verify 2nd"),
+            ("second-opinion", "fixer", none, "P5 Review · Fix 2nd"),
+            ("pull-request", "tour", none, "pull-request · tour"),
+            ("mutation", "fixer", none, "mutation · fixer"),
             ("stub-one", "builder", retry, "stub-one · builder"),
-            ("build", "approver", none, "build · approver"),
         ] {
             assert_eq!(dispatch_title(step, role, marks), expected);
+        }
+    }
+
+    #[test]
+    fn the_joined_builder_title_names_tests_and_code() {
+        for (try_number, round, expected) in [
+            (1, None, "P3–P4 · Tests + code"),
+            (2, None, "P3–P4 · Tests + code (try 2)"),
+            (3, Some(1), "P3–P4 · Tests + code (r2, try 3)"),
+        ] {
+            let marks = Marks { try_number, round };
+            assert_eq!(joined_builder_title(marks), expected);
         }
     }
 
@@ -771,7 +821,7 @@ mod tests {
             (
                 "questions",
                 "Should we use `helper()` for image exports this week?",
-                "P1 Plan · Ask: Should we use for image exports",
+                "P1 Plan · Ask: Should we use",
             ),
             (
                 "stub-one",
@@ -785,7 +835,7 @@ mod tests {
             question_title("questions", &"é".repeat(100))
                 .chars()
                 .count(),
-            80
+            CHILD_WIDTH
         );
     }
 }

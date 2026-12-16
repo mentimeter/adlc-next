@@ -592,6 +592,11 @@ fn rust_fixture_one_builder_session_runs_from_test_first_to_mutation() {
             .unwrap()
             .contains("Dispatch the builder once")
     );
+    // One session writes the tests and the code, so its title names both phases.
+    assert_eq!(
+        planned["dispatch"]["title"], "P3–P4 · Tests + code",
+        "{planned}"
+    );
     assert!(
         planned["dispatch"]["brief"]
             .as_str()
@@ -671,6 +676,10 @@ fn second_signal_keeps_two_builder_dispatches() {
             .as_str()
             .unwrap()
             .contains("Dispatch the builder once")
+    );
+    assert_eq!(
+        planned["dispatch"]["title"], "P3 Test · Write tests",
+        "{planned}"
     );
     assert!(
         !planned["dispatch"]["brief"]

@@ -11596,7 +11596,7 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
   "mayWrite": ["**/*.test.ts"],
   "dispatch": {
     "role": "builder",
-    "title": "P3 Test · Write failing tests",
+    "title": "P3 Test · Write tests",
     "gatewayModel": "acme/builder",
     "model": "bridge/acme/builder#high",
     "agent": "general",
@@ -11634,12 +11634,16 @@ While `waitingFor` is `owner`, the packet has no planner `dispatch`. The agent s
   not show the model.
 - If the harness refuses that model, the agent calls `next` and relays the refusal.
 - The agent passes `dispatch.title` as the subagent tool's `description`.
-- The title is `P<n> <Phase> · <action>`, from the step's phase and a plain action for the step and role, such as
-  `P3 Test · Write failing tests`. See [phases in titles](#phases-in-titles).
-- A reviewer's action is its reviewer ID as words, such as `P5 Review · Correctness`.
+- The title is `P<n> <Phase> · <action>`, from the step's phase and a short action for the step and role, such as
+  `P3 Test · Write tests`. See [phases in titles](#phases-in-titles).
+- A reviewer's title is `P5 Review` and its reviewer ID as words, such as `P5 Review · Correctness`. This holds at every
+  step, also for the pre-review that starts at `mutation`.
+- The `test-first` builder that continues through `build` (see [one builder across steps](#one-builder-across-steps))
+  has the title `P3–P4 · Tests + code`.
 - ` (try N)` follows from the second counted try of the step. ` (round N)` follows in a feedback round, where the first
-  pass counts as round 1. Both read ` (round 2, try 2)`.
+  pass counts as round 1. Both read ` (r2, try 2)`.
 - A step or role without an action keeps `<step> · <role>`, with the reviewer ID as the role.
+- A title fits 36 characters. The core shortens the action with `…`, never the phase or the marks.
 - A missing description does not refuse the call.
 
 The core maps names from the adapter's `harness` report (§8). The agent never guesses a provider prefix or an agent
@@ -11738,8 +11742,8 @@ For unmarked questions, the agent shows each option's effect, recommendation and
 confirmation page instead (§4, "Questions the agent asked").
 
 When the agent relays a single question through a child session, it passes that question's `dispatch.title` as the
-description. The title is the open step's phase, `· Ask: ` and about six scrubbed words of the question, without
-options or code, such as `P1 Plan · Ask: which test runner?`. At a step without a phase, the title starts with
+description. The title is the open step's phase, `· Ask: ` and the first three scrubbed words of the question,
+without options or code, such as `P1 Plan · Ask: which test runner?`. It fits 36 characters. At a step without a phase, the title starts with
 `question: `. The signed plan approval prompt is not a child dispatch.
 
 #### Packet field: `questionPrompt`
@@ -22728,22 +22732,24 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 
 | Step | Role | Action |
 |---|---|---|
-| `plan` | `planner` | `Write the plan` |
-| `questions` | `planner` | `Update the plan` |
-| `plan-approval` | `planner` | `Revise the plan` |
+| `plan` | `planner` | `Write plan` |
+| `questions` | `planner` | `Update plan` |
+| `plan-approval` | `planner` | `Revise plan` |
+| `plan-approval` | `judge` | `Read approval`: the judge of words that the owner typed in the approval prompt |
 | `premortem` | `premortem` | `List risks` |
-| `test-first` | `builder` | `Write failing tests` |
-| `base-proof` | `builder` | `Repair tests for existing work` |
-| `build` | `builder` | `Write the code` |
-| `static-checks` | `builder` | `Fix static checks` |
-| `mutation` | `builder`, `fixer` | `Strengthen tests` |
-| `review` | `verifier` | `Check findings` |
-| `review` | `fixer` | `Fix findings` |
-| `review` | a reviewer | The reviewer ID as words, such as `Correctness` |
-| `second-opinion` | `verifier` | `Check second-opinion findings` |
-| `second-opinion` | `fixer` | `Fix second-opinion findings` |
-| Any step | `judge` | `Decide which checks apply`. The judge at `start` takes the phase of `plan`. |
-| Any step | `tour` | `Map the change` |
+| `test-first` | `builder` | `Write tests` |
+| `base-proof` | `builder` | `Repair tests` |
+| `build` | `builder` | `Write code` |
+| `static-checks` | `builder` | `Fix checks` |
+| `mutation` | `builder` | `Harden tests` |
+| `review` | `verifier` | `Verify` |
+| `review` | `fixer` | `Fix` |
+| `second-opinion` | `verifier` | `Verify 2nd` |
+| `second-opinion` | `fixer` | `Fix 2nd` |
+| Any step | a reviewer | The reviewer ID as words, such as `Correctness`, in phase `P5 Review` |
+| Any step | `judge` | `Pick checks`. The judge at `start` takes the phase of `plan`. |
+| Any step | `approver` | `Approve for you` |
+| Any step | `eval-owner` | `Eval answer` |
 
 #### Task names
 

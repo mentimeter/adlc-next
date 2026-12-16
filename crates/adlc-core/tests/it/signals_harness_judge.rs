@@ -57,10 +57,7 @@ fn packet(reply: &Value) -> (std::path::PathBuf, String) {
     assert_eq!(refusal["code"], "judge-dispatch", "{reply}");
     let dispatch = &refusal["dispatch"];
     assert_eq!(dispatch["role"], "judge", "{reply}");
-    assert_eq!(
-        dispatch["title"], "P1 Plan · Decide which checks apply",
-        "{reply}"
-    );
+    assert_eq!(dispatch["title"], "P1 Plan · Pick checks", "{reply}");
     let brief = dispatch["brief"].as_str().unwrap();
     let path = brief
         .split_once("Read the file ")
@@ -380,7 +377,7 @@ fn the_diff_judgment_at_done_goes_through_the_harness() {
     assert_eq!(refusal["code"], "judge-dispatch", "{refused}");
     assert_eq!(refusal["dispatch"]["role"], "judge", "{refused}");
     assert_eq!(
-        refusal["dispatch"]["title"], "P4 Build · Decide which checks apply",
+        refusal["dispatch"]["title"], "P4 Build · Pick checks",
         "{refused}"
     );
     assert!(
