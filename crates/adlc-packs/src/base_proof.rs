@@ -56,7 +56,7 @@ impl Decision {
             )
             .with_cause("base-proof-command-failed")),
             Self::Refuse("base-proof-no-test-ran") => Err(PackError::new(
-                "The test command failed before any test ran, so it says nothing about the base's tests.",
+                "The test command failed on the base. Its output shows no recognized test run.",
                 "Fix the test command, or give it what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done.",
             )
             .with_cause("base-proof-no-test-ran")),

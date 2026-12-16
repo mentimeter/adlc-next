@@ -2237,7 +2237,7 @@ below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest rep
 to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
-the existing base-red fallback stays in force, unless no test ran.
+the existing base-red fallback stays in force, unless the whole log shows no recognized test run.
 
 Before it accepts the proof, the core checks that:
 
@@ -2252,16 +2252,17 @@ logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured e
 [Base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
 
-#### `base-proof`: a test command that ran no test
+#### `base-proof`: no recognized test run
 
-Run A ran no test when it exits nonzero, it reports no test failure, and its whole log shows no sign of a test runner.
-A sign is a line that a test runner or its build prints, such as `Compiling`, `running 2 tests`, `RUN  v`,
-`Test Suites:`, `ok 1`, `=== RUN` or a count such as `3 passed`. A log cut at its size limit counts as a test run. The
-rule errs towards a test run, so a failure that it cannot place keeps the messages above.
+Run A has no recognized test run when it exits nonzero, it reports no test failure, and its whole log shows no known
+sign of a test runner. A sign is a line that a test runner or its build prints, such as `Compiling`, `running 2 tests`,
+`RUN  v`, `Test Suites:`, `ok 1`, `=== RUN` or a count such as `3 passed`. A log cut at its size limit counts as a test
+run. An unrecognized runner can run tests without printing these signs, so this rule does not prove that no test ran.
 
-When no test ran, `base-proof` and the exported base check at `test-first` refuse with cause `base-proof-no-test-ran`:
+When no test run is recognized, `base-proof` and the exported base check at `test-first` refuse with cause
+`base-proof-no-test-ran`:
 
-> The test command failed before any test ran, so it says nothing about the base's tests.
+> The test command failed on the base. Its output shows no recognized test run.
 
 The refusal adds the first error line, as above, and the path of the Run A log. Next: "Fix the test command, or give it
 what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done." It never advises a
@@ -2293,7 +2294,7 @@ This does not change `build`. The tests and the Appendix checks must still pass 
 `test-first` runs still require failure at HEAD.
 
 Run A refuses as `base-proof` does: a reported test failure is a red base, and a command that ran no test refuses
-`base-proof-no-test-ran` ([a test command that ran no test](#base-proof-a-test-command-that-ran-no-test)). Any other
+`base-proof-no-test-ran` ([no recognized test run](#base-proof-no-recognized-test-run)). Any other
 failure counts as a red base.
 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`

@@ -736,7 +736,7 @@ if git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 && grep -q '{ 1 }' 
 #[cfg(unix)]
 #[test]
 fn base_command_failure_without_test_report_quotes_first_stderr_line() {
-    // Output with no sign of a test runner means that no test ran; a runner line means one did.
+    // Unrecognized output is not proof that no test ran; known runner output uses the other refusal.
     for (name, before, cause, names_log) in [
         ("no test ran", "starting", "base-proof-no-test-ran", true),
         (
@@ -752,6 +752,12 @@ fn base_command_failure_without_test_report_quotes_first_stderr_line() {
         s.change();
         let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
         assert_eq!(error.cause, Some(cause), "{name}: {error}");
+        if names_log {
+            assert!(
+                error.message.contains("no recognized test run"),
+                "{name}: {error}"
+            );
+        }
         assert!(
             error.message.contains("missing synthetic tool"),
             "{name}: {error}"
