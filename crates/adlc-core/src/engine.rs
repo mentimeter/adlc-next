@@ -612,10 +612,16 @@ impl Engine {
                 ));
             }
         };
-        let runs = StoreLookup::new(repo, &self.table, session, parent)
+        let (runs, mut stale_warning) =
+            StoreLookup::for_guard(repo, &self.table, session, parent, self.eval.is_none());
+        let mut runs = runs
             .with_eval(self.eval.as_ref())
             .with_harness(harness)
             .with_scratchpad(scratchpad);
+        if self.eval.is_none() {
+            let binding_warning = runs.skip_stale_bindings();
+            stale_warning = stale_warning.or(binding_warning);
+        }
         // A harness that names no scratchpad gets the core's folder for the session, but
         // only when a run governs the session (contract section 8, "Agent notes").
         let core_pad = if scratchpad.is_none() && !runs.governing_runs().is_empty() {
@@ -628,7 +634,8 @@ impl Engine {
         } else {
             runs
         };
-        if let Err(refusal) = runs.check_table_binding() {
+        // All known runs still have to allow the call when a newer writer was skipped.
+        if let Some(refusal) = runs.table_binding_refusals().into_iter().next() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
             );
@@ -684,6 +691,11 @@ impl Engine {
         }
         let mut reply = decide_for_session(&runs, session, tool, args).to_json();
         reply["ok"] = Value::Bool(true);
+        if reply["decision"] == "allow"
+            && let Some(refusal) = &stale_warning
+        {
+            reply["warning"] = json!(stale_warning_text(refusal));
+        }
         if reply["decision"] == "allow" && matches!(tool, "task" | "subagent") {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
@@ -1931,10 +1943,19 @@ pub(crate) fn question_options(q: &Question) -> Vec<Value> {
         .collect()
 }
 
-/// How a question names its recommended option: `recommended`, or `smallest scope` when the
-/// planner recommends it only for its scope.
+/// Whether the recommended option is also the agent's report of the earlier choice.
+fn recommended_is_reported_earlier(q: &Question) -> bool {
+    q.asked_by_agent
+        && q.earlier_answer
+            .as_deref()
+            .is_none_or(|earlier| q.recommended.as_deref() == Some(earlier))
+}
+
+/// Name a recommendation as agent-reported only when it matches the reported earlier choice.
 pub(crate) fn recommendation_tag(q: &Question) -> &'static str {
-    if q.scope_only {
+    if recommended_is_reported_earlier(q) {
+        "earlier answer the agent reported"
+    } else if q.scope_only {
         "smallest scope"
     } else {
         "recommended"
@@ -1963,6 +1984,9 @@ fn question_prompt(st: &RunState) -> Option<Value> {
     Some(json!({"tool": "question", "args": {"questions": questions}}))
 }
 
+/// The page line for a planner question that the agent asked the owner before.
+const EARLIER_CHOICE: &str = "The agent says that it asked you this before. The core did not see that answer, so it records only the answer that you confirm here.";
+
 /// The title of the core's page for planner questions.
 pub const QUESTION_PAGE_TITLE: &str = "Planner questions";
 
@@ -1982,12 +2006,17 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         let name = format!("q{}", i + 1);
         let mut text = q.text.clone();
         if let Some(recommended) = q.recommended.as_deref() {
-            let tag = if q.scope_only {
+            let tag = if recommended_is_reported_earlier(q) {
+                "Earlier answer the agent reported"
+            } else if q.scope_only {
                 "Smallest scope"
             } else {
                 "Recommended"
             };
             text.push_str(&format!("\n\n{tag}: {recommended}"));
+            if q.asked_by_agent {
+                text.push_str(&format!("\n\n{EARLIER_CHOICE}"));
+            }
             if let Some(reason) = q.reason.as_deref() {
                 text.push_str(&format!("\n\nWhy: {reason}"));
             }
@@ -2123,6 +2152,14 @@ fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     st.questions.iter().any(|q| q.id == id).then_some(covered)
+}
+
+/// Warn why the guard did not check a newer run and how to update.
+fn stale_warning_text(refusal: &Refusal) -> String {
+    format!(
+        "{} This adlc-next is older than the run, so the guard let this call through without checking that run. Update adlc-next: run /adlc-next-update in the chat, or adlc-next update in the shell.",
+        refusal.message
+    )
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {
@@ -2511,6 +2548,20 @@ mod tests {
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
             scope_only,
+            asked_by_agent: false,
+            earlier_answer: None,
+        };
+        let earlier = Question {
+            asked_by_agent: true,
+            ..question(&["Commas.", "Tabs."], true)
+        };
+        let custom = Question {
+            earlier_answer: Some("CSV, with a header".into()),
+            ..earlier.clone()
+        };
+        let custom_recommended = Question {
+            scope_only: false,
+            ..custom.clone()
         };
         let cases = [
             (
@@ -2530,6 +2581,27 @@ mod tests {
             (
                 question(&[], false),
                 ["Option 1, recommended: Portable.", "Option 2"],
+            ),
+            (
+                earlier,
+                [
+                    "Option 1, earlier answer the agent reported: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
+            ),
+            (
+                custom,
+                [
+                    "Option 1, smallest scope: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
+            ),
+            (
+                custom_recommended,
+                [
+                    "Option 1, recommended: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
             ),
         ];
         for (q, expected) in cases {

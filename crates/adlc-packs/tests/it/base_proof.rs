@@ -459,6 +459,7 @@ fn base_proof_vectors_run_in_process() {
                     })
             },
             reported_test_failure: v["reportedTestFailure"] == true,
+            no_test_ran: v["noTestRan"] == true,
         };
         assert_eq!(
             base_proof::decide_with_head(
@@ -735,19 +736,41 @@ if git ls-files --error-unmatch tests/new.rs >/dev/null 2>&1 && grep -q '{ 1 }' 
 #[cfg(unix)]
 #[test]
 fn base_command_failure_without_test_report_quotes_first_stderr_line() {
-    let s = scripted(
-        "printf 'starting\\n'\nprintf 'missing synthetic tool\\nmore detail\\n' >&2\nexit 1",
-    );
-    s.change();
-    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
-    assert_eq!(error.cause, Some("base-proof-command-failed"));
-    assert!(error.message.contains("missing synthetic tool"), "{error}");
-    assert!(!error.message.contains("more detail"), "{error}");
-    assert!(
-        !error.message.contains("base commit's own tests fail"),
-        "{error}"
-    );
-    assert!(!s.state.join("output/base-proof/run-b.log").exists());
+    // Unrecognized output is not proof that no test ran; known runner output uses the other refusal.
+    for (name, before, cause, names_log) in [
+        ("no test ran", "starting", "base-proof-no-test-ran", true),
+        (
+            "tests ran",
+            "running 1 test",
+            "base-proof-command-failed",
+            false,
+        ),
+    ] {
+        let s = scripted(&format!(
+            "printf '{before}\\n'\nprintf 'missing synthetic tool\\nmore detail\\n' >&2\nexit 1"
+        ));
+        s.change();
+        let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+        assert_eq!(error.cause, Some(cause), "{name}: {error}");
+        if names_log {
+            assert!(
+                error.message.contains("no recognized test run"),
+                "{name}: {error}"
+            );
+        }
+        assert!(
+            error.message.contains("missing synthetic tool"),
+            "{name}: {error}"
+        );
+        assert!(!error.message.contains("more detail"), "{name}: {error}");
+        assert_eq!(
+            error.message.contains("output/base-proof/run-a.log"),
+            names_log,
+            "{name}: {error}"
+        );
+        assert!(!error.next.contains("ebase"), "{name}: {error}");
+        assert!(!s.state.join("output/base-proof/run-b.log").exists());
+    }
 }
 
 /// A jest failure of a test is a red base; a suite that fails to load is a failed command.
@@ -821,15 +844,33 @@ fn base_command_failure_scrubs_the_error_line() {
 #[test]
 fn test_first_base_tree_missing_ignored_tool_is_a_counted_failure() {
     let tool = "node_modules/typescript/bin/tsc";
-    let s = scripted(&format!(
-        "if test ! -f {tool}; then\nprintf \"Cannot find module '%s/{tool}'\\n\" \"$PWD\"\nexit 1\nfi"
-    ));
-    write(&s.top, ".git/info/exclude", "/node_modules/\n");
-    write(&s.top, tool, "installed only in the checkout");
-    s.change();
-    let error = steps::test_first_on_base(&s.ctx(), &s.base, false).unwrap_err();
-    assert_eq!(error.code(), "not-ready", "{error}");
-    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    // A tool that fails before any test ran names its error; a failure after tests ran is a red base.
+    for (name, before, cause) in [
+        ("no test ran", "", "base-proof-no-test-ran"),
+        (
+            "tests ran",
+            "printf 'running 1 test\\n'\n",
+            "base-proof-base-red",
+        ),
+    ] {
+        let s = scripted(&format!(
+            "if test ! -f {tool}; then\n{before}printf \"Cannot find module '%s/{tool}'\\n\" \"$PWD\"\nexit 1\nfi"
+        ));
+        write(&s.top, ".git/info/exclude", "/node_modules/\n");
+        write(&s.top, tool, "installed only in the checkout");
+        s.change();
+        let error = steps::test_first_on_base(&s.ctx(), &s.base, false).unwrap_err();
+        assert_eq!(error.code(), "not-ready", "{name}: {error}");
+        assert_eq!(error.cause, Some(cause), "{name}: {error}");
+        if cause == "base-proof-no-test-ran" {
+            assert!(error.message.contains("Cannot find module"), "{error}");
+            assert!(
+                error.message.contains("output/test-first/run-a.log"),
+                "{error}"
+            );
+            assert!(!error.next.contains("ebase"), "{error}");
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1279,7 +1320,7 @@ fn typescript_base_proof_without_installed_dependencies_names_the_install() {
     );
     typescript_change(&s.top);
     let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
-    assert_eq!(error.cause, Some("base-proof-command-failed"), "{error}");
+    assert_eq!(error.cause, Some("base-proof-no-test-ran"), "{error}");
     assert!(
         error.message.contains("Cannot find module 'dep'"),
         "{error}"

@@ -1,6 +1,6 @@
 //! Installs and removes the Claude Code adapter for `enable`, `disable` and `uninstall`.
 //!
-//! The adapter is `hook.mjs`, the `/adlc-next` command, the hooks of the adapter's
+//! The adapter is `hook.mjs`, the `/adlc-next` and `/adlc-next-update` commands, the hooks of the adapter's
 //! `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings file belongs
 //! to the user. So only the adapter's exact hook entries and server entry are added or
 //! removed. Every other key and entry stays.
@@ -12,13 +12,16 @@ use std::path::{Path, PathBuf};
 const ADAPTER_SETTINGS: &str = include_str!("../../../adapters/claude-code/settings.json");
 const HOOK_FILE: &str = include_str!("../../../adapters/claude-code/hook.mjs");
 const COMMAND_FILE: &str = include_str!("../../../adapters/claude-code/commands/adlc-next.md");
+const UPDATE_COMMAND_FILE: &str =
+    include_str!("../../../adapters/claude-code/commands/adlc-next-update.md");
 const ADAPTER_MCP: &str = include_str!("../../../adapters/claude-code/mcp.json");
 /// The Claude Code folder as the adapter's hook commands write it.
 const ADAPTER_DIR: &str = "$HOME/.claude";
 /// The files that the adapter owns, relative to the Claude Code folder.
-const OWNED_FILES: [(&str, &str); 2] = [
+const OWNED_FILES: [(&str, &str); 3] = [
     ("adlc-next/hook.mjs", HOOK_FILE),
     ("commands/adlc-next.md", COMMAND_FILE),
+    ("commands/adlc-next-update.md", UPDATE_COMMAND_FILE),
 ];
 const OWNED_DIRS: [&str; 2] = ["adlc-next", "commands"];
 /// The absolute path of the core that the hook script runs, relative to the Claude Code

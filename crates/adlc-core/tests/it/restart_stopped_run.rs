@@ -100,6 +100,50 @@ impl Fixture {
     fn stop(&self, run: &str) -> Value {
         stop::stop(&self.repo, Some(run), &mut Yes).unwrap()
     }
+
+    /// Records `session` as a top-level chat, as the adapter does on `tool-before`.
+    fn root(&mut self, session: &str) {
+        let reply = self.ask(
+            json!({"op":"tool-before","session":session,"parentSession":null,
+            "tool":"read","args":{"filePath":"note.txt"}}),
+        );
+        assert_eq!(reply["ok"], true, "{reply}");
+    }
+
+    fn confirm(&mut self, params: Value) -> Value {
+        self.ask(
+            json!({"op":"confirm","session":"holder","kind":"remove-stopped-run",
+            "params":params,"reason":"Check the earlier work with a new run."}),
+        )
+    }
+
+    fn ask(&mut self, mut request: Value) -> Value {
+        request["id"] = json!("ask");
+        self.serve
+            .ask(&request.to_string(), Duration::from_secs(30))
+            .unwrap()
+    }
+}
+
+/// Gives the answered core page to `adlc-next approve --chat`, as the harness plugin does.
+fn click(repo: &Path, session: &str, prompt: &Value, button: &str) -> Value {
+    use std::io::Write;
+    let mut child = support::command()
+        .current_dir(repo)
+        .args(["approve", "--chat"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let request = json!({"session": session, "tool": "openchamber_render",
+        "input": prompt["confirmPage"], "data": {"button": button}, "nonces": [prompt["forward"]]});
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(request.to_string().as_bytes())
+        .unwrap();
+    serde_json::from_slice(&child.wait_with_output().unwrap().stdout).unwrap()
 }
 
 #[test]
@@ -132,12 +176,81 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
         );
         assert!(next.contains("every commit since the merge-base"), "{next}");
         assert!(next.contains("stopped before certification"), "{next}");
+        assert!(next.contains("kind remove-stopped-run"), "{next}");
     }
-    git(&f.path, &["rm", "-r", "--", &folder]);
-    git(
-        &f.path,
-        &["commit", "-m", "Remove stopped plan", "--", &folder],
+    // The owner removes the folder on the core's page instead of writing the commit.
+    f.root("holder");
+    fs::write(f.path.join("unrelated.txt"), "Owner's work\n").unwrap();
+    let ticket = f.path.join(&folder).join("ticket.json");
+    let committed = fs::read_to_string(&ticket).unwrap();
+    let cases: [(&str, &str, Option<&str>); 4] = [
+        (
+            "an extra field",
+            "{\"run\":\"RUN\",\"folder\":\"src\"}",
+            Some("bad-request"),
+        ),
+        (
+            "a run that is not stopped",
+            "{\"run\":\"T-00000000000000000000000001\"}",
+            Some("stopped-run-folder"),
+        ),
+        (
+            "a change in the folder",
+            "{\"run\":\"RUN\"}",
+            Some("uncommitted-changes"),
+        ),
+        ("the stopped run's folder", "{\"run\":\"RUN\"}", None),
+    ];
+    let mut prompt = Value::Null;
+    for (name, params, refused) in cases {
+        let dirty = name == "a change in the folder";
+        if dirty {
+            fs::write(&ticket, "{}").unwrap();
+        }
+        let params: Value = serde_json::from_str(&params.replace("RUN", &run)).unwrap();
+        let reply = f.confirm(params);
+        if dirty {
+            fs::write(&ticket, &committed).unwrap();
+        }
+        match refused {
+            Some(code) => assert_eq!(reply["refusal"]["code"], code, "{name}: {reply}"),
+            None => prompt = reply,
+        }
+    }
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    let html = prompt["confirmPage"]["parameters"]["html"]
+        .as_str()
+        .unwrap();
+    assert!(html.contains(&folder) && html.contains(&run), "{html}");
+    // A page shown before HEAD moved removes nothing.
+    let head = git(&f.path, &["rev-parse", "HEAD"]);
+    git(&f.path, &["commit", "--allow-empty", "-q", "-m", "Later"]);
+    let stale = click(&f.path, "holder", &prompt, "Yes, remove this folder");
+    assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+    assert!(ticket.is_file());
+    let prompt = f.confirm(json!({"run": run}));
+    let removed = click(&f.path, "holder", &prompt, "Yes, remove this folder");
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert_eq!(
+        git(&f.path, &["log", "-1", "--format=%s"]),
+        format!("chore: remove stopped run {run}")
     );
+    // The commit removes exactly the folder and leaves other work alone.
+    assert_eq!(
+        git(&f.path, &["diff", "--name-only", "HEAD~1", "HEAD"]),
+        git(
+            &f.path,
+            &["ls-tree", "-r", "--name-only", "HEAD~1", "--", &folder]
+        )
+    );
+    assert_ne!(git(&f.path, &["rev-parse", "HEAD~1"]), head);
+    assert!(!f.path.join(&folder).exists());
+    assert_eq!(git(&f.path, &["status", "--porcelain"]), "?? unrelated.txt");
+    assert_eq!(
+        state::load(&f.repo.common_dir, &run).unwrap().status,
+        state::RunStatus::Stopped
+    );
+    fs::remove_file(f.path.join("unrelated.txt")).unwrap();
 
     let mut reply = f.start(Some("Check the earlier work and extend the note"));
     if reply["questions"][0]["id"]

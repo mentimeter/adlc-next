@@ -45,6 +45,18 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
   if (mode === "exit" || (mode === "exit-on-bash" && r.tool === "bash")) process.exit(0);
   if (mode === "crash") process.exit(101);
+  // A core whose file a new install replaced after its first reply: it refuses the next request unhandled and stops.
+  if (mode === "replaced" && !firstReply) {
+    console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "core-replaced", message: "Synthetic replaced core.", next: "Start serve again." } }));
+    process.exit(0);
+  }
+  // An old core that runs on after an install: after its first reply, every run is newer than itself. With
+  // `too-old-always`, every run is newer than the core from the first request.
+  if ((mode === "too-old" && !firstReply) || mode === "too-old-always") {
+    firstReply = false;
+    console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "core-too-old", message: "Synthetic newer run.", next: "Update adlc-next." } }));
+    continue;
+  }
   if (mode === "junk") { console.log("not JSON"); continue; }
   if (mode === `silent-${r.op}` || mode === "silent") continue;
   if (mode === "phase-without-budget" && r.op === "start") sendBudget(r.id, undefined, "publication");
@@ -99,6 +111,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "staged-repeats" && r.op === "start") reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
+  if (mode === "capture" && r.op === "command") reply.text = JSON.stringify(r);
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
   if (mode === "session-titles" && r.op !== "tool-before") {
@@ -136,6 +149,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "truthy-ok") reply.ok = "yes";
   if (mode === "missing-ok") delete reply.ok;
   if (mode.startsWith("slow-done") && r.op === "turn-ended") reply.nudge = "Queued turn answered.";
+  if (mode === "stale-warning" && r.op === "tool-before") reply.warning = "Synthetic run of a newer core. Update adlc-next.";
   if (mode === "deny-write" && r.op === "tool-before" && r.tool === "write") {
     reply.decision = "deny"; reply.reason = "This write is outside the step."; reply.next = "Call next to see the allowed paths.";
   }

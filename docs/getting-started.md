@@ -13,7 +13,7 @@ Use a small repository and a small request for your first run.
 | Need | Details |
 |---|---|
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
-| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). |
+| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). A build from source also needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
@@ -25,6 +25,28 @@ You can also use OpenChamber connected to an OpenCode server.
 Install everything on the server, not in the client.
 
 ## 1. Install the binary
+
+Build `adlc-next` from source with cargo, then run doctor. In a terminal:
+
+```sh
+cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core
+adlc-next doctor
+```
+
+- Cargo builds the newest commit of `main` and installs it into `~/.cargo/bin`. The first build takes 3 to 5 minutes.
+- Cargo builds what `main` holds when you run it. To build a commit that you checked, add `--rev <commit>`.
+- Doctor installs the OpenCode plugin.
+
+**Restart OpenCode once after the first install.** OpenCode loads the plugin only when it starts. A restart ends the
+chat sessions, so do it yourself, not through the agent.
+
+- **OpenCode in a terminal.** Quit `opencode`, then start it again.
+- **OpenChamber.** Stop the app and its background server. The server keeps running after a normal quit.
+- **OpenChamber without `opencode` on `PATH`.** Doctor then skips the plugin. Run
+  `adlc-next enable --only opencode`, then restart OpenChamber.
+
+<details>
+<summary>Download a release instead</summary>
 
 Download a pre-release from the [releases page](https://github.com/mentimeter/adlc-next/releases).
 For releases that provide archives for all supported computers, pick the archive for your computer:
@@ -92,8 +114,10 @@ shells find the binary.
 > **macOS may block the binary.** The binary is not signed by Apple. After you verify the download, remove the
 > quarantine flag: `xattr -d com.apple.quarantine ~/.local/bin/adlc-next`.
 
+</details>
+
 <details>
-<summary>Build from source instead</summary>
+<summary>Build from source in a clone instead</summary>
 
 With stable Rust, in a clone of this repository:
 
@@ -104,25 +128,40 @@ install -m 755 target/release/adlc-next ~/.local/bin/adlc-next
 
 </details>
 
-**Update later.** Ask the agent to update the core, or run `adlc-next update` yourself. In a terminal, it lets you
-pick one of the newest releases and asks before it installs. Without a terminal, such as in the agent's shell, it
-installs the release or branch that the command names, for example `adlc-next update v0.1.0-alpha.6` or
-`adlc-next update main`, without a question. A release install checks the download. Each install replaces the binary,
-removes the idle worktrees that the tool made for the repository you are in, and runs doctor. A worktree with
-changes, unpushed commits or an open run stays.
+### Update later
 
-To try a branch before it is released, type its name in the picker's `Build from a branch:` field, or run
-`adlc-next update main` with another branch name. On a terminal it asks before it builds, and it needs Rust. The
-version line of a branch build names the branch, the commit and the commit time.
+Use one of these ways:
+
+| Way | What it installs |
+|---|---|
+| Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on the core's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
+| Run `adlc-next update main` or `adlc-next update <tag>` in a terminal | A build of `main`, or that release. See below. |
+
+After an update, running OpenCode sessions switch to the new core on their next `adlc_next` call, when their plugin
+can reload. Restart OpenCode once in these cases:
+
+- The session started before the first plugin install. OpenCode loads plugins only when it starts.
+- The session started with an older plugin that cannot reload. Doctor then prints
+  `plugin: updated, restart OpenCode once`.
+
+In Claude Code, start a new session after an update.
+
+**The confirmation page.** It shows the executable, what it installs and how the core checks it. It builds the exact
+commit that it shows. For a branch, a pull request or a local clone, it warns that the code may not be reviewed. For a
+local clone, it also lists the uncommitted files that the build leaves out.
+
+**`adlc-next update`.** In a terminal, it lets you pick one of the newest releases and asks before it installs.
+Without a terminal, such as in the agent's shell, it installs the release or branch that the command names, for
+example `adlc-next update <tag>` or `adlc-next update main`, without a question. It refuses a core older than the
+running one. Then run the command in a terminal, or type `/adlc-next-update release <tag>` in an OpenCode chat.
+
+- A release install checks the download.
+- To try a branch, type its name in the picker's `Build from a branch:` field, or run `adlc-next update main` with
+  another branch name. A branch build needs Rust. Its version line names the branch, the commit and the commit time.
+- Each install replaces the binary, removes the idle worktrees that the tool made for the repository you are in, and
+  runs doctor. A worktree with changes, unpushed commits or an open run stays.
 
 An npm install updates through npm: run `npm install -g @mentimeter/adlc-next` again, then `adlc-next doctor`.
-
-From chat, ask the agent to update the core. The core then shows a confirmation page with the executable, the
-release or the main-branch commit, and its checksum. Only your click on that page installs it. While a run is open in
-the session, agents cannot run `adlc-next update` themselves.
-
-After any update, restart every OpenCode instance and start a new Claude Code session. Until then, a running
-instance keeps the old core and plugin.
 
 ## 2. Set up signing and keys
 
@@ -151,7 +190,7 @@ Claude Code. Set it in a safe way, for example from your password manager. Do no
 
 ## 3. Connect the harness and run doctor
 
-**OpenCode.** Doctor installs the OpenCode plugin. Go on to [run doctor](#run-doctor).
+**OpenCode.** Doctor installs the OpenCode plugin. Go on to [run doctor](#run-doctor) in your repository.
 
 **Claude Code.** Claude Code loads hooks only when a session starts. So install them in a terminal, before you start
 the session:
@@ -177,7 +216,8 @@ Tab completion for your shell: zsh, bash or fish. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
-- Restart OpenCode after doctor installs or updates the plugin.
+- Restart OpenCode once when doctor prints `plugin: installed` or `plugin: updated, restart OpenCode once`. After
+  `plugin: updated`, running sessions switch on their next `adlc_next` call, without a restart.
 - In Claude Code, ask the agent to run `adlc-next doctor`. Check three lines: `harness: claude-code`,
   `claude-code-hooks: ok` and `claude-code-session: ok`. If `claude-code-session` says `missing`, the session started
   before the hooks. Start a new session.

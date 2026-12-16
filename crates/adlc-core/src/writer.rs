@@ -63,7 +63,7 @@ impl Writer {
     /// Whether `self` is a newer build than `own`. A newer version is newer.
     /// With the same version, a later commit time is newer when both builds
     /// have one. Anything else cannot be ordered and is not newer.
-    fn newer_than(&self, own: &Self) -> bool {
+    pub(crate) fn newer_than(&self, own: &Self) -> bool {
         match compare_versions(&self.version, &own.version) {
             Some(Ordering::Greater) => true,
             Some(Ordering::Equal) => self

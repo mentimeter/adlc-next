@@ -844,11 +844,50 @@ Each option says what it does, so that the owner can decide from the question al
   it.
 
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
-unsafe request as written. Eval mode takes the recommended option as usual.
+unsafe request as written. Eval mode takes the recommended option for eligible unmarked questions.
 
 When the request already picks an option and the code agrees, the planner follows that option and asks no question
 about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
 the rule out with the personal setting that asks about every choice, and when other rules need its words.
+
+#### Questions the agent asked
+
+The agent can ask the owner a plan question itself, on its own page or in chat, outside the core's questions. The core
+does not trust that answer: a decision in `ticket.json` needs an answer that the core recorded, so the core refuses a
+decision for that question. The agent hands the question to the core instead:
+
+- It adds the question to `questions.json` as a planner question, with its options, and sets `askedByAgent: true`.
+- If the reported choice matches an option, `recommended` holds it. For free text, `recommended` holds the words
+  the agent reports.
+- If the reported choice is not an option, `earlierAnswer` holds the words the agent reports. Keep `recommended` as
+  one valid original option, and give its `reason`. The core does not verify the earlier answer; it is a suggestion
+  until the owner confirms it.
+- It commits the file with the plan files and calls `done`.
+
+For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
+The earlier answer that the agent reported is selected on the page. The page and confirmation prompt label it
+`Earlier answer, as the agent reports it`. The owner may choose another option or write another answer. They can add
+conditions or notes before confirming. A bare `answer`, a relayed confirmation, away
+answers and policy answers cannot answer it. Eval does not answer it or confirm it.
+
+- Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Show `confirmPage`
+  unchanged. The core records the answer when the owner confirms it; the agent does not relay it with `answer`.
+- The page binds the open question, run state and `questions.json`. A stale page or a result without the page's
+  forwarded proof records nothing. If the page tool is unavailable, or the owner does not confirm, the run waits.
+- A clicked option records its exact label, not a number interpreted as another option. The page can also send an
+  `Other answer`. The core appends confirmed conditions and page notes to the answer. A note without a confirmation
+  click records nothing.
+- `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer`, when present, must be a
+  non-empty string on a question with `askedByAgent: true`. It takes precedence over `recommended` for the page.
+  When it does not match an option, the page selects `Other answer` and fills it with those exact words. When it
+  differs from `recommended`, the page names the planner's recommendation separately with its reason. With
+  `scopeOnly: true`, it names that recommendation `Smallest scope`. A free-text answer may have multiple lines.
+  The page escapes line breaks and hidden characters in displayed question text.
+- A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
+  that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
+- The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
+  unmarked questions keep their usual answer routes.
+- The step instructions of `plan`, `questions` and `plan-approval` name this route.
 
 #### Outcomes the planner adds
 
@@ -2199,7 +2238,8 @@ There is no failing-at-HEAD proof. Other intent sources never use Run C.
 | Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
 | Fails with a reported test failure | Not run | Refused: rebase onto a green base and start again, or stop |
-| Fails without a reported test failure | Not run | Refused: check the command and its environment; no conclusion that the base is red |
+| Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
+| Fails without a reported test failure, and its output shows a sign of a test run | Not run | Refused: check the command and its environment; no conclusion that the base is red |
 | Times out or receives a signal | Not run | Refused; no proof |
 | Passes | Times out or receives a signal | Refused; no proof |
 | Tests are not required and no request test changed after H | Neither run executes | `no-tests-required`; lock the ticket, with no test claim |
@@ -2211,7 +2251,7 @@ below). `base-proof` keeps only the last 4 KiB of output. So a longer vitest rep
 to load. When Run A fails without a recognized report, the refusal includes the first nonblank stderr line, if there is
 one. Otherwise it uses the first nonblank captured output line, if there is one. It scrubs known credentials before
 showing the line. An absent report does not prove that tests did not run. For the exported base check at `test-first`,
-the existing base-red fallback stays in force.
+the existing base-red fallback stays in force, unless the whole log shows no recognized test run.
 
 Before it accepts the proof, the core checks that:
 
@@ -2225,6 +2265,23 @@ logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured e
 
 [Base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
+
+#### `base-proof`: no recognized test run
+
+Run A has no recognized test run when it exits nonzero, it reports no test failure, and its whole log shows no known
+sign of a test runner. A sign is a line that a test runner or its build prints, such as `Compiling`, `running 2 tests`,
+`RUN  v`, `Test Suites:`, `ok 1`, `=== RUN` or a count such as `3 passed`. A log cut at its size limit counts as a test
+run. An unrecognized runner can run tests without printing these signs, so this rule does not prove that no test ran.
+
+When no test run is recognized, `base-proof` and the exported base check at `test-first` refuse with cause
+`base-proof-no-test-ran`:
+
+> The test command failed on the base. Its output shows no recognized test run.
+
+The refusal adds the first error line, as above, and the path of the Run A log. Next: "Fix the test command, or give it
+what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done." It never advises a
+rebase. When a base package has no dependency folder in the checkout, the next action is the pack's `setup.fix`, as
+above.
 
 #### `test-first` after `minimal`
 
@@ -2249,6 +2306,10 @@ checkout. They share the `test-first` budget with the other `test-first` checks.
 
 This does not change `build`. The tests and the Appendix checks must still pass on the final tree. Other
 `test-first` runs still require failure at HEAD.
+
+Run A refuses as `base-proof` does: a reported test failure is a red base, and a command that ran no test refuses
+`base-proof-no-test-ran` ([no recognized test run](#base-proof-no-recognized-test-run)). Any other
+failure counts as a red base.
 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
 instead. That check records no base-proof evidence. An allowed test skip passes without either proof and records no
@@ -6346,6 +6407,36 @@ Doctor also reads the binary records that it does not write. Each record can sel
 - Two cores can have different step tables. One core then refuses the runs of the other with `table-mismatch` (§13).
 - This line does not fail doctor.
 
+**Plugin reload.** The installed [`index.ts`](../adapters/opencode/index.ts) is a small loader. Its stable
+[`lifecycle.mjs`](../adapters/opencode/lifecycle.mjs) tracks copies, and [`undo.mjs`](../adapters/opencode/undo.mjs)
+beside them holds the logic of the plugin.
+
+Doctor writes `lifecycle.mjs` before it writes the loader, and keeps it when a loader is already installed even if the
+loader update fails. A running OpenCode instance loads a changed
+`undo.mjs` without a restart, for example after doctor installs a new one:
+
+- The loader registers the OpenCode hooks, the `adlc_next` tool and the `/adlc-next` and `/adlc-next-update`
+  commands once. Each of them passes the call to the current copy of the logic.
+- Before a hook call, at most once a second, the loader compares the size and the modification time of `undo.mjs`.
+  When they changed, it reads the file. When the SHA-256 of the file changed, it imports a new copy.
+- Each copy is a file with its own name in a private temporary folder that the loader makes. So the runtime never
+  returns a cached module. The loader removes the folder when OpenCode closes the plugin.
+- New calls go to the new copy. The after hook of a call goes to the copy that checked the call.
+- The loader keeps one tool-call tracker for its copies. A `done` from a new copy waits for unfinished calls of the
+  same message that an older copy admitted. Calls from another session or message do not delay it. The tracker is
+  released when the plugin closes.
+- The old copy finishes the calls that it started, then closes, after 10 minutes at the latest. Its core and the
+  wakes that it scheduled stop with it. The new copy starts its own core and reads the events from then on.
+- The forward nonces stay in the process, so the new copy forwards them (§7.1, "Plan approval in the chat").
+- When the new code does not load, the loader keeps the old copy and shows one synthetic message in the session of
+  the call. It tries again only when the file changes.
+- The `opencode_plugin_reloads_changed_code` test in
+  [opencode_adapter.rs](../crates/adlc-core/tests/it/opencode_adapter.rs) pins these rules.
+
+An older `index.ts` that does not import `./lifecycle.mjs` cannot reload. A running OpenCode instance keeps that code
+until it restarts. When doctor replaces such a file, it prints `plugin: updated, restart OpenCode once (<folder>)` in
+place of `plugin: updated (<folder>)`.
+
 **Report skill.** When enabled, doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a
 `skill:` line. In that state it prints `OK` only when the plugin and both skills are current.
 
@@ -6421,8 +6512,8 @@ For a package-managed binary, it uses the package manager when safe, or gives re
 
 These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
 `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
-`adlc-next/binary.json` and `commands/adlc-next.md` in that folder. `binary.json` holds the absolute path of the running
-core, as the OpenCode pin does.
+`adlc-next/binary.json`, `commands/adlc-next.md` and `commands/adlc-next-update.md` in that folder. `binary.json`
+holds the absolute path of the running core, as the OpenCode pin does.
 
 | Command | Claude Code adapter |
 |---|---|
@@ -6478,12 +6569,19 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 | `adlc-next update` on a terminal with `TERM=dumb` | The newest release | Yes or no |
 | `adlc-next update v<version>` on a terminal | That release | Yes or no |
 | `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
-| `adlc-next update` without a terminal | The newest release | No |
-| `adlc-next update v<version>` without a terminal | That release, also one older than the installed core | No |
-| `adlc-next update <branch>` without a terminal | A build of the branch's commit | No |
+| `adlc-next update` without a terminal | The newest release, unless it is older than the running core | No |
+| `adlc-next update v<version>` without a terminal | That release, unless it is older than the running core | No |
+| `adlc-next update <branch>` without a terminal | A build of the branch's commit, unless it is older than the running core | No |
 
 - Without a terminal, such as in the agent's shell, update asks nothing: the target that the command names is the
   decision. Stdin and stdout are both terminals only for a person at a terminal.
+- Without a terminal, a core older than the running one refuses `update-older`, and nothing changes. A release is
+  older when its version is lower. A branch build is older by the order of the run's writer (§13, "The run's
+  writer"), after the build and before the replacement. The next action asks the owner to type
+  `/adlc-next-update release <tag>` (or `main`, or `branch <name>`), or to run the same command in a terminal.
+- The refusal exists because the guard lets tool calls through, with a warning, for runs that a newer core saved
+  (§8, "A core older than the run"). It is defense in depth, not a boundary: removing or replacing the core falls
+  under the outage rule (§8, "When the core cannot start").
 - An eval process (§7.5) refuses every form and installs nothing: an eval measures the core that it started with.
 - A build without a terminal prints the branch, the short commit and its time, and that it builds code that may not be
   reviewed. It has no time limit; the agent may run it in the background.
@@ -6513,7 +6611,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
   replace it with the release.
-- A release older than the installed one installs, on a terminal and without one.
+- A release older than the running core installs on a terminal, after the yes. Without a terminal it refuses
+  `update-older` (above).
 
 **Branches.**
 
@@ -6523,10 +6622,14 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
 - On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
   after the answer changes nothing.
-- Without a terminal, update builds without the question.
+- Without a terminal, update builds without the question. A build older than the running core refuses
+  `update-older` before it replaces anything (above).
 
-The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release or a
-main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2). From another
+The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release, a
+build of `main` or another branch, a pull request of this repository or a local clone from chat. They type
+`/adlc-next-update` ("The chat command"), and the core's confirmation page shows the exact target (`confirm` kind
+`update-core`, §7.2). Only their click on that page installs it. Running OpenCode sessions with a plugin that reloads
+then switch to the new core at their next request ("Restart", below). From another
 machine, the owner can sign the install of a release for the machine that holds a run, on the core's page in a chat
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
@@ -6560,14 +6663,24 @@ notice) and bold text. The restart notice shows its first sentence in bold and w
 terminal view. Off a terminal, the lines stay plain. A branch build gives cargo the install folder's `bin` last on
 `PATH`, so cargo does not warn that the folder is missing from `PATH`.
 
-**Restart.** A successful install says that every OpenCode instance that uses this binary must restart to load the
-new core and plugin.
+**Restart.** A running OpenCode instance with a plugin that reloads switches to the new core and the new plugin code
+at its next request, without a restart. A successful install says so in its restart notice. The notice also says that
+an instance that started before the first plugin install, or with an older plugin that cannot reload, needs one
+OpenCode restart.
 
-- Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary.
-  The two versions can disagree about run state and rules.
-- Nothing restarts on its own. A restart of one child session does not reload the plugin or other instances.
+- The old `adlc-next serve` of each instance finds the replaced file at its next request. It refuses that request
+  unhandled and stops (§8, "The serve verb"). The plugin then starts the new core and sends the request again
+  (§7.3, "A replaced core").
+- Doctor installs the new plugin code after the install. The plugin loads it at its next hook call (§7.1, "Check the
+  setup", "Plugin reload").
+- The first install of the plugin always needs an OpenCode restart, because OpenCode loads plugins when it starts.
+- An older plugin that cannot reload keeps its code in memory, and its old `adlc-next serve` does not check for a
+  replaced file. Such an instance needs one restart. Doctor says so when it replaces that plugin (§7.1, "Check the
+  setup", "Plugin reload").
+- A Claude Code session keeps its loaded MCP server until it restarts. Its hooks start the new binary at each call.
 
-**Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
+**Refusals.** Each refusal exits one, keeps the installed binary and names the next action. The refusal line starts
+with `adlc-next:`. The `update-older` refusal then names its code: `adlc-next: update-older: …`.
 
 | Situation | Next action |
 |---|---|
@@ -6577,6 +6690,7 @@ new core and plugin.
 | No download for this computer | Pick another release, or build from source |
 | A checksum is missing or does not match | Retry or pick another release |
 | `cargo` is missing or the build fails | Install Rust with `rustup`, or fix the branch |
+| Without a terminal, the target is older than the running core (`update-older`) | Ask the owner to use `/adlc-next-update` or a terminal |
 | The installed folder is not writable | Make it writable, or install in a folder you own |
 | Windows | Build from source |
 
@@ -7423,7 +7537,7 @@ Each row has these fields:
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is
-`/adlc`.
+`/adlc`. A second command, `/adlc-next-update`, installs a new core.
 
 | What the owner types | Effect |
 |---|---|
@@ -7431,6 +7545,25 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 | `/adlc-next` | Resumes the run of this branch. See the existing-work rule below. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
+| `/adlc-next-update [<target>]` | Opens the core's update page for the target (§7.2, "Core installs"). Starts no run. |
+
+`/adlc-next-update` takes one target. Without one, it names the newest release.
+
+| Target | `params` of the page |
+|---|---|
+| None, or `release` | `{"target":"release"}` |
+| `release v1.2.3` | `{"target":"release","tag":"v1.2.3"}` |
+| `main` | `{"target":"main"}` |
+| `branch <name>` | `{"target":"branch","branch":"<name>"}` |
+| `pr <number>`, also `pr #<number>` | `{"target":"pr","pr":<number>}` |
+| `local <absolute path>` | `{"target":"local","path":"<absolute path>"}`. The path can hold spaces. |
+
+- In OpenCode, the core supplies the command's text (§8, "The `command` reply"). The text tells the agent to call
+  `confirm` with kind `update-core` and these params, to show the page, and to report the result.
+- Other arguments refuse `bad-request`. The next action lists the targets.
+- Claude Code has no confirmation page. Its `/adlc-next-update` tells the agent to run `adlc-next update` with a
+  release or a branch in its shell (§7.1, "Update the core"). For a pull request or a local clone, it tells the owner
+  to use the command in an OpenCode chat of the repository.
 
 Existing work is a qualifying branch with commits that no run has checked. On such a branch:
 
@@ -8627,7 +8760,9 @@ The plan approval question has its own command, `approve --remote`. Other owner 
    executable and computes its SHA-256. The agent's machine never supplies this value.
 3. It shows the run, the repository, the tag, the version, `stable` or `pre-release`, the target, the download and
    its SHA-256, the executable's SHA-256, and whether a downgrade is allowed. It says that the agent's core installs only an executable with this
-   SHA-256, within one hour, and that each session that uses the core must restart to load it.
+   SHA-256, within one hour. It also says that a running OpenCode session with a plugin that reloads switches to the
+   new core at its next request. A session of another harness, or an OpenCode session with an older plugin that
+   cannot reload, must restart to load it.
 4. It asks the owner to type `update-core`.
 
 A branch build has no remote form. A build of a commit is not the same file on two machines, so the owner's machine
@@ -9284,7 +9419,8 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Skip a team review | `confirm` kind `skip-team-review`, relayed | The same kind's page | `adlc-next approve --without-team-review` |
 | Stop a run | `confirm` kind `stop`, relayed; `chat-stop` under Claude Code | The `stop` page; the `Stop the run` option of a prompt approval (§8, "Plan approval through the prompt"); `remote-run` action `stop`; `remote-decision` action `stop` | `stop --remote`, `adlc-next stop` |
 | Archive a run | `confirm` kind `archive`, relayed | The `archive` page; `remote-decision` action `archive` | `archive --remote` |
-| Answer a planner question | `answer` with the owner's words in `reply` | The harness question form (`questionPrompt`, `nativeQuestion`); the core's question page (`questionPage`); `remote-run` action `answer` | None |
+| Answer an unmarked planner question | `answer` with the owner's words in `reply` | The harness question form (`questionPrompt`, `nativeQuestion`); the core's question page (`questionPage`); `remote-run` action `answer` | None |
+| Confirm a planner question marked `askedByAgent` | None | `confirm` kind `agent-question` | None |
 | Answer a handover | `answer` with the owner's words in `reply` | The harness question form; `remote-run` action `retry`; `remote-decision` action `answer` | `answer --remote` |
 | Answer another owner question, such as an advisory to accept (§5, "`advisory-check`"), the test command question or a named-issue question | `answer` with the owner's words in `reply` | None | None |
 | Decide a review wait | None | `confirm` kind `review-handover` | None |
@@ -9294,9 +9430,10 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Grant runs | None | `confirm` kind `grant` | `adlc-next grant` |
 | Re-pin a run's routes | `approve` action with the re-pin question (§8, "Re-pinning a run's routes") | `confirm` kind `repin`; `remote-decision` action `repin` | `repin --remote`, `adlc-next repin` |
 | Move a run onto a newer base | None | `confirm` kind `move` | `adlc-next move` |
+| Remove a stopped run's folder before a new run | None | `confirm` kind `remove-stopped-run` | A commit by hand: `git rm -r` of the folder, then `git commit` |
 | Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
 | Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
-| Update the core | None: the agent runs `adlc-next update` in its shell, as the owner asks (§7.1, "Update the core") | `confirm` kind `update-core`; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
+| Update the core | None: the agent runs `adlc-next update` in its shell, as the owner asks (§7.1, "Update the core") | `confirm` kind `update-core`, which `/adlc-next-update` opens; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
 | Let a step that did not run pass | `answer` `continue` to the `not-run-<step>` question. It writes no statement, and the gate still reports the step as not run | None | None |
 | Waive a step that did not run | None | None | `adlc-next approve --waive <step>`, which signs a waiver (§7.1, "Waive a step that did not run") |
 
@@ -9311,8 +9448,9 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
 setting change, team-review skip, run archive, blocked resume, review decision, core install, remote run action,
-feedback round, signed remote decision (kind `remote-decision`), run grant (kind `grant`), re-pin (kind `repin`) or
-move onto a newer base (kind `move`). The request does not act.
+feedback round, signed remote decision (kind `remote-decision`), run grant (kind `grant`), re-pin (kind `repin`),
+move onto a newer base (kind `move`), removal of a stopped run's folder (kind `remove-stopped-run`), or an answer to a
+marked agent-asked question (kind `agent-question`). The request does not act.
 
 A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
 one line, as for a remote run action: the branch, the request, the command, the note and the
@@ -9348,7 +9486,8 @@ Prompts and records:
 - An answered question form confirms nothing by itself. For the supported kinds, the agent can relay the owner's
   go-ahead received in chat.
 - Both paths require a current, unexpired confirmation and can act only once. They check session ancestry and action
-  freshness before acting. Away answers must be off, and eval runs and eval processes cannot confirm.
+  freshness before acting. Away answers must be off except for kind `agent-question`. Eval runs and eval processes
+  cannot confirm.
 
 Nonces:
 
@@ -9416,15 +9555,32 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
 
 Core installs (kind `update-core`, §7.1 "Update the core"):
 
-- `params` holds `target`: `release` or `main`, and nothing else but an optional `tag` for a release. A tag must be a
-  release tag such as `v1.2.3`. Without a tag, the newest release counts. Anything else refuses `bad-request`.
+- `params` holds `target` and the one field of that target. Any other field or value refuses `bad-request`.
+
+| `target` | Field | What the page installs |
+|---|---|---|
+| `release` | `tag`, optional: a release tag such as `v1.2.3` | That release. Without a tag, the newest release |
+| `main` | None | A build of the main branch's commit |
+| `branch` | `branch`, required: a branch name of letters, digits and `._/-` | A build of that branch's commit in this repository |
+| `pr` | `pr`, required: a pull request number | A build of the pull request's head commit |
+| `local` | `path`, required: the absolute path of a local clone | A build of the clone's `HEAD` commit |
+
+- Each build is `cargo install --locked --git <source> --rev <commit> adlc-core`, as for `adlc-next update <branch>`
+  (§7.1, "Update the core"). So a push or a new commit after the page changes nothing.
+- The source of `main`, `branch` and `pr` is this repository on GitHub. `gh` reads the commit.
+- A pull request must come from a branch of this repository. A pull request from a fork refuses `update-fork`. The
+  next action says to read its code, then install its commit by hand.
+- The source of `local` is a `file://` URL of the clone's git folder. Cargo fetches only committed objects, so the
+  build never holds uncommitted changes. A path that is not in a git clone, or a clone whose `HEAD` is not a
+  commit, refuses `update-failed`. A local build runs no `gh`.
 - The request reads the target and installs nothing. It refuses before a page in these cases:
 
 | Situation | Code |
 |---|---|
 | The core came from npm. The next action is the `npm install -g` command, which the agent runs in its shell | `update-npm` |
 | The release is the installed version, and the installed core is a release build | `update-current` |
-| `gh` or `cargo` fails, the release or its download is missing, or the platform is not macOS or Linux | `update-failed` |
+| `gh` or `cargo` fails, the release, branch, pull request or download is missing, the local path is not a clone with a commit, or the platform is not macOS or Linux | `update-failed` |
+| The pull request's head branch is in a fork | `update-fork` |
 
 The page is not the only route. The agent may run `adlc-next update` in its own shell for any target, an older
 release included (§7.1, "Update the core").
@@ -9434,14 +9590,21 @@ release included (§7.1, "Update the core").
 - For a release, the page shows the tag, the version, the download for this computer and the download's SHA-256 from
   the release's checksum files.
 - For `main`, the page shows the full commit, its time, and a warning that a branch build is not a release.
-- The page names each program that the install runs, `gh` and, when needed, `cargo` or `tar`. It shows each
+- For `branch`, `pr` and `local`, the page shows the branch, the pull request or the clone's path, the full commit and
+  its time. A warning line says that the build holds code that may not be reviewed, and that it is not a release.
+- For `local`, the page also lists the uncommitted files that the build leaves out: the first 20, then how many more.
+- After the install, the reply names the commit that was built. It has the restart notice (§7.1, "Update the core",
+  "Restart").
+- The page names each program that the install runs: `gh`, except for a local build, and `cargo` or `tar` when
+  needed. It shows each
   program's path on PATH and its SHA-256. The install runs that path unresolved, because a rustup proxy or a BusyBox
   tool chooses what it does by its name.
 - The page shows the agent's reason on one line, labelled as the agent's words that the core did not check. Control
   characters and line breaks become spaces, and the reason is cut at 300 characters.
 - The page ends with the restart notice of §7.1.
 - A release older than the installed core shows a warning line on the page, `Warning: this release is older than
-  the installed core`, and installs as any other release does.
+  the installed core`, and installs as any other release does. The click confirms the step back. A second line says
+  that while it runs, the guard lets tool calls through, with a warning, for runs that a newer core saved.
 - The buttons are `Yes, install this core` and `Keep the current core`.
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
 - Only a top-level chat can ask, and only the chat that asked can click. A child session refuses
@@ -9456,13 +9619,15 @@ click then acts in this order:
 4. Under the lock, it refuses `update-stale` when the executable's SHA-256 changed after the page was shown, or when
    a named program's SHA-256 changed. It then runs each program by the path that the page named.
 5. For a release, it downloads and checks the file as `adlc-next update` does. The download's SHA-256 must also equal
-   the one on the page. For `main`, it builds exactly the shown commit, even if `main` moved.
-6. The new binary must report the release's version, or a `main` build of the shown commit.
+   the one on the page. For a build, it builds exactly the shown commit, even if the branch, the pull request or the
+   clone moved.
+6. The new binary must report the release's version, or a build of the shown branch and commit. A pull request build
+   names its head branch, or `pr-<number>` when the branch name has other characters. A local build names `local`.
 7. It replaces the binary as §7.1 says, from one read of the new file. That read must have the SHA-256 that was
    checked: the download's, the unpacked file's, or the build output's right after the build.
 8. It runs the new binary's `doctor`.
 
-A `main` build does not read settings from places that an agent writes:
+A build from the page does not read settings from places that an agent writes:
 
 - It runs in the install's private temporary folder, not in the worktree, so no `rust-toolchain.toml` there applies.
 - It sets `RUSTUP_TOOLCHAIN=stable` and a new `CARGO_HOME` in that folder. A cached checkout or a cargo config of the
@@ -9849,6 +10014,33 @@ a newer base") on the core's page.
   lock. A journal that appears after a page for a normal move refuses too. Under the run lock, before the first write,
   the core checks again that the page is still current. Otherwise it refuses `move-stale`. The reply is the reply of `adlc-next move`, with `kind: move`.
 
+#### Stopped-run folders from chat
+
+A stopped-run removal from chat (kind `remove-stopped-run`) lets the owner remove the folder of a stopped run from the
+branch on the core's page. `start` refuses `existing-work-stopped-run` while that folder is in the branch's diff
+([existing work: entry refusals](#existing-work-entry-refusals)). The click replaces the commit that the owner would
+otherwise write by hand.
+
+- `params` holds only `run`, a run id. Any other field refuses `bad-request`, so the agent cannot name a path.
+- Only a top-level chat can ask, and only the chat that asked can click. The relay path does not accept this kind.
+  Away answers must be off, and eval runs and eval processes refuse.
+- The request checks the requesting checkout. It refuses `stopped-run-folder` before a page unless all of these hold:
+  the run's state is readable and stopped, the branch has one merge-base with origin's default branch, a commit since
+  that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
+  detached HEAD refuses `detached-head`. An uncommitted change in the folder, an untracked file included, refuses
+  `uncommitted-changes`.
+- The page shows the run, the folder, the worktree, the branch, HEAD, the number of files in the folder and the commit
+  subject `chore: remove stopped run <run>`. The buttons are `Yes, remove this folder` and `Keep the folder`.
+- The confirmation binds the run, the folder, the worktree, the branch, HEAD, the folder's tree and its file count.
+  The click takes the stopped run's lock and reads them again. Any difference refuses `confirmation-stale`, and
+  nothing changes.
+- The click removes the folder from the index and the working tree, then commits only that folder with the subject
+  `chore: remove stopped run <run>`. The commit skips Git hooks. Other changes in the checkout, staged or not, stay
+  out of the commit. The run's state folder and its earlier commits stay.
+- A failed removal or commit refuses `stopped-run-remove`. Its next action names how to restore the folder or finish
+  the commit by hand.
+- The reply holds `stoppedRun`, the new `commit` and a text that tells the agent to call `start` again.
+
 #### Remote decisions
 
 A remote decision is a person's signed decision about one run, made on another machine (§7.1, "Act on a run from
@@ -10074,7 +10266,7 @@ Only unanswered planner questions in `questions` qualify.
 
 - Eligibility requires a matching planner question from validated `questions.json`. A recommendation in state is not
   enough.
-- Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
+- Questions marked `askedByAgent`, plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
 
 Timing:
 
@@ -10838,8 +11030,11 @@ The next actions marked "See below" are:
 - `run-documents-ignored`: repair the named ignore rule, commit it if it is in the repository, then call `start`.
 - `no-existing-work`, in all three cases: commit a change, or start with a request for new work.
 - `existing-work-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
-- `existing-work-stopped-run`: ask the owner. Remove that run folder in a commit. Then call `start` again to check
-  every commit since the merge-base.
+- `existing-work-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
+  `remove-stopped-run` with the run id ([stopped-run folders from chat](#stopped-run-folders-from-chat)). Without
+  the page, it names the commit by hand:
+  `git rm -r -- <folder>`, then `git commit -m "chore: remove stopped run <run>" -- <folder>`. Then call `start`
+  again to check every commit since the merge-base.
 - `existing-work-has-ticket`: resume that run, or remove its folder in a commit.
 
 The `existing-work-stopped-run` refusal applies with or without a request. The stopped run may have no certificate or
@@ -11202,11 +11397,12 @@ At any other step, with open questions, or while the run waits for the owner, th
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, askedByAgent?, earlierAnswer?, dispatch? }`.
 
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
   questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
-  (§4, "Concerns about the request").
+  (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
+  the core. `earlierAnswer`, when present, holds the earlier words the agent reports (§4, "Questions the agent asked").
 - Planner entries in `questions.json` write each option as `{label, effect}`.
 - Planner entries in `questions.json` require `recommended`, one non-empty string.
 - Planner entries also require `reason`, one non-empty line.
@@ -11217,8 +11413,9 @@ At any other step, with open questions, or while the run waits for the owner, th
 - Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
   plan text, diagnostics, paths and commands stay intact.
 
-The agent shows each option's effect, each recommendation and reason. It submits answers with `answer`, except for plan
-approval, which it relays with `approve` (§7.1).
+For unmarked questions, the agent shows each option's effect, recommendation and reason. It submits answers with
+`answer`, except for plan approval, which it relays with `approve` (§7.1). Marked agent-asked questions use the
+confirmation page instead (§4, "Questions the agent asked").
 
 When the agent relays a single question through a child session, it passes that question's `dispatch.title` as the
 description. The title is the open step's phase, `· Ask: ` and about six scrubbed words of the question, without
@@ -11229,7 +11426,7 @@ options or code, such as `P1 Plan · Ask: which test runner?`. At a step without
 
 `questionPrompt` is present only when all of these hold:
 
-- the step is `questions`, and planner questions are open;
+- the step is `questions`, and unmarked planner questions are open;
 - the adapter reported `questions` at `start`;
 - the run is outside eval mode;
 - personal settings load, with away answers off.
@@ -11239,7 +11436,7 @@ An open handover or approval question leaves it out.
 Its shape is
 `{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple": false}]}}`.
 
-- It has one entry per open question, in packet order.
+- It has one entry per open unmarked question, in packet order.
 - The header is the question id, never `Plan approval`.
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
@@ -11258,13 +11455,14 @@ Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. Marked
+  questions wait for the confirmation page.
 
 #### Packet field: `questionPage`
 
 `questionPage` is present only when all of these hold:
 
-- the step is `questions`, and planner questions are open;
+- the step is `questions`, and unmarked planner questions are open;
 - the adapter reported `approvalPage` at `start`;
 - the run is outside eval mode;
 - personal settings load, with away answers off;
@@ -11275,8 +11473,8 @@ An open handover or approval question leaves it out. When the guard refuses the 
 
 It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
 
-- It has one card per open question, in packet order. The card shows the question, the recommended answer and the
-  reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`.
+- It has one card per open unmarked question, in packet order. The card shows the question, the recommended answer and
+  the reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`.
 - A question with options has one `Choice` field. A free-text question has one `Input` field, with the
   recommendation as its placeholder.
 - The field name is the question id.
@@ -11318,7 +11516,7 @@ names the routes that work:
 
 **The answer prompt** is present when an open question qualifies:
 
-- a planner question (`D<n>`) at the step `questions`, while personal settings load with away answers off;
+- an unmarked planner question (`D<n>`) at the step `questions`, while personal settings load with away answers off;
 - a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`.
 
 It holds `tool`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
@@ -11786,8 +11984,8 @@ Each refusal names one repair step that the owner can take.
   that table and the original binary.
 - Not built yet: a stop, archive and restart step for a saved table with a selectable name but different steps.
 
-The owner's `stop` confirmation does not run the binding or existing-work checks. Like every confirmation, it needs
-away answers off. Its `confirmation-away` refusal says so.
+The owner's `stop` confirmation does not run the binding or existing-work checks. It needs away answers off. Its
+`confirmation-away` refusal says so.
 
 #### Rules for `done`: a running planner or builder
 
@@ -12522,6 +12720,23 @@ A late reply still settles the adapter's own records, though the request was alr
 - A late `start` reply settles the saved request text by the rules of "The `command` reply" (§8).
 - A late `start` reply that opens a run, or a late `answer` that resumes a start, records the run for undo reports.
 
+#### A replaced core
+
+An install can replace the core while a harness runs (§7.1, "Update the core"). The OpenCode adapter then switches
+to the new core without a restart:
+
+| Reply | What the adapter does |
+|---|---|
+| `core-replaced` | It stops that core. Every request that waited on it fails as replaced. The next call starts the new core at once, without the wait of five seconds. |
+| `core-too-old`, from a core that answered an earlier request | It sends that core no new request. The core answers the requests that wait on it, then the adapter stops it. The next call starts a new core. |
+| `core-too-old`, from a new core, or to a request that the adapter already sent again | It returns the refusal. |
+
+- The adapter sends each such request once more, on a new core. A `core-replaced` reply means that the core did not
+  handle the request (§8, "The serve verb"), so the request is safe to send again.
+- A request goes to a new core at most once. When the new core fails as well, the adapter returns that failure.
+- A core that answers `core-too-old` to its first request is new. The run then needs a newer core than the installed
+  one, so the adapter returns the refusal.
+
 ### 7.4 Handoffs
 
 The core decides every handoff. The main agent never chooses a model. A run uses a mid-strength main agent, subagents
@@ -13094,12 +13309,15 @@ start" below. The adapter has these duties:
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
-| Supply the command text | `command` | The text of `/adlc-next` |
+| Supply the command text | `command`, with `name` `adlc-next-update` for that command | The text of `/adlc-next` or `/adlc-next-update` |
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 | Under Claude Code, forward each completed `AskUserQuestion` call | `adlc-next hook post-tool-use` with the hook input | Text for the agent, or nothing |
 
 #### The `command` reply
 
+- Without `name`, or with `name` `adlc-next`, the reply is the text of `/adlc-next`. With `name` `adlc-next-update`, it
+  is the text of `/adlc-next-update` ("The chat command"). It has no `request`, and it leaves the session's saved
+  text as it is. Any other `name` refuses `bad-request`.
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
   as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
@@ -13497,7 +13715,28 @@ down.
   `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
   rule.
 - The owner restores the core, for example with `adlc-next doctor`. The adapter retries the core on a later call, at
-  least five seconds after the failure.
+  least five seconds after the failure. A core that a new install replaced is the exception: the next call starts the
+  new core at once (§7.3, "A replaced core").
+
+#### A core older than the run
+
+A run that a newer core saved is not for an older core to judge (§13, "The run's writer"). So `tool-before` does not
+refuse the call:
+
+- The core skips a run that it cannot judge because its writer is newer. It still checks every other known governing
+  run and every other guard. Only when those checks allow the call does it reply `ok: true`, `decision: "allow"` and a
+  `warning`.
+- The warning holds the `core-too-old` message. It says that the guard let the call through without checking that run, and
+  that `/adlc-next-update` in the chat or `adlc-next update` in the shell updates the core.
+- Any other refusal, and any `deny` decision, still blocks the call. When one blocking run is not newer, the call
+  is denied as before.
+- An eval core still denies, as in an outage (§7.5).
+- The OpenCode adapter shows the warning once per session, as a synthetic message that does not resume the session,
+  and lets the call through.
+- The `a_core_older_than_the_run_writer_refuses_contract` test in
+  [run_writer.rs](../crates/adlc-core/tests/it/run_writer.rs) and the
+  `opencode_shows_a_stale_core_warning_once_per_session` test in
+  [opencode_adapter.rs](../crates/adlc-core/tests/it/opencode_adapter.rs) pin these rules.
 
 #### Native owner questions
 
@@ -14386,6 +14625,17 @@ agent command.
   - On Unix, it also stops when the process that started it ends, even when another process keeps its input open.
     It checks once a second. A request in progress finishes first.
   - Windows has only the first rule.
+- Serve also stops when an install replaced its executable file, so a harness switches to the new core without a
+  restart:
+  - On Linux, serve records the running file's device, inode, length and modification time through `/proc/self/exe`.
+    If that link already says the file was deleted, serve treats it as replaced. On other platforms, serve records
+    the file at the path of the running executable, with its device and inode on Unix, length and modification time.
+  - Before it handles each request, serve checks the path against the recorded file. When they differ, the path holds
+    no file, or Linux reported a deleted executable, serve does not handle the request. It replies `core-replaced`
+    with the request's `id`, and exits 0 without reading more lines. A retry of that refused request is safe.
+  - A replacement after the check can occur while a request runs; that request finishes on the old core. On platforms
+    other than Linux, a replacement before serve records the path can also go undetected. When serve cannot record
+    the file at its start, it makes no replacement check.
 - The `serve_exits_when_its_harness_session_ends` test in [serve.rs](../crates/adlc-core/tests/it/serve.rs) pins
   these stop rules.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and
@@ -15299,8 +15549,9 @@ The guard has no rule for updating the core. An agent may run `adlc-next update`
 package manager, and a write to the installed executable, as the person asks. A line that also writes in the worktree
 keeps the open step's rules for that write.
 
-`adlc-next update` needs no terminal: without one, it installs the target that it names without a question, an older
-release or a branch build included (§7.1, "Update the core"). CI checks what the new core does.
+`adlc-next update` needs no terminal: without one, it installs the target that it names without a question, a branch
+build included. A core older than the running one refuses `update-older` without a terminal (§7.1, "Update the
+core"). CI checks what the new core does.
 
 #### Arguments to `adlc-next`
 
@@ -22415,6 +22666,8 @@ Before the core uses a run for a request, it compares `writer` with its own buil
   versions are equal.
 - The core makes this check before the step table check. So an older core never moves a newer core's run to its own
   step table.
+- `tool-before` does not refuse for this reason. It allows the call with a warning (§8, "A core older than the
+  run").
 - A save does not replace a `state.json` whose writer is newer. It fails with the same text.
 - A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
   file, whichever build of the same version wrote the run last.

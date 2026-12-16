@@ -7,7 +7,7 @@
 //! `adlc-next -V | --version` prints the version.
 
 use crate::engine::Engine;
-use crate::serve::{ParentWatch, serve_watched};
+use crate::serve::{ExeIdentity, ParentWatch, serve_watched};
 use crate::steps;
 use serde_json::{Value, json};
 use std::io::{self, IsTerminal, Write};
@@ -2124,6 +2124,8 @@ fn serve_stdio(
     eval: Option<crate::eval::EvalMode>,
     grant: Option<crate::grant::LaunchGrant>,
 ) -> i32 {
+    // Record the executable first, so an install during the start still counts as a replacement.
+    let exe = ExeIdentity::record();
     let engine = match engine() {
         Ok(engine) => engine.with_eval(eval).with_grant(grant).with_serve(),
         Err(Usage(message)) => {
@@ -2133,7 +2135,13 @@ fn serve_stdio(
     };
     let stdin = io::stdin();
     let stdout = io::stdout();
-    match serve_watched(&engine, stdin.lock(), stdout.lock(), ParentWatch::start()) {
+    match serve_watched(
+        &engine,
+        stdin.lock(),
+        stdout.lock(),
+        ParentWatch::start(),
+        exe.as_ref(),
+    ) {
         Ok(()) => 0,
         Err(e) => {
             eprintln!("adlc-next: serve stopped: {e}. Restart `adlc-next serve`.");

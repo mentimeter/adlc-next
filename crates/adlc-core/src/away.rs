@@ -128,6 +128,7 @@ impl Engine {
             .iter()
             .filter(|q| {
                 Some(q.id.as_str()) != except
+                    && !crate::agent_question::marked(st, q)
                     && planned.iter().any(|p| {
                         p.id == q.id
                             && p.text == q.text

@@ -18,6 +18,8 @@ pub(crate) use tree::{Tree as BaseExport, resolve as resolve_commit};
 pub struct RunResult {
     pub exit: Exit,
     pub reported_test_failure: bool,
+    /// The command failed and its whole output shows no sign that a test runner started.
+    pub no_test_ran: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +55,11 @@ impl Decision {
                 "Check the test command and its environment in the base-proof log, then call done.",
             )
             .with_cause("base-proof-command-failed")),
+            Self::Refuse("base-proof-no-test-ran") => Err(PackError::new(
+                "The test command failed on the base. Its output shows no recognized test run.",
+                "Fix the test command, or give it what it needs in an isolated export of the base, such as a Git ref or a tool. Then call done.",
+            )
+            .with_cause("base-proof-no-test-ran")),
             Self::Refuse("base-proof-passes-at-head") => {
                 let mut error = PackError::new(
                     "These new tests already pass, so they prove nothing about the extra work.",
@@ -125,6 +132,8 @@ pub fn decide(tests_required: bool, test_count: usize, a: RunResult, b: RunResul
         if index == 0 && a.exit != Exit::Code(0) {
             return Decision::Refuse(if a.reported_test_failure {
                 "base-proof-base-red"
+            } else if a.no_test_ran {
+                "base-proof-no-test-ran"
             } else {
                 "base-proof-command-failed"
             });
@@ -316,14 +325,27 @@ fn run_one_in_tree(
         &format!("The test command `{command}` ({id})"),
         None,
     )?;
+    let reported_test_failure = crate::mutation::test_report::reports_failed_test(&ran.tail)
+        || (base_id == "run-a" && jest_reports_failed_test(&ran.tail));
+    let no_test_ran = !reported_test_failure
+        && matches!(ran.exit, Exit::Code(code) if code != 0)
+        && whole_output(&limits)
+            .is_some_and(|output| !crate::mutation::test_report::shows_test_run(&output));
     Ok((
         RunResult {
             exit: ran.exit,
-            reported_test_failure: crate::mutation::test_report::reports_failed_test(&ran.tail)
-                || (base_id == "run-a" && jest_reports_failed_test(&ran.tail)),
+            reported_test_failure,
+            no_test_ran,
         },
         first_stderr_line,
     ))
+}
+
+/// The whole output of a command from its log, or `None` when the log is missing or cut
+/// at its size limit.
+fn whole_output(limits: &command::Limits) -> Option<String> {
+    let bytes = command::read_regular(limits.log.as_ref()?).ok()?;
+    (bytes.len() < command::LOG_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn run_ab(
@@ -336,20 +358,21 @@ fn run_ab(
     let (a, first_stderr_line, a_id) = run_in_tree(ctx, step, tree, "run-a", commands)?;
     if a.exit != Exit::Code(0) {
         let decision = decide(true, tests.len(), a, a);
-        if decision == Decision::Refuse("base-proof-command-failed") {
-            // The test-first base check keeps its existing fallback behavior.
-            if step == "test-first" {
+        let no_test_ran = decision == Decision::Refuse("base-proof-no-test-ran");
+        if no_test_ran || decision == Decision::Refuse("base-proof-command-failed") {
+            // When tests ran, the test-first base check keeps its existing fallback behavior.
+            if step == "test-first" && !no_test_ran {
                 Decision::Refuse("base-proof-base-red").accepted()?;
             }
             let mut error = decision.accepted().unwrap_err();
+            let path = ctx
+                .run_dir
+                .join("output")
+                .join(step)
+                .join(format!("{a_id}.log"));
             let line = first_stderr_line
                 .map(|line| ("First error output", line))
                 .or_else(|| {
-                    let path = ctx
-                        .run_dir
-                        .join("output")
-                        .join(step)
-                        .join(format!("{a_id}.log"));
                     let bytes = command::read_regular(&path).ok()?;
                     let output = String::from_utf8_lossy(&bytes);
                     output
@@ -365,6 +388,12 @@ fn run_ab(
                 let line = adlc_evidence::scrub(&line, &known);
                 let line: String = line.chars().take(512).collect();
                 error.message.push_str(&format!(" {label}: {line}"));
+            }
+            if no_test_ran {
+                let shown = path.strip_prefix(ctx.top).unwrap_or(&path);
+                error
+                    .message
+                    .push_str(&format!(" Full output: `{}`.", shown.display()));
             }
             if let Some((reason, next)) = tree.missing_dependencies()? {
                 error.message.push_str(&reason);
@@ -553,6 +582,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     let dummy = RunResult {
         exit: Exit::Code(1),
         reported_test_failure: false,
+        no_test_ran: false,
     };
     if proof.tests.is_empty() {
         decide(true, 0, dummy, dummy).accepted()?;

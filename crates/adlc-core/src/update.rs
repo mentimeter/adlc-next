@@ -34,6 +34,8 @@ pub(crate) enum Target {
 /// A refusal: what went wrong and the next action. Nothing was replaced.
 #[derive(Debug)]
 pub(crate) struct Failure {
+    /// A refusal code that the output names, for a refusal that the agent must tell apart.
+    pub(crate) code: Option<&'static str>,
     pub(crate) message: String,
     pub(crate) next: String,
 }
@@ -41,8 +43,16 @@ pub(crate) struct Failure {
 impl Failure {
     pub(crate) fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             next: next.into(),
+        }
+    }
+
+    fn coded(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(message, next)
         }
     }
 }
@@ -53,7 +63,11 @@ pub fn main(args: &[String]) -> Result<i32, &'static str> {
     Ok(match run(target) {
         Ok(code) => code,
         Err(failure) => {
-            eprintln!("adlc-next: {} {}", failure.message, failure.next);
+            let code = failure
+                .code
+                .map(|code| format!("{code}: "))
+                .unwrap_or_default();
+            eprintln!("adlc-next: {code}{} {}", failure.message, failure.next);
             1
         }
     })
@@ -188,7 +202,8 @@ fn run(target: Target) -> Result<i32, Failure> {
         ));
     }
     // Without a terminal, such as in the agent's shell, the command asks nothing: the target that it names is
-    // the decision. An older release and a branch build install too, without a time limit.
+    // the decision. A branch build installs too, without a time limit. A core older than the running one
+    // refuses instead (`refuse_older`).
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     if !started_as_core() {
         return Err(Failure::new(
@@ -410,6 +425,18 @@ fn install_release(
             return Ok(0);
         }
     }
+    let new = crate::writer::Writer {
+        version: version.to_owned(),
+        build: version.to_owned(),
+        commit_time: None,
+    };
+    refuse_older(
+        &new,
+        terminal,
+        &format!("Release {}", release.tag),
+        &format!("release {}", release.tag),
+        &release.tag,
+    )?;
     let lock = UpdateLock::take(&installed.path)?;
     let folder = TempFolder::new()?;
     let fetched = fetch_release(release, &folder.0, &mut |line| println!("{line}"))?;
@@ -418,6 +445,39 @@ fn install_release(
     let code = finish(&installed.path, &line);
     drop(lock);
     code
+}
+
+/// Without a terminal, nobody confirms a step back, so update refuses a core older than the running one with
+/// `update-older`. "Older" follows the order of the run's writer (§13). The guard lets tool calls through, with
+/// a warning, for runs that a newer core saved, so a silent step back would turn that on. This is defense in
+/// depth, not a boundary: removing or replacing the core falls under the outage rule anyway. On a terminal the
+/// person's yes or no decides, and the owner's click on the update page is the confirmation there.
+fn refuse_older(
+    new: &crate::writer::Writer,
+    terminal: bool,
+    what: &str,
+    command: &str,
+    argument: &str,
+) -> Result<(), Failure> {
+    let own = crate::writer::Writer::current();
+    if terminal || !own.newer_than(new) {
+        return Ok(());
+    }
+    let running = build_info::version_line(
+        crate::version(),
+        Build::current().as_ref(),
+        &build_info::local_zone(),
+        false,
+    );
+    // The line without its commit URL, which ends a sentence badly.
+    let running = running.split(" https://").next().unwrap_or_default();
+    Err(Failure::coded(
+        "update-older",
+        format!("{what} is older than the running core, {running}."),
+        format!(
+            "The installed core did not change. Ask the owner to type `/adlc-next-update {command}`, or to run `adlc-next update {argument}` in a terminal."
+        ),
+    ))
 }
 
 /// The release page, for next actions.
@@ -722,6 +782,50 @@ pub(crate) fn branch_commit(branch: &str) -> Result<Commit, Failure> {
     Ok(Commit { sha, time })
 }
 
+/// The head of a pull request of this repository.
+pub(crate) struct PullHead {
+    /// The full head commit, in lowercase.
+    pub sha: String,
+    /// The head branch's name.
+    pub branch: String,
+    /// The repository that holds the head branch, `owner/name`, or `None` when it is gone.
+    pub repository: Option<String>,
+}
+
+/// Read the head of pull request `number` through `gh`. The caller checks the head repository before it reads
+/// anything of the head commit.
+pub(crate) fn pull_request_head(number: u64) -> Result<PullHead, Failure> {
+    let path = format!("repos/{REPOSITORY}/pulls/{number}");
+    let bytes = gh(&["api", &path]).map_err(|error| {
+        if error.not_found() {
+            Failure::new(
+                format!("No pull request #{number} in {REPOSITORY}."),
+                "Check the pull request number, then retry.",
+            )
+        } else {
+            error.into_failure()
+        }
+    })?;
+    let unreadable = || {
+        Failure::new(
+            format!("gh returned pull request #{number} in a form update cannot read."),
+            "Update gh, then retry.",
+        )
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    let head = &value["head"];
+    let sha = head["sha"]
+        .as_str()
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(unreadable)?
+        .to_ascii_lowercase();
+    Ok(PullHead {
+        sha,
+        branch: head["ref"].as_str().ok_or_else(unreadable)?.to_owned(),
+        repository: head["repo"]["full_name"].as_str().map(str::to_owned),
+    })
+}
+
 /// Ask the person at the controlling terminal, `/dev/tty`, not stdin: piped input does not answer. Without a
 /// controlling terminal the answer is no.
 fn ask_person(question: &str) -> bool {
@@ -784,6 +888,31 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
     let folder = TempFolder::new()?;
     let binary = build_commit(branch, &commit, &folder.0, None)?;
     let line = check_version(&binary, None)?;
+    // Only the build knows its version.
+    let version = line
+        .strip_prefix("adlc-next ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_default();
+    let new = crate::writer::Writer {
+        version: version.to_owned(),
+        build: line.clone(),
+        commit_time: Some(commit.time),
+    };
+    let command = if branch == "main" {
+        "main".to_owned()
+    } else {
+        format!("branch {branch}")
+    };
+    refuse_older(
+        &new,
+        terminal,
+        &format!(
+            "The build of branch {branch} at {} ({time}), adlc-next {version},",
+            &commit.sha[..8]
+        ),
+        &command,
+        branch,
+    )?;
     swap(&binary, &installed.path)?;
     let code = finish(&installed.path, &line);
     drop(lock);
@@ -811,6 +940,23 @@ pub(crate) fn cargo_ready() -> Result<(), Failure> {
 /// read changes nothing. With a `limit`, the build's output goes to a file in `folder` instead of the
 /// terminal, and a build that runs longer is stopped.
 pub(crate) fn build_commit(
+    branch: &str,
+    commit: &Commit,
+    folder: &Path,
+    limit: Option<std::time::Duration>,
+) -> Result<PathBuf, Failure> {
+    build_commit_from(&github_url(), branch, commit, folder, limit)
+}
+
+/// The URL that releases and branch builds come from.
+pub(crate) fn github_url() -> String {
+    format!("https://github.com/{REPOSITORY}")
+}
+
+/// Like [`build_commit`], from the git repository at `source`, such as a local clone's `file://` URL. Cargo
+/// fetches only committed objects, so uncommitted changes in a clone are never built.
+pub(crate) fn build_commit_from(
+    source: &str,
     branch: &str,
     commit: &Commit,
     folder: &Path,
@@ -851,8 +997,7 @@ pub(crate) fn build_commit(
         }
     }
     command
-        .args(["install", "--locked", "--git"])
-        .arg(format!("https://github.com/{REPOSITORY}"))
+        .args(["install", "--locked", "--git", source])
         .args(["--rev", &commit.sha, "--root"])
         .arg(folder)
         .arg("adlc-core")
@@ -898,9 +1043,16 @@ pub(crate) fn build_commit(
                             "The build of {branch} at {short} did not finish within {} minutes. Nothing changed.",
                             limit.as_secs() / 60
                         ),
-                        format!(
-                            "Run adlc-next update {branch} in the shell, which has no time limit. A long build can run in the background."
-                        ),
+                        if source == github_url() {
+                            format!(
+                                "Run adlc-next update {branch} in the shell, which has no time limit. A long build can run in the background."
+                            )
+                        } else {
+                            format!(
+                                "Build it in the shell, which has no time limit: cargo install --locked --git {source} --rev {} adlc-core. Then run adlc-next doctor.",
+                                commit.sha
+                            )
+                        },
                     ));
                 }
             }
@@ -1323,8 +1475,8 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Fail
     Ok(())
 }
 
-/// What every successful install says: the restart that loads the new core, and the risk until then.
-pub(crate) const RESTART_NOTICE: &str = "Restart every OpenCode instance that uses this adlc-next to load the new core and plugin. Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary; the two versions can disagree about run state and rules. Restart when no step is running. Nothing restarts on its own.";
+/// What every successful install says: which running sessions switch to the new core, and which need a restart.
+pub(crate) const RESTART_NOTICE: &str = "Running OpenCode sessions with a plugin that reloads switch to the new core and plugin code at their next adlc-next request. A session that started before the first plugin install, or with an older plugin that cannot reload, needs one OpenCode restart.";
 
 /// Run the new binary's `doctor` with its output in a file, and stop it after `limit`. Returns whether it
 /// passed, and the last lines of its output.

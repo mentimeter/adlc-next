@@ -1,4 +1,5 @@
-//! Detect and explain stopped-run folders without changing them.
+//! Detect and explain stopped-run folders. The confirm kind `remove-stopped-run`
+//! ([`crate::stopped_run_page`]) removes one.
 use crate::{
     existing_work::local,
     git::Repo,
@@ -8,6 +9,11 @@ use crate::{
 };
 
 pub(crate) fn carried_run(repo: &Repo, base: &str, head: &str) -> Result<Option<String>, Refusal> {
+    Ok(carried_runs(repo, base, head)?.into_iter().next())
+}
+
+/// The stopped runs whose ticket the commits from `base` to `head` add or change.
+pub(crate) fn carried_runs(repo: &Repo, base: &str, head: &str) -> Result<Vec<String>, Refusal> {
     let paths = local::read(
         &repo.top,
         &[
@@ -31,10 +37,11 @@ pub(crate) fn carried_run(repo: &Repo, base: &str, head: &str) -> Result<Option<
                 .strip_suffix("/ticket.json")
         })
         .filter(|id| ids::is_ticket_id(id))
-        .find(|id| {
+        .filter(|id| {
             state::load(&repo.common_dir, id).is_ok_and(|st| st.status == RunStatus::Stopped)
         })
-        .map(str::to_owned))
+        .map(str::to_owned)
+        .collect())
 }
 
 pub(crate) fn refusal(id: &str) -> Refusal {
@@ -45,7 +52,7 @@ pub(crate) fn refusal(id: &str) -> Refusal {
             "This branch holds the folder of stopped run {id}, `{folder}/`. A stopped run cannot resume, and a new run cannot check the earlier commits while that folder is in the diff."
         ),
         format!(
-            "Ask the owner. To check the earlier work with a new run, remove the folder in a commit: `git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {id}\" -- {folder}`. Then call start again with the same request, or none. The new run checks every commit since the merge-base."
+            "Ask the owner. To check the earlier work with a new run, call confirm with kind remove-stopped-run, params.run `{id}` and a short reason, and show the page unchanged. After the owner's click, the core removes only that folder in one commit. Then call start again with the same request, or none. The new run checks every commit since the merge-base. Without the page, the owner removes the folder in a commit: `git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {id}\" -- {folder}`."
         ),
     )
 }

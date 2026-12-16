@@ -17,6 +17,7 @@ test("forwards the captured render result envelope to the core", async t => {
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, "capture-envelope", ...args], opts);
@@ -55,6 +56,7 @@ test("a slow confirmation waits for the core instead of inviting a retry", async
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, "late-confirm", ...args], opts);
@@ -88,6 +90,7 @@ test("does not forward OpenChamber page answers that arrive as chat messages: no
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const calls = [], closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     calls.push(args);
@@ -151,6 +154,7 @@ test("forwards confirmation and completed rendered page results without deciding
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
+  await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const calls = [], closed = [];
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     calls.push(args);

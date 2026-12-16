@@ -271,7 +271,7 @@ each change.
 | Key | Values | Default | What it does |
 |---|---|---|---|
 | `worktree.mode` | `reuse`, `new`, `ask`, `off` | `reuse` | Where new work runs. `reuse` takes an idle worktree that `adlc-next` made, or makes one. `new` makes a new worktree for each run. `ask` asks each time. `off` works in the current folder. See [new work in a worktree](contract.md#new-work-in-a-worktree). |
-| `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes a planning question's recommended answer after this wait. It never approves a plan. |
+| `owner.away` | `off`, `5m`, `10m`, `30m`, `1h` | `off` | Takes an eligible planning question's recommended answer after this wait. It never answers a [marked agent-asked question](contract.md#questions-the-agent-asked) or approves a plan. |
 | `pullRequest.hold` | `true`, `false` | `false` | Stops after the certificate, without opening a pull request. |
 | `pullRequest.draft` | `true`, `false` | `false` | Opens the pull request as a draft. |
 | `pullRequest.issueComment` | `true`, `false` | `false` | After the pull request opens, comments on the named GitHub or Linear issue where the build differs from what the issue states. See [the issue comment](contract.md#pull-request-the-issue-comment). |

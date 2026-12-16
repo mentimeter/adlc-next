@@ -118,40 +118,72 @@ fn missing_session_is_refused() {
 }
 
 /// Serve stops when its harness session ends: when its input closes, and when the process
-/// that started it ends while another process keeps the input open. Each row starts serve,
-/// waits for one reply, ends the session, and waits for serve to close its output.
+/// that started it ends while another process keeps the input open. It also stops when an
+/// install replaced its executable file: it refuses the next request unhandled with
+/// `core-replaced`, then exits 0. Each row starts serve, waits for one reply, ends the
+/// session, and waits for serve to close its output.
 #[test]
 fn serve_exits_when_its_harness_session_ends() {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
 
+    #[derive(Clone, Copy, PartialEq)]
+    enum End {
+        InputCloses,
+        ParentEnds,
+        ExeReplaced,
+    }
     let repo = scratch_repo("serve-session-ends");
-    let rows: &[(&str, bool)] = &[("input closes", false), ("parent ends", true)];
-    for &(name, parent_ends) in rows {
-        if parent_ends && cfg!(not(unix)) {
+    let rows = [
+        ("input closes", End::InputCloses),
+        ("parent ends", End::ParentEnds),
+        ("executable replaced", End::ExeReplaced),
+    ];
+    for (name, end) in rows {
+        if end != End::InputCloses && cfg!(not(unix)) {
             continue;
         }
         let serve = support::command();
-        let mut command = if parent_ends {
-            // The parent shell gives serve its own input. The test keeps the write end open,
-            // so only the end of the parent can stop serve.
-            let mut shell = std::process::Command::new("sh");
-            shell.args([
-                "-c",
-                r#"exec 3<&0; "$0" serve <&3 3<&- & echo "$!"; wait"#,
-                BIN,
-            ]);
-            for (key, value) in serve.get_envs() {
-                match value {
-                    Some(value) => shell.env(key, value),
-                    None => shell.env_remove(key),
-                };
+        // The replaced row runs its own link to the binary, so the test can rename a file onto it.
+        let folder =
+            (end == End::ExeReplaced).then(|| adlc_conformance::target_scratch!("serve-replaced"));
+        let exe = folder.as_ref().map(|folder| folder.path.join("adlc-next"));
+        let mut command = match end {
+            End::ParentEnds => {
+                // The parent shell gives serve its own input. The test keeps the write end
+                // open, so only the end of the parent can stop serve.
+                let mut shell = std::process::Command::new("sh");
+                shell.args([
+                    "-c",
+                    r#"exec 3<&0; "$0" serve <&3 3<&- & echo "$!"; wait"#,
+                    BIN,
+                ]);
+                for (key, value) in serve.get_envs() {
+                    match value {
+                        Some(value) => shell.env(key, value),
+                        None => shell.env_remove(key),
+                    };
+                }
+                shell
             }
-            shell
-        } else {
-            let mut serve = serve;
-            serve.arg("serve");
-            serve
+            End::ExeReplaced => {
+                let exe = exe.as_ref().unwrap();
+                adlc_conformance::fixture::link_or_copy(Path::new(BIN), exe).unwrap();
+                let mut linked = std::process::Command::new(exe);
+                for (key, value) in serve.get_envs() {
+                    match value {
+                        Some(value) => linked.env(key, value),
+                        None => linked.env_remove(key),
+                    };
+                }
+                linked.arg("serve");
+                linked
+            }
+            End::InputCloses => {
+                let mut serve = serve;
+                serve.arg("serve");
+                serve
+            }
         };
         let mut child = command
             .current_dir(&repo)
@@ -162,7 +194,7 @@ fn serve_exits_when_its_harness_session_ends() {
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
-        let serve_pid = if parent_ends {
+        let serve_pid = if end == End::ParentEnds {
             output.read_line(&mut line).unwrap();
             line.trim().to_owned()
         } else {
@@ -175,12 +207,25 @@ fn serve_exits_when_its_harness_session_ends() {
         let reply: Value = serde_json::from_str(&line).unwrap();
         assert_eq!(reply["id"], "up", "{name}: {reply}");
 
-        let kept_input = if parent_ends {
-            child.kill().unwrap();
-            Some(input)
-        } else {
-            drop(input);
-            None
+        let kept_input = match end {
+            End::ParentEnds => {
+                child.kill().unwrap();
+                Some(input)
+            }
+            End::InputCloses => {
+                drop(input);
+                None
+            }
+            End::ExeReplaced => {
+                // An install writes a new file beside the old one and renames it into place.
+                let exe = exe.as_ref().unwrap();
+                let new = exe.with_extension("new");
+                std::fs::write(&new, "a new core").unwrap();
+                std::fs::rename(&new, exe).unwrap();
+                writeln!(input, r#"{{"id":"after","session":"s-1","op":"status"}}"#).unwrap();
+                writeln!(input, r#"{{"id":"later","session":"s-1","op":"status"}}"#).unwrap();
+                Some(input)
+            }
         };
         let (done, closed) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -193,14 +238,137 @@ fn serve_exits_when_its_harness_session_ends() {
             let _ = std::process::Command::new("kill").arg(&serve_pid).status();
         }
         drop(kept_input);
-        let _ = child.wait();
+        let status = child.wait();
         let rest = closed.unwrap_or_else(|_| {
             panic!("{name}: serve {serve_pid} still ran {TIMEOUT:?} after its session ended")
         });
-        assert!(
-            rest.is_empty(),
-            "{name}: {}",
-            String::from_utf8_lossy(&rest)
-        );
+        let rest = String::from_utf8_lossy(&rest);
+        if end == End::ExeReplaced {
+            let replies: Vec<Value> = rest
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            assert_eq!(replies.len(), 1, "{name}: {rest}");
+            assert_eq!(replies[0]["id"], "after", "{name}: {rest}");
+            assert_refusal(&replies[0], "core-replaced");
+            assert!(status.unwrap().success(), "{name}");
+        } else {
+            assert!(rest.is_empty(), "{name}: {rest}");
+        }
     }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    replaced_before_serve_records_its_identity();
+}
+
+// Hold the dynamic loader after it mapped the old executable, but before Rust starts.
+// This makes replacement before ExeIdentity::record deterministic.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn replaced_before_serve_records_its_identity() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
+
+    let repo = scratch_repo("serve-replaced-at-launch");
+    let folder = adlc_conformance::target_scratch!("serve-launch-gate");
+    let exe = folder.path.join("adlc-next");
+    let gate = folder.path.join("gate");
+    let ready = folder.path.join("ready");
+    let source = folder.path.join("gate.c");
+    let library = folder.path.join("gate.so");
+    std::fs::copy(BIN, &exe).unwrap();
+    std::fs::write(
+        &source,
+        r#"
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((constructor)) static void pause_before_main(void) {
+    unsetenv("LD_PRELOAD");
+    int ready = open(getenv("ADLC_TEST_READY"), O_CREAT | O_WRONLY, 0600);
+    if (ready >= 0) close(ready);
+    int gate = open(getenv("ADLC_TEST_GATE"), O_RDONLY);
+    if (gate >= 0) { char byte; (void)read(gate, &byte, 1); close(gate); }
+}
+"#,
+    )
+    .unwrap();
+    assert!(
+        Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .arg(&library)
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        Command::new("mkfifo")
+            .arg(&gate)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let template = support::command();
+    let mut command = Command::new(&exe);
+    for (key, value) in template.get_envs() {
+        match value {
+            Some(value) => command.env(key, value),
+            None => command.env_remove(key),
+        };
+    }
+    let mut child = command
+        .arg("serve")
+        .current_dir(&repo)
+        .env("LD_PRELOAD", &library)
+        .env("ADLC_TEST_GATE", &gate)
+        .env("ADLC_TEST_READY", &ready)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let until = Instant::now() + TIMEOUT;
+    while !ready.exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if !ready.exists() {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("the dynamic loader did not reach the launch gate");
+    }
+    let new = folder.path.join("new");
+    std::fs::write(&new, "replacement").unwrap();
+    std::fs::rename(&new, &exe).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&gate)
+        .unwrap()
+        .write_all(b"x")
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    writeln!(
+        input,
+        r#"{{"id":"launch","session":"s-1","op":"start","request":"Change a file"}}"#
+    )
+    .unwrap();
+    drop(input);
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let (sent, received) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = output.read_line(&mut line).map(|_| line);
+        let _ = sent.send(result);
+    });
+    let line = match received.recv_timeout(TIMEOUT) {
+        Ok(result) => result.unwrap(),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("serve did not answer after the launch gate: {error}");
+        }
+    };
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(reply["id"], "launch", "{reply}");
+    assert_refusal(&reply, "core-replaced");
+    assert!(child.wait().unwrap().success());
+    assert!(!repo.join(".git/adlc-next/runs").exists());
 }

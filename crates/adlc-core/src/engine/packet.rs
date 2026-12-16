@@ -153,7 +153,9 @@ impl Engine {
             }
         }
         // Plan approval belongs to the owner's exact prompt, not a relay child.
-        let can_relay = |q: &Question| !st.eval && !q.id.starts_with("approval-");
+        let can_relay = |q: &Question| {
+            !st.eval && !q.id.starts_with("approval-") && !crate::agent_question::marked(st, q)
+        };
         let approval_notice = if st.questions.iter().any(|q| q.id.starts_with("approval-")) {
             crate::test_command::notice(repo, st)?
         } else {
@@ -311,9 +313,15 @@ impl Engine {
         } else if late_test_first {
             instruction = format!("{PROOF_TREE} {instruction}");
         }
-        let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
+        let mut relay_state = st.clone();
+        relay_state
+            .questions
+            .retain(|q| !crate::agent_question::marked(st, q));
+        let question_prompt = (step == "questions")
+            .then(|| question_prompt(&relay_state))
+            .flatten();
         let question_page = (step == "questions")
-            .then(|| question_page(st, repo))
+            .then(|| question_page(&relay_state, repo))
             .flatten();
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
@@ -1151,6 +1159,33 @@ impl Engine {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(format!("{instruction}{text}"));
             packet["manualChecks"] = checks;
+        }
+        let marked: Vec<_> = st
+            .questions
+            .iter()
+            .filter(|q| crate::agent_question::marked(st, q))
+            .map(|q| q.id.as_str())
+            .collect();
+        if !marked.is_empty() {
+            let lead = if st.eval {
+                format!(
+                    "This eval cannot answer or confirm the marked agent-asked questions ({}). Leave them open; do not ask a person or take the earlier answers the agent reported. ",
+                    marked.join(", ")
+                )
+            } else if super::no_approve_action(st) {
+                format!("{} ", crate::agent_question::NATIVE_UNAVAILABLE)
+            } else {
+                format!(
+                    "For each question marked as asked by the agent ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Show confirmPage unchanged using openchamber_render. The page records the answer itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable, or the owner does not confirm, wait; do not accept the earlier answer the agent reported. ",
+                    marked.join(", ")
+                )
+            };
+            let rest = if relay_state.questions.is_empty() {
+                ""
+            } else {
+                packet["instruction"].as_str().unwrap_or_default()
+            };
+            packet["instruction"] = json!(format!("{lead}{rest}"));
         }
         Ok(packet)
     }

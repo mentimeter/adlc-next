@@ -30,6 +30,10 @@ pub struct Question {
     /// The planner recommends the option only because it has the smallest scope, not for its
     /// effect on users.
     pub scope_only: bool,
+    /// The agent reports asking the owner this question outside the core.
+    pub asked_by_agent: bool,
+    /// The agent's report of the owner's earlier words, not an independently verified answer.
+    pub earlier_answer: Option<String>,
 }
 pub enum Progress {
     Pass,
@@ -351,7 +355,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let invalid = || {
         io_problem(
             "questions.json",
-            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?} questions",
+            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?, askedByAgent?, earlierAnswer?} questions",
         )
     };
     let entries = value.as_array().ok_or_else(invalid)?;
@@ -368,6 +372,8 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "recommended",
                 "reason",
                 "scopeOnly",
+                "askedByAgent",
+                "earlierAnswer",
             ]
             .contains(&key.as_str())
         }) {
@@ -436,12 +442,42 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 ));
             }
         };
+        let asked_by_agent = match entry.get("askedByAgent") {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(vec![problem(
+                    "questions.json",
+                    format!("Question {id}: askedByAgent must be true or false."),
+                    format!(
+                        "For {id}, set askedByAgent to true when you already asked the owner this question outside the core. Put their exact choice in recommended when it matches an option, or in earlierAnswer when it does not. Otherwise remove the flag and earlierAnswer. Call done again."
+                    ),
+                )]);
+            }
+        };
+        let earlier_answer = match entry.get("earlierAnswer") {
+            None => None,
+            Some(Value::String(text)) if asked_by_agent && !text.trim().is_empty() => {
+                Some(text.clone())
+            }
+            Some(_) => {
+                return Err(vec![problem(
+                    "questions.json",
+                    format!(
+                        "Question {id}: earlierAnswer needs a non-empty string and askedByAgent: true."
+                    ),
+                    format!(
+                        "For {id}, set askedByAgent: true and put the owner's exact earlier choice in earlierAnswer, or remove earlierAnswer. Keep recommended valid, then call done again."
+                    ),
+                )]);
+            }
+        };
         let recommendation_problem = |message: &str| {
             vec![problem(
                 "questions.json",
                 format!("Question {id}: {message}"),
                 format!(
-                    "For {id}, set recommended to one non-empty string matching exactly one option (or a suggested free-text answer), remove repeated options, and give reason as one non-empty line. Call done again."
+                    "For {id}, set recommended to one non-empty string matching exactly one option (or a suggested free-text answer), remove repeated options, and give reason as one non-empty line. If the agent already asked the owner and their answer differs, set askedByAgent: true and put their exact words in earlierAnswer. Call done again."
                 ),
             )]
         };
@@ -476,6 +512,8 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             recommended: Some(recommended.into()),
             reason: Some(reason.into()),
             scope_only,
+            asked_by_agent,
+            earlier_answer,
         });
     }
     Ok(questions)
@@ -690,6 +728,8 @@ pub fn check_step_with_coverage(
                 recommended: None,
                 reason: None,
                 scope_only: false,
+                asked_by_agent: false,
+                earlier_answer: None,
             }])),
             approval::State::ChangeAsked => {
                 let id = approval::change_id(&covered);
@@ -702,6 +742,8 @@ pub fn check_step_with_coverage(
                         recommended: None,
                         reason: None,
                         scope_only: false,
+                        asked_by_agent: false,
+                        earlier_answer: None,
                     }]));
                 };
                 approval::record_change(state_dir, &covered, text)

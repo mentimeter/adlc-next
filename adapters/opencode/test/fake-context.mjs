@@ -88,7 +88,18 @@ export function fakeContext(directory, options = {}) {
     const event = { id: action.eventID ?? `event-${contextID}-${seq}`, created: action.created ?? Date.now(), type: "session.execution.succeeded", durable: { aggregateID: sessionID, seq: action.seq ?? seq, version: 1 }, data: { sessionID } };
     events.push({ event, handled }); wake?.();
   });
-  return { ctx, stop: () => controller.abort(), setAvailableTools: ids => { availableTools = ids; }, installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }), async drive(action) {
+  return { ctx, stop: () => controller.abort(), setAvailableTools: ids => { availableTools = ids; }, installLaterHook: () => ctx.tool.hook("execute.before", e => { if (e.input?.rejectAfterCheck) throw new Error("later hook rejected the call"); }),
+    async holdCall(action) {
+      let started, release;
+      const admitted = new Promise(resolve => { started = resolve; });
+      const released = new Promise(resolve => { release = resolve; });
+      const key = randomUUID();
+      gates.set(key, { started, released });
+      const result = call({ ...action, hold: key }).finally(() => gates.delete(key));
+      await admitted;
+      return { release, result };
+    },
+    async drive(action) {
     if (action.kind === "registered") return { tools: [...tools.keys()], commands: [...commands.keys()] };
     if (action.kind === "tool-schema") return tools.get(action.name ?? "adlc_next").input;
     if (action.kind === "tool-description") return tools.get(action.name ?? "adlc_next").description;

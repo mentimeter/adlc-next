@@ -23,6 +23,11 @@ fn opencode_shim_is_under_100_lines() {
     )
     .unwrap();
     assert_eq!(text, adlc_core::doctor::OPENCODE_PLUGIN);
+    let lifecycle = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/lifecycle.mjs"),
+    )
+    .unwrap();
+    assert_eq!(lifecycle, adlc_core::doctor::OPENCODE_LIFECYCLE);
     assert!(text.lines().count() < 100);
     for (index, line) in text.lines().enumerate() {
         assert!(
@@ -207,6 +212,34 @@ fn opencode_plugin_failure_causes() {
 }
 
 #[test]
+fn opencode_plugin_reloads_changed_code() {
+    let test =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/reload.test.mjs");
+    let output = match std::process::Command::new("node")
+        .arg("--test")
+        .arg(test)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_reloads_changed_code",
+                "the program `node`",
+                "Install Node 24.",
+            );
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn opencode_plugin_usage_reporting() {
     let test =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/usage.test.mjs");
@@ -368,7 +401,7 @@ fn opencode_shim_registers_tool_and_command() {
     };
     assert_eq!(
         r[0],
-        json!({"tools":["adlc_next"],"commands":["adlc-next"]})
+        json!({"tools":["adlc_next"],"commands":["adlc-next", "adlc-next-update"]})
     );
 }
 #[test]
@@ -1281,6 +1314,37 @@ fn opencode_outage_allows_writes_at_an_empty_git_folder() {
         return;
     };
     assert_eq!(r[0]["decision"], "allow", "{r:?}");
+}
+
+/// A core older than the run allows each call with a warning. Each session sees it once, and the
+/// calls pass.
+#[test]
+fn opencode_shows_a_stale_core_warning_once_per_session() {
+    let Some(r) = fake(
+        "stale-warning",
+        &[
+            json!({"tool":"write"}),
+            json!({"tool":"bash"}),
+            json!({"tool":"write","session":"s-2"}),
+            json!({"kind":"prompts"}),
+        ],
+    ) else {
+        return;
+    };
+    for reply in &r[..3] {
+        assert_eq!(reply["decision"], "allow", "{r:?}");
+    }
+    let notices = r[3].as_array().unwrap();
+    assert_eq!(notices.len(), 2, "{r:?}");
+    for (notice, session) in notices.iter().zip(["s-1", "s-2"]) {
+        assert_eq!(notice["kind"], "synthetic", "{notice}");
+        assert_eq!(notice["sessionID"], session, "{notice}");
+        assert_eq!(notice["resume"], false, "{notice}");
+        assert_eq!(
+            notice["text"],
+            "Synthetic run of a newer core. Update adlc-next."
+        );
+    }
 }
 
 #[test]

@@ -29,6 +29,7 @@ Doctor warns when OpenCode reads a different config folder, for example because 
 | `/adlc-next <request>` | Starts a run for the request. |
 | `/adlc-next` | Continues the run on this branch. On a branch with unchecked commits, it starts a run that checks them. |
 | `/adlc-next bug-report` | Loads the report skill, without starting a run. |
+| `/adlc-next-update [<target>]` | Opens the core's page that installs a new core. The target is `release [vX.Y.Z]`, `main`, `branch <name>`, `pr <number>` or `local <path>`. Without a target, it installs the newest release. |
 
 The agent talks to the core through the `adlc_next` tool. The tool forwards `start`, `next`, `done`, `answer`,
 `approve`, `confirm`, `status`, `why` and `rebase`. `approve` relays the owner's own chat words for a plan approval, a
@@ -111,7 +112,10 @@ cargo test -p adlc-core --test it dispatch_vectors::
 cargo test -p adlc-conformance adapter_binary_missing
 ```
 
-[`index.ts`](index.ts) only registers the OpenCode hooks. [`undo.mjs`](undo.mjs) holds what each hook does.
+[`index.ts`](index.ts) is a small loader. It registers the OpenCode hooks once and passes each call to
+[`undo.mjs`](undo.mjs), which holds what each hook does. When doctor installs a new `undo.mjs`, the loader loads it at
+the next hook call, without an OpenCode restart. See
+[plugin reload](../../docs/contract.md#check-the-setup-adlc-next-doctor).
 
 Node runs `index.ts` as plain JavaScript, without a TypeScript loader. Without Node, the local shim tests print a
 skip. In CI, they fail instead.

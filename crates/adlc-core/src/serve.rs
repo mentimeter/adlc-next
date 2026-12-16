@@ -4,9 +4,10 @@ use crate::engine::{Engine, ReplyBudget};
 use crate::refusal::Refusal;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How often serve checks that the process that started it still runs.
 const PARENT_CHECK: Duration = Duration::from_secs(1);
@@ -57,19 +58,104 @@ impl ParentWatch {
     }
 }
 
+/// The executable file that started serve, as it was at the start. An install renames a new
+/// file onto the same path, so the file there changes identity (contract §8, "The serve verb").
+pub struct ExeIdentity {
+    // None means Linux reported that the executable was already unlinked.
+    path: Option<PathBuf>,
+    file: FileId,
+}
+
+/// The facts of a file that an atomic replacement changes.
+#[derive(PartialEq, Eq)]
+struct FileId {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileId {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Some(Self {
+            #[cfg(unix)]
+            device: meta.dev(),
+            #[cfg(unix)]
+            inode: meta.ino(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        })
+    }
+}
+
+impl ExeIdentity {
+    /// The running executable now. `None` when its identity cannot be read: serve then
+    /// cannot report a replaced core.
+    pub fn record() -> Option<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            // procfs follows the executable held by the kernel, even after an atomic rename.
+            let file = FileId::of(Path::new("/proc/self/exe"))?;
+            let path = std::env::current_exe().ok()?;
+            let path = (!path.as_os_str().as_bytes().ends_with(b" (deleted)")).then_some(path);
+            Some(Self { path, file })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let path = crate::update::running_exe().ok()?;
+            let file = FileId::of(&path)?;
+            Some(Self {
+                path: Some(path),
+                file,
+            })
+        }
+    }
+
+    /// Whether the path now holds another file, or no file. One metadata call.
+    fn replaced(&self) -> bool {
+        self.path
+            .as_ref()
+            .and_then(|path| FileId::of(path))
+            .as_ref()
+            != Some(&self.file)
+    }
+}
+
+/// The reply to a request that a replaced core does not handle.
+fn replaced_reply(id: Value) -> Value {
+    with_id(
+        Refusal::new(
+            "core-replaced",
+            "A new adlc-next was installed after this adlc-next serve started, so this old serve did not handle the request and stopped.",
+            "Start adlc-next serve again and repeat the request. Nothing of it was done.",
+        )
+        .to_json(),
+        id,
+    )
+}
+
 /// Reads requests until the end of `input` and writes each reply, with the
 /// request's `id`, to `out`. A line that is not JSON gets a refusal with a
 /// null `id`, and serving goes on. Blank lines are skipped.
 pub fn serve(engine: &Engine, input: impl BufRead, out: impl Write) -> io::Result<()> {
-    serve_watched(engine, input, out, None)
+    serve_watched(engine, input, out, None, None)
 }
 
 /// [`serve`], which also stops after the reply in progress when `watch` finds the parent gone.
+/// When the file at `exe` changed, serve refuses the next request with `core-replaced`, unhandled,
+/// and stops.
 pub fn serve_watched(
     engine: &Engine,
     mut input: impl BufRead,
     mut out: impl Write,
     watch: Option<&ParentWatch>,
+    exe: Option<&ExeIdentity>,
 ) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
@@ -80,6 +166,15 @@ pub fn serve_watched(
         let text = String::from_utf8_lossy(&line);
         if text.trim().is_empty() {
             continue;
+        }
+        if exe.is_some_and(ExeIdentity::replaced) {
+            let id = serde_json::from_str::<Value>(&text)
+                .ok()
+                .and_then(|request| request.get("id").cloned())
+                .unwrap_or(Value::Null);
+            writeln!(out, "{}", replaced_reply(id))?;
+            out.flush()?;
+            return Ok(());
         }
         let busy = watch.map(|watch| watch.busy.lock().unwrap_or_else(|e| e.into_inner()));
         let reply = match serde_json::from_str::<Value>(&text) {

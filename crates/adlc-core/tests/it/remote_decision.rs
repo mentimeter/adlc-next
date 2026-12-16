@@ -1575,7 +1575,9 @@ release)
 esac
 "#;
 
-    const NEW_BINARY: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"adlc-next 9.9.9\" ;;\n  doctor) echo OK ;;\nesac\n";
+    // The release reports its own version and doctor result, then delegates serve to the core
+    // under test so a restarted process can check the recorded decisions.
+    const NEW_BINARY: &str = "#!/bin/sh\ncase \"$1\" in\n  --version) echo \"adlc-next 9.9.9\" ;;\n  doctor) echo OK ;;\n  serve) exec \"$UPDATE_TEST_CORE\" \"$@\" ;;\nesac\n";
 
     fn platform() -> &'static str {
         if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
@@ -1664,6 +1666,7 @@ esac
                     "UPDATE_FIXTURES",
                     self.root.join("fixtures").display().to_string(),
                 ),
+                ("UPDATE_TEST_CORE", support::BIN.to_owned()),
                 ("TMPDIR", self.root.join("tmp").display().to_string()),
             ]
         }
@@ -1797,8 +1800,21 @@ esac
             format!("{bytes}\n").as_bytes(),
             format!("{signature}\n").as_bytes(),
         );
-        let replay = model.one(Call::send("status"));
+        // The old serve refuses without handling the request. The harness starts the installed
+        // release and retries that same request, keeping the session and request id.
+        let request = || Call::send_with("status", json!({"id":"update-replay"}));
+        let replaced = model.one(request());
+        assert_eq!(replaced["refusal"]["code"], "core-replaced", "{replaced}");
+        assert!(replaced.get("remoteDecisions").is_none(), "{replaced}");
+        model.replay(vec![Call::Restart {
+            session: "s-1".into(),
+        }]);
+        let replay = model.one(request());
         assert_eq!(outcomes(&replay), ["remote-used"], "{replay}");
+        assert_eq!(
+            std::fs::read(&bed.installed).unwrap(),
+            NEW_BINARY.as_bytes()
+        );
 
         // A decision signed before the applied one never acts, whatever its ref name says: the
         // owner's latest install wins.
@@ -1818,6 +1834,10 @@ esac
                 .as_str()
                 .is_some_and(|reason| reason.contains("already applied an update-core")),
             "{older}"
+        );
+        assert_eq!(
+            std::fs::read(&bed.installed).unwrap(),
+            NEW_BINARY.as_bytes()
         );
     }
 

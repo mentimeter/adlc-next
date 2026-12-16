@@ -241,6 +241,7 @@ These fields are specific to the vectors:
 - In base-proof vectors, a null exit without a timeout means a signal. The exception is when tests are not required.
   Then neither run is needed.
 - Optional `runC` models the two Run C exports.
+- Optional `noTestRan` on a run means that its output shows no sign that a test ran.
 
 ### Pull request feedback
 

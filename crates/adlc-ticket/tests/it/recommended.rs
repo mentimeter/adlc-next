@@ -179,4 +179,86 @@ fn a_question_keeps_its_effects_and_scope_flag() {
     free["options"] = json!([]);
     free["scopeOnly"] = json!(true);
     assert!(matches!(check(free), Err(plan::CheckError::Problems(_))));
+    // A question that the agent asked before keeps its flag, with or without options.
+    for (name, options, flag, kept) in [
+        (
+            "with options",
+            options(&["CSV", "TSV"]),
+            json!(true),
+            Some(true),
+        ),
+        ("free text", json!([]), json!(true), Some(true)),
+        ("false", options(&["CSV", "TSV"]), json!(false), Some(false)),
+        (
+            "not a boolean",
+            options(&["CSV", "TSV"]),
+            json!("yes"),
+            None,
+        ),
+    ] {
+        let mut q = question();
+        q["options"] = options;
+        q["askedByAgent"] = flag;
+        match (check(q), kept) {
+            (Ok(plan::Progress::Ask(asked)), Some(kept)) => {
+                assert_eq!(asked[0].asked_by_agent, kept, "{name}");
+            }
+            (Err(plan::CheckError::Problems(problems)), None) => assert!(
+                problems
+                    .iter()
+                    .any(|p| p.message == "Question D1: askedByAgent must be true or false."),
+                "{name}: {problems:?}"
+            ),
+            _ => panic!("{name}: unexpected result"),
+        }
+    }
+    // A separate earlier answer belongs only to an explicitly marked question.
+    for (name, flag, earlier, valid) in [
+        (
+            "custom answer",
+            Some(true),
+            json!("CSV, with a header\nOnly for new rows."),
+            true,
+        ),
+        ("same as option", Some(true), json!("CSV"), true),
+        ("unmarked", None, json!("CSV, with a header"), false),
+        (
+            "false flag",
+            Some(false),
+            json!("CSV, with a header"),
+            false,
+        ),
+        ("empty", Some(true), json!(" \n "), false),
+        ("null", Some(true), Value::Null, false),
+        ("wrong type", Some(true), json!(["CSV"]), false),
+    ] {
+        let mut q = question();
+        if let Some(flag) = flag {
+            q["askedByAgent"] = json!(flag);
+        }
+        q["earlierAnswer"] = earlier.clone();
+        match check(q) {
+            Ok(plan::Progress::Ask(asked)) if valid => {
+                assert_eq!(
+                    asked[0].earlier_answer.as_deref(),
+                    earlier.as_str(),
+                    "{name}"
+                );
+                assert_eq!(asked[0].options, ["CSV", "TSV"], "{name}");
+                assert_eq!(asked[0].recommended.as_deref(), Some("CSV"), "{name}");
+            }
+            Err(plan::CheckError::Problems(problems)) if !valid => assert!(
+                problems
+                    .iter()
+                    .any(|p| p.message.contains("earlierAnswer") && p.next.contains("D1")),
+                "{name}: {problems:?}"
+            ),
+            _ => panic!("{name}: unexpected result"),
+        }
+    }
+    let mut q = question();
+    q["askedByAgent"] = json!(true);
+    q["earlierAnswer"] = json!("CSV, with a header");
+    q["recommended"] = json!("not an option");
+    refused(q, "recommended must match exactly one option");
 }

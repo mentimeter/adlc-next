@@ -122,7 +122,9 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
         fs::read_to_string(bed.home.join(".claude/adlc-next/hook.mjs")).unwrap(),
         HOOK
     );
-    assert!(bed.home.join(".claude/commands/adlc-next.md").is_file());
+    for command in ["adlc-next.md", "adlc-next-update.md"] {
+        assert!(bed.home.join(".claude/commands").join(command).is_file());
+    }
     let backup = bed.home.join(".claude/settings.json.adlc-next.bak");
     assert_eq!(fs::read_to_string(&backup).unwrap(), mine);
 
@@ -135,7 +137,9 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     bed.ok(&["disable"]);
     assert_eq!(Bed::read(&bed.user_settings()), users_settings());
     assert!(!bed.home.join(".claude/adlc-next/hook.mjs").exists());
-    assert!(!bed.home.join(".claude/commands/adlc-next.md").exists());
+    for command in ["adlc-next.md", "adlc-next-update.md"] {
+        assert!(!bed.home.join(".claude/commands").join(command).exists());
+    }
     let output = bed.ok(&["disable"]);
     assert!(!output.contains("Restart Claude Code"), "{output}");
 

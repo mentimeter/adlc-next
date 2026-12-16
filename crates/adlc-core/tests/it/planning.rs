@@ -680,7 +680,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}",
+        "{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}",
         "Recommend one option verbatim",
         "one-line reason",
         "quotes allowed",
@@ -1186,6 +1186,549 @@ fn a_free_text_question_gets_an_input_field_on_the_page() {
     assert!(
         instruction.starts_with("Ask the owner through questionPage."),
         "{instruction}"
+    );
+}
+
+/// A marked question needs the owner's click on the current core confirmation page.
+#[test]
+fn the_owner_confirms_a_question_that_the_agent_asked_before() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for case in [
+        "option",
+        "away",
+        "no-page",
+        "free",
+        "multiline",
+        "script-value",
+        "number",
+        "legacy-number",
+        "other",
+        "custom-earlier",
+        "custom-scope",
+        "custom-change",
+        "custom-away",
+        "custom-native",
+        "explicit-option",
+        "condition",
+        "external-note",
+        "envelope-note",
+        "legacy",
+        "native",
+    ] {
+        let away = matches!(case, "away" | "custom-away");
+        let native = matches!(case, "native" | "custom-native");
+        let page_available = case != "no-page" && !native;
+        let free = matches!(case, "free" | "multiline" | "script-value");
+        let mut model =
+            Model::builtin(&format!("questions-asked-by-agent-{case}")).with_personal_settings();
+        if away {
+            model.replay(vec![Call::write(
+                ".git/personal/settings.json",
+                json!({"owner":{"away":"5m"}}).to_string(),
+            )]);
+        }
+        let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        let mut questions = two_formats();
+        questions[0]["recommended"] = json!("TSV");
+        if free {
+            questions[0] = json!({"id":"D1","text":"Which file name? \u{202e}<b>text</b>","options":[],"recommended":match case { "multiline" => "rows\r\nlast.csv", "script-value" => "first</script><b>last</b>", _ => "rows.csv" },"reason":"Matches the export."});
+        }
+        if matches!(case, "number" | "legacy-number") {
+            questions[0] = json!({"id":"D1","text":"Which format?","options":[{"label":"#2 ","effect":"Uses the first format."},{"label":"Second","effect":"Uses the second format."}],"recommended":"#2 ","reason":"Keeps the earlier choice."});
+        }
+        questions[0]["askedByAgent"] = json!(true);
+        if matches!(
+            case,
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            questions[0]["recommended"] = json!("CSV");
+            questions[0]["earlierAnswer"] = json!("CSV, with a header\nOnly for new rows.");
+            if case == "custom-scope" {
+                questions[0]["scopeOnly"] = json!(true);
+            }
+        } else if case == "explicit-option" {
+            questions[0]["earlierAnswer"] = json!("CSV");
+        }
+        let earlier = questions[0]["earlierAnswer"]
+            .as_str()
+            .or_else(|| questions[0]["recommended"].as_str())
+            .unwrap()
+            .to_owned();
+        let (data, selected) = match case {
+            "away" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "CSV",
+            ),
+            "number" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "#2 ",
+            ),
+            "legacy-number" => (json!({"button":"Confirm answer","answer":"#2 "}), "#2 "),
+            "free" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"archive.csv","condition":""}),
+                "archive.csv",
+            ),
+            "multiline" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"rows\r\nlast.csv","condition":""}),
+                "rows\r\nlast.csv",
+            ),
+            "script-value" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"first</script><b>last</b>","condition":""}),
+                "first</script><b>last</b>",
+            ),
+            "other" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"Use a different format","condition":"Only on Tuesdays."}),
+                "Use a different format\n\nOnly on Tuesdays.",
+            ),
+            "custom-earlier" | "custom-scope" | "custom-away" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"CSV, with a header\nOnly for new rows.","condition":""}),
+                "CSV, with a header\nOnly for new rows.",
+            ),
+            "custom-change" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "TSV",
+            ),
+            "explicit-option" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "CSV",
+            ),
+            "condition" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"Only when it is safe."}),
+                "TSV\n\nOnly when it is safe.",
+            ),
+            "external-note" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"","note":"Keep the header."}),
+                "TSV\n\nKeep the header.",
+            ),
+            "envelope-note" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "TSV\n\nKeep the header.",
+            ),
+            "legacy" => (json!({"button":"Confirm answer","answer":"TSV"}), "TSV"),
+            _ => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "TSV",
+            ),
+        };
+        option_questions(&mut model, &run, questions);
+        if away {
+            age_question(&model, &run);
+        }
+        let packet = model.one(Call::send("next"));
+        assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
+        if matches!(
+            case,
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            assert_eq!(packet["questions"][0]["earlierAnswer"], earlier, "{packet}");
+            assert_eq!(
+                packet["questions"][0]["options"],
+                json!(["CSV", "TSV"]),
+                "{packet}"
+            );
+            assert_eq!(packet["questions"][0]["recommended"], "CSV", "{packet}");
+        }
+        assert!(
+            packet["instruction"].as_str().unwrap().contains(if native {
+                "native-question harness"
+            } else {
+                "If confirmPage or the page tool is unavailable"
+            }),
+            "{packet}"
+        );
+        if !away && page_available {
+            let ui = page_ui(&packet);
+            assert!(
+                !ui.contains(if free {
+                    "Which file name?"
+                } else {
+                    "Which format?"
+                }),
+                "{ui}"
+            );
+            assert!(ui.contains("Add a header row?"), "{ui}");
+        }
+        let relay = answer(&mut model, "D1", &earlier);
+        assert_eq!(relay["refusal"]["code"], "confirmation-required", "{relay}");
+        if native {
+            assert!(
+                relay["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("OpenCode with OpenChamber"),
+                "{relay}"
+            );
+            let unavailable = model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the answer"})));
+            assert_eq!(
+                unavailable["refusal"]["code"], "confirmation-unavailable",
+                "{unavailable}"
+            );
+            assert!(unavailable.get("forward").is_none(), "{unavailable}");
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
+            );
+            continue;
+        }
+        let forged = model.one(Call::send_with(
+            "confirm",
+            json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reply":"yes"}),
+        ));
+        assert_eq!(forged["refusal"]["code"], "confirmation-kind", "{forged}");
+        assert!(
+            run_state(&model, &run)["answers"]
+                .as_array()
+                .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
+        );
+        // Unmarked questions retain their ordinary answer path.
+        assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+        if !page_available {
+            model.one(Call::send("next"));
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            continue;
+        }
+        let ask = |model: &mut Model| {
+            model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the earlier choice"})))
+        };
+        if case == "custom-scope" {
+            let path = model
+                .repo
+                .join(format!(".adlc/changes/{run}/questions.json"));
+            let original = std::fs::read(&path).unwrap();
+            let mut altered: Value = serde_json::from_slice(&original).unwrap();
+            altered[0]["scopeOnly"] = json!(false);
+            std::fs::write(&path, altered.to_string()).unwrap();
+            let refused = ask(&mut model);
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-stale",
+                "{refused}"
+            );
+            assert!(refused.get("confirmPage").is_none(), "{refused}");
+            std::fs::write(&path, original).unwrap();
+        }
+        let old = ask(&mut model);
+        assert_eq!(old["ok"], true, "{old}");
+        let current = ask(&mut model);
+        assert_eq!(current["ok"], true, "{current}");
+        let html = current["confirmPage"]["parameters"]["html"]
+            .as_str()
+            .unwrap();
+        assert!(
+            html.contains("Earlier answer, as the agent reports it:"),
+            "{html}"
+        );
+        assert!(!html.contains("\nYour earlier choice:"), "{html}");
+        assert!(
+            html.contains("Only the answer and conditions you confirm here are recorded."),
+            "{html}"
+        );
+        let prompt = current["confirmPrompt"]["args"]["questions"][0]["question"]
+            .as_str()
+            .unwrap();
+        assert!(
+            prompt.contains("Earlier answer, as the agent reports it:"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Your earlier choice:"), "{prompt}");
+        assert!(
+            html.contains(if case == "multiline" {
+                r#"const initial="rows\r\nlast.csv""#
+            } else if case == "script-value" {
+                r#"const initial="first\u003c/script\u003e\u003cb\u003elast\u003c/b\u003e""#
+            } else if free {
+                r#"const initial="rows.csv""#
+            } else if matches!(case, "number" | "legacy-number" | "explicit-option") {
+                "value=\"0\" checked"
+            } else if matches!(
+                case,
+                "custom-earlier"
+                    | "custom-scope"
+                    | "custom-change"
+                    | "custom-away"
+                    | "custom-native"
+            ) {
+                "value=\"other\" checked"
+            } else {
+                "value=\"1\" checked"
+            }),
+            "{html}"
+        );
+        assert!(html.contains("Conditions or notes"), "{html}");
+        if !free {
+            assert!(html.contains("Other answer"), "{html}");
+        }
+        if matches!(
+            case,
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            assert!(
+                html.contains(r#"const initial="CSV, with a header\nOnly for new rows.""#),
+                "{html}"
+            );
+            assert!(
+                html.contains("CSV, with a header\\nOnly for new rows."),
+                "{html}"
+            );
+            if case == "custom-scope" {
+                assert!(html.contains("Smallest scope: CSV\nWhy:"), "{html}");
+                assert!(!html.contains("Planner recommendation:"), "{html}");
+            } else {
+                assert!(html.contains("Planner recommendation: CSV\nWhy:"), "{html}");
+                assert!(!html.contains("Smallest scope:"), "{html}");
+            }
+            assert!(html.contains("value=\"0\" aria-label=\"CSV\""), "{html}");
+            assert!(html.contains("value=\"1\" aria-label=\"TSV\""), "{html}");
+        }
+        if case == "script-value" {
+            assert_eq!(html.matches("</script>").count(), 1, "{html}");
+        }
+        if free {
+            assert!(html.contains("\\u{202E}&lt;b&gt;text&lt;/b&gt;"), "{html}");
+            assert!(!html.contains('\u{202e}'), "{html}");
+        }
+        let guard = model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"openchamber_render","args":current["confirmPage"]}),
+        ));
+        assert_eq!(guard["decision"], "allow", "{guard}");
+        let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
+            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
+            if matches!(case, "external-note" | "envelope-note")
+                && data["button"] == "Confirm answer"
+            {
+                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
+            }
+            let mut child = support::command()
+                .current_dir(&model.repo)
+                .env("ADLC_NEXT_STEP_TABLE", "planning")
+                .env(
+                    "ADLC_NEXT_SETTINGS",
+                    model.repo.join(".git/personal/settings.json"),
+                )
+                .args(["approve", "--chat"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(request.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let wrong_nonce = click(&model, &current["confirmPage"], json!([]), &data);
+        assert!(
+            wrong_nonce["text"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was signed or confirmed"),
+            "{wrong_nonce}"
+        );
+        let note_only = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &json!({"note":"Not a confirmation"}),
+        );
+        assert_eq!(
+            note_only["refusal"]["code"], "confirmation-invalid",
+            "{note_only}"
+        );
+        let stale = click(&model, &old["confirmPage"], json!(model.nonces()), &data);
+        assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+        let mut wrong_page = current["confirmPage"].clone();
+        wrong_page["parameters"]["html"] = json!(format!("{html} "));
+        let wrong = click(&model, &wrong_page, json!(model.nonces()), &data);
+        assert_eq!(wrong["refusal"]["code"], "confirmation-stale", "{wrong}");
+        assert!(
+            run_state(&model, &run)["answers"]
+                .as_array()
+                .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
+        );
+        let question_file = model
+            .repo
+            .join(format!(".adlc/changes/{run}/questions.json"));
+        let saved_questions = std::fs::read(&question_file).unwrap();
+        let changed_questions = if matches!(
+            case,
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            let mut changed: Value = serde_json::from_slice(&saved_questions).unwrap();
+            changed[0]["earlierAnswer"] = json!("A different earlier answer");
+            changed.to_string().into_bytes()
+        } else {
+            let mut changed = saved_questions.clone();
+            changed.push(b' ');
+            changed
+        };
+        std::fs::write(&question_file, &changed_questions).unwrap();
+        let changed = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &data,
+        );
+        assert_eq!(
+            changed["refusal"]["code"], "confirmation-stale",
+            "{changed}"
+        );
+        std::fs::write(&question_file, saved_questions).unwrap();
+        let mut current = ask(&mut model);
+        assert_eq!(current["ok"], true, "{current}");
+        if matches!(
+            case,
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            let state_file = model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json"));
+            let saved_state = std::fs::read(&state_file).unwrap();
+            let mut changed: Value = serde_json::from_slice(&saved_state).unwrap();
+            changed["questions"][0]["earlierAnswer"] = json!("A different earlier answer");
+            std::fs::write(&state_file, changed.to_string()).unwrap();
+            let refused = click(
+                &model,
+                &current["confirmPage"],
+                json!(model.nonces()),
+                &data,
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-stale",
+                "{refused}"
+            );
+            std::fs::write(&state_file, saved_state).unwrap();
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            current = ask(&mut model);
+            assert_eq!(current["ok"], true, "{current}");
+        }
+        if case == "number" {
+            let mut invalid = data.clone();
+            invalid["index"] = json!("9");
+            let refused = click(
+                &model,
+                &current["confirmPage"],
+                json!(model.nonces()),
+                &invalid,
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-invalid",
+                "{refused}"
+            );
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            current = ask(&mut model);
+            assert_eq!(current["ok"], true, "{current}");
+        }
+        if case == "external-note" {
+            let mut conflicting = data.clone();
+            conflicting["note"] = json!("Different note");
+            let refused = click(
+                &model,
+                &current["confirmPage"],
+                json!(model.nonces()),
+                &conflicting,
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-invalid",
+                "{refused}"
+            );
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            current = ask(&mut model);
+            assert_eq!(current["ok"], true, "{current}");
+        }
+        let confirmed = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &data,
+        );
+        assert_eq!(confirmed["ok"], true, "{confirmed}");
+        let replay = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &data,
+        );
+        assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
+        let state = run_state(&model, &run);
+        let recorded = state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["question"] == "D1")
+            .unwrap();
+        assert_eq!(recorded["text"], selected, "{state}");
+        assert_eq!(recorded["by"], "owner", "{state}");
+        let ticket = ticket(&model, &run);
+        let decision = ticket["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == "D1")
+            .unwrap();
+        assert_eq!(decision["answer"], selected, "{ticket}");
+    }
+    // Even a policy that settles ordinary planner questions leaves the marked one open.
+    let mut questions = two_formats();
+    questions[0]["askedByAgent"] = json!(true);
+    let (mut model, run) = proxy_model(
+        "agent-question-policy",
+        Some(json!({"level":"autonomous"})),
+        questions,
+    );
+    model.one(Call::send("next"));
+    let state = run_state(&model, &run);
+    assert!(
+        state["answers"]
+            .as_array()
+            .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1")),
+        "{state}"
+    );
+    assert!(
+        state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == "D2" && a["by"] == "policy"),
+        "{state}"
+    );
+    assert!(
+        state["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"] == "D1"),
+        "{state}"
     );
 }
 

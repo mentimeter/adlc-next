@@ -9,6 +9,30 @@ You approve the plan when it matters, and you decide whether to merge.
 > [Claude Code](https://code.claude.com), on macOS (Apple silicon) and Linux.
 > It supports Rust and TypeScript repositories. Start with a small repository and review every result.
 
+## Quick start
+
+You need:
+
+- macOS on Apple silicon, or Linux (x64 or arm64).
+- git, Rust 1.95 or newer from [rustup](https://rustup.rs), and the [GitHub CLI](https://cli.github.com) (`gh`),
+  signed in.
+- [OpenCode](https://opencode.ai), or OpenChamber connected to an OpenCode server.
+
+To install, run these commands in a terminal:
+
+```sh
+cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core
+adlc-next doctor
+```
+
+- Cargo builds `adlc-next` from the newest commit of `main`. The first build takes 3 to 5 minutes.
+- Doctor installs the OpenCode plugin. After the first install, restart OpenCode once.
+- To update, type `/adlc-next-update` in the chat, or run `adlc-next update main` or `adlc-next update <tag>` in a
+  terminal. Running OpenCode sessions then switch to the new core at their next request. A session that started with
+  an older plugin needs one OpenCode restart.
+
+Then continue with [try a first change](docs/getting-started.md), from step 2.
+
 ## Why it exists
 
 Software processes were built to catch human mistakes: people forget, get tired and skip steps.

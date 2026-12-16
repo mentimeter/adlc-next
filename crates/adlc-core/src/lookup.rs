@@ -46,6 +46,17 @@ impl<'a> StoreLookup<'a> {
         session: &'a str,
         parent: Option<&'a str>,
     ) -> Self {
+        Self::for_guard(repo, table, session, parent, false).0
+    }
+
+    /// Keep known runs when only newer writers prevent other states from loading.
+    pub(crate) fn for_guard(
+        repo: &'a Repo,
+        table: &'a StepTable,
+        session: &'a str,
+        parent: Option<&'a str>,
+        allow_stale: bool,
+    ) -> (Self, Option<Refusal>) {
         // Cache absent links too: shared ancestors cost one read per call.
         let mut parents = BTreeMap::new();
         let mut parent_of = |current: &str| {
@@ -124,22 +135,58 @@ impl<'a> StoreLookup<'a> {
             Ok(runs)
         });
         // A run that does not load may govern this caller. Deny, as for a damaged policy.
-        let runs = match state::damaged_run(&repo.common_dir) {
+        let mut warning = None;
+        let damaged = state::damaged_runs(&repo.common_dir).find(|refusal| {
+            if allow_stale && refusal.code == "core-too-old" {
+                warning.get_or_insert_with(|| refusal.clone());
+                false
+            } else {
+                true
+            }
+        });
+        let runs = match damaged {
             Some(refusal) => Err(Decision::Deny {
                 reason: refusal.message,
                 next: refusal.next,
             }),
             None => runs,
         };
-        Self {
-            repo,
-            table,
-            session,
-            runs,
-            eval: None,
-            harness: DEFAULT_HARNESS,
-            scratchpad: None,
+        (
+            Self {
+                repo,
+                table,
+                session,
+                runs,
+                eval: None,
+                harness: DEFAULT_HARNESS,
+                scratchpad: None,
+            },
+            warning,
+        )
+    }
+
+    /// Exclude only runs whose binding says this core is too old to judge them.
+    pub(crate) fn skip_stale_bindings(&mut self) -> Option<Refusal> {
+        let mut warning = None;
+        if let Ok(runs) = &mut self.runs {
+            let multiple = runs.len() > 1;
+            runs.retain(|run| {
+                let dir = state::run_dir(&self.repo.common_dir, &run.run);
+                if let Some(saved) = crate::writer::saved_state(&dir.join("state.json"))
+                    && let Err(mut refusal) =
+                        crate::writer::check(&saved, &run.run, &crate::writer::Writer::current())
+                    && refusal.code == "core-too-old"
+                {
+                    if multiple {
+                        refusal.message = format!("Run {}: {}", run.run, refusal.message);
+                    }
+                    warning.get_or_insert(refusal);
+                    return false;
+                }
+                true
+            });
         }
+        warning
     }
 
     /// Verify approvals with the process's eval mode.
@@ -163,21 +210,29 @@ impl<'a> StoreLookup<'a> {
 
     /// A wrong table must refuse, not look like a missing run (which allows writes).
     pub fn check_table_binding(&self) -> Result<(), Refusal> {
+        match self.table_binding_refusals().into_iter().next() {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
+        }
+    }
+
+    /// The refusal of each governing run whose step table binding fails, in run order.
+    pub(crate) fn table_binding_refusals(&self) -> Vec<Refusal> {
         let Ok(runs) = &self.runs else {
             // The decision returns the caller-chain denial unchanged.
-            return Ok(());
+            return Vec::new();
         };
+        let mut refusals = Vec::new();
         for run in runs {
             let dir = state::run_dir(&self.repo.common_dir, &run.run);
-            let checked = self.table.check_binding(&dir);
-            if let Err(mut refusal) = checked {
+            if let Err(mut refusal) = self.table.check_binding(&dir) {
                 if runs.len() > 1 {
                     refusal.message = format!("Run {}: {}", run.run, refusal.message);
                 }
-                return Err(refusal);
+                refusals.push(refusal);
             }
         }
-        Ok(())
+        refusals
     }
 
     /// The same distinct open runs used for path decisions, without resolving steps.

@@ -1,5 +1,5 @@
-//! The owner's page-confirmed install of a release or of the main branch, with fake `gh`, `cargo` and
-//! installed core programs.
+//! The owner's page-confirmed install of a release, the main branch, another branch, a pull request or a
+//! local clone, with fake `gh`, `cargo` and installed core programs.
 use crate::update::test_hooks;
 use crate::{engine::Engine, steps, testutil};
 use serde_json::{Value, json};
@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 
 const MAIN: &str = "1111111111111111111111111111111111111111";
 const MOVED: &str = "2222222222222222222222222222222222222222";
+const BRANCH: &str = "3333333333333333333333333333333333333333";
+const PR_HEAD: &str = "4444444444444444444444444444444444444444";
+const FORK_HEAD: &str = "5555555555555555555555555555555555555555";
 
 struct Fixture {
     _scratch: testutil::Scratch,
@@ -100,6 +103,10 @@ fn fixture_at(label: &str, install: &[&str]) -> Option<Fixture> {
     )
     .unwrap();
     set_main(&fix, MAIN);
+    set_commit(&fix, "try", BRANCH);
+    set_commit(&fix, PR_HEAD, PR_HEAD);
+    set_pull(&fix, 7, PR_HEAD, "feat/pr", crate::build_info::REPOSITORY);
+    set_pull(&fix, 8, FORK_HEAD, "main", "someone/adlc-next");
     let gh = format!(
         r#"#!/bin/sh
 FIX='{fix}'
@@ -109,6 +116,8 @@ if [ "$1" = api ]; then
     */releases/tags/*) f="$FIX/release-${{2##*/}}.json"; if [ -f "$f" ]; then cat "$f"; exit 0; fi; echo "HTTP 404: Not Found" >&2; exit 1;;
     */releases\?per_page=20) cat "$FIX/releases.json"; exit 0;;
     */commits/main) cat "$FIX/commit-main.json"; exit 0;;
+    */commits/*) f="$FIX/commits-${{2##*/}}.json"; if [ -f "$f" ]; then cat "$f"; exit 0; fi; echo "HTTP 404: Not Found" >&2; exit 1;;
+    */pulls/*) f="$FIX/pulls-${{2##*/}}.json"; if [ -f "$f" ]; then cat "$f"; exit 0; fi; echo "HTTP 404: Not Found" >&2; exit 1;;
   esac
   exit 1
 fi
@@ -177,6 +186,24 @@ fn set_main(fix: &Path, sha: &str) {
     std::fs::write(
         fix.join("commit-main.json"),
         json!({"sha":sha,"commit":{"committer":{"date":"2026-11-30T10:00:00Z"}}}).to_string(),
+    )
+    .unwrap();
+}
+
+/// The commit that `gh api .../commits/<name>` returns. `name` is the last part of a branch name, or a commit.
+fn set_commit(fix: &Path, name: &str, sha: &str) {
+    std::fs::write(
+        fix.join(format!("commits-{name}.json")),
+        json!({"sha":sha,"commit":{"committer":{"date":"2026-11-30T10:00:00Z"}}}).to_string(),
+    )
+    .unwrap();
+}
+
+fn set_pull(fix: &Path, number: u64, head: &str, branch: &str, repository: &str) {
+    std::fs::write(
+        fix.join(format!("pulls-{number}.json")),
+        json!({"number":number,"head":{"sha":head,"ref":branch,"repo":{"full_name":repository}}})
+            .to_string(),
     )
     .unwrap();
 }
@@ -467,10 +494,186 @@ fn unsupported_targets_and_installs_refuse_before_a_page() {
         ),
         (json!({"target":"release","tag":"v0.1.0"}), "update-current"),
         (json!({"target":"release","tag":"v9.9.9"}), "update-failed"),
+        (json!({"target":"main","path":"/tmp/x"}), "bad-request"),
+        (json!({"target":"branch"}), "bad-request"),
+        (
+            json!({"target":"branch","branch":"--upload-pack=x"}),
+            "bad-request",
+        ),
+        (
+            json!({"target":"branch","branch":"try","tag":"v0.2.0"}),
+            "bad-request",
+        ),
+        (json!({"target":"branch","branch":"gone"}), "update-failed"),
+        (json!({"target":"pr","pr":0}), "bad-request"),
+        (json!({"target":"pr","pr":"7"}), "bad-request"),
+        (json!({"target":"pr","pr":99}), "update-failed"),
+        // A pull request from a fork never builds from the page.
+        (json!({"target":"pr","pr":8}), "update-fork"),
+        (
+            json!({"target":"local","path":"relative/clone"}),
+            "bad-request",
+        ),
+        (json!({"target":"local","path":"/tmp/a\nb"}), "bad-request"),
+        (
+            json!({"target":"local","path":f.fix.join("no-such-clone")}),
+            "update-failed",
+        ),
+        // The fixture's repository has no commit, so its HEAD is not a commit.
+        (json!({"target":"local","path":f.top}), "update-failed"),
     ] {
         let reply = f.ask(params.clone());
         assert_eq!(reply["refusal"]["code"], code, "{params}: {reply}");
         assert!(reply.get("confirmPage").is_none(), "{reply}");
+        if code == "update-fork" {
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            assert!(
+                next.contains("install its branch by hand") && next.contains(FORK_HEAD),
+                "{reply}"
+            );
+        }
+    }
+}
+
+#[test]
+fn branch_pull_request_and_local_targets_build_the_shown_commit() {
+    let Some(f) = fixture("core-update-builds") else {
+        return;
+    };
+    let scratch = testutil::temp_repo("core-update-builds-clone");
+    let clone = scratch.to_path_buf();
+    std::fs::write(clone.join("kept.txt"), "one\n").unwrap();
+    testutil::git(&clone, &["add", "kept.txt"]).unwrap();
+    testutil::git(&clone, &["commit", "-qm", "First"]).unwrap();
+    let local = testutil::git(&clone, &["rev-parse", "HEAD"])
+        .unwrap()
+        .trim()
+        .to_owned();
+    // A change and a new file that are not committed: the build leaves them out.
+    std::fs::write(clone.join("kept.txt"), "two\n").unwrap();
+    std::fs::write(clone.join("new.txt"), "new\n").unwrap();
+    let github = format!(
+        "--git https://github.com/{} ",
+        crate::build_info::REPOSITORY
+    );
+    // (params, page line, page warning, source of the build, build label, built commit)
+    for (params, line, warning, source, label, commit) in [
+        (
+            json!({"target":"branch","branch":"feat/try"}),
+            format!("a build of branch feat/try at commit {BRANCH}"),
+            "even if the branch moves.",
+            github.clone(),
+            "feat/try",
+            BRANCH.to_owned(),
+        ),
+        (
+            json!({"target":"pr","pr":7}),
+            format!("a build of pull request #7 (branch feat/pr) at its head commit {PR_HEAD}"),
+            "even if the pull request gets new commits.",
+            github.clone(),
+            "feat/pr",
+            PR_HEAD.to_owned(),
+        ),
+        (
+            json!({"target":"local","path":clone}),
+            format!("at its HEAD commit {local}"),
+            "Uncommitted changes that the build leaves out: kept.txt, new.txt\n",
+            "--git file://".to_owned(),
+            "local",
+            local.clone(),
+        ),
+    ] {
+        set_commit(&f.fix, "try", BRANCH);
+        set_pull(&f.fix, 7, PR_HEAD, "feat/pr", crate::build_info::REPOSITORY);
+        let prompt = f.ask(params.clone());
+        assert_eq!(prompt["ok"], true, "{params}: {prompt}");
+        let text = shown(&prompt);
+        for part in [
+            line.as_str(),
+            warning,
+            "Warning: this builds code that may not be reviewed.",
+        ] {
+            assert!(text.contains(part), "{part}\n---\n{text}");
+        }
+        // The target moves after the page: the install still builds the commit that the page showed.
+        set_commit(&f.fix, "try", MOVED);
+        set_pull(&f.fix, 7, MOVED, "feat/pr", crate::build_info::REPOSITORY);
+        if params["target"] == "local" {
+            std::fs::write(clone.join("later.txt"), "later\n").unwrap();
+            testutil::git(&clone, &["add", "later.txt"]).unwrap();
+            testutil::git(&clone, &["commit", "-qm", "Later"]).unwrap();
+        }
+        let done = f.click(&prompt, super::YES);
+        assert_eq!(done["ok"], true, "{params}: {done}");
+        let args = std::fs::read_to_string(f.fix.join("cargo.args")).unwrap();
+        assert!(
+            args.contains(&format!("--rev {commit}")) && args.contains(&source),
+            "{params}: {args}"
+        );
+        assert!(
+            f.installed()
+                .contains(&format!("({label} {}", &commit[..8])),
+            "{params}: {}",
+            f.installed()
+        );
+        let said = done["text"].as_str().unwrap();
+        assert!(
+            said.contains(&format!("at commit {commit}."))
+                && said.contains(crate::update::RESTART_NOTICE),
+            "{said}"
+        );
+    }
+}
+
+#[test]
+fn the_update_command_names_the_confirm_params_of_its_target() {
+    for (arguments, params) in [
+        ("", Some(json!({"target":"release"}))),
+        ("  release ", Some(json!({"target":"release"}))),
+        (
+            "release v1.2.3",
+            Some(json!({"target":"release","tag":"v1.2.3"})),
+        ),
+        ("main", Some(json!({"target":"main"}))),
+        (
+            "branch feat/try",
+            Some(json!({"target":"branch","branch":"feat/try"})),
+        ),
+        ("pr 42", Some(json!({"target":"pr","pr":42}))),
+        ("pr #42", Some(json!({"target":"pr","pr":42}))),
+        (
+            "local /home/a/my clone",
+            Some(json!({"target":"local","path":"/home/a/my clone"})),
+        ),
+        ("release main", None),
+        ("release v1.2.3 extra", None),
+        ("branch", None),
+        ("branch -x", None),
+        ("pr", None),
+        ("pr 0", None),
+        ("pr forty", None),
+        ("local", None),
+        ("local relative/clone", None),
+        ("v1.2.3", None),
+        ("main now", None),
+        ("something else", None),
+    ] {
+        match (super::command_text(arguments), params) {
+            (Ok(text), Some(params)) => {
+                assert!(
+                    text.contains(&format!(
+                        "action confirm, kind {}, params {params},",
+                        super::KIND
+                    )),
+                    "{arguments:?}: {text}"
+                );
+            }
+            (Err(refusal), None) => {
+                assert_eq!(refusal.code, "bad-request", "{arguments:?}");
+                assert!(refusal.next.contains("pr <number>"), "{arguments:?}");
+            }
+            (result, params) => panic!("{arguments:?}: {result:?}, expected {params:?}"),
+        }
     }
 }
 
@@ -486,6 +689,13 @@ fn an_older_release_installs_from_a_page_that_warns_about_it() {
         text.contains("Warning: this release is older than the installed core (adlc-next 0.1.0)."),
         "{text}"
     );
+    assert!(
+        text.contains(
+            "the guard lets tool calls through, with a warning, for runs that a newer core saved"
+        ),
+        "{text}"
+    );
+    // The click is the owner's confirmation: no terminal is needed, unlike `adlc-next update` in a shell.
     let done = f.click(&prompt, super::YES);
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(f.installed(), "adlc-next 0.0.9");

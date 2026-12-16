@@ -30,7 +30,7 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `run-branch: warning:` | The current branch is under `adlc/`, and runs on this remote publish to the branch mirror there. `start` refuses on this branch. | See [a branch under adlc/](#a-branch-under-adlc). |
 | `git-history: warning:` | The clone is shallow, so `start` can fail to find the run base. | See [a shallow clone](#a-shallow-clone). |
 | `run-base: warning:` | The clone has a remote named `origin`, but no local ref of origin's default branch. `start` refuses here, because it cannot find the run base. | Run `git fetch origin`, then `git remote set-head origin --auto`. |
-| `plugin:` | The folder of the OpenCode plugin. | Nothing. |
+| `plugin:` | The folder of the OpenCode plugin. | On `installed` or `updated, restart OpenCode once`, restart OpenCode. |
 | `claude-code-hooks:` | Whether the Claude Code hooks are in place and can run. | On `not installed`, `missing` or `not active`, follow the printed fix. Then start a new Claude Code session. |
 | `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
 | `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next enable`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |

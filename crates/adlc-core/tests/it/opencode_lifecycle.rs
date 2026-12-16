@@ -13,6 +13,7 @@ const MANAGED: &[&str] = &[
     "skills/adlc-next-report-issue/SKILL.md",
     "skills/adlc-next-user-config/SKILL.md",
     "plugins/adlc-next/undo.mjs",
+    "plugins/adlc-next/lifecycle.mjs",
 ];
 
 struct Bed {
@@ -134,6 +135,10 @@ fn disable_is_idempotent_doctor_respects_it_and_enable_restores_integration() {
     assert_eq!(
         fs::read_to_string(bed.config.join(MANAGED[5])).unwrap(),
         adlc_core::doctor::OPENCODE_UNDO
+    );
+    assert_eq!(
+        fs::read_to_string(bed.config.join(MANAGED[6])).unwrap(),
+        adlc_core::doctor::OPENCODE_LIFECYCLE
     );
     let package: serde_json::Value =
         serde_json::from_slice(&fs::read(bed.config.join(MANAGED[1])).unwrap()).unwrap();
@@ -584,11 +589,13 @@ fn lifecycle_commands_refuse_symlinked_integration_directories() {
             for name in [
                 "index.ts",
                 "undo.mjs",
+                "lifecycle.mjs",
                 "package.json",
                 "binary.json",
                 "SKILL.md",
                 "adlc-next/index.ts",
                 "adlc-next/undo.mjs",
+                "adlc-next/lifecycle.mjs",
                 "adlc-next/package.json",
                 "adlc-next/binary.json",
                 "adlc-next-report-issue/SKILL.md",

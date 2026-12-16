@@ -19,6 +19,11 @@ const RECOVER = " Run adlc-next doctor or restart OpenCode. Call status before r
 // the protocol.
 const DEAD = "adlc-next did not answer after its time limit, so the plugin stopped it.";
 const BAD = "adlc-next sent a reply that is not JSON or breaks the protocol, so the plugin stopped it.";
+// A new install replaced the core's file, so the old serve stopped without handling the request.
+const REPLACED = "adlc-next was replaced by a new install, so its old serve stopped without handling the request.";
+// A reply whose code says that the core may not handle the request, while a newer core may.
+const replacedReply = r => r?.ok === false && r?.refusal?.code === "core-replaced";
+const tooOldReply = r => r?.ok === false && r?.refusal?.code === "core-too-old";
 // A line with no request id and a refusal: the core refused to serve, for example at its launch check. The error
 // quotes the core's own text, so the reader sees why.
 function refused(r) {
@@ -58,7 +63,7 @@ function heldNonces(directory) {
 }
 
 // `url` is the module URL of index.ts: binary.json lies beside it.
-export function plugin(ctx, url) {
+export function plugin(ctx, url, shared = {}) {
   const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
   const bin = () => coreBinary(url);
   const abort = new AbortController();
@@ -69,7 +74,8 @@ export function plugin(ctx, url) {
     AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
     ctx.session.get({ sessionID }).then(ok, no);
   });
-  const calls = toolCalls();
+  // The loader keeps the bookkeeping through code reloads, until the plugin closes.
+  const calls = toolCalls(shared.calls ??= new Map());
   const usage = usageReports(ctx, core.ask, look, abort.signal);
   const chat = chatCommand(bin, opts);
   const titles = sessionTitles(ctx, abort.signal);
@@ -117,9 +123,20 @@ export function plugin(ctx, url) {
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },
   });
+  // The core reads the target from the arguments and says which page to open.
+  const update = () => ({
+    name: "adlc-next-update",
+    description: "Install a new adlc-next core: a release, main, a branch, a pull request or a local clone.",
+    execute: async ({ sessionID, prompt, delivery }) => {
+      const r = await core.ask(sessionID, "command", { name: "adlc-next-update", arguments: prompt.text });
+      if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
+      await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
+    },
+  });
   const wake = turnEnded(ctx, core.ask, wakes, titles, tasks, undo);
   return {
-    before, after, tool, command,
+    // A loader from before `commands` asks only for `command`.
+    before, after, tool, command, commands: () => [command(), update()],
     observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo),
     close: () => {
       abort.abort();
@@ -146,39 +163,58 @@ function coreRouter(bin, opts, wakes, notices, signal) {
     }
     return main.connection();
   };
-  const ask = async (session, op, args = {}, c, after) => {
+  // A request that a replaced or older running core did not handle goes once to a new core.
+  const ask = async (session, op, args = {}, c, after, retried = false) => {
     c ??= await connection(op, args);
-    if (c.failure) throw c.failure;
-    const id = ++serial, { pending } = c;
-    return new Promise((resolve, reject) => {
-      pending.set(id, {
-        op, after, resolve, reject, sent: Date.now(), budgetPhase: 0, timeout: 10000, canPublish: /^(start|done)$/.test(op),
+    try {
+      if (c.failure) throw c.failure;
+      const id = ++serial, { pending } = c;
+      return await new Promise((resolve, reject) => {
+        pending.set(id, {
+          op, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000,
+          canPublish: /^(start|done)$/.test(op),
+        });
+        if (pending.size === 1) c.arm();
+        c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
       });
-      if (pending.size === 1) c.arm();
-      c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
-    });
+    } catch (error) {
+      if (retried || !(error?.replaced || error?.stale)) throw error;
+      return ask(session, op, args, undefined, after, true);
+    }
   };
   return { connection, ask, stop: () => { main.stop(); quick?.stop(); } };
 }
 
 // The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
 // raise the time limit of the first request with a reply budget line. A missing, stopped or invalid core
-// fails every waiting request; a later call starts a new core at least five seconds after the failure.
+// fails every waiting request; a later call starts a new core at least five seconds after the failure. A
+// core that a new install replaced fails its waiting requests as replaced, and the next call starts the new
+// core at once. A running core that answers `core-too-old` retires: it finishes its waiting requests, and the
+// next call starts a new core.
 function coreConnection(bin, opts, notices, signal, wakes) {
   let core;
+  const retired = new Set();
   const start = () => {
     const pending = new Map(), c = core = { pending };
     let child, lines, timer, stall, exited, late, spawned = false, closed = false, answered = false;
-    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode), detail = "") => {
-      if (c !== core || c.failure) return;
-      c.failure = new Error(spawned ? why + RECOVER + detail : INSTALL);
+    // `down` marks a failure of the core itself, so the guard applies the outage rule.
+    const stop = c.stop = (why = gone(child?.exitCode, child?.signalCode), detail = "", mark = {}) => {
+      if (c.failure) return;
+      c.failure = Object.assign(new Error(spawned ? why + RECOVER + detail : INSTALL), { down: true }, mark);
       c.failedAt = Date.now();
-      for (const t of [timer, stall, exited, ...(wakes?.values() ?? [])]) clearTimeout(t);
-      wakes?.clear();
+      retired.delete(c);
+      for (const t of [timer, stall, exited, ...(c === core ? wakes?.values() ?? [] : [])]) clearTimeout(t);
+      if (c === core) wakes?.clear();
       for (const p of pending.values()) p.reject(c.failure);
       pending.clear();
       lines?.close();
       child?.kill();
+    };
+    // A retired core gets no new request. It stops once it has answered the waiting ones.
+    c.retire = () => {
+      c.retired = true;
+      retired.add(c);
+      if (!pending.size) stop();
     };
     const stalled = p => stop(DEAD, timeoutDetail(p, pending));
     try {
@@ -225,9 +261,11 @@ function coreConnection(bin, opts, notices, signal, wakes) {
       }
     };
     lines.on("line", line => {
-      if (c !== core || c.failure) return;
+      if (c.failure) return;
       try {
         const r = JSON.parse(line), p = pending.get(r?.id), head = r?.id === pending.keys().next().value;
+        // The core stopped before it handled the request, so every waiting request may go to the new core.
+        if (replacedReply(r)) return stop(REPLACED, "", { replaced: true });
         const refusal = refused(r);
         if (refusal) return stop(refusal);
         if (!p || (late != null && r.id !== late)) return stop(BAD);
@@ -251,10 +289,17 @@ function coreConnection(bin, opts, notices, signal, wakes) {
         pending.delete(r.id);
         // The first answer starts the limit of the oldest request, also when it answers a newer one.
         if (head || first) c.arm();
+        // A core that answered before and now finds the run newer than itself is an old core that runs on
+        // after an install. The request goes once to a new core.
+        if (!first && tooOldReply(r) && !c.retired && !p.retried) {
+          c.retire();
+          return p.reject(Object.assign(new Error(r.refusal.message ?? "core-too-old"), { stale: true, reply: r }));
+        }
         try {
           p.after?.(r);
         } catch {}
         p.resolve(r);
+        if (c.retired && !pending.size) stop();
       } catch {
         stop(BAD);
       }
@@ -262,12 +307,19 @@ function coreConnection(bin, opts, notices, signal, wakes) {
   };
   start();
   const connection = async () => {
-    if (core.failure && !signal.aborted && Date.now() - core.failedAt >= 5000) start();
+    const due = core.retired || (core.failure && (core.failure.replaced || Date.now() - core.failedAt >= 5000));
+    if (due && !signal.aborted) start();
     const c = core;
     await c.ready;
     return c;
   };
-  return { connection, get pending() { return core.pending; }, stop: () => core.stop() };
+  return {
+    connection, get pending() { return core.pending; },
+    stop: () => {
+      for (const c of retired) c.stop();
+      core.stop();
+    },
+  };
 }
 
 // Whether a reply budget line `r` is valid for the waiting request `p`. Only the first request gets one. Its
@@ -283,8 +335,7 @@ function budget(r, p, head) {
 
 // The tool calls that OpenCode has started and not finished, by call. `done` waits for the calls of its
 // own message, so it reads their effects. A call that the guard has not admitted within 10 s is dropped.
-function toolCalls() {
-  const calls = new Map();
+function toolCalls(calls) {
   const id = e => JSON.stringify([e.sessionID, e.messageID, e.id, e.tool]);
   const scope = e => JSON.stringify([e.sessionID, e.messageID]);
   const tracked = e => !["adlc_next", "execute"].includes(e.tool);
@@ -332,9 +383,12 @@ function toolCalls() {
 }
 
 // The `execute.before` hook: the core allows or denies every tool call. While the core is down, every tool
-// works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8).
+// works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8). An
+// allow with a `warning`, from a core older than the run, shows that warning once per session.
 function guard(ctx, { core, look, calls, undo, notices }) {
-  const parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
+  const notify = (sessionID, text) =>
+    void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
+  const warned = new Set(), parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
   return async e => {
     calls.prune();
@@ -355,8 +409,12 @@ function guard(ctx, { core, look, calls, undo, notices }) {
           r.next ?? r.refusal?.next ?? "Call adlc_next with action next.",
         ].join(" "));
       }
+      if (typeof r.warning === "string" && r.warning && !warned.has(sessionID)) {
+        warned.add(sessionID);
+        notify(sessionID, r.warning);
+      }
     } catch (error) {
-      const down = c?.failure && error === c.failure;
+      const down = error?.down === true;
       const read = isRead(tool) && !evalMode;
       if (!down || evalMode || tool === "adlc_next") {
         calls.finish(e);
@@ -364,8 +422,7 @@ function guard(ctx, { core, look, calls, undo, notices }) {
       }
       if (!read && !notices.has(sessionID)) {
         notices.add(sessionID);
-        const text = `${error.message} Tools still work, but the guard cannot check them until adlc-next answers.`;
-        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
+        notify(sessionID, `${error.message} Tools still work, but the guard cannot check them until adlc-next answers.`);
       }
     }
     calls.admit(e, entry);
