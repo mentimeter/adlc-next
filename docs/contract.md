@@ -9463,6 +9463,7 @@ the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crate
 |---|---|
 | `step` | The step that the running `done` checks, from its marker. |
 | `since` | When the `done` call took the lock. |
+| `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
 | `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
@@ -9489,9 +9490,11 @@ While a `done` runs, the MCP server's still-running reply and the Claude Code tu
 answers what runs and how long it takes.
 
 The `sessionTitle` of such a `status` names the running check after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · Export rows`. The check is `Mutation` with `mutants`, the step id as words, such as
-`Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. It has no `⏳`: that mark is only for a wait for
-a person. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
+`#242 · P4 Build · Mutation 4/14 · 1h 05m · Export rows`. The check is `Mutation` with `mutants`, the step id as
+words, such as `Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. From the first full minute of
+`elapsedMs`, the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It has no `⏳`: that mark
+is only for a wait for a person. The test `check_labels_name_the_running_check_its_mutant_progress_and_its_time` in
+[session_title.rs](../crates/adlc-core/src/session_title.rs) pins these words. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
 than 5 s, and sets that title. The reply of `done` sets the usual title again.
 
 #### Time limits for `start` and `done`

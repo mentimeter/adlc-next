@@ -94,6 +94,7 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
     let mut check = json!({
         "step": marker["step"],
         "since": marker["startedAt"],
+        "elapsedMs": marker["startedAt"].as_u64().map(|since| now.saturating_sub(since)),
         "command": command,
         "finished": finished,
     });
@@ -231,8 +232,13 @@ mod tests {
         assert_eq!(running_step(&dir), None);
     }
 
+    fn marker_started(dir: &Path) -> u64 {
+        let marker: Value = serde_json::from_slice(&std::fs::read(path(dir)).unwrap()).unwrap();
+        marker["startedAt"].as_u64().unwrap()
+    }
+
     #[test]
-    fn the_running_check_carries_the_mutant_progress_when_the_record_has_it() {
+    fn the_running_check_carries_the_mutant_progress_and_the_time_since_it_began() {
         for (record, expected) in [
             (
                 json!({"running": null, "finished": [], "mutants": {"completed": 4, "total": 14}}),
@@ -251,8 +257,11 @@ mod tests {
                 record.to_string(),
             )
             .unwrap();
-            let check = running_check(&dir, crate::engine::now_millis()).unwrap();
+            let since = marker_started(&dir);
+            let check = running_check(&dir, since + 252 * 60_000).unwrap();
             assert_eq!(check["mutants"], expected, "{record}");
+            assert_eq!(check["since"], since);
+            assert_eq!(check["elapsedMs"], 252 * 60_000);
             assert_eq!(check["step"], "mutation");
         }
     }

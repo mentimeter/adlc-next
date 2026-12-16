@@ -491,7 +491,8 @@ impl Engine {
                 let mutants = check["mutants"]["completed"]
                     .as_u64()
                     .zip(check["mutants"]["total"].as_u64());
-                let label = crate::session_title::check_label(step, mutants);
+                let elapsed_ms = check["elapsedMs"].as_u64().unwrap_or(0);
+                let label = crate::session_title::check_label(step, mutants, elapsed_ms);
                 self.add_checking_title(&mut reply, &st, &repo, &session, &label);
             }
             reply["runningCheck"] = check;
