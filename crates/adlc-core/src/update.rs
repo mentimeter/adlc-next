@@ -1323,8 +1323,8 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Fail
     Ok(())
 }
 
-/// What every successful install says: the restart that loads the new core, and the risk until then.
-pub(crate) const RESTART_NOTICE: &str = "Restart every OpenCode instance that uses this adlc-next to load the new core and plugin. Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary; the two versions can disagree about run state and rules. Restart when no step is running. Nothing restarts on its own.";
+/// What every successful install says: running sessions switch to the new core on their next request.
+pub(crate) const RESTART_NOTICE: &str = "Running OpenCode instances switch to the new core at their next adlc-next request, without a restart. An instance keeps the plugin code that it loaded until OpenCode restarts. The first install of the plugin always needs an OpenCode restart.";
 
 /// Run the new binary's `doctor` with its output in a file, and stop it after `limit`. Returns whether it
 /// passed, and the last lines of its output.

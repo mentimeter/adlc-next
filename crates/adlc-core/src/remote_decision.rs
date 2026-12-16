@@ -1678,7 +1678,7 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
                 "Downgrade: not allowed. The agent's core refuses this release when it is older than the running core."
             };
             let shown = format!(
-                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) as the core of the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n{downgrade}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, every session that uses this core must restart to load it.",
+                "Run: {run}\nRepository: {repository}\nAction: install adlc-next {} ({kind}, version {}) as the core of the machine that holds the run.\nTarget: {target}\nDownload: {}, SHA-256 {} as the release's checksum files list it\nExecutable: SHA-256 {binary}\n{downgrade}\n\nThe agent's core installs only an executable with this SHA-256, at its next call for the run while the run waits for the owner, is stopped or is finished, within one hour. It refuses the decision otherwise.\nAfter the install, a running OpenCode session switches to it at its next request. A session of another harness must restart to load it.",
                 release.tag, release.version, fetched.asset, fetched.sha256
             );
             decision.downgrade = request.downgrade.then_some(true);

@@ -1127,7 +1127,7 @@ esac
         );
         assert!(log.contains("new doctor ran"), "{log}");
         assert!(text.contains("Installed adlc-next 9.9.9"), "{text}");
-        assert!(text.contains("Restart every OpenCode instance"), "{text}");
+        assert!(text.contains("switch to the new core"), "{text}");
         assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
     }
 

@@ -6560,12 +6560,15 @@ notice) and bold text. The restart notice shows its first sentence in bold and w
 terminal view. Off a terminal, the lines stay plain. A branch build gives cargo the install folder's `bin` last on
 `PATH`, so cargo does not warn that the folder is missing from `PATH`.
 
-**Restart.** A successful install says that every OpenCode instance that uses this binary must restart to load the
-new core and plugin.
+**Restart.** A running OpenCode instance switches to the new core at its next request, without a restart. A
+successful install says so in its restart notice.
 
-- Until an instance restarts, it keeps the old core and plugin in memory, while new commands run the new binary.
-  The two versions can disagree about run state and rules.
-- Nothing restarts on its own. A restart of one child session does not reload the plugin or other instances.
+- The old `adlc-next serve` of each instance finds the replaced file at its next request. It refuses that request
+  unhandled and stops (§8, "The serve verb"). The plugin then starts the new core and sends the request again
+  (§7.3, "A replaced core").
+- An instance keeps the plugin code that it loaded until OpenCode restarts.
+- The first install of the plugin always needs an OpenCode restart, because OpenCode loads plugins when it starts.
+- A Claude Code session keeps its loaded MCP server until it restarts. Its hooks start the new binary at each call.
 
 **Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
 
@@ -8627,7 +8630,8 @@ The plan approval question has its own command, `approve --remote`. Other owner 
    executable and computes its SHA-256. The agent's machine never supplies this value.
 3. It shows the run, the repository, the tag, the version, `stable` or `pre-release`, the target, the download and
    its SHA-256, the executable's SHA-256, and whether a downgrade is allowed. It says that the agent's core installs only an executable with this
-   SHA-256, within one hour, and that each session that uses the core must restart to load it.
+   SHA-256, within one hour. It also says that a running OpenCode session switches to the new core at its next
+   request, and that a session of another harness must restart to load it.
 4. It asks the owner to type `update-core`.
 
 A branch build has no remote form. A build of a commit is not the same file on two machines, so the owner's machine
@@ -12522,6 +12526,23 @@ A late reply still settles the adapter's own records, though the request was alr
 - A late `start` reply settles the saved request text by the rules of "The `command` reply" (§8).
 - A late `start` reply that opens a run, or a late `answer` that resumes a start, records the run for undo reports.
 
+#### A replaced core
+
+An install can replace the core while a harness runs (§7.1, "Update the core"). The OpenCode adapter then switches
+to the new core without a restart:
+
+| Reply | What the adapter does |
+|---|---|
+| `core-replaced` | It stops that core. Every request that waited on it fails as replaced. The next call starts the new core at once, without the wait of five seconds. |
+| `core-too-old`, from a core that answered an earlier request | It sends that core no new request. The core answers the requests that wait on it, then the adapter stops it. The next call starts a new core. |
+| `core-too-old`, from a new core, or to a request that the adapter already sent again | It returns the refusal. |
+
+- The adapter sends each such request once more, on a new core. A `core-replaced` reply means that the core did not
+  handle the request (§8, "The serve verb"), so the request is safe to send again.
+- A request goes to a new core at most once. When the new core fails as well, the adapter returns that failure.
+- A core that answers `core-too-old` to its first request is new. The run then needs a newer core than the installed
+  one, so the adapter returns the refusal.
+
 ### 7.4 Handoffs
 
 The core decides every handoff. The main agent never chooses a model. A run uses a mid-strength main agent, subagents
@@ -13497,7 +13518,8 @@ down.
   `claude-code.binary-missing.eval-denies-reads` [vector](../conformance/vectors/adapter/claude-code.jsonl) pins this
   rule.
 - The owner restores the core, for example with `adlc-next doctor`. The adapter retries the core on a later call, at
-  least five seconds after the failure.
+  least five seconds after the failure. A core that a new install replaced is the exception: the next call starts the
+  new core at once (§7.3, "A replaced core").
 
 #### Native owner questions
 
@@ -14386,6 +14408,15 @@ agent command.
   - On Unix, it also stops when the process that started it ends, even when another process keeps its input open.
     It checks once a second. A request in progress finishes first.
   - Windows has only the first rule.
+- Serve also stops when an install replaced its executable file, so a harness switches to the new core without a
+  restart:
+  - At its start, serve records the file at the path of the running executable: its device and inode on Unix, its
+    length and its modification time.
+  - Before it handles each request, serve reads these facts again. When they differ, or the path holds no file, it
+    does not handle the request. It replies `core-replaced` with the request's `id`, and exits 0 without reading
+    more lines.
+  - So no request after the replacement runs in the old core, and a retry on a new serve is safe.
+  - When serve cannot record the file at its start, it makes no such check.
 - The `serve_exits_when_its_harness_session_ends` test in [serve.rs](../crates/adlc-core/tests/it/serve.rs) pins
   these stop rules.
 - The `tool-before.serve-verb*` [vectors](../conformance/vectors/path-rules/tool-before.jsonl) and

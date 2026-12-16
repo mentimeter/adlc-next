@@ -19,7 +19,8 @@ const causes = {
   refusal: /adlc-next refused to serve:/,
 };
 
-async function exercise(t, mode, args, queued = 0) {
+// `mode` names the fake core mode, or one mode per serve start. `received` gets the ops that each serve received.
+async function exercise(t, mode, args, queued = 0, received = []) {
   const dir = await mkdtemp(join(tmpdir(), "adlc-failure-cause-"));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
@@ -28,18 +29,23 @@ async function exercise(t, mode, args, queued = 0) {
   let answered = false;
   const sent = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, argv, opts) => {
+    const ops = [], current = Array.isArray(mode) ? mode[received.length] ?? "normal" : mode;
+    received.push(ops);
+    // Each new core starts with its own first-answer wait.
+    answered = false;
     // The first reply takes longer than the shortened limit, as on a loaded runner.
-    const child = spawn(process.execPath, [fixture, mode, "0", "150", "[]", ...argv], opts);
+    const child = spawn(process.execPath, [fixture, current, "0", "150", "[]", ...argv], opts);
     // This listener runs before the shim reads the line, so the next request limit sees the flag.
     child.stdout.once("data", () => { answered = true; });
-    if (queued) {
+    {
       const write = child.stdin.write.bind(child.stdin);
       t.mock.method(child.stdin, "write", (line, ...rest) => {
         const { op } = JSON.parse(line);
+        ops.push(op);
         if (op === args.action) sent.resolve();
         // The fake core skips the silent request and would answer the commands out of order.
         // Leave those commands pending in the plugin, as a serial core would.
-        if (op === "command") return true;
+        if (queued && op === "command") return true;
         return write(line, ...rest);
       });
     }
@@ -49,10 +55,12 @@ async function exercise(t, mode, args, queued = 0) {
   // Shorten the 10 s request limit and the 60 s stall only after the fake core has answered once. A loaded
   // runner can take longer than a short limit to start the fake core, and the first limit would then fire
   // before the core exits or replies. The 60 s first-answer wait is shortened only for a silent core, which
-  // never answers. Other timers keep their length.
-  const nativeSetTimeout = globalThis.setTimeout, silent = mode === "silent";
-  t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) =>
-    nativeSetTimeout(fn, (ms === 10000 && answered) || (ms === 60000 && (answered || silent)) ? 50 : ms, ...rest));
+  // never answers. Other timers keep their length. A call with one mode per core expects replies, so it keeps
+  // every limit: a short limit could fire on a loaded runner.
+  const nativeSetTimeout = globalThis.setTimeout, silent = mode === "silent", short = !Array.isArray(mode);
+  // Restored in this call, so a second call in the same test does not leave the first call's timer behind.
+  const timers = t.mock.method(globalThis, "setTimeout", (fn, ms, ...rest) =>
+    nativeSetTimeout(fn, short && ((ms === 10000 && answered) || (ms === 60000 && (answered || silent))) ? 50 : ms, ...rest));
   syncBuiltinESMExports();
   const fake = fakeContext(dir);
   let cleanup;
@@ -71,6 +79,7 @@ async function exercise(t, mode, args, queued = 0) {
     fake.stop();
     await cleanup?.();
     await Promise.all(closed);
+    timers.mock.restore();
     mock.mock.restore();
     syncBuiltinESMExports();
     await rm(dir, { recursive: true, force: true });
@@ -144,3 +153,22 @@ test("a core that refuses at start shows its refusal text", async t => {
     assert.match(message, recovery);
   }
 });
+
+// A core that a new install replaced, or an old core that runs on after one, hands the request once to a new core.
+const switches = [
+  { name: "a replaced core", modes: ["replaced"], ok: true },
+  { name: "an old core that answered before", modes: ["too-old"], ok: true },
+  { name: "a new core that is also older than the run", modes: ["too-old", "too-old-always"], ok: false },
+];
+for (const row of switches) {
+  test(`${row.name} hands the request once to a new core`, async t => {
+    const received = [], started = Date.now();
+    const value = await exercise(t, row.modes, { action: "status" }, 0, received);
+    const elapsed = Date.now() - started;
+    // The first serve checked the call, then got the status request; the second serve got only the retry.
+    assert.deepEqual(received, [["tool-before", "status"], ["status"]], row.name);
+    assert.ok(elapsed < 5000, `${row.name}: the new core started after ${elapsed} ms`);
+    if (row.ok) assert.equal(value.result.ok, true, `${row.name}: ${JSON.stringify(value)}`);
+    else assert.equal(value.result.refusal?.code, "core-too-old", `${row.name}: ${JSON.stringify(value)}`);
+  });
+}
