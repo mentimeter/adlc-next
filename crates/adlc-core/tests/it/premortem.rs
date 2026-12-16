@@ -207,8 +207,9 @@ fn a_failed_call_hands_over_to_the_harness() {
     let Outcome::NotReady { message, next } = outcome else {
         panic!("expected privacy refusal, got {outcome:?}");
     };
-    assert!(message.contains("no verified direct gateway route"));
-    assert!(next.contains("re-pin") && next.contains("start a new"));
+    assert!(message.contains("queued premortem harness handoff"));
+    assert!(next.contains("stop this run") && next.contains("start a new run"));
+    assert!(next.contains("re-pinning cannot clear"));
 
     for with_provider in [false, true] {
         let f = Fixture::new("private-failed");

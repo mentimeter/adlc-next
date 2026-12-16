@@ -191,9 +191,23 @@ fn privacy_not_ready(message: String) -> Outcome {
     }
 }
 
+fn queued_handoff_not_ready() -> Outcome {
+    Outcome::NotReady {
+        message: "Gateway privacy is enabled, so the queued premortem harness handoff cannot continue.".into(),
+        next: "Ask the owner to stop this run and start a new run with the required privacy settings. Retrying or re-pinning cannot clear the queued handoff.".into(),
+    }
+}
+
 fn check(ctx: &CheckCtx) -> Outcome {
-    let provider = GatewayProvider::from_env();
     let privacy = privacy_enabled();
+    if privacy
+        && ctx.on_done
+        && !ctx.state_dir.join(ITEMS_FILE).is_file()
+        && ctx.state_dir.join(HARNESS_MARKER).is_file()
+    {
+        return queued_handoff_not_ready();
+    }
+    let provider = GatewayProvider::from_env();
     if privacy
         && ctx.on_done
         && !ctx.state_dir.join(ITEMS_FILE).is_file()
@@ -267,7 +281,10 @@ pub fn check_with_privacy(
     if !ctx.on_done {
         return Outcome::Continue;
     }
-    if privacy && (provider.is_none() || ctx.state_dir.join(HARNESS_MARKER).is_file()) {
+    if privacy && ctx.state_dir.join(HARNESS_MARKER).is_file() {
+        return queued_handoff_not_ready();
+    }
+    if privacy && provider.is_none() {
         return privacy_not_ready(
             "Gateway privacy is enabled, but the premortem has no verified direct gateway route."
                 .into(),

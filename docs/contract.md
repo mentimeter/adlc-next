@@ -12591,7 +12591,7 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 
 Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
 
-The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. With the setting on, a failed direct premortem does not fall back to the harness (§6).
+The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. With the setting on, a failed direct premortem does not fall back to the harness (§6). If an older run already has a queued premortem harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
 
 OpenCode can add [provider request body fields](https://opencode.ai/docs/providers/#requests). Claude Code can merge [`CLAUDE_CODE_EXTRA_BODY`](https://code.claude.com/docs/en/env-vars) into model requests. Neither route is enforced or verified by the core. OpenCode model or variant settings and later plugins can change requests; Claude Code excludes some non-conversation requests, and older versions may not pass the variable to background sessions. The core can dispatch a fallback model or leave the model to the session (§8).
 
