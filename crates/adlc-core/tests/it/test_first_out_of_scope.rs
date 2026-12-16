@@ -433,3 +433,116 @@ fn hidden_index_flags_take_precedence_and_never_count() {
         assert_eq!(f.count(), 0);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
+    let scratch = support::scratch_repo("renamed-branch-baseline");
+    let repo = scratch.path.clone();
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    support::write_executable(&repo.join("fail-test"), "#!/bin/sh\nexit 1\n", 0o755);
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"./fail-test"}}"#,
+    )
+    .unwrap();
+    support::planning::commit(&repo, ".");
+    let status = adlc_conformance::test_env::git()
+        .current_dir(&repo)
+        .args(["checkout", "--quiet", "-b", "placeholder-branch"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // Untracked self-ignoring harness ignore file present before start, saved in ignore-baseline.json.
+    std::fs::create_dir_all(repo.join(".opencode")).unwrap();
+    std::fs::write(
+        repo.join(".opencode/.gitignore"),
+        "package.json\n.gitignore\n",
+    )
+    .unwrap();
+    std::fs::write(repo.join(".opencode/package.json"), "{}\n").unwrap();
+
+    let verdict = json!({"verdicts":[
+        {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
+        {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
+    ]});
+    let stub = Stub::start(vec![
+        Response::json(
+            200,
+            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+        ),
+        Response::json(200, support::premortem_completion()),
+    ]);
+    let key = ["synthetic", "key"].join("-");
+    let mut serve = Serve::start_with_env(
+        std::path::Path::new(support::BIN),
+        &repo,
+        &[
+            ("ADLC_NEXT_STEP_TABLE", "builtin"),
+            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
+            (adlc_models::ApiKey::ENV, &key),
+        ],
+    )
+    .unwrap();
+    let mut ask = |op: &str, mut extra: Value| -> Value {
+        extra["id"] = json!(op);
+        extra["session"] = json!("synthetic");
+        extra["op"] = json!(op);
+        serve
+            .ask(&extra.to_string(), Duration::from_secs(90))
+            .unwrap()
+    };
+
+    let started = ask("start", json!({"request":"Export synthetic rows"}));
+    assert_eq!(started["step"], "plan", "{started}");
+    let run = started["run"].as_str().unwrap().to_owned();
+
+    // Rename the placeholder branch while the run is open, before planning commits.
+    let status = adlc_conformance::test_env::git()
+        .current_dir(&repo)
+        .args(["branch", "-m", "placeholder-branch", "feat/renamed-task"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    support::planning::write_plan(&repo, &run);
+    let first = ask("done", json!({"run": run}));
+    assert!(
+        support::planning::commit_after_refusal(&repo, &first),
+        "{first}"
+    );
+    let planned = ask("done", json!({"run": run}));
+    assert_eq!(planned["step"], "premortem", "{planned}");
+    let premortem = ask("done", json!({"run": run}));
+    assert_eq!(premortem["step"], "test-first", "{premortem}");
+
+    std::fs::create_dir_all(repo.join("tests")).unwrap();
+    std::fs::write(
+        repo.join("tests/new.test.ts"),
+        "// synthetic failing test\n",
+    )
+    .unwrap();
+    support::planning::commit(&repo, "tests/new.test.ts");
+
+    // test-first must keep the ignore baseline (.opencode/.gitignore exempt) and record on the renamed branch.
+    let tested = ask("done", json!({"run": run}));
+    assert_eq!(tested["ok"], true, "{tested}");
+    assert_eq!(tested["step"], "build", "{tested}");
+
+    let saved = adlc_core::state::load(&repo.join(".git"), &run).unwrap();
+    assert_eq!(saved.branch.as_deref(), Some("feat/renamed-task"));
+
+    // A second rename is also followed without passing `run`.
+    let status = adlc_conformance::test_env::git()
+        .current_dir(&repo)
+        .args(["branch", "-m", "feat/renamed-task", "feat/second-rename"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let next = ask("next", json!({}));
+    assert_eq!(next["ok"], true, "{next}");
+    assert_eq!(next["run"], run, "{next}");
+    assert_eq!(next["step"], "build", "{next}");
+    let saved = adlc_core::state::load(&repo.join(".git"), &run).unwrap();
+    assert_eq!(saved.branch.as_deref(), Some("feat/second-rename"));
+}
