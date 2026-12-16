@@ -39,7 +39,7 @@ const WAIT_LIMIT: u32 = 10;
 const FREE_PLAN_REFUSALS: u32 = 3;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 10] = [
+pub const OPS: [&str; 11] = [
     "confirm",
     "start",
     "next",
@@ -50,6 +50,7 @@ pub const OPS: [&str; 10] = [
     "why",
     "rebase",
     "tool-before",
+    "cancel",
 ];
 
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";

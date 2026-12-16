@@ -2244,6 +2244,10 @@ mod done_running_tests {
             assert_eq!(reply["ok"], true, "{reply}");
             let check = &reply["runningCheck"];
             assert_eq!(check["step"], "build", "{reply}");
+            // A cancel never ends the process that asks: only another core process can.
+            let cancel = ask(&engine, json!({"op":"cancel","session":"s-1"}));
+            assert_eq!(cancel["ok"], true, "{cancel}");
+            assert_eq!(cancel["cancelled"], false, "{cancel}");
             // The title names the running check after the phase, with no wait mark.
             let title = reply["sessionTitle"].as_str().unwrap_or_default();
             assert!(title.contains(" · Checks · "), "{reply}");

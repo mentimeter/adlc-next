@@ -33,6 +33,7 @@ impl Marker {
             "session": session,
             "step": step,
             "pid": std::process::id(),
+            "pidStart": adlc_packs::command::process_start(std::process::id()),
             "startedAt": crate::engine::now_millis(),
         });
         let _ = std::fs::write(&path, marker.to_string());
@@ -162,6 +163,14 @@ fn cargo_progress(dir: &Path, log: &Path) -> Option<adlc_packs::test_targets::Ca
         progress.line(line);
     }
     Some(progress)
+}
+
+/// The marker of the running `done`, as [`Marker::begin`] wrote it. `None` when no marker
+/// exists or it cannot be read.
+pub(crate) fn marker(dir: &Path) -> Option<Value> {
+    let bytes = std::fs::read(path(dir)).ok()?;
+    let marker: Value = serde_json::from_slice(&bytes).ok()?;
+    marker.is_object().then_some(marker)
 }
 
 /// The step of the running `done`, from its marker. The caller found the run lock busy, so

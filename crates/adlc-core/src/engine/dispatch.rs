@@ -355,6 +355,18 @@ impl Engine {
             st
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A harness cancelled its `done` call. Its process ends, and the mutant that it left
+        // goes back before the reply (contract §8, "Cancel a running done").
+        if op == "cancel" {
+            let cancelled = crate::done_cancel::end(&dir, &session)?;
+            let restored = match &cancelled {
+                crate::done_cancel::Cancelled::Ended { .. } => {
+                    crate::mutant_leftover::recover_for_done(&repo, &st, &dir)
+                }
+                crate::done_cancel::Cancelled::Nothing(_) => Ok(None),
+            };
+            return Ok(crate::done_cancel::reply(&cancelled, restored));
+        }
         // A chat stop only ends the run, so it needs no route check: it is accepted after
         // `route-changed` too.
         if chat_stop {

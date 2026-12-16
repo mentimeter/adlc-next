@@ -77,7 +77,7 @@ export function fakeContext(directory, options = {}) {
         const { dirname } = await import("node:path");
         await mkdir(dirname(action.write), { recursive: true }); await writeFile(action.write, action.content ?? "done\n");
       }
-      result = action.nested ? { content: JSON.stringify(await call(action.nested, event)) } : tools.has(tool) ? await tools.get(tool).execute(event.input, { ...event, signal: controller.signal }) : action.result ? structuredClone(action.result) : { content: "read" };
+      result = action.nested ? { content: JSON.stringify(await call(action.nested, event)) } : tools.has(tool) ? await tools.get(tool).execute(event.input, { ...event, signal: action.signal ?? controller.signal }) : action.result ? structuredClone(action.result) : { content: "read" };
       // A harness tool's result object is returned as it stands after the after-hooks, which may replace its content.
       return { decision: "allow", result: action.result ? result : typeof result?.content === "string" ? JSON.parse(tool === "adlc_next" || action.nested ? result.content : "null") : result };
     } finally { for (const hook of hooks.get("execute.after") ?? []) await hook({ ...event, status: action.status ?? "completed", result }); }

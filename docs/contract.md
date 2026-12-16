@@ -13672,6 +13672,7 @@ start" below. The adapter has these duties:
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
+| Cancel a running `done` of the session | `cancel` | What the cancel ended and restored |
 | Supply the command text | `command`, with `name` `adlc-next-update` for that command | The text of `/adlc-next` or `/adlc-next-update` |
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 | Under Claude Code, forward each completed `AskUserQuestion` call | `adlc-next hook post-tool-use` with the hook input | Text for the agent, or nothing |
@@ -13960,6 +13961,38 @@ The adapter writes titles by these rules:
 - It skips a name that it already sent for the session. A refused or failed call is tried again with a later reply.
 - Naming runs in the background, in order. Its failures do not delay or change replies. OpenChamber keeps a name that
   the person gave.
+
+#### Cancel a running done
+
+A harness can cancel a tool call while `done` runs its check. The adapter then sends `cancel` with the same
+`session` on a second core process, because the first one holds the run lock. The core does this:
+
+1. When no `done` holds the run lock, or the `done` marker names another session, it changes nothing. The reply is
+   `{ok: true, cancelled: false, text}`, where `text` says why.
+2. It also changes nothing when the marker names its own process, or a process that no longer runs. The marker holds
+   `pid` and `pidStart`, so a reused process id does not count.
+3. Otherwise it sends `SIGKILL` to the process of that `done`. The watchdog of each check command then ends the
+   command's group ("Check command groups").
+4. It waits up to 5 s for the run lock. A `done` that keeps the lock refuses `cancel-timeout`.
+5. With the lock, it ends each recorded group that is left and removes the `done` marker.
+6. It restores a mutant from the mutation journal as `done` does ("Mutation: restoring the source").
+
+The reply is `{ok: true, cancelled: true, endedGroups, restored, text}`. `endedGroups` lists the groups that step 5
+ended. `restored` is the file that went back, or null. When the source changed after the mutant, the mutant stays,
+and `leftover` holds the `mutant-leftover` refusal.
+
+The OpenCode adapter sends `cancel` when the `signal` of a `done` call aborts. The call then fails with "The call was
+cancelled. Call next to resume.", followed by the text of `leftover` or of a refusal. After `cancelled: true`, the
+next call starts a new core at once.
+
+These tests pin this behaviour:
+
+- `cancel_ends_the_done_of_the_same_session_and_its_check_commands` in
+  [done_cancel.rs](../crates/adlc-core/src/done_cancel.rs).
+- `status_names_the_command_that_a_running_check_runs` in [adapter.rs](../crates/adlc-core/src/engine/adapter.rs),
+  for a `cancel` that the process of the `done` itself receives.
+- "a cancelled done ends its core through cancel, and the next call starts a new core at once" in
+  [phased-budget.test.mjs](../adapters/opencode/test/phased-budget.test.mjs).
 
 #### Turn ended and nudges
 
@@ -23126,8 +23159,9 @@ request can end it.
 - On Unix, a watchdog joins each group. The watchdog is a `/bin/sh` that reads a pipe from the core.
   - When the command ends under the core's control, the core writes one line and the watchdog exits. It ends no
     process.
-  - When the pipe reaches end of file first, the core has ended. The watchdog sends `SIGKILL` to the whole group,
-    itself included.
+  - When the pipe reaches end of file first, the core has ended. The watchdog starts a job in a group of its own,
+    and that job sends `SIGKILL` to the whole group, the watchdog included. On macOS, a `SIGKILL` that a member sends
+    to its own group can miss the other members.
   - If the watchdog cannot start, the core ends the command's group and the command fails to start.
   - While the watchdog lives, no other process can take the group id.
 - A process that calls `setsid` or `setpgid` leaves the group. No watchdog, record or later request ends it.
