@@ -1206,6 +1206,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         "legacy-number",
         "other",
         "custom-earlier",
+        "custom-scope",
         "custom-change",
         "custom-away",
         "custom-native",
@@ -1241,10 +1242,13 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         questions[0]["askedByAgent"] = json!(true);
         if matches!(
             case,
-            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
             questions[0]["recommended"] = json!("CSV");
             questions[0]["earlierAnswer"] = json!("CSV, with a header\nOnly for new rows.");
+            if case == "custom-scope" {
+                questions[0]["scopeOnly"] = json!(true);
+            }
         } else if case == "explicit-option" {
             questions[0]["earlierAnswer"] = json!("CSV");
         }
@@ -1279,7 +1283,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 json!({"button":"Confirm answer","choice":"text","answer":"Use a different format","condition":"Only on Tuesdays."}),
                 "Use a different format\n\nOnly on Tuesdays.",
             ),
-            "custom-earlier" | "custom-away" => (
+            "custom-earlier" | "custom-scope" | "custom-away" => (
                 json!({"button":"Confirm answer","choice":"text","answer":"CSV, with a header\nOnly for new rows.","condition":""}),
                 "CSV, with a header\nOnly for new rows.",
             ),
@@ -1317,7 +1321,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
         if matches!(
             case,
-            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
             assert_eq!(packet["questions"][0]["earlierAnswer"], earlier, "{packet}");
             assert_eq!(
@@ -1396,6 +1400,22 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let ask = |model: &mut Model| {
             model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the earlier choice"})))
         };
+        if case == "custom-scope" {
+            let path = model
+                .repo
+                .join(format!(".adlc/changes/{run}/questions.json"));
+            let original = std::fs::read(&path).unwrap();
+            let mut altered: Value = serde_json::from_slice(&original).unwrap();
+            altered[0]["scopeOnly"] = json!(false);
+            std::fs::write(&path, altered.to_string()).unwrap();
+            let refused = ask(&mut model);
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-stale",
+                "{refused}"
+            );
+            assert!(refused.get("confirmPage").is_none(), "{refused}");
+            std::fs::write(&path, original).unwrap();
+        }
         let old = ask(&mut model);
         assert_eq!(old["ok"], true, "{old}");
         let current = ask(&mut model);
@@ -1414,7 +1434,11 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 "value=\"0\" checked"
             } else if matches!(
                 case,
-                "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+                "custom-earlier"
+                    | "custom-scope"
+                    | "custom-change"
+                    | "custom-away"
+                    | "custom-native"
             ) {
                 "value=\"other\" checked"
             } else {
@@ -1428,7 +1452,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         if matches!(
             case,
-            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
             assert!(
                 html.contains(r#"const initial="CSV, with a header\nOnly for new rows.""#),
@@ -1438,7 +1462,13 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 html.contains("CSV, with a header\\nOnly for new rows."),
                 "{html}"
             );
-            assert!(html.contains("Planner recommendation: CSV\nWhy:"), "{html}");
+            if case == "custom-scope" {
+                assert!(html.contains("Smallest scope: CSV\nWhy:"), "{html}");
+                assert!(!html.contains("Planner recommendation:"), "{html}");
+            } else {
+                assert!(html.contains("Planner recommendation: CSV\nWhy:"), "{html}");
+                assert!(!html.contains("Smallest scope:"), "{html}");
+            }
             assert!(html.contains("value=\"0\" aria-label=\"CSV\""), "{html}");
             assert!(html.contains("value=\"1\" aria-label=\"TSV\""), "{html}");
         }
@@ -1517,7 +1547,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let saved_questions = std::fs::read(&question_file).unwrap();
         let changed_questions = if matches!(
             case,
-            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
             let mut changed: Value = serde_json::from_slice(&saved_questions).unwrap();
             changed[0]["earlierAnswer"] = json!("A different earlier answer");
@@ -1543,7 +1573,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         assert_eq!(current["ok"], true, "{current}");
         if matches!(
             case,
-            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+            "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
             let state_file = model
                 .repo

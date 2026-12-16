@@ -62,6 +62,7 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
             && p.recommended == q.recommended
             && p.earlier_answer == q.earlier_answer
             && p.reason == q.reason
+            && p.scope_only == q.scope_only
             && p.asked_by_agent
     }) {
         return Err(stale());
@@ -111,8 +112,13 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
     let shown = |text: &str| html_escape(&crate::remote_run::one_line(text));
     let reason = shown(q.reason.as_deref().unwrap_or_default());
     let rationale = if q.earlier_answer.is_some() && q.recommended.as_deref() != Some(earlier) {
+        let label = if q.scope_only {
+            "Smallest scope"
+        } else {
+            "Planner recommendation"
+        };
         format!(
-            "Planner recommendation: {}\nWhy: {reason}",
+            "{label}: {}\nWhy: {reason}",
             shown(q.recommended.as_deref().unwrap_or_default())
         )
     } else {

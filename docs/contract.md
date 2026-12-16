@@ -877,8 +877,9 @@ answer it. Eval does not answer it or confirm it.
 - `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer`, when present, must be a
   non-empty string on a question with `askedByAgent: true`. It takes precedence over `recommended` for the page.
   When it does not match an option, the page selects `Other answer` and fills it with those exact words. When it
-  differs from `recommended`, the page names the planner's recommendation separately with its reason. A free-text
-  answer may have multiple lines. The page escapes line breaks and hidden characters in displayed question text.
+  differs from `recommended`, the page names the planner's recommendation separately with its reason. With
+  `scopeOnly: true`, it names that recommendation `Smallest scope`. A free-text answer may have multiple lines.
+  The page escapes line breaks and hidden characters in displayed question text.
 - A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
   that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
 - The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
