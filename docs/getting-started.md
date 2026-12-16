@@ -179,7 +179,8 @@ local clone, it also lists the uncommitted files that the build leaves out.
 
 **`adlc-next update`.** In a terminal, it lets you pick one of the newest releases and asks before it installs.
 Without a terminal, such as in the agent's shell, it installs the release or branch that the command names, for
-example `adlc-next update v0.1.0-alpha.6` or `adlc-next update main`, without a question.
+example `adlc-next update <tag>` or `adlc-next update main`, without a question. It refuses a core older than the
+running one. Then run the command in a terminal, or type `/adlc-next-update release <tag>` in an OpenCode chat.
 
 - A release install checks the download.
 - To try a branch, type its name in the picker's `Build from a branch:` field, or run `adlc-next update main` with

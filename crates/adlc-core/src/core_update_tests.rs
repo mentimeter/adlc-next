@@ -689,6 +689,13 @@ fn an_older_release_installs_from_a_page_that_warns_about_it() {
         text.contains("Warning: this release is older than the installed core (adlc-next 0.1.0)."),
         "{text}"
     );
+    assert!(
+        text.contains(
+            "the guard lets tool calls through, with a warning, for runs that a newer core saved"
+        ),
+        "{text}"
+    );
+    // The click is the owner's confirmation: no terminal is needed, unlike `adlc-next update` in a shell.
     let done = f.click(&prompt, super::YES);
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(f.installed(), "adlc-next 0.0.9");

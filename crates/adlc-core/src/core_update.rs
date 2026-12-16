@@ -488,6 +488,7 @@ fn describe(plan: &Value) -> Option<String> {
                     "Warning: this release is older than the installed core ({}). It goes back to an older release.",
                     text("installedLine")?
                 ));
+                lines.push("While it runs, the guard lets tool calls through, with a warning, for runs that a newer core saved.".into());
             }
             lines.push(format!("Download: {}", text("asset")?));
             lines.push(format!("SHA-256 of the download: {}", text("sha256")?));

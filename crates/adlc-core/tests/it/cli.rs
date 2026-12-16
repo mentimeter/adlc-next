@@ -1041,46 +1041,86 @@ esac
 
     #[test]
     fn without_a_terminal_an_update_installs_its_target_without_a_question() {
-        // (bed, arguments, what the log shows). An older release and a branch build install
-        // too: the named target is the decision.
-        for (name, args, logged) in [
+        // (bed, arguments, the version that a branch build reports, what the log shows, the
+        // refusal). A newer release and a branch build install: the named target is the decision.
+        // A core older than the running one refuses `update-older`, because nobody confirms the
+        // step back, and names the owner's routes.
+        for (name, args, built, logged, refusal) in [
             (
                 "agent-newest",
                 vec!["update"],
+                NEW_VERSION,
                 format!("gh release download v{NEW_VERSION}"),
+                None,
             ),
             (
                 "agent-named",
                 vec!["update", "v9.9.9"],
+                NEW_VERSION,
                 format!("gh release download v{NEW_VERSION}"),
+                None,
             ),
             (
                 "agent-older",
                 vec!["update", "v0.0.1"],
-                "gh release download v0.0.1".to_string(),
+                NEW_VERSION,
+                "releases/tags/v0.0.1".to_string(),
+                Some(
+                    "`/adlc-next-update release v0.0.1`, or to run `adlc-next update v0.0.1` in a terminal",
+                ),
             ),
             (
                 "agent-branch",
                 vec!["update", "main"],
+                NEW_VERSION,
                 format!("--rev {COMMIT}"),
+                None,
+            ),
+            (
+                "agent-older-branch",
+                vec!["update", "main"],
+                "0.0.1",
+                format!("--rev {COMMIT}"),
+                Some("`/adlc-next-update main`, or to run `adlc-next update main` in a terminal"),
             ),
         ] {
             let bed = Bed::new(name);
             let assets = bed.archive_release(NEW_VERSION);
             let older = bed.archive_release("0.0.1");
             bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &older)]);
+            write_executable(
+                &bed.fixtures.join("new-adlc-next"),
+                &NEW_BINARY.replace(NEW_VERSION, built),
+                0o755,
+            );
             let output = bed.run(&args);
             let text = format!(
                 "{}{}",
                 String::from_utf8_lossy(&output.stdout),
                 stderr(&output)
             );
-            assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
             assert!(!text.contains("[y/N]"), "{args:?}: {text}");
-            assert!(bed.replaced(), "{args:?}: {text}");
             let log = bed.log();
             assert!(log.contains(&logged), "{args:?}: {log}");
-            assert!(log.contains("new doctor ran"), "{args:?}: {log}");
+            match refusal {
+                None => {
+                    assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
+                    assert!(bed.replaced(), "{args:?}: {text}");
+                    assert!(log.contains("new doctor ran"), "{args:?}: {log}");
+                }
+                Some(routes) => {
+                    assert_eq!(output.status.code(), Some(1), "{name}: {text}");
+                    assert!(
+                        stderr(&output).starts_with("adlc-next: update-older: "),
+                        "{name}: {text}"
+                    );
+                    assert!(stderr(&output).contains(routes), "{name}: {text}");
+                    assert!(bed.unchanged(), "{name}: {text}");
+                    assert!(!log.contains("release download"), "{name}: {log}");
+                    assert!(!log.contains("doctor ran"), "{name}: {log}");
+                    assert!(bed.temp_left().is_empty(), "{name}: {:?}", bed.temp_left());
+                }
+            }
         }
         // An eval process never replaces the core that it measures.
         let bed = Bed::new("agent-eval");
@@ -1149,6 +1189,18 @@ esac
         let named = bed.run_on_terminal(&["update", "v9.9.9"], "y\n").unwrap();
         assert_eq!(named.status.code(), Some(0), "{}", shown(&named));
         assert!(bed.replaced());
+        // On a terminal, the person's yes confirms a release older than the running core.
+        let bed = Bed::new("named-older");
+        let older = bed.archive_release("0.0.1");
+        bed.releases(&[("0.0.1", &older)]);
+        let output = bed.run_on_terminal(&["update", "v0.0.1"], "y\n").unwrap();
+        assert_eq!(output.status.code(), Some(0), "{}", shown(&output));
+        assert!(
+            shown(&output).contains("Install adlc-next v0.0.1 into"),
+            "{}",
+            shown(&output)
+        );
+        assert!(bed.replaced(), "{}", shown(&output));
     }
 
     #[test]

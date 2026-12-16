@@ -34,6 +34,8 @@ pub(crate) enum Target {
 /// A refusal: what went wrong and the next action. Nothing was replaced.
 #[derive(Debug)]
 pub(crate) struct Failure {
+    /// A refusal code that the output names, for a refusal that the agent must tell apart.
+    pub(crate) code: Option<&'static str>,
     pub(crate) message: String,
     pub(crate) next: String,
 }
@@ -41,8 +43,16 @@ pub(crate) struct Failure {
 impl Failure {
     pub(crate) fn new(message: impl Into<String>, next: impl Into<String>) -> Self {
         Self {
+            code: None,
             message: message.into(),
             next: next.into(),
+        }
+    }
+
+    fn coded(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Self {
+        Self {
+            code: Some(code),
+            ..Self::new(message, next)
         }
     }
 }
@@ -53,7 +63,11 @@ pub fn main(args: &[String]) -> Result<i32, &'static str> {
     Ok(match run(target) {
         Ok(code) => code,
         Err(failure) => {
-            eprintln!("adlc-next: {} {}", failure.message, failure.next);
+            let code = failure
+                .code
+                .map(|code| format!("{code}: "))
+                .unwrap_or_default();
+            eprintln!("adlc-next: {code}{} {}", failure.message, failure.next);
             1
         }
     })
@@ -188,7 +202,8 @@ fn run(target: Target) -> Result<i32, Failure> {
         ));
     }
     // Without a terminal, such as in the agent's shell, the command asks nothing: the target that it names is
-    // the decision. An older release and a branch build install too, without a time limit.
+    // the decision. A branch build installs too, without a time limit. A core older than the running one
+    // refuses instead (`refuse_older`).
     let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
     if !started_as_core() {
         return Err(Failure::new(
@@ -410,6 +425,18 @@ fn install_release(
             return Ok(0);
         }
     }
+    let new = crate::writer::Writer {
+        version: version.to_owned(),
+        build: version.to_owned(),
+        commit_time: None,
+    };
+    refuse_older(
+        &new,
+        terminal,
+        &format!("Release {}", release.tag),
+        &format!("release {}", release.tag),
+        &release.tag,
+    )?;
     let lock = UpdateLock::take(&installed.path)?;
     let folder = TempFolder::new()?;
     let fetched = fetch_release(release, &folder.0, &mut |line| println!("{line}"))?;
@@ -418,6 +445,39 @@ fn install_release(
     let code = finish(&installed.path, &line);
     drop(lock);
     code
+}
+
+/// Without a terminal, nobody confirms a step back, so update refuses a core older than the running one with
+/// `update-older`. "Older" follows the order of the run's writer (§13). The guard lets tool calls through, with
+/// a warning, for runs that a newer core saved, so a silent step back would turn that on. This is defense in
+/// depth, not a boundary: removing or replacing the core falls under the outage rule anyway. On a terminal the
+/// person's yes or no decides, and the owner's click on the update page is the confirmation there.
+fn refuse_older(
+    new: &crate::writer::Writer,
+    terminal: bool,
+    what: &str,
+    command: &str,
+    argument: &str,
+) -> Result<(), Failure> {
+    let own = crate::writer::Writer::current();
+    if terminal || !own.newer_than(new) {
+        return Ok(());
+    }
+    let running = build_info::version_line(
+        crate::version(),
+        Build::current().as_ref(),
+        &build_info::local_zone(),
+        false,
+    );
+    // The line without its commit URL, which ends a sentence badly.
+    let running = running.split(" https://").next().unwrap_or_default();
+    Err(Failure::coded(
+        "update-older",
+        format!("{what} is older than the running core, {running}."),
+        format!(
+            "The installed core did not change. Ask the owner to type `/adlc-next-update {command}`, or to run `adlc-next update {argument}` in a terminal."
+        ),
+    ))
 }
 
 /// The release page, for next actions.
@@ -828,6 +888,31 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
     let folder = TempFolder::new()?;
     let binary = build_commit(branch, &commit, &folder.0, None)?;
     let line = check_version(&binary, None)?;
+    // Only the build knows its version.
+    let version = line
+        .strip_prefix("adlc-next ")
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_default();
+    let new = crate::writer::Writer {
+        version: version.to_owned(),
+        build: line.clone(),
+        commit_time: Some(commit.time),
+    };
+    let command = if branch == "main" {
+        "main".to_owned()
+    } else {
+        format!("branch {branch}")
+    };
+    refuse_older(
+        &new,
+        terminal,
+        &format!(
+            "The build of branch {branch} at {} ({time}), adlc-next {version},",
+            &commit.sha[..8]
+        ),
+        &command,
+        branch,
+    )?;
     swap(&binary, &installed.path)?;
     let code = finish(&installed.path, &line);
     drop(lock);

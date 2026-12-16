@@ -6565,12 +6565,19 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 | `adlc-next update` on a terminal with `TERM=dumb` | The newest release | Yes or no |
 | `adlc-next update v<version>` on a terminal | That release | Yes or no |
 | `adlc-next update <branch>` on a terminal | A build of the branch's commit | Yes or no |
-| `adlc-next update` without a terminal | The newest release | No |
-| `adlc-next update v<version>` without a terminal | That release, also one older than the installed core | No |
-| `adlc-next update <branch>` without a terminal | A build of the branch's commit | No |
+| `adlc-next update` without a terminal | The newest release, unless it is older than the running core | No |
+| `adlc-next update v<version>` without a terminal | That release, unless it is older than the running core | No |
+| `adlc-next update <branch>` without a terminal | A build of the branch's commit, unless it is older than the running core | No |
 
 - Without a terminal, such as in the agent's shell, update asks nothing: the target that the command names is the
   decision. Stdin and stdout are both terminals only for a person at a terminal.
+- Without a terminal, a core older than the running one refuses `update-older`, and nothing changes. A release is
+  older when its version is lower. A branch build is older by the order of the run's writer (§13, "The run's
+  writer"), after the build and before the replacement. The next action asks the owner to type
+  `/adlc-next-update release <tag>` (or `main`, or `branch <name>`), or to run the same command in a terminal.
+- The refusal exists because the guard lets tool calls through, with a warning, for runs that a newer core saved
+  (§8, "A core older than the run"). It is defense in depth, not a boundary: removing or replacing the core falls
+  under the outage rule (§8, "When the core cannot start").
 - An eval process (§7.5) refuses every form and installs nothing: an eval measures the core that it started with.
 - A build without a terminal prints the branch, the short commit and its time, and that it builds code that may not be
   reviewed. It has no time limit; the agent may run it in the background.
@@ -6600,7 +6607,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   `adlc-next <version> is already installed. Install it again? [y/N]`, with the yes-or-no rules of a branch build.
   A build without build info, such as a local `cargo build`, looks like the release of its version, so a person can
   replace it with the release.
-- A release older than the installed one installs, on a terminal and without one.
+- A release older than the running core installs on a terminal, after the yes. Without a terminal it refuses
+  `update-older` (above).
 
 **Branches.**
 
@@ -6610,7 +6618,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 - `y`, `yes`, `n` and `no` count in any case. Enter and end of input mean no. Other input asks again.
 - On yes, `cargo install --locked --git <repository> --rev <commit> adlc-core` builds exactly that commit. A push
   after the answer changes nothing.
-- Without a terminal, update builds without the question.
+- Without a terminal, update builds without the question. A build older than the running core refuses
+  `update-older` before it replaces anything (above).
 
 The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release, a
 build of `main` or another branch, a pull request of this repository or a local clone from chat. They type
@@ -6661,7 +6670,8 @@ without a restart. A successful install says so in its restart notice.
 - The first install of the plugin always needs an OpenCode restart, because OpenCode loads plugins when it starts.
 - A Claude Code session keeps its loaded MCP server until it restarts. Its hooks start the new binary at each call.
 
-**Refusals.** Each refusal exits one, keeps the installed binary and names the next action.
+**Refusals.** Each refusal exits one, keeps the installed binary and names the next action. The refusal line starts
+with `adlc-next:`. The `update-older` refusal then names its code: `adlc-next: update-older: …`.
 
 | Situation | Next action |
 |---|---|
@@ -6671,6 +6681,7 @@ without a restart. A successful install says so in its restart notice.
 | No download for this computer | Pick another release, or build from source |
 | A checksum is missing or does not match | Retry or pick another release |
 | `cargo` is missing or the build fails | Install Rust with `rustup`, or fix the branch |
+| Without a terminal, the target is older than the running core (`update-older`) | Ask the owner to use `/adlc-next-update` or a terminal |
 | The installed folder is not writable | Make it writable, or install in a folder you own |
 | Windows | Build from source |
 
@@ -9598,7 +9609,8 @@ release included (§7.1, "Update the core").
   characters and line breaks become spaces, and the reason is cut at 300 characters.
 - The page ends with the restart notice of §7.1.
 - A release older than the installed core shows a warning line on the page, `Warning: this release is older than
-  the installed core`, and installs as any other release does.
+  the installed core`, and installs as any other release does. The click confirms the step back. A second line says
+  that while it runs, the guard lets tool calls through, with a warning, for runs that a newer core saved.
 - The buttons are `Yes, install this core` and `Keep the current core`.
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
 - Only a top-level chat can ask, and only the chat that asked can click. A child session refuses
@@ -15543,8 +15555,9 @@ The guard has no rule for updating the core. An agent may run `adlc-next update`
 package manager, and a write to the installed executable, as the person asks. A line that also writes in the worktree
 keeps the open step's rules for that write.
 
-`adlc-next update` needs no terminal: without one, it installs the target that it names without a question, an older
-release or a branch build included (§7.1, "Update the core"). CI checks what the new core does.
+`adlc-next update` needs no terminal: without one, it installs the target that it names without a question, a branch
+build included. A core older than the running one refuses `update-older` without a terminal (§7.1, "Update the
+core"). CI checks what the new core does.
 
 #### Arguments to `adlc-next`
 
