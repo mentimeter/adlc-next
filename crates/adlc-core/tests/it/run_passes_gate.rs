@@ -561,23 +561,8 @@ impl Run {
             command.env(key, value);
         }
         let output = command.output().unwrap();
-        let reply: Value = serde_json::from_slice(&output.stdout)
-            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
-        if args.first() == Some(&"start")
-            && let Some(run) = reply["run"].as_str()
-        {
-            // The scenario's harness has subagents, as the shipped adapters report.
-            support::review_harness::report_subagents(
-                &self.repo.0.join(".git/adlc-next/runs").join(run),
-            );
-        }
-        if args.first() == Some(&"done")
-            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
-                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
-        {
-            return self.call_with_envs(args, extra);
-        }
-        reply
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)))
     }
     /// `start` or `done` through `serve`, so the harness judge can answer its dispatches.
     fn judged(&self, args: &[&str], extra: &[(&str, &std::ffi::OsStr)]) -> Value {
@@ -622,8 +607,17 @@ impl Run {
             .iter()
             .map(|(name, value)| (*name, std::ffi::OsStr::new(value.as_str())))
             .collect();
+        if args.first() == Some(&"start")
+            && let Some(run) = reply["run"].as_str()
+        {
+            // The scenario's harness has subagents, as the shipped adapters report.
+            support::review_harness::report_subagents(
+                &self.repo.0.join(".git/adlc-next/runs").join(run),
+            );
+        }
         if args.first() == Some(&"done")
-            && support::planning::commit_after_refusal(&self.repo.0, &reply)
+            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
+                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
         {
             return self.judged(args, &extra);
         }

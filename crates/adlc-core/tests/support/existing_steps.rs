@@ -185,8 +185,8 @@ impl Run {
         assert_eq!(run.call(&["done"])["step"], "plan-approval");
         if approve {
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
-            // A behavior change schedules premortem. It makes no model call, so the done that
-            // opens it also runs it, and the run reaches base-proof.
+            // A behavior change schedules premortem. Its harness subagent finds nothing, so
+            // the done that opens it also passes it, and the run reaches base-proof.
             let reply = run.call(&["done"]);
             assert_eq!(reply["step"], "base-proof", "{reply}");
         }
