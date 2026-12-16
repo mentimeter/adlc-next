@@ -42,6 +42,8 @@ export const PROGRAM_ALLOWED: readonly { path: string; program: string; reason: 
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "path", reason: "node, found on PATH" },
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "&node", reason: "node, found on PATH" },
   { path: "crates/adlc-core/tests/it/opencode_lifecycle.rs", program: "script", reason: "a fake npm script" },
+  { path: "crates/adlc-core/tests/it/serve.rs", program: "exe", reason: "a test link or copy of the cargo-built adlc-next binary" },
+  { path: "crates/adlc-core/tests/it/serve.rs", program: "&exe", reason: "a test copy of the cargo-built adlc-next binary" },
   { path: "crates/adlc-packs/tests/it/command.rs", program: "perl", reason: "perl, found by the program lookup" },
 ];
 
