@@ -197,7 +197,15 @@ impl Report {
         }
         for (_, bytes) in adlc_evidence::read_chain(top, run).unwrap_or_default() {
             if let Ok(statement) = serde_json::from_slice::<adlc_evidence::Statement>(&bytes) {
+                // A `test-first` that passed without a failing test says so (contract §6,
+                // "`test-first` after `build`").
+                let no_proof = statement
+                    .predicate
+                    .evidence
+                    .iter()
+                    .any(|entry| entry.name == "no-test-proof");
                 let result = match statement.predicate.result {
+                    adlc_evidence::StepResult::Pass if no_proof => "pass, no failing test needed",
                     adlc_evidence::StepResult::Pass => "pass",
                     adlc_evidence::StepResult::Fail => "fail",
                     adlc_evidence::StepResult::NeedsAttention => "needs attention",
@@ -389,7 +397,7 @@ impl Report {
             out.push_str("<ol class=\"steps\">");
             for (step, result) in &self.steps {
                 let tone = match result.as_str() {
-                    "pass" => "ok",
+                    result if result.starts_with("pass") => "ok",
                     "fail" => "bad",
                     _ => "warn",
                 };
@@ -555,7 +563,10 @@ mod tests {
             ],
             signals: vec![("behavior-change".into(), "request".into(), hostile.into())],
             decisions: vec![("D1".into(), hostile.into(), hostile.into(), "owner".into())],
-            steps: vec![("build".into(), "pass".into())],
+            steps: vec![
+                ("build".into(), "pass".into()),
+                ("test-first".into(), "pass, no failing test needed".into()),
+            ],
             caveats: vec![hostile.into()],
             findings: Some(
                 serde_json::json!({"notFixed":[{"id":"R1","severity":"high","path":hostile,"line":3,"text":hostile}]}),
@@ -569,6 +580,10 @@ mod tests {
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
         assert!(html.contains("&lt;script&gt;"));
+        assert!(
+            html.contains("<span class=\"badge ok\">pass, no failing test needed</span>"),
+            "{html}"
+        );
         assert_eq!(html.matches("class=\"unplanned\"").count(), 2);
         assert_eq!(html.matches("class=\"planned\"").count(), 1);
         // The totals count text lines only.

@@ -1251,7 +1251,7 @@ fn remote_decision(
     let form = match verb {
         "approve" => "Use approve --remote BRANCH --run ID [--key PATH].",
         "stop" => "Use stop --remote --run ID [--key PATH].",
-        "reopen" => "Use reopen --remote --run ID ITEM... [--key PATH].",
+        "reopen" => "Use reopen --remote --run ID [--head COMMIT] ITEM... [--key PATH].",
         "answer" => {
             "Use answer --remote --run ID --generation G --answers N QUESTION retry|stop [--key PATH]."
         }
@@ -1272,6 +1272,7 @@ fn remote_decision(
     let mut key = None;
     let mut remote = false;
     let mut items = Vec::new();
+    let mut head: Option<String> = None;
     let mut generation = None;
     let mut answers = None;
     let mut target = None;
@@ -1298,6 +1299,9 @@ fn remote_decision(
             }
             "--generation" if verb == "answer" && generation.is_none() => {
                 generation = Some(options.next().ok_or_else(|| usage(form))?.clone())
+            }
+            "--head" if verb == "reopen" && head.is_none() => {
+                head = Some(options.next().ok_or_else(|| usage(form))?.clone())
             }
             item if verb == "reopen" && !item.starts_with('-') => items.push(item.to_owned()),
             "--answers" if verb == "answer" && answers.is_none() => {
@@ -1367,6 +1371,7 @@ fn remote_decision(
             branch: branch.as_deref(),
             key: key.as_deref(),
             items: &items,
+            head: head.as_deref(),
             question: (action == Action::Answer)
                 .then(|| words.first().map(String::as_str))
                 .flatten(),

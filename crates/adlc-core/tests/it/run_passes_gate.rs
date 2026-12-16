@@ -5513,13 +5513,42 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let unknown = reopen(&run, &certified, &[&format!("R{}", last + 9)], true).unwrap_err();
     assert_eq!(unknown.code, "unknown-feedback-item");
 
+    // A new run on the branch of the certified run is refused: the next action names the
+    // feedback round that amends it (contract §7.2, "Amend a certified run").
+    let refused = run.call(&["start", "Fix the review follow-ups"]);
+    assert_eq!(
+        refused["refusal"]["code"], "certified-run-on-branch",
+        "{refused}"
+    );
+    let question = format!("reopen-{}-1", &certified[..12]);
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(&question),
+        "{refused}"
+    );
+    // A commit made after the certificate, outside the run and pushed to the pull request,
+    // joins the round. The round checks it with the builder's own changes (contract §6).
+    let adopted = run
+        .repo
+        .commit("ANSWER.md", "answer() returns the expected value.\n");
+    let refused = run.call(&["start", "Fix the review follow-ups"]);
+    assert_eq!(
+        refused["refusal"]["code"], "certified-run-on-branch",
+        "{refused}"
+    );
+    // A pull request head that is neither the certified commit nor HEAD is not adopted.
+    let other = reopen(&run, &"e".repeat(40), &["review-comment-61"], true).unwrap_err();
+    assert_eq!(other.code, "head-moved", "{other:?}");
     let reply = reopen(
         &run,
-        &certified,
+        &adopted,
         &["review-comment-61", "comment-72", &disputed],
         true,
     )
     .unwrap();
+    assert_eq!(reply["adopted"][0]["sha"], adopted.as_str(), "{reply}");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1);
     assert_eq!(reply["steps"][0], "build", "{reply}");
@@ -5530,9 +5559,12 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, adlc_evidence::FEEDBACK_ROUND_STEP);
-    assert_eq!(tip.subject[0].digest.git_commit, certified);
+    assert_eq!(tip.subject[0].digest.git_commit, adopted);
     let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
     assert_eq!(record["schema"], "adlc.feedback-round/1");
+    assert_eq!(record["base"], certified.as_str());
+    assert_eq!(record["head"], adopted.as_str());
+    assert_eq!(record["adopted"][0]["sha"], adopted.as_str(), "{record}");
     assert_eq!(record["untrusted"], true);
     assert_eq!(record["items"][1]["text"], INJECTION);
     assert_eq!(record["items"][2]["kind"], "finding");
@@ -6013,6 +6045,21 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     );
     assert_eq!(rounds(&run), 0, "a refused decision writes nothing");
 
+    // A commit made after the certificate joins the round only when the owner signs its head.
+    let adopted = run
+        .repo
+        .commit("ANSWER.md", "answer() returns the expected value.\n");
+    owner.push_signed(
+        &run.remote,
+        id,
+        &owner.key,
+        &reopen_decision(id, &certified, 1, &["review-comment-61"], '4'),
+        "20260101T000004Z",
+    );
+    let reply = run.call_with_envs(&["status"], &envs);
+    assert_eq!(remote_outcomes(&reply), ["head-moved"], "{reply}");
+    assert_eq!(rounds(&run), 0, "a refused decision writes nothing");
+
     // The owner signs from their own clone; the run reopens once.
     let clone = owner.dir.path.join("owner-clone");
     git_in(
@@ -6040,6 +6087,8 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
             "--remote",
             "--run",
             id,
+            "--head",
+            &adopted,
             "review-comment-61",
             "comment-72",
             "--key",
@@ -6072,6 +6121,7 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     );
     let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
     assert_eq!(record["remote"]["id"], signed["decision"], "{record}");
+    assert_eq!(record["head"], adopted.as_str(), "{record}");
     let picked: Vec<_> = record["items"]
         .as_array()
         .unwrap()

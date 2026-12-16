@@ -184,6 +184,19 @@ fn review_turns_text(step: &str) -> String {
     )
 }
 
+/// The spent-nudges question when the agent's last `done` at the step was refused. The
+/// agent did call done, so the owner sees that refusal and its fix.
+fn refused_spent_nudges_text(step: &str, message: &str, next: &str) -> String {
+    handover::owner_text(
+        &format!(
+            "The agent called done at step `{step}` and the core refused it. Then the agent ended its turn {NUDGE_LIMIT} times without another try."
+        ),
+        message,
+        next,
+        &format!("give the agent {NUDGE_LIMIT} more reminders."),
+    )
+}
+
 /// The spent-nudges question when away answers could not be taken.
 fn away_failure_text(step: &str, message: &str, next: &str) -> String {
     handover::owner_text(
@@ -1644,10 +1657,20 @@ impl Engine {
             // Count silent turn ends without progress, then hand over.
             let waits = eligible && review && spent < NUDGE_LIMIT + REVIEW_TURN_LIMIT;
             if eligible && !waits {
-                let text = match expired_flight {
+                // The agent did call done: show the owner the refusal that it got, not a
+                // claim that it never called (contract §7.2, "Rules for `done`: turn end
+                // with spent nudges").
+                let refused = st
+                    .counted_refusal
+                    .as_ref()
+                    .filter(|refusal| refusal.step == step.id);
+                let text = match (expired_flight, refused) {
                     _ if review => review_turns_text(step.id),
-                    Some(flight) => expired_spent_nudges_text(step.id, &flight.role),
-                    None => format!(
+                    (Some(flight), _) => expired_spent_nudges_text(step.id, &flight.role),
+                    (None, Some(refusal)) => {
+                        refused_spent_nudges_text(step.id, &refusal.message, &refusal.next)
+                    }
+                    (None, None) => format!(
                         "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
                         step.id
                     ),
