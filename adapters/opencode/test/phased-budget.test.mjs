@@ -12,7 +12,7 @@ import { fakeContext } from "./fake-context.mjs";
 const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
 const spawn = childProcess.spawn;
 
-async function exercise(t, mode, scenario) {
+async function exercise(t, mode, scenario, config) {
   const dir = await mkdtemp(join(tmpdir(), "adlc-phased-budget-"));
   const entry = join(dir, "index.mjs");
   await copyFile(new URL("../index.ts", import.meta.url), entry);
@@ -41,7 +41,7 @@ async function exercise(t, mode, scenario) {
     return child;
   });
   syncBuiltinESMExports();
-  const fake = fakeContext(dir);
+  const fake = fakeContext(dir, { config });
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
@@ -96,3 +96,15 @@ for (const mode of ["slow-done", "slow-done-unbudgeted"]) test(`${mode}: a long 
   });
 });
 
+
+test("a long done shows the running check in the title, and its reply restores the title", async t => {
+  await exercise(t, "slow-done-titles", async fake => {
+    const done = await fake.drive({ args: { action: "done" } });
+    assert.equal(done.result.ok, true);
+    const titles = (await fake.drive({ kind: "session-updates" })).map(update => update.title);
+    assert.ok(titles.length >= 2, JSON.stringify(titles));
+    assert.equal(titles[0], "#123 · P4 Build · Mutation 4/14");
+    assert.equal(titles.at(-1), "#123 · P4 Build");
+    assert.ok(titles.every(title => !title.includes("⏳")), JSON.stringify(titles));
+  }, { checkTitlePoll: { after: 200, every: 300 } });
+});

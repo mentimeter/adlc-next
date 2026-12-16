@@ -711,6 +711,9 @@ impl Engine {
             for run in runs.governing_runs() {
                 let dir = state::run_dir(&repo.common_dir, &run.run);
                 let _ = crate::dispatch_state::record_holder_start(&dir, session, tool);
+                // A pre-review reviewer call counts while mutation runs (contract §6,
+                // "`mutation`: pre-review").
+                let _ = adlc_review::pre_review::record_call(&dir, &args.to_string());
                 // A review step keeps the call for the round: `done` takes a reviewer answer
                 // or a verdict file only after it (contract §6).
                 if let Ok(Some((step, role))) =

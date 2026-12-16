@@ -117,6 +117,11 @@ pub struct State {
     /// The verifier's decisions while the dismissal check runs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_decisions: Vec<Decision>,
+    /// The round-1 reviewers whose answers the core took from the pre-review. The core wrote
+    /// each answer file, so no dispatch goes out for them (contract §6, "`mutation`:
+    /// pre-review").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staged: Vec<String>,
 }
 /// A fix that the core can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

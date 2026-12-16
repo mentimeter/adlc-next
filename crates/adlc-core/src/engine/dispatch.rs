@@ -481,6 +481,13 @@ impl Engine {
             && let Some(check) = crate::done_running::running_check(&dir, now_millis())
         {
             let mut reply = self.status(&st, &repo);
+            if let Some(step) = check["step"].as_str() {
+                let mutants = check["mutants"]["completed"]
+                    .as_u64()
+                    .zip(check["mutants"]["total"].as_u64());
+                let label = crate::session_title::check_label(step, mutants);
+                self.add_checking_title(&mut reply, &st, &repo, &session, &label);
+            }
             reply["runningCheck"] = check;
             return Ok(reply);
         }

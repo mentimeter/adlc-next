@@ -5116,6 +5116,51 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
 with a harness-route answer also has `reviewer-model-proof` missing.
 
+#### `mutation`: pre-review
+
+`mutation` may add or change only tests. So the reviewers of the later `review` that read no test can start before
+`mutation` ends. This is the pre-review. The code is in [pre_review.rs](../crates/adlc-review/src/pre_review.rs).
+
+When the main agent asks for the `mutation` packet and `review` comes later in the run, the core prepares it:
+
+1. It chooses the round-1 reviewers as `review` would, and leaves out `tests`. `tests` reads the tests that `mutation`
+   adds, so it runs only at `review`.
+2. It writes a packet for each reviewer in the run folder, under `pre-review/`, and a record, `pre-review/meta.json`.
+   The record holds the run base, the tree of the packets and `nonTestDiffHash`.
+3. The `mutation` packet lists the reviewers in `dispatches`, as `reviewer.<id>`. The instruction asks the main agent
+   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them.
+
+Rules for the packet:
+
+- Only the main agent gets the entries. A builder that continues in its own session gets none.
+- An eval run gets none, and neither does a harness that does not report `subagents`.
+- A later `mutation` packet for the same change writes nothing new. It lists only the reviewers with no subagent call
+  and no answer yet.
+
+`nonTestDiffHash` is the digest of the change from the run base outside tests. It covers each changed path and its new
+blob, except pack test files and the run's own files under `.adlc/changes/<folder>/`. The spec and the ticket of the
+run count, and so does every other file under `.adlc/`, such as the review rules.
+
+The guard never allows a write in `.git` (§8, "The `.git` folder"). So each reviewer writes its answer to a private drop
+folder outside the repository, in the form of the core's scratch folder (§8, "Agent notes"). The working tree stays
+clean for `done`. A subagent call counts for a reviewer when its arguments name that reviewer's packet file.
+
+At round 1 of `review`, the core reads the pre-review once:
+
+| The change outside tests | What round 1 does |
+| --- | --- |
+| The same `nonTestDiffHash` and run base | For each answer that passes every check of "Review: routes for reviewers", the core keeps a copy under `pre-review/` and writes it to the reviewer's round-1 answer file. No dispatch goes out for that reviewer. `tests`, and each reviewer with a missing or invalid answer, is dispatched as usual. |
+| Another hash, for example after `build` reopens | The core removes the pre-review and dispatches every round-1 reviewer as usual. |
+
+Rules for a taken answer:
+
+- A taken answer still needs a subagent call when the harness reports them. That call is the one made during
+  `mutation`.
+- The main agent commits the written answer files with the other answers. `done` then checks them as any answer.
+- When `done` cannot take a written answer, that reviewer is dispatched again.
+- The core records the pre-review packet manifest as review packet evidence.
+- The review statement is unchanged. It binds to the final `HEAD` and lists every reviewer with its verdicts.
+
 #### Review: proof of reviewer answers and verdicts
 
 A harness-route reviewer answer and every verifier verdict file are files in the branch. The main agent can write
@@ -9227,6 +9272,7 @@ the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crate
 | `since` | When the `done` call took the lock. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
+| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
 
 `command` holds these fields:
 
@@ -9248,6 +9294,12 @@ How the core keeps the record:
 
 While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
 answers what runs and how long it takes.
+
+The `sessionTitle` of such a `status` names the running check after the phase, such as
+`#242 · P4 Build · Mutation 4/14 · Export rows`. The check is `Mutation` with `mutants`, the step id as words, such as
+`Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. It has no `⏳`: that mark is only for a wait for
+a person. The OpenCode adapter asks for `status` every 10 s while a `done` runs longer than 5 s, and sets that title.
+The reply of `done` sets the usual title again.
 
 #### Time limits for `start` and `done`
 

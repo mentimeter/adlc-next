@@ -3095,6 +3095,13 @@ fn mutation_check(
             .chain(build.iter().flat_map(|build| build.plans.keys()))
             .cloned()
             .collect::<std::collections::BTreeSet<_>>();
+        let progress = |mutants: &[adlc_mutator::Mutant]| {
+            crate::command::running::mutants(
+                mutants.iter().filter(|m| m.outcome != "pending").count(),
+                mutants.len(),
+            );
+        };
+        progress(&generated.mutants);
         // Worker copies run mutants the classic way, so they wait for the classic baseline.
         let decided = if workers > 1 && classic.is_some() {
             let paths = parallel::source_paths(ctx.top).unwrap_or_default();
@@ -3186,8 +3193,15 @@ fn mutation_check(
         };
         // After the workers decided mutants, the sequential loop starts only a mutant that
         // the time left can finish, as within one loop.
+        progress(&generated.mutants);
         let ran =
             if decided == 0 || parallel::time_for_next(&generated.mutants, &runner, ctx.deadline) {
+                let total = generated.mutants.len();
+                let mut completed = generated
+                    .mutants
+                    .iter()
+                    .filter(|m| m.outcome != "pending")
+                    .count();
                 adlc_mutator::run_reporting(
                     ctx.top,
                     &state,
@@ -3195,7 +3209,11 @@ fn mutation_check(
                     ctx.deadline,
                     limit,
                     &mut runner,
-                    &mut report_survivor,
+                    &mut |mutant| {
+                        completed += 1;
+                        crate::command::running::mutants(completed, total);
+                        report_survivor(mutant);
+                    },
                 )
             } else {
                 Ok(())

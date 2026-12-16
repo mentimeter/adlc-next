@@ -114,6 +114,12 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "capture" && r.op === "command") reply.text = JSON.stringify(r);
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
+  // A running done: status names the running check in its title; done restores the usual title.
+  if (mode === "slow-done-titles" && r.op === "status") {
+    reply.sessionTitle = "#123 · P4 Build · Mutation 4/14";
+    reply.runningCheck = { step: "mutation", mutants: { completed: 4, total: 14 } };
+  }
+  if (mode === "slow-done-titles" && r.op === "done") reply.sessionTitle = "#123 · P4 Build";
   if (mode === "session-titles" && r.op !== "tool-before") {
     reply.sessionTitle = {
       start: "#123 · plan", next: "#123 · build", status: "#123 · build",

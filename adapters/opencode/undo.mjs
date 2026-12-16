@@ -535,7 +535,13 @@ function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonce
           requests.delete(sessionID);
         }
       };
-      const r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+      const stopPolling = action === "done" ? pollCheckTitle(ctx, ask, titles, sessionID, context.signal) : () => {};
+      let r;
+      try {
+        r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+      } finally {
+        stopPolling();
+      }
       delete r.forward;
       if (action !== "why") {
         titles.apply(sessionID, r.sessionTitle, r.run);
@@ -567,6 +573,41 @@ function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonce
     },
     execute,
   };
+}
+
+// While a done call runs longer than 5 s, ask for status every 10 s and set the title that names the running
+// check, such as `P4 Build · Mutation 4/14`. Status goes to the second process while done holds the first. The
+// done reply sets the usual title again. `options.checkTitlePoll` shortens the waits for tests.
+function pollCheckTitle(ctx, ask, titles, sessionID, signal) {
+  const { after = 5000, every = 10000 } = ctx.options?.checkTitlePoll ?? {};
+  const started = Date.now();
+  let last, stopped = false, asking = false;
+  // One interval at the first wait. A tick asks only once the first wait has passed and `every` has passed since
+  // the last ask.
+  const tick = async () => {
+    const now = Date.now();
+    if (stopped || asking || now - started < after || (last !== undefined && now - last < every)) return;
+    asking = true;
+    last = now;
+    try {
+      const r = await ask(sessionID, "status");
+      if (!stopped && r?.ok === true && r.runningCheck && typeof r.sessionTitle === "string") {
+        titles.apply(sessionID, r.sessionTitle, r.run);
+      }
+    } catch {
+      // A status that fails changes no title; done still answers.
+    } finally {
+      asking = false;
+    }
+  };
+  const interval = setInterval(tick, Math.min(after, every));
+  const stop = () => {
+    stopped = true;
+    clearInterval(interval);
+    signal?.removeEventListener?.("abort", stop);
+  };
+  signal?.addEventListener?.("abort", stop, { once: true });
+  return stop;
 }
 
 // The `harness` report of start and next: the session's model provider and, when OpenCode gives it within

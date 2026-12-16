@@ -2111,6 +2111,10 @@ mod done_running_tests {
             assert_eq!(reply["ok"], true, "{reply}");
             let check = &reply["runningCheck"];
             assert_eq!(check["step"], "build", "{reply}");
+            // The title names the running check after the phase, with no wait mark.
+            let title = reply["sessionTitle"].as_str().unwrap_or_default();
+            assert!(title.contains(" · Checks · "), "{reply}");
+            assert!(!title.contains('⏳'), "{reply}");
             let running = &check["command"];
             assert_eq!(running["text"], "./cargo test", "{reply}");
             assert_eq!(running["kind"], "test", "{reply}");

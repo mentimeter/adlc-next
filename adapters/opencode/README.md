@@ -46,7 +46,8 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
   asks the core's one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the
   nonces that the core issued before that prompt opened. The core decides what the answer means.
 - **For session titles**, the plugin sets the title that the core supplies. If you rename a session after the first
-  30 seconds, the plugin keeps your title.
+  30 seconds, the plugin keeps your title. While a `done` call runs longer than 5 seconds, the plugin asks for `status`
+  every 10 seconds and shows the running check in the title, such as `P4 Build · Mutation 4/14`.
 
 ### When the core is not available
 
