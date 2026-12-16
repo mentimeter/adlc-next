@@ -534,7 +534,7 @@ mod tests {
             ),
             ("same code, legacy", "ABC-12-p9qw4b", run, false),
             ("another code", "ABC-12-p9qw4b", "ABC-12-p9qw4c", false),
-            ("bare key", "ABC-12-p9qw4b", "ABC-12", false),
+            ("issue id with no code", "ABC-12-p9qw4b", "ABC-12", false),
         ];
         for (label, own, folder, expected) in rows {
             let path = format!(".adlc/changes/{folder}/spec.md");
