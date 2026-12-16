@@ -275,13 +275,44 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
 fn test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, "test-first", |pack| {
         // The statement may only attach proof from this check, not an earlier attempt.
-        for name in ["base-proof.json"] {
+        for name in ["base-proof.json", NO_TEST_PROOF_FILE] {
             if let Err(error) = std::fs::remove_file(ctx.state_dir.join(name))
                 && error.kind() != std::io::ErrorKind::NotFound
             {
                 return Verdict::NotReady {
                     message: format!("Cannot clear earlier evidence {name}: {error}."),
                     next: "Make the run folder writable, then call done.".into(),
+                };
+            }
+        }
+        // A person approved no new test for a change that keeps behavior (contract §6, "No new
+        // test"). The build's tests and mutation still check the change.
+        if let Some(reason) = approved_no_test(ctx) {
+            return match steps::test_first_without_proof(pack) {
+                Verdict::Pass => save_no_test_proof(
+                    ctx,
+                    NO_TEST_APPROVED,
+                    &format!("The owner approved no new test: {reason}"),
+                ),
+                other => other,
+            };
+        }
+        // After a build that changed no production code, no failing test is needed (contract
+        // §6, "`test-first` after `build`").
+        let no_proof = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+            .and_then(|st| crate::signals::no_test_proof(ctx.top, &st, ctx.state_dir));
+        match no_proof {
+            Ok(Some(reason)) => {
+                return match steps::test_first_without_proof(pack) {
+                    Verdict::Pass => save_no_test_proof(ctx, NO_PRODUCTION_CHANGE, &reason),
+                    other => other,
+                };
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                return Verdict::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
                 };
             }
         }
@@ -309,6 +340,80 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
             },
         }
     })
+}
+
+/// The run file that records why a `test-first` after `build` needed no failing test. The
+/// `test-first` statement attaches it as `no-test-proof` evidence.
+pub(crate) const NO_TEST_PROOF_FILE: &str = "no-test-proof.json";
+
+/// The schema of the `no-test-proof` evidence.
+pub(crate) const NO_TEST_PROOF_SCHEMA: &str = "adlc.no-test-proof/1";
+
+/// The `test-first` instruction when the run changed no production code after its build.
+pub const NO_TEST_PROOF_INSTRUCTION: &str = "The build changed no production code, so no failing test is needed. Do not dispatch the builder and do not write a test that fails on purpose. Call done: the core checks the diff and records why no test proof is needed.";
+
+/// The `no-test-proof` kind of a run that changed no production code.
+pub(crate) const NO_PRODUCTION_CHANGE: &str = "no-production-change";
+/// The `no-test-proof` kind of a person's approved `- No new test:` reason.
+pub(crate) const NO_TEST_APPROVED: &str = "approved";
+
+/// The `test-first` instruction when a person approved no new test.
+pub const NO_TEST_APPROVED_INSTRUCTION: &str = "The approved plan says that no new test is needed. Do not dispatch the builder and do not write a test that fails on purpose. Call done: the core checks the approval and records its reason. The build's tests and mutation still check the change.";
+
+/// The reason of a `- No new test:` line in the approved `## Behavior choices`, when a person
+/// signed the latest plan approval and it covers the current plan (contract §6, "No new test").
+/// Existing work has its own config-only rule.
+pub(crate) fn approved_no_test(ctx: &CheckCtx) -> Option<String> {
+    if ctx.eval.is_some() {
+        return None;
+    }
+    let state = crate::state::load_from_dir(ctx.state_dir, ctx.run).ok()?;
+    if state.eval || state.existing_work.is_some() {
+        return None;
+    }
+    let plan = crate::planning::checked_plan(ctx.top, ctx.run).ok()?;
+    let reason = plan.spec.config_no_test_reason()?.trim().to_string();
+    if reason.is_empty() {
+        return None;
+    }
+    let digest = adlc_ticket::approval::covered_ticket(&plan.spec, &plan.ticket).hash();
+    if !crate::planning::has_approval_for_digest(ctx.top, ctx.run, None, &digest).ok()? {
+        return None;
+    }
+    let entries = adlc_evidence::read_chain(ctx.top, ctx.run).ok()?;
+    let (commit, _) = entries.iter().rev().find(|(_, bytes)| {
+        serde_json::from_slice::<adlc_evidence::Statement>(bytes).is_ok_and(|statement| {
+            statement.predicate.step == "plan-approval"
+                && statement.predicate.result == adlc_evidence::StepResult::Pass
+        })
+    })?;
+    (adlc_evidence::actor(ctx.top, commit).ok()? == "person").then_some(reason)
+}
+
+fn save_no_test_proof(ctx: &CheckCtx, kind: &str, reason: &str) -> Verdict {
+    let head = match crate::signals::head(ctx.top) {
+        Ok(Some(head)) => head,
+        Ok(None) => {
+            return Verdict::NotReady {
+                message: "The repository has no HEAD commit.".into(),
+                next: "Commit the change, then call done.".into(),
+            };
+        }
+        Err(refusal) => {
+            return Verdict::NotReady {
+                message: refusal.message,
+                next: refusal.next,
+            };
+        }
+    };
+    let record = serde_json::json!({"schema": NO_TEST_PROOF_SCHEMA, "kind": kind, "reason": reason, "head": head});
+    match std::fs::write(ctx.state_dir.join(NO_TEST_PROOF_FILE), record.to_string()) {
+        Ok(()) => Verdict::Pass,
+        Err(error) => Verdict::NotReady {
+            message: format!("Cannot save the no-test-proof record: {error}."),
+            next: "Make the run folder writable, then call done.".into(),
+        },
+    }
 }
 
 fn save_base_proof(
@@ -384,9 +489,47 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
     })
 }
 fn build(ctx: &CheckCtx) -> Outcome {
+    if let Some(refused) = no_proof_guard(ctx) {
+        return refused;
+    }
     check_build_mode(ctx, "build", steps::build, steps::build_full)
 }
+
+/// A `test-first` that passed without a failing test claimed that the run changes no production
+/// code. A later `build` or `static-checks` fix that changes production code breaks that claim, so
+/// the step refuses (contract §6, "`test-first` after `build`").
+fn no_proof_guard(ctx: &CheckCtx) -> Option<Outcome> {
+    if !ctx.on_done {
+        return None;
+    }
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ctx.state_dir.join(NO_TEST_PROOF_FILE)).ok()?)
+            .ok()?;
+    // An approved reason allows production code: the build's tests and mutation check it.
+    if record["kind"] != NO_PRODUCTION_CHANGE {
+        return None;
+    }
+    let head = record["head"].as_str()?;
+    match crate::signals::production_change(ctx.top, ctx.run, head, "HEAD") {
+        Ok(false) => None,
+        Ok(true) => Some(Outcome::NotReady {
+            message: format!(
+                "Production code changed after test-first passed without a failing test at {head}. That pass holds only while the run changes no production code."
+            ),
+            next: format!(
+                "Restore the production code to {head} and commit the restoration, then call done. For a change to production code, ask the owner to stop this run with the `confirm` action, kind `stop`, and start a new run that proves it with a failing test."
+            ),
+        }),
+        Err(refusal) => Some(Outcome::NotReady {
+            message: refusal.message,
+            next: refusal.next,
+        }),
+    }
+}
 fn static_checks(ctx: &CheckCtx) -> Outcome {
+    if let Some(refused) = no_proof_guard(ctx) {
+        return refused;
+    }
     if ctx.on_done {
         let state = match crate::signals::load(ctx.state_dir) {
             Ok(state) => state,

@@ -29,9 +29,9 @@
     },
     "judge": {"const": "unavailable"},
     "retractions": {
-      "type": "array", "maxItems": 2, "items": {
+      "type": "array", "maxItems": 3, "items": {
         "type": "object", "additionalProperties": false, "required": ["id", "reason"],
-        "properties": {"id": {"enum": ["unclear-request", "outside-dependency"]}, "reason": {"type": "string", "minLength": 1, "maxLength": 300}}
+        "properties": {"id": {"enum": ["unclear-request", "outside-dependency", "behavior-change"]}, "reason": {"type": "string", "minLength": 1, "maxLength": 300}}
       }
     },
     "steps": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},

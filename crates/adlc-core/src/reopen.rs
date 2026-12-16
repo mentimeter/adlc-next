@@ -36,11 +36,73 @@ pub const PICK_LIMIT: usize = 20;
 /// The prefix of a run's relayed reopen question.
 pub const QUESTION_PREFIX: &str = "reopen-";
 
-/// The question that a relayed reopen names: `reopen-`, the first 12 hex digits of the certified
-/// commit, `-` and the round that it opens.
+/// The question that a relayed reopen names: `reopen-`, the first 12 hex digits of `commit`, `-`
+/// and the round that it opens. `commit` is HEAD: the certified commit, or the last commit after it
+/// that the round adopts.
 pub(crate) fn relay_question(commit: &str, round: u64) -> Option<String> {
     adlc_signals::remote::reopen_question(commit).map(|question| format!("{question}-{round}"))
 }
+/// The refusal of `start` on a branch whose latest finished run is certified, with a
+/// recorded pull request that the branch still continues (contract §7.2, "Amend a certified
+/// run"). A new run there would put a second run on the same pull request. The next action
+/// names the feedback round that amends the certified run. Anything that the core cannot read
+/// leaves `start` alone.
+pub(crate) fn certified_on_branch(repo: &git::Repo, branch: &str) -> Option<Refusal> {
+    // The latest finished run of the branch. A later stopped run, such as one opened beside
+    // the certified run, does not hide it.
+    let run = std::fs::read_dir(state::runs_dir(&repo.common_dir))
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            crate::ids::is_ticket_id(&name)
+                .then(|| state::load(&repo.common_dir, &name).ok())
+                .flatten()
+        })
+        .filter(|run| {
+            run.branch.as_deref() == Some(branch) && run.status == RunStatus::Finished && !run.eval
+        })
+        .max_by(|a, b| a.run.cmp(&b.run))?;
+    let dir = state::run_dir(&repo.common_dir, &run.run);
+    let (number, _) = feedback::recorded(&dir, &run.run).ok()?;
+    let (commit, rounds) = certified(&repo.top, &run.run).ok()?;
+    let head = crate::statements::head(repo).ok()?;
+    if !crate::signals::is_ancestor(&repo.top, &commit, &head).ok()? {
+        return None;
+    }
+    // A merged or closed pull request has no round to open: the branch is free again.
+    let merged = crate::signals::is_ancestor(&repo.top, &commit, "refs/remotes/origin/HEAD")
+        .unwrap_or(false);
+    let open = || {
+        GitHubPullRequests::from_env(&repo.top)
+            .and_then(|host| host.is_open(number))
+            .ok()
+    };
+    if !pull_request_open(merged, open) {
+        return None;
+    }
+    let question = relay_question(&head, rounds + 1)?;
+    Some(Refusal::new(
+        "certified-run-on-branch",
+        format!(
+            "Branch `{}` holds certified run {} with pull request #{number}. A new run here would put a second run on that pull request.",
+            crate::remote_run::one_line(branch),
+            run.run
+        ),
+        format!(
+            "To change that pull request, amend the certified run in a feedback round: run `adlc-next feedback --run {run}`, show the owner its items, and when the owner names the items to address, relay their words with the `approve` action, run {run} and question `{question}`. The round does the edits, adopts commits made after the certificate, checks only the new diff, and pushes a new certificate to the same pull request. For separate work, or when that pull request is merged or closed, switch to a new branch, then call start again.",
+            run = run.run
+        ),
+    ))
+}
+
+/// Whether a certified run's pull request may still be open, so that `start` steers to its
+/// round. A certified commit on origin's default branch is merged. Otherwise the host's answer
+/// decides, and a failed read counts as open, so that `start` stays on the safe side.
+fn pull_request_open(merged_into_default: bool, host: impl FnOnce() -> Option<bool>) -> bool {
+    !merged_into_default && host().unwrap_or(true)
+}
+
 /// The fields of a listed item that the round record keeps.
 const KEPT: &[&str] = &[
     "id",
@@ -84,6 +146,9 @@ pub(crate) enum Source<'a> {
         commit: &'a str,
         /// The round that the owner signed.
         round: u64,
+        /// The head after the certified commit that the owner signed, whose commits the round
+        /// adopts. `None` adopts no commit.
+        head: Option<&'a str>,
         /// The `remote-decision` record: the decision file and its signature.
         record: Value,
         /// The time at which the core checked the decision. The statement carries it, so
@@ -150,8 +215,9 @@ pub(crate) fn page_binding(
     commit: &str,
     round: u64,
     items: &[Value],
+    adopted: &[Value],
 ) -> String {
-    let value = json!({
+    let mut value = json!({
         "action": "reopen",
         "run": st.run,
         "holder": st.session,
@@ -162,6 +228,9 @@ pub(crate) fn page_binding(
         "round": round,
         "items": items,
     });
+    if !adopted.is_empty() {
+        value["adopted"] = json!(adopted);
+    }
     adlc_evidence::sha256(&serde_json::to_vec(&value).expect("binding serializes"))
 }
 
@@ -171,14 +240,81 @@ pub(crate) struct Checked {
     pub number: u64,
     /// The pull request, as the round record keeps it.
     pub pull_request: Value,
-    /// The certified commit, which is the pull request head.
+    /// The certified commit.
     pub commit: String,
+    /// HEAD: the certified commit, or a commit that continues it.
+    pub head: String,
+    /// The commits after the certified commit, up to HEAD, that the round adopts, as
+    /// `{sha, subject}` entries, oldest first (contract §6, "Commits made after the certificate").
+    pub adopted: Vec<Value>,
     /// The number of earlier rounds.
     pub rounds: u64,
     /// The `pullRequest.feedbackRounds` limit.
     pub limit: u8,
     /// The picked items, as the round record keeps them.
     pub items: Vec<Value>,
+}
+
+/// The most adopted commits that a round lists by subject. The round still adopts the rest.
+const ADOPTED_LIMIT: usize = 50;
+
+/// The commits from `base` (excluded) to `head`, oldest first, each with its scrubbed subject.
+pub(crate) fn adopted_commits(top: &Path, base: &str, head: &str) -> Result<Vec<Value>, Refusal> {
+    let read = crate::existing_work::local::read;
+    let list = read(top, &["rev-list", "--reverse", &format!("{base}..{head}")])?;
+    let mut adopted = Vec::new();
+    for sha in list.lines().take(ADOPTED_LIMIT) {
+        let subject = read(top, &["show", "-s", "--format=%s", sha])?;
+        let subject = adlc_evidence::scrub(&subject, &[])
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(120)
+            .collect::<String>();
+        adopted.push(json!({"sha": sha, "subject": subject}));
+    }
+    Ok(adopted)
+}
+
+fn head_moved() -> Refusal {
+    for_owner(
+        "head-moved",
+        "HEAD or the recorded pull request head is not the certified commit, and HEAD does not continue it.",
+        "Check out the run's branch at its certified commit, or at a commit that continues it, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
+    )
+}
+
+/// Whether `source` may adopt `adopted` commits after the certificate, `merges` of them merge
+/// commits (contract §6, "Commits made after the certificate"). A merge brings in other commits,
+/// such as the default branch, so it is a base move, not an amend.
+fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(), Refusal> {
+    if adopted == 0 {
+        return Ok(());
+    }
+    if merges {
+        return Err(for_owner(
+            "head-moved",
+            "A merge commit follows the certified commit. A round adopts only plain commits, and a merge moves the run onto another base.",
+            "Remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
+        ));
+    }
+    // A page binds the adopted commits it showed; a remote decision binds the head it names.
+    if let Source::Remote { head, .. } = source
+        && head.is_none()
+    {
+        return Err(adoption_needs_words(adopted));
+    }
+    Ok(())
+}
+
+/// The refusal of a remote reopen without a signed head when commits follow the certificate.
+pub(crate) fn adoption_needs_words(count: usize) -> Refusal {
+    for_owner(
+        "head-moved",
+        format!(
+            "{count} commit(s) follow the certified commit, and the owner's remote reopen names no head, so it cannot adopt them."
+        ),
+        "Ask the owner to sign a new reopen with adlc-next reopen --remote --head <the pull request's head>, or with params.head on the core's remote-decision page. The owner's words in chat, the core's page and the terminal adopt them too.",
+    )
 }
 
 /// The clean-tree check that steps use: trusted git, with clone filters, hooks and fsmonitor
@@ -275,6 +411,15 @@ pub fn record(run: &str, round: u64, pull_request: &Value, base: &str, items: &[
     })
 }
 
+/// Adds the commits that a round adopts to its record, with HEAD at the reopen. A round without
+/// adopted commits keeps the record unchanged.
+fn adopt(round: &mut Value, head: &str, adopted: &[Value]) {
+    if !adopted.is_empty() {
+        round["head"] = json!(head);
+        round["adopted"] = json!(adopted);
+    }
+}
+
 /// Characters that a terminal can hide, or that reorder text, shown as escapes.
 fn visible(text: &str) -> String {
     text.chars()
@@ -315,6 +460,16 @@ pub fn prompt(st: &RunState, round: &Value) -> String {
             item["group"].as_str().unwrap_or_default(),
             visible(&first),
         ));
+    }
+    if let Some(adopted) = round["adopted"].as_array().filter(|list| !list.is_empty()) {
+        text.push_str("\nCommits made after the certificate, outside the run. The round adopts them, and its checks cover them:\n");
+        for commit in adopted {
+            text.push_str(&format!(
+                "- {} {}\n",
+                commit["sha"].as_str().unwrap_or_default(),
+                visible(commit["subject"].as_str().unwrap_or_default()),
+            ));
+        }
     }
     text.push_str("\nThe run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request. This is signed in your name.");
     text
@@ -557,6 +712,8 @@ pub(crate) fn reopen_from(
     let Checked {
         pull_request,
         commit: certified_commit,
+        head: checked_head,
+        adopted,
         rounds,
         items,
         ..
@@ -569,6 +726,7 @@ pub(crate) fn reopen_from(
         &certified_commit,
         &items,
     );
+    adopt(&mut round, &checked_head, &adopted);
     match &mut source {
         Source::Terminal(confirm) => {
             if !confirm.confirm(&prompt(st, &round)) {
@@ -598,9 +756,9 @@ pub(crate) fn reopen_from(
             ),
         });
     }
-    // The statement's subject is HEAD: under the lock, HEAD must still be the certified
-    // commit and the tree must still be clean.
-    if crate::statements::head(repo)? != certified_commit {
+    // The statement's subject is HEAD: under the lock, HEAD must still be the checked commit
+    // and the tree must still be clean.
+    if crate::statements::head(repo)? != checked_head {
         return Err(match source {
             Source::Page { .. } => page_stale(),
             _ => for_owner(
@@ -656,7 +814,7 @@ pub(crate) fn reopen_from(
         Source::Terminal(_) => {}
     }
     let (picked, queued) = finish(repo, &mut st, table, &mut round, &commit, event, false)?;
-    Ok(json!({
+    let mut reply = json!({
         "ok": true,
         "run": st.run,
         "round": round["round"],
@@ -664,7 +822,11 @@ pub(crate) fn reopen_from(
         "steps": queued,
         "commit": commit,
         "next": "Ask the agent to call next in the run's session. The build step addresses the picked items.",
-    }))
+    });
+    if let Some(adopted) = round.get("adopted") {
+        reply["adopted"] = adopted.clone();
+    }
+    Ok(reply)
 }
 
 /// The local half of a reopen, after its `feedback-round` statement is signed: the
@@ -827,10 +989,20 @@ pub(crate) fn check(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let (number, recorded_head) = feedback::recorded(&dir, &st.run)?;
     let (certified_commit, rounds) = certified(&repo.top, &st.run)?;
+    let head = crate::statements::head(repo)?;
     match source {
-        Source::Remote { commit, round, .. } => {
+        Source::Remote {
+            commit,
+            round,
+            head: signed,
+            ..
+        } => {
             // The chain may move after the decision was checked: it binds only its own round.
-            if *commit != certified_commit || *round != rounds + 1 {
+            // A signed head binds HEAD too.
+            if *commit != certified_commit
+                || *round != rounds + 1
+                || signed.is_some_and(|signed| signed != head)
+            {
                 return Err(Refusal::new(
                     adlc_signals::remote::Refused::Commit.as_str(),
                     "The run's certificate changed after the owner's reopen was checked, so the run was not reopened.",
@@ -851,8 +1023,9 @@ pub(crate) fn check(
         }
         Source::Chat { question, .. } => {
             // The relayed words bind to the next round of this certificate only, also when a
-            // later round certifies the same commit again.
-            let current = relay_question(&certified_commit, rounds + 1).unwrap_or_default();
+            // later round certifies the same commit again. With commits after the certificate,
+            // they bind to HEAD, so words given before a later commit do not adopt it.
+            let current = relay_question(&head, rounds + 1).unwrap_or_default();
             if *question != current {
                 return Err(Refusal::new(
                     "stale-reopen",
@@ -880,14 +1053,29 @@ pub(crate) fn check(
             "Start a new run for the change that the feedback asks for.",
         ));
     }
-    let head = crate::statements::head(repo)?;
-    if head != certified_commit || recorded_head != certified_commit {
-        return Err(for_owner(
-            "head-moved",
-            "HEAD or the recorded pull request head is not the certified commit.",
-            "Check out the run's branch at its certified commit, without new commits, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
-        ));
+    if recorded_head != certified_commit {
+        return Err(head_moved());
     }
+    // Commits made after the certificate, outside any run, join the round. Its checks cover
+    // them with the builder's own changes (contract §6, "Commits made after the certificate").
+    let adopted = if head == certified_commit {
+        Vec::new()
+    } else if crate::signals::is_ancestor(&repo.top, &certified_commit, &head)? {
+        adopted_commits(&repo.top, &certified_commit, &head)?
+    } else {
+        return Err(head_moved());
+    };
+    let merges = !adopted.is_empty()
+        && !crate::existing_work::local::read(
+            &repo.top,
+            &[
+                "rev-list",
+                "--merges",
+                &format!("{certified_commit}..{head}"),
+            ],
+        )?
+        .is_empty();
+    check_adoption(source, adopted.len(), merges)?;
     require_clean(repo)?;
     let snapshot = snapshot(&repo.top, number)?;
     let findings =
@@ -902,11 +1090,15 @@ pub(crate) fn check(
             "Start a new run for the change that the feedback asks for.",
         ));
     }
-    if pull_request["headMoved"] == true {
+    // A pull request head that moved to HEAD holds only the adopted commits.
+    if pull_request["headMoved"] == true && (adopted.is_empty() || pull_request["headSha"] != head)
+    {
         return Err(for_owner(
             "head-moved",
-            format!("Pull request #{number} has commits after the certified commit."),
-            "Remove the commits that were pushed outside the run, or start a new run that covers them.",
+            format!(
+                "Pull request #{number} has commits after the certified commit that HEAD does not hold."
+            ),
+            "Fetch the pull request's branch and bring HEAD to its head, so that the round adopts those commits, then ask for the reopen again.",
         ));
     }
     if matches!(source, Source::Remote { .. }) {
@@ -937,6 +1129,7 @@ pub(crate) fn check(
             &certified_commit,
             rounds + 1,
             &items,
+            &adopted,
         ) != *binding
     {
         return Err(page_stale());
@@ -945,6 +1138,8 @@ pub(crate) fn check(
         number,
         pull_request,
         commit: certified_commit,
+        head,
+        adopted,
         rounds,
         limit,
         items,
@@ -954,6 +1149,76 @@ pub(crate) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_steers_to_the_round_only_while_the_pull_request_may_be_open() {
+        for (name, merged, host, open) in [
+            ("open on the host", false, Some(true), true),
+            ("closed or merged on the host", false, Some(false), false),
+            ("host unreadable", false, None, true),
+            ("on origin's default branch", true, Some(true), false),
+        ] {
+            assert_eq!(pull_request_open(merged, || host), open, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_remote_decision_adopts_only_with_a_signed_head_and_nobody_adopts_a_merge() {
+        struct Yes;
+        impl Confirm for Yes {
+            fn confirm(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        let mut yes = Yes;
+        let mut check = |_: &RunState| Ok(());
+        let terminal = Source::Terminal(&mut yes);
+        let chat = Source::Chat {
+            question: "reopen-0123456789ab-1",
+            session: "s",
+            words: "fix R3",
+        };
+        let remote = Source::Remote {
+            id: "d",
+            commit: "c",
+            round: 1,
+            head: None,
+            record: Value::Null,
+            at: "t",
+        };
+        let remote_head = Source::Remote {
+            id: "d",
+            commit: "c",
+            round: 1,
+            head: Some("h"),
+            record: Value::Null,
+            at: "t",
+        };
+        let page = Source::Page {
+            commit: "c",
+            round: 1,
+            number: 7,
+            binding: "b",
+            worktree: Path::new("."),
+            session: "s",
+            check: &mut check,
+        };
+        for (name, source, adopted, merges, refused) in [
+            ("terminal, plain", &terminal, 2, false, false),
+            ("chat, plain", &chat, 1, false, false),
+            ("remote, none", &remote, 0, false, false),
+            ("remote without head, plain", &remote, 1, false, true),
+            ("remote with head, plain", &remote_head, 1, false, false),
+            ("page, plain", &page, 1, false, false),
+            ("chat, merge", &chat, 1, true, true),
+        ] {
+            let result = check_adoption(source, adopted, merges);
+            assert_eq!(result.is_err(), refused, "{name}");
+            if let Err(refusal) = result {
+                assert_eq!(refusal.code, "head-moved", "{name}");
+            }
+        }
+    }
 
     #[test]
     fn recovery_trusts_only_a_signed_person_round() {
@@ -1012,6 +1277,7 @@ mod tests {
             &commit,
             1,
             std::slice::from_ref(&item),
+            &[],
         );
         assert_eq!(
             base,
@@ -1021,7 +1287,8 @@ mod tests {
                 &pull,
                 &commit,
                 1,
-                std::slice::from_ref(&item)
+                std::slice::from_ref(&item),
+                &[]
             )
         );
         let mut edited = item.clone();
@@ -1036,6 +1303,7 @@ mod tests {
                 &commit,
                 1,
                 std::slice::from_ref(&item),
+                &[],
             ),
             page_binding(
                 &state("holder"),
@@ -1044,6 +1312,7 @@ mod tests {
                 &commit,
                 1,
                 std::slice::from_ref(&item),
+                &[],
             ),
             page_binding(
                 &state("holder"),
@@ -1052,6 +1321,7 @@ mod tests {
                 &commit,
                 1,
                 std::slice::from_ref(&item),
+                &[],
             ),
             page_binding(
                 &state("holder"),
@@ -1060,6 +1330,7 @@ mod tests {
                 &"b".repeat(40),
                 1,
                 std::slice::from_ref(&item),
+                &[],
             ),
             page_binding(
                 &state("holder"),
@@ -1068,9 +1339,19 @@ mod tests {
                 &commit,
                 2,
                 std::slice::from_ref(&item),
+                &[],
             ),
-            page_binding(&state("holder"), tree, &pull, &commit, 1, &[edited]),
-            page_binding(&state("holder"), tree, &pull, &commit, 1, &[]),
+            page_binding(&state("holder"), tree, &pull, &commit, 1, &[edited], &[]),
+            page_binding(&state("holder"), tree, &pull, &commit, 1, &[], &[]),
+            page_binding(
+                &state("holder"),
+                tree,
+                &pull,
+                &commit,
+                1,
+                std::slice::from_ref(&item),
+                &[json!({"sha": "c".repeat(40), "subject": "docs: note"})],
+            ),
         ] {
             assert_ne!(base, changed);
         }

@@ -4880,56 +4880,296 @@ fn the_planner_retracts_judgment_signals_with_a_reason() {
     );
 }
 
+/// Section 5, "Retracting a judgment signal", and section 6, "`test-first` after `build`". The
+/// planner retracts a judged `behavior-change`, so the run builds without a failing test. The
+/// build's diff decides what comes next: a test for code that exists needs no failing test, and
+/// production code gets a late `test-first` that proves the test on the run's starting tree.
 #[test]
-fn the_planner_cannot_retract_behavior_change_or_a_rule_signal() {
+fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test() {
     if signing_fixture::isolated(
-        "signals::the_planner_cannot_retract_behavior_change_or_a_rule_signal",
+        "signals::a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test",
     ) {
         return;
     }
-    for (label, request, retraction) in [
+    // `late`: production code committed after the test-only build, before test-first.
+    for (label, path, body, production, late) in [
         (
-            "signals-retract-behavior",
-            "Improve the export",
-            json!({"id": "behavior-change", "reason": "Docs only."}),
+            "signals-retract-behavior-test-only",
+            "tests/export.rs",
+            "#[test]\nfn rows_export() {}\n",
+            false,
+            false,
         ),
         (
-            "signals-retract-rule",
-            "Cache the export",
-            json!({"id": "outside-dependency", "reason": "Local only."}),
+            "signals-retract-behavior-late-code",
+            "tests/export.rs",
+            "#[test]\nfn rows_export() {}\n",
+            false,
+            true,
+        ),
+        (
+            "signals-retract-behavior-code",
+            "src/export.js",
+            "export const rows = 1;\n",
+            true,
+            false,
         ),
     ] {
         let mut r = Run::new(label);
         r.key.clear();
         r.table = "builtin";
         r.configure_test_command();
-        let started = r.call(&["start", request]);
+        let started = r.call(&["start", "Improve the list"]);
         let id = started["run"].as_str().unwrap().to_string();
-        let before = ids(&r.saved(&id))
-            .into_iter()
-            .map(String::from)
-            .collect::<Vec<_>>();
         support::planning::write_plan(&r.repo, &id);
-        let (path, mut ticket) = ticket_at(&r, &id);
-        ticket["retractions"] = json!([retraction]);
-        std::fs::write(&path, ticket.to_string()).unwrap();
-        let done = r.call(&["done"]);
-        // The schema refuses a retraction of behavior-change; the core refuses a rule-raised one.
-        assert_eq!(done["ok"], false, "{done}");
-        if label == "signals-retract-rule" {
-            assert_eq!(done["refusal"]["code"], "retraction", "{done}");
+        std::fs::write(
+            r.repo.join(format!(".adlc/changes/{id}/spec.md")),
+            support::planning::SPEC.replace("cargo test", "git --version"),
+        )
+        .unwrap();
+        let (ticket_path, mut ticket) = ticket_at(&r, &id);
+        ticket["signals"] = json!([]);
+        ticket["retractions"] = json!([
+            {"id": "behavior-change", "reason": "Only tests for code that exists change."},
+            {"id": "unclear-request", "reason": "The spec names one outcome."},
+            {"id": "outside-dependency", "reason": "The change reads only local files."}
+        ]);
+        std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+        let approval = r.call(&["done"]);
+        assert_eq!(approval["step"], "plan-approval", "{label}: {approval}");
+        assert!(
+            approval.to_string().contains("Retracted signals"),
+            "{label}"
+        );
+        let saved = r.saved(&id);
+        assert!(ids(&saved).is_empty(), "{label}: {saved}");
+        for step in ["premortem", "test-first", "mutation"] {
             assert!(
-                done["refusal"]["message"]
-                    .as_str()
-                    .unwrap()
-                    .contains("raised by a rule"),
-                "{done}"
+                !saved["steps"].as_array().unwrap().contains(&json!(step)),
+                "{label}: {saved}"
             );
         }
-        let saved = r.saved(&id);
-        assert_eq!(ids(&saved), before, "{saved}");
-        assert!(saved.get("retracted").is_none(), "{saved}");
+        assert_eq!(ticket_at(&r, &id).1["tests"]["required"], false, "{label}");
+        r.call(&[
+            "answer",
+            approval["questions"][0]["id"].as_str().unwrap(),
+            "approve",
+        ]);
+        let build = r.call(&["done"]);
+        assert_eq!(build["step"], "build", "{label}: {build}");
+        let file = r.repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, body).unwrap();
+        r.commit_all();
+        // The diff raises behavior-change by rule: test-first comes after the build.
+        let mut packet = r.call(&["done"]);
+        if packet["step"] == "premortem" {
+            packet = r.call(&["done"]);
+        }
+        assert_eq!(packet["step"], "test-first", "{label}: {packet}");
+        let steps = r.saved(&id)["steps"].clone();
+        let steps: Vec<&str> = steps
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s.as_str().unwrap())
+            .collect();
+        let first_build = steps.iter().position(|s| *s == "build").unwrap();
+        let test_first = steps.iter().position(|s| *s == "test-first").unwrap();
+        assert!(first_build < test_first, "{label}: {steps:?}");
+        let instruction = packet["instruction"].as_str().unwrap();
+        let state_dir = r.repo.join(format!(".git/adlc-next/runs/{id}"));
+        if production {
+            // Production code changed: the test must fail on the starting tree.
+            assert!(
+                instruction.starts_with("The new test must fail on the run's starting tree."),
+                "{label}: {instruction}"
+            );
+            std::fs::create_dir_all(r.repo.join("tests")).unwrap();
+            std::fs::write(r.repo.join("tests/export.rs"), "#[test]\nfn rows() {}\n").unwrap();
+            r.commit_all();
+            let refused = r.call(&["done"]);
+            assert_eq!(refused["ok"], false, "{label}: {refused}");
+            assert!(
+                state_dir.join("output/test-first/run-b.log").is_file(),
+                "{label}: the proof runs the test on the starting tree: {refused}"
+            );
+            assert!(
+                r.chain(&id)
+                    .iter()
+                    .all(|s| s["predicate"]["step"] != "test-first"),
+                "{label}"
+            );
+        } else {
+            assert!(
+                instruction.starts_with(
+                    "The build changed no production code, so no failing test is needed."
+                ),
+                "{label}: {instruction}"
+            );
+            let write_code = || {
+                std::fs::create_dir_all(r.repo.join("src")).unwrap();
+                std::fs::write(r.repo.join("src/export.js"), "export const rows = 1;\n").unwrap();
+                r.commit_all();
+            };
+            if late {
+                // Only tests may follow the build's commit: no pass without proof.
+                write_code();
+                let refused = r.call(&["done"]);
+                assert_eq!(refused["ok"], false, "{label}: {refused}");
+                assert!(
+                    r.chain(&id)
+                        .iter()
+                        .all(|s| s["predicate"]["step"] != "test-first"),
+                    "{label}"
+                );
+                continue;
+            }
+            let passed = r.call(&["done"]);
+            assert_eq!(passed["ok"], true, "{label}: {passed}");
+            assert_eq!(passed["step"], "build", "{label}: {passed}");
+            let chain = r.chain(&id);
+            let statement = chain
+                .iter()
+                .find(|s| s["predicate"]["step"] == "test-first")
+                .expect("a test-first statement");
+            assert_eq!(statement["predicate"]["result"], "pass", "{label}");
+            assert!(
+                statement["predicate"]["evidence"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|e| e["name"] == "no-test-proof"),
+                "{label}: {statement}"
+            );
+            assert!(!state_dir.join("output/test-first/run-b.log").exists());
+            // The pass holds only while no production code changes.
+            write_code();
+            let refused = r.call(&["done"]);
+            assert_eq!(refused["ok"], false, "{label}: {refused}");
+            assert!(
+                refused["refusal"]["message"].as_str().unwrap().starts_with(
+                    "Production code changed after test-first passed without a failing test"
+                ),
+                "{label}: {refused}"
+            );
+        }
     }
+}
+
+/// Section 6, "No new test". A person approves `- No new test:` for a change that keeps
+/// behavior, such as a refactor. `test-first` then asks for no failing test, the build may change
+/// production code, and mutation still checks the changed lines.
+#[test]
+fn an_approved_no_new_test_reason_needs_no_failing_test_and_keeps_mutation() {
+    if signing_fixture::isolated(
+        "signals::an_approved_no_new_test_reason_needs_no_failing_test_and_keeps_mutation",
+    ) {
+        return;
+    }
+    let mut r = Run::new("signals-approved-no-new-test");
+    r.key.clear();
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", "Improve the list"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    support::planning::write_plan(&r.repo, &id);
+    std::fs::write(
+        r.repo.join(format!(".adlc/changes/{id}/spec.md")),
+        support::planning::SPEC
+            .replace("cargo test", "git --version")
+            .replace(
+                "- Rows export as plain text.\n",
+                "- Rows export as plain text.\n- No new test: The change renames a private helper and keeps every behavior.\n",
+            ),
+    )
+    .unwrap();
+    let (ticket_path, mut ticket) = ticket_at(&r, &id);
+    ticket["signals"] = json!([]);
+    ticket["retractions"] = json!([
+        {"id": "unclear-request", "reason": "The spec names one outcome."},
+        {"id": "outside-dependency", "reason": "The change reads only local files."}
+    ]);
+    std::fs::write(&ticket_path, ticket.to_string()).unwrap();
+    let approval = r.call(&["done"]);
+    assert_eq!(approval["step"], "plan-approval", "{approval}");
+    r.call(&[
+        "answer",
+        approval["questions"][0]["id"].as_str().unwrap(),
+        "approve",
+    ]);
+    let packet = r.done_past_premortem();
+    assert_eq!(packet["step"], "test-first", "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .starts_with("The approved plan says that no new test is needed."),
+        "{packet}"
+    );
+    let build = r.call(&["done"]);
+    assert_eq!(build["step"], "build", "{build}");
+    let chain = r.chain(&id);
+    let statement = chain
+        .iter()
+        .find(|s| s["predicate"]["step"] == "test-first")
+        .expect("a test-first statement");
+    assert!(
+        statement["predicate"]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "no-test-proof"),
+        "{statement}"
+    );
+    assert!(
+        r.saved(&id)["steps"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mutation"))
+    );
+    // Production code may change at build: the approval covers it.
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::write(r.repo.join("src/export.js"), "export const rows = 1;\n").unwrap();
+    r.commit_all();
+    let checked = r.call(&["done"]);
+    assert_eq!(checked["ok"], true, "{checked}");
+    assert_ne!(checked["step"], "build", "{checked}");
+}
+
+#[test]
+fn the_planner_cannot_retract_a_rule_signal() {
+    if signing_fixture::isolated("signals::the_planner_cannot_retract_a_rule_signal") {
+        return;
+    }
+    let mut r = Run::new("signals-retract-rule");
+    r.key.clear();
+    r.table = "builtin";
+    r.configure_test_command();
+    let started = r.call(&["start", "Cache the export"]);
+    let id = started["run"].as_str().unwrap().to_string();
+    let before = ids(&r.saved(&id))
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<_>>();
+    support::planning::write_plan(&r.repo, &id);
+    let (path, mut ticket) = ticket_at(&r, &id);
+    ticket["retractions"] = json!([{"id": "outside-dependency", "reason": "Local only."}]);
+    std::fs::write(&path, ticket.to_string()).unwrap();
+    let done = r.call(&["done"]);
+    // The core refuses a rule-raised signal.
+    assert_eq!(done["ok"], false, "{done}");
+    assert_eq!(done["refusal"]["code"], "retraction", "{done}");
+    assert!(
+        done["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("raised by a rule"),
+        "{done}"
+    );
+    let saved = r.saved(&id);
+    assert_eq!(ids(&saved), before, "{saved}");
+    assert!(saved.get("retracted").is_none(), "{saved}");
 }
 
 #[test]

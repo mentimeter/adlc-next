@@ -1091,7 +1091,7 @@ impl Fixture {
 }
 
 /// A turn end is no `done` try. Turn ends after one counted refusal spend reminders only, and the
-/// handover after them names reminders, never tries.
+/// handover after them names the refusal that the agent got, never tries.
 #[test]
 fn turn_ends_after_one_refusal_spend_reminders_not_tries() {
     for role in ["none", "builder"] {
@@ -1118,7 +1118,7 @@ fn turn_ends_after_one_refusal_spend_reminders_not_tries() {
         let text = f.question_text();
         assert!(
             text.starts_with(
-                "The agent ended its turn at step `build` after 3 reminders without calling done."
+                "The agent called done at step `build` and the core refused it. Then the agent ended its turn 3 times without another try."
             ),
             "{role}: {text}"
         );

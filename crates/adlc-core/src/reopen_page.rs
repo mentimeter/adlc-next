@@ -247,6 +247,16 @@ pub(crate) fn request(
             shown(first, FIRST_LINE),
         ));
     }
+    if !checked.adopted.is_empty() {
+        detail.push_str("Commits made after the certificate, outside the run. The round adopts them, and its checks cover them:\n");
+        for commit in &checked.adopted {
+            detail.push_str(&format!(
+                "- {} {}\n",
+                shown(commit["sha"].as_str().unwrap_or_default(), FIELD),
+                shown(commit["subject"].as_str().unwrap_or_default(), FIRST_LINE),
+            ));
+        }
+    }
     detail.push_str(
         "The run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request.\nThe core signs the round as your decision, with the source chat.\nThis page acts once, only for this chat. It does not move the run to this chat.",
     );
@@ -262,6 +272,7 @@ pub(crate) fn request(
         &checked.commit,
         round,
         &checked.items,
+        &checked.adopted,
     );
     // The listing's order, as the round keeps it.
     let picked: Vec<Value> = checked
