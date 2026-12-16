@@ -314,7 +314,13 @@ fn scenario_with_usage(
         );
         ask(&mut serve, &mut judge, "done")
     };
-    // Without subagents the premortem records "not run" and passes in the same done.
+    // The harness has subagents, so premortem dispatches; the stand-in subagent raises no item.
+    assert_eq!(planned["dispatch"]["role"], "premortem", "{planned}");
+    assert!(
+        support::review_harness::answer(&repo.0, &planned, &model_url),
+        "{planned}"
+    );
+    let planned = ask(&mut serve, &mut judge, "done");
     assert_eq!(planned["step"], "test-first", "{planned}");
     let ticket: Value =
         serde_json::from_slice(&std::fs::read(changes.join("ticket.json")).unwrap()).unwrap();
@@ -679,9 +685,10 @@ fn scenario_with_usage(
         .filter_map(|e| e["reply"]["step"].as_str())
         .collect();
     order.dedup();
-    // The premortem passes in the done that opens it, so no reply shows it.
+    // The premortem dispatches a harness subagent, so a reply shows it.
     let mut expected = vec![
         "plan",
+        "premortem",
         "test-first",
         "build",
         "static-checks",

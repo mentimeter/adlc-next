@@ -3,7 +3,7 @@
 //! Review roles take only the harness route: the core writes a packet, and a subagent writes
 //! the answer file. The stand-in reads each answer from the gateway stub of the test, in
 //! dispatch order, so a test scripts reviewer, second-opinion, dismissal and eval answers as
-//! stub replies.
+//! stub replies. The premortem subagent raises no item and uses no stub reply.
 
 use adlc_models::{ApiKey, GatewayProvider, ModelId, ModelRequest, Provider};
 use serde_json::{Value, json};
@@ -19,8 +19,12 @@ pub fn report_subagents(state_dir: &Path) {
 }
 
 /// Writes and commits the answer files that `reply` asks review subagents for, each from the
-/// next reply of the gateway stub at `gateway`. Returns whether it wrote a file.
+/// next reply of the gateway stub at `gateway`. A premortem dispatch gets an answer with no
+/// item. Returns whether it wrote a file.
 pub fn answer(top: &Path, reply: &Value, gateway: &str) -> bool {
+    if reply["dispatch"]["role"] == "premortem" {
+        return answer_premortem(top, reply);
+    }
     let reviewer = reply["dispatch"]["role"]
         .as_str()
         .is_some_and(|role| role.starts_with("reviewer."));
@@ -58,17 +62,35 @@ pub fn answer(top: &Path, reply: &Value, gateway: &str) -> bool {
         wrote = true;
     }
     if wrote {
-        super::git(top, &["add", "--", ".adlc"]);
-        super::git(
-            top,
-            &[
-                "commit",
-                "--quiet",
-                "--no-gpg-sign",
-                "-m",
-                "Synthetic review answers",
-            ],
-        );
+        commit(top, "Synthetic review answers");
     }
     wrote
+}
+
+/// Writes and commits an answer with no item to each premortem file that `reply` names.
+fn answer_premortem(top: &Path, reply: &Value) -> bool {
+    let mut wrote = false;
+    for path in reply["mayWrite"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let file = top.join(path);
+        if file.exists() {
+            continue;
+        }
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, json!({"items": []}).to_string()).unwrap();
+        wrote = true;
+    }
+    if wrote {
+        commit(top, "Premortem");
+    }
+    wrote
+}
+
+fn commit(top: &Path, message: &str) {
+    super::git(top, &["add", "--", ".adlc"]);
+    super::git(top, &["commit", "--quiet", "--no-gpg-sign", "-m", message]);
 }
