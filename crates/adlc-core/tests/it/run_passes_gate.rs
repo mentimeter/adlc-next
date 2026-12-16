@@ -5625,7 +5625,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
     // The record holds the run's stats up to the finish. The certificate names the record commit.
     let first_stats = committed_record(&run)["stats"].clone();
-    assert_eq!(first_stats["coveredUntil"], "finish", "{first_stats}");
+    // The slim record leaves out `coveredUntil`: its only value is `finish`.
+    assert!(first_stats.get("coveredUntil").is_none(), "{first_stats}");
+    assert!(first_stats["steps"].is_array(), "{first_stats}");
     let phases: Vec<_> = first_stats["steps"]
         .as_array()
         .unwrap()
