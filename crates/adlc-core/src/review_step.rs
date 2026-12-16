@@ -23,6 +23,9 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
         Phase::Answering => {
             "Reviewers are waiting. Run the reviewer dispatch exactly as given in a fresh-context subagent. Do not change code yourself."
         }
+        Phase::Dismissing => {
+            "The verifier dismissed findings. Run the reviewer.dismissal dispatch exactly as given in a fresh-context subagent. It changes no code and writes one check for each dismissal."
+        }
         Phase::Verifying => {
             "Reviewers raised findings. Run the verifier dispatch exactly as given in a fresh-context subagent. It changes no code and writes one verdict for each finding."
         }
@@ -68,51 +71,13 @@ pub fn step() -> Step {
     }
 }
 fn check(ctx: &CheckCtx) -> Outcome {
-    // The provider comes from the run's pinned routes, never from the live environment
-    // alone (contract §8, "Route variables").
-    let route = match crate::second_opinion_step::pinned_review_route(ctx) {
-        Ok(route) => route,
-        Err(refusal) => return Outcome::Refused(refusal),
-    };
-    check_with_privacy(
-        ctx,
-        route.provider.as_ref().map(|p| p as &dyn Provider),
-        privacy_requested(),
-    )
+    // Every reviewer, the dismissal check and the review eval run through the harness
+    // (contract §6, "Review: routes for reviewers"). A pinned gateway key does not change it.
+    check_with_provider(ctx, None)
 }
 
-pub(crate) fn privacy_requested() -> bool {
-    std::env::var_os(adlc_models::GatewayProvider::PRIVACY_ENV)
-        .is_some_and(|value| !value.is_empty())
-}
-
-pub(crate) fn privacy_refusal() -> crate::refusal::Refusal {
-    crate::refusal::Refusal::new(
-        "review-privacy",
-        "Gateway privacy is requested, but reviewer harness calls are not verified.",
-        "Ask the owner to stop this run and start a new one with a protected direct gateway route. A queued harness review cannot be resumed safely.",
-    )
-}
-
+/// The step's check with an injected provider. `None` is the harness route.
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
-    check_with_privacy(ctx, provider, false)
-}
-
-/// A privacy request cannot use or accept a reviewer harness handoff.
-pub fn check_with_privacy(
-    ctx: &CheckCtx,
-    provider: Option<&dyn Provider>,
-    privacy: bool,
-) -> Outcome {
-    if privacy && ctx.on_done {
-        let queued = adlc_review::state::load(ctx.state_dir)
-            .ok()
-            .flatten()
-            .is_some_and(|state| state.phase == adlc_review::state::Phase::Answering);
-        if provider.is_none() || queued {
-            return Outcome::Refused(privacy_refusal());
-        }
-    }
     let result = || -> Result<Action, String> {
         if !ctx.on_done {
             return Ok(
@@ -271,20 +236,26 @@ pub(crate) fn advance(
         approved_plan,
         reopen,
         &check_tests,
-        reports_dispatch(ctx.state_dir),
+        step::Harness {
+            dispatch_proof: reports_dispatch(ctx.state_dir),
+            subagents: capability(ctx.state_dir, "subagents"),
+        },
     )
+}
+
+/// Whether the run's harness reported `name` at start (contract §8).
+fn capability(state_dir: &std::path::Path, name: &str) -> bool {
+    std::fs::read(state_dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|state| state["capabilities"][name] == true)
 }
 
 /// Whether the run's harness reports the holder's subagent calls: it has a tool hook and
 /// subagents. Only then can the core ask for such a call before it takes a reviewer answer
 /// or a verdict file.
 fn reports_dispatch(state_dir: &std::path::Path) -> bool {
-    std::fs::read(state_dir.join("state.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .is_some_and(|state| {
-            state["capabilities"]["toolHook"] == true && state["capabilities"]["subagents"] == true
-        })
+    capability(state_dir, "toolHook") && capability(state_dir, "subagents")
 }
 
 fn not_ready(message: String) -> Outcome {

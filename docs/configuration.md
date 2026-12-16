@@ -297,7 +297,7 @@ This table lists the common variables.
 
 | Variable | What it does |
 |---|---|
-| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Without it, reviewers run as harness subagents, `second-opinion` does not run, and chat approval needs the judge endpoint. The signal judge does not use it: it runs as a [harness subagent](contract.md#the-judge-through-the-harness). |
+| `AI_GATEWAY_API_KEY` | Optional. The [Vercel AI Gateway](https://vercel.com/ai-gateway) key for direct model calls. Reviewers and `second-opinion` run as harness subagents with or without it, and chat approval needs the judge endpoint without it. The signal judge does not use it: it runs as a [harness subagent](contract.md#the-judge-through-the-harness). |
 | `ADLC_JUDGE_URL` | Optional. The HTTPS base URL of a System One judge endpoint for chat approval, for example `https://judge.example.com`. The core posts to `<base>/v1/systemone`. |
 | `ADLC_JUDGE_API_KEY` | The key for that judge endpoint. Set it together with `ADLC_JUDGE_URL`. |
 | `ADLC_JUDGE_MODEL` | The model of that judge endpoint. The default is `jev-latest`. |
@@ -322,8 +322,7 @@ Most of these variables are [route variables](contract.md#route-variables). Set 
 keep them for the whole run. A run refuses `next`, `done`, `answer` and `approve` when one of them changed after
 `start`. Under Claude Code, the core also refuses a value that Claude Code did not start with.
 
-Review and second-opinion take their model route from the values that the run started with. Their statements name the
-gateway host, or the harness. A run from an older core holds no such values, so its review asks you to start a new run.
+Review and second-opinion always run as harness subagents. Their statements name the harness.
 
 The judge decides signals that rules cannot decide. It runs only as a harness subagent, when the adapter can
 [run the judge as a subagent](contract.md#the-judge-through-the-harness). When no judge can answer, the core adds the

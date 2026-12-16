@@ -16,6 +16,8 @@ use std::{
 };
 
 pub const MAX_ANSWER_BYTES: usize = 64 * 1024;
+/// Why `second-opinion` did not run on a harness without subagents.
+pub const NO_SUBAGENTS: &str = "second-opinion not run: the harness reports no subagents, so it cannot dispatch the second-opinion reviewer. Ask the owner to stop this run and start a new one on a harness with subagents (stop it with the `confirm` action, kind `stop`).";
 /// The `missingCapabilities` value of a statement whose fix no reviewer read.
 pub const FIX_REVIEW: &str = "fix-review";
 /// The `missingCapabilities` value of a statement whose step had a fix that failed its
@@ -35,7 +37,7 @@ mod run_data_tests {
             for id in crate::reviewers::all()
                 .iter()
                 .map(|reviewer| reviewer.id.as_str())
-                .chain(["second-opinion"])
+                .chain(["second-opinion", crate::dismissal::ROLE])
             {
                 let path = answer_path("T-1", round, id);
                 assert!(
@@ -125,6 +127,17 @@ struct StepContext<'a, 'b> {
     /// The harness reports the holder's subagent calls. Then `done` takes a reviewer answer
     /// or a verdict file only after such a call for that role.
     dispatch_proof: bool,
+    /// The harness runs subagents. Without them, `second-opinion` does not run and no one
+    /// checks a dismissal, as in a run without a provider key before.
+    subagents: bool,
+}
+/// What the run's harness reports (contract §8).
+#[derive(Debug, Clone, Copy)]
+pub struct Harness {
+    /// It reports the holder's subagent calls: `toolHook` and `subagents`.
+    pub dispatch_proof: bool,
+    /// It runs subagents.
+    pub subagents: bool,
 }
 type CheckTests<'a> = dyn Fn(u8, &[String]) -> Result<()> + 'a;
 impl<'b> std::ops::Deref for StepContext<'_, 'b> {
@@ -211,6 +224,17 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     {
         return Ok(Some(handoff));
     }
+    if state.phase == Phase::Dismissing {
+        let file = dir.join(packet_file(crate::dismissal::ROLE));
+        return Ok(Some(Handoff {
+            role: format!("reviewer.{}", crate::dismissal::ROLE),
+            brief: crate::dismissal::HARNESS_BRIEF
+                .replace("{packet}", &file.display().to_string())
+                .replace("{round}", &state.round.to_string()),
+            file,
+            model: None,
+        }));
+    }
     let (role, brief) = match state.phase {
         Phase::Verifying => ("verifier", verify::BRIEF),
         Phase::Fixing => ("fixer", crate::fix::BRIEF),
@@ -289,7 +313,9 @@ fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
                     .replace("{round}", &state.round.to_string())
                     .replace("{id}", &id),
                 file,
-                model: None,
+                model: (id == "second-opinion")
+                    .then(|| state.harness_model.clone())
+                    .flatten(),
             }
         })
         .collect()
@@ -309,6 +335,9 @@ pub fn may_write_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String
             .map(|id| answer_path(folder, state.round, id))
             .collect(),
         Some(state) if state.phase == Phase::Fixing => state.may_write,
+        Some(state) if state.phase == Phase::Dismissing => {
+            vec![answer_path(run, state.round, crate::dismissal::ROLE)]
+        }
         Some(state) if state.phase == Phase::Verifying => {
             vec![format!(
                 ".adlc/changes/{folder}/{}",
@@ -379,17 +408,24 @@ fn frozen_for(state: &State, folder: &str) -> Vec<String> {
 fn model_file(round: u8, id: &str) -> String {
     format!("review-model-r{round}-{id}.json")
 }
-/// Record the mapped gateway model in the reviewer dispatch the core issued.
-pub fn record_harness_model(dir: &Path, id: &str, model: Option<&str>) -> Result<()> {
-    let Some(state) = state::load(dir)? else {
+/// Record the mapped gateway model in the reviewer dispatch the core issued: a reviewer or
+/// `second-opinion` whose answer is due, or the dismissal check.
+pub fn record_harness_model(dir: &Path, kind: Kind, id: &str, model: Option<&str>) -> Result<()> {
+    let Some(state) = state::load_kind(dir, kind)? else {
         return Ok(());
     };
-    if state.phase == Phase::Answering
-        && waiting_reviewers(&state)
-            .iter()
-            .any(|waiting| waiting == id)
-        && crate::reviewers::all().iter().any(|spec| spec.id == id)
-    {
+    let due = match state.phase {
+        Phase::Answering => {
+            waiting_reviewers(&state)
+                .iter()
+                .any(|waiting| waiting == id)
+                && (crate::reviewers::all().iter().any(|spec| spec.id == id)
+                    || (kind == Kind::SecondOpinion && id == "second-opinion"))
+        }
+        Phase::Dismissing => id == crate::dismissal::ROLE,
+        _ => false,
+    };
+    if due {
         state::write(dir, &model_file(state.round, id), &model)?;
     }
     Ok(())
@@ -500,6 +536,7 @@ pub fn advance_with_approved_plan(
         check_tests: None,
         reopen: false,
         dispatch_proof: false,
+        subagents: true,
     })
 }
 pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
@@ -510,6 +547,7 @@ pub fn advance_kind(ctx: &Context, kind: Kind) -> Result<Action> {
         check_tests: None,
         reopen: false,
         dispatch_proof: false,
+        subagents: true,
     })
 }
 pub fn advance_with_tests(
@@ -528,18 +566,29 @@ pub fn advance_with_tests_and_plan(
     reopen: bool,
     check_tests: &CheckTests,
 ) -> Result<Action> {
-    advance_with_dispatch_proof(ctx, kind, approved_plan, reopen, check_tests, false)
+    advance_with_dispatch_proof(
+        ctx,
+        kind,
+        approved_plan,
+        reopen,
+        check_tests,
+        Harness {
+            dispatch_proof: false,
+            subagents: true,
+        },
+    )
 }
-/// Like [`advance_with_tests_and_plan`]. With `dispatch_proof`, the harness reports the
-/// holder's subagent calls, and the caller records them with [`record_dispatch_issued`].
-/// Then a reviewer answer or a verdict file counts only after such a call for its role.
+/// Like [`advance_with_tests_and_plan`], on a harness that reports `harness`. With
+/// `dispatch_proof`, the caller records the holder's subagent calls with
+/// [`record_dispatch_issued`]. Then a reviewer answer or a verdict file counts only after
+/// such a call for its role.
 pub fn advance_with_dispatch_proof(
     ctx: &Context,
     kind: Kind,
     approved_plan: Option<&adlc_ticket::approval::Covered>,
     reopen: bool,
     check_tests: &CheckTests,
-    dispatch_proof: bool,
+    harness: Harness,
 ) -> Result<Action> {
     advance_inner(&StepContext {
         inputs: ctx,
@@ -547,7 +596,8 @@ pub fn advance_with_dispatch_proof(
         approved_plan,
         check_tests: Some(check_tests),
         reopen,
-        dispatch_proof,
+        dispatch_proof: harness.dispatch_proof,
+        subagents: harness.subagents,
     })
 }
 fn advance_inner(ctx: &StepContext) -> Result<Action> {
@@ -595,6 +645,7 @@ fn advance_inner(ctx: &StepContext) -> Result<Action> {
         Phase::Reviewing => review(ctx, &mut state)?,
         Phase::Answering => answer(ctx, &mut state)?,
         Phase::Verifying => verify(ctx, &mut state)?,
+        Phase::Dismissing => dismiss(ctx, &mut state)?,
         Phase::Fixing => fix(ctx, &mut state)?,
     };
     let action = if action == Action::Pass {
@@ -673,6 +724,8 @@ fn fresh(ctx: &StepContext) -> Result<State> {
         pending_fix: None,
         reverted: vec![],
         restate: false,
+        harness_model: None,
+        pending_decisions: vec![],
     })
 }
 fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
@@ -703,12 +756,9 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
     review(ctx, state)
 }
 fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
-    if ctx.provider.is_none() && ctx.kind == Kind::SecondOpinion {
+    if ctx.provider.is_none() && !ctx.subagents && ctx.kind == Kind::SecondOpinion {
         state.phase = Phase::NotRun;
-        state.not_run_reason = Some(format!(
-            "No {} provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).",
-            ctx.kind.id()
-        ));
+        state.not_run_reason = Some(NO_SUBAGENTS.into());
         return Ok(Action::NotRun);
     }
     if crate::snapshot::tree(ctx.top)? != state.to {
@@ -788,42 +838,12 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             }
         }
         let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
-        let mut families = review.as_ref().map_or_else(Vec::new, |s| {
-            s.history
-                .iter()
-                .chain(&s.results)
-                .filter(|r| r.model.contains('/'))
-                .map(|r| ctx.config.family_of(&r.model))
-                .collect::<Vec<_>>()
-        });
-        if families.is_empty() {
-            // Even without a scheduled/available review, distinguish the normal
-            // reviewer family from a genuinely independent third family.
-            let ids = review
-                .as_ref()
-                .map(|s| s.reviewers.clone())
-                .filter(|ids| !ids.is_empty())
-                .unwrap_or_else(|| ctx.reviewers.clone());
-            let ids = if ids.is_empty() {
-                crate::reviewers::by_signal()
-            } else {
-                ids
-            };
-            families = ids
-                .iter()
-                .map(|id| {
-                    adlc_models::resolve_reviewer(
-                        ctx.config,
-                        &adlc_models::Role::Reviewer(id.clone()),
-                        &builder,
-                    )
-                    .family
-                })
-                .collect();
-        }
+        let families = reviewer_families(ctx, review.as_ref());
         match adlc_models::resolve_second_opinion(ctx.config, &builder, &families) {
             Ok(resolution) => {
                 state.resolution_note = resolution.note.clone();
+                // The harness handoff names this model.
+                state.harness_model = Some(resolution.model.as_str().to_string());
                 Some((resolution, families))
             }
             Err(reason) => {
@@ -908,6 +928,25 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         common: &packet,
         tests: tests_packet.as_ref(),
     };
+    if resolution.is_none() {
+        // The notes of the reviewer model choices, on either route.
+        let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
+        let notes = state
+            .reviewers
+            .iter()
+            .filter_map(|id| {
+                adlc_models::resolve_reviewer(
+                    ctx.config,
+                    &adlc_models::Role::Reviewer(id.clone()),
+                    &builder,
+                )
+                .note
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>();
+        state.resolution_note = (!notes.is_empty()).then(|| notes.join(" "));
+    }
     let Some(provider) = ctx.provider else {
         return start_harness(ctx, state, packets, &ids);
     };
@@ -925,22 +964,6 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             )?]
         }
     } else {
-        let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
-        let notes = state
-            .reviewers
-            .iter()
-            .filter_map(|id| {
-                adlc_models::resolve_reviewer(
-                    ctx.config,
-                    &adlc_models::Role::Reviewer(id.clone()),
-                    &builder,
-                )
-                .note
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        state.resolution_note = (!notes.is_empty()).then(|| notes.join(" "));
         run::run_packet_variants(provider, ctx.config, packets, &ids, ctx.run_dir)?
     };
     for result in results {
@@ -963,6 +986,43 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         );
     }
     conclude(ctx, state)
+}
+/// The model families of the review's reviewers, which `second-opinion` must not share.
+/// Without a recorded model, the families that the reviewers resolve to.
+fn reviewer_families(ctx: &StepContext, review: Option<&State>) -> Vec<String> {
+    let builder = adlc_models::resolve(ctx.config, &adlc_models::Role::Builder);
+    let families = review.map_or_else(Vec::new, |s| {
+        s.history
+            .iter()
+            .chain(&s.results)
+            .filter(|r| r.model.contains('/'))
+            .map(|r| ctx.config.family_of(&r.model))
+            .collect::<Vec<_>>()
+    });
+    if !families.is_empty() {
+        return families;
+    }
+    // Even without a scheduled/available review, distinguish the normal
+    // reviewer family from a genuinely independent third family.
+    let ids = review
+        .map(|s| s.reviewers.clone())
+        .filter(|ids| !ids.is_empty())
+        .unwrap_or_else(|| ctx.reviewers.clone());
+    let ids = if ids.is_empty() {
+        crate::reviewers::by_signal()
+    } else {
+        ids
+    };
+    ids.iter()
+        .map(|id| {
+            adlc_models::resolve_reviewer(
+                ctx.config,
+                &adlc_models::Role::Reviewer(id.clone()),
+                &builder,
+            )
+            .family
+        })
+        .collect()
 }
 fn waiting_reviewers(state: &State) -> Vec<String> {
     state
@@ -989,13 +1049,21 @@ fn start_harness(
     if ids.is_empty() {
         return conclude(ctx, state);
     }
-    // Only provider rounds save failed results. Keep retries on that route.
+    // Only provider rounds save failed results. The core no longer calls a provider, so
+    // such a round cannot finish: the owner restarts the step.
     if state
         .results
         .iter()
         .any(|r| matches!(r.status, Status::Failed))
     {
-        return Err("This review round started through a provider. Set AI_GATEWAY_API_KEY again, then call done to retry its failed reviewers; otherwise ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).".into());
+        let id = ctx.kind.id();
+        return owner(
+            ctx,
+            state,
+            &format!(
+                "This {id} round started on the provider route, which the core no longer uses, and some reviewers did not answer. Ask the owner to restart {id} at round 1 on the current tree."
+            ),
+        );
     }
     // Prepare every full request before writing any packet file.
     let packets = ids
@@ -1213,16 +1281,40 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         }
         return Err(refusal);
     }
+    // `second-opinion` compares its family against the reviewers' families, not the builder's.
+    let reviewer_families = (ctx.kind == Kind::SecondOpinion)
+        .then(|| state::load(ctx.run_dir))
+        .transpose()?
+        .map(|review| reviewer_families(ctx, review.as_ref()));
     for (id, findings) in answers {
         let model = harness_model(ctx.run_dir, state.round, &id)?;
-        let same_family = model.as_ref().is_none_or(|model| {
-            !model.contains('/') || ctx.config.family_of(model) == builder.family
-        });
-        // A family difference that rests on a virtual alias is assumed, not proven.
-        let assumed_family = !same_family
-            && model.as_ref().is_some_and(|model| {
-                ctx.config.is_virtual(model) || ctx.config.is_virtual(builder.model.as_str())
-            });
+        let (same_family, assumed_family) = match &reviewer_families {
+            Some(families) => {
+                let same_family = model.as_ref().is_none_or(|model| {
+                    !model.contains('/') || families.contains(&ctx.config.family_of(model))
+                });
+                let assumed_family = !same_family
+                    && model.as_ref().is_some_and(|model| {
+                        std::iter::once(model.as_str())
+                            .chain(families.iter().map(String::as_str))
+                            .chain(std::iter::once(builder.model.as_str()))
+                            .any(|name| ctx.config.is_virtual(name))
+                    });
+                (same_family, assumed_family)
+            }
+            None => {
+                let same_family = model.as_ref().is_none_or(|model| {
+                    !model.contains('/') || ctx.config.family_of(model) == builder.family
+                });
+                // A family difference that rests on a virtual alias is assumed, not proven.
+                let assumed_family = !same_family
+                    && model.as_ref().is_some_and(|model| {
+                        ctx.config.is_virtual(model)
+                            || ctx.config.is_virtual(builder.model.as_str())
+                    });
+                (same_family, assumed_family)
+            }
+        };
         state.results.retain(|r| r.id != id);
         state.results.push(run::ReviewResult {
             id,
@@ -1435,6 +1527,11 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             command.command = crate::scrub::evidence_text(&command.command);
         }
     }
+    let dismissed_ids: Vec<String> = decisions
+        .iter()
+        .filter(|d| d.verdict == Verdict::Dismissed)
+        .map(|d| d.id.clone())
+        .collect();
     // With a provider, a dismissal stands only when the provider upholds it. A dismissal
     // that it does not uphold counts as confirmed.
     if let Some(provider) = ctx.provider {
@@ -1463,18 +1560,126 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             &packet,
             &dismissed,
         )?;
-        let ids: Vec<String> = dismissed.iter().map(|(f, _)| f.id.clone()).collect();
-        for (id, check) in ids.into_iter().zip(checks) {
-            let decision = decisions
-                .iter_mut()
-                .find(|d| d.id == id)
-                .expect("checked id");
-            if !check.upheld {
-                decision.verdict = Verdict::Confirmed;
-            }
-            decision.provider_check = Some(check);
-        }
+        apply_checks(&mut decisions, &dismissed_ids, checks);
+    } else if !dismissed_ids.is_empty() && ctx.subagents {
+        // Without a provider, a `reviewer.dismissal` subagent checks each dismissal.
+        return start_dismissal(ctx, state, &findings, decisions, after);
     }
+    settle(ctx, state, &findings, decisions, after)
+}
+/// Apply the check of each dismissal, in the order of `ids`. A dismissal that the check does
+/// not uphold counts as confirmed.
+fn apply_checks(
+    decisions: &mut [verify::Decision],
+    ids: &[String],
+    checks: Vec<verify::ProviderCheck>,
+) {
+    for (id, check) in ids.iter().zip(checks) {
+        let decision = decisions
+            .iter_mut()
+            .find(|d| &d.id == id)
+            .expect("checked id");
+        if !check.upheld {
+            decision.verdict = Verdict::Confirmed;
+        }
+        decision.provider_check = Some(check);
+    }
+}
+/// Hand the verifier's dismissals to a `reviewer.dismissal` subagent. The step keeps the
+/// decisions until the check answers.
+fn start_dismissal(
+    ctx: &StepContext,
+    state: &mut State,
+    findings: &[Finding],
+    decisions: Vec<verify::Decision>,
+    after: String,
+) -> Result<Action> {
+    let dismissed: Vec<(&Finding, &verify::Decision)> = decisions
+        .iter()
+        .filter(|d| d.verdict == Verdict::Dismissed)
+        .map(|d| {
+            let finding = findings.iter().find(|f| f.id == d.id).expect("checked id");
+            (finding, d)
+        })
+        .collect();
+    let packet = Packet::between(
+        ctx.top,
+        ctx.base,
+        &state.from,
+        &state.to,
+        ctx.run,
+        state.round,
+        &state.documents_from,
+    )?;
+    let text = crate::dismissal::harness_packet(
+        &packet,
+        &dismissed,
+        &answer_path(ctx.run, state.round, crate::dismissal::ROLE),
+    )?;
+    std::fs::write(ctx.run_dir.join(packet_file(crate::dismissal::ROLE)), text).map_err(|_| {
+        "Cannot write the dismissal check packet. Make the run folder writable and retry done."
+            .to_string()
+    })?;
+    state.pending_decisions = decisions;
+    // The verifier's committed reply is part of the reviewed tree.
+    state.to = after.clone();
+    pin_snapshot(ctx, state, &after)?;
+    state.phase = Phase::Dismissing;
+    Ok(Action::Continue)
+}
+/// Take the dismissal check's answer, then settle the verifier's decisions.
+fn dismiss(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    let after = crate::snapshot::tree(ctx.top)?;
+    let path = answer_path(ctx.run, state.round, crate::dismissal::ROLE);
+    let role = format!("reviewer.{}", crate::dismissal::ROLE);
+    let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+    let outside = changed
+        .iter()
+        .filter(|changed| **changed != path)
+        .cloned()
+        .collect::<Vec<_>>();
+    if !outside.is_empty() {
+        return Err(format!(
+            "Files changed outside the dismissal check answer: {}. Restore them and write only {path}, then call done.",
+            outside.join(", ")
+        ));
+    }
+    if !changed.contains(&path) {
+        let next = format!("Dispatch {role} as given, commit {path}, then call done.");
+        return Ok(Action::WaitingForReviewers {
+            message: format!("{role} has not answered. {next}"),
+            next,
+        });
+    }
+    let findings = state.verifier_findings();
+    let mut decisions = state.pending_decisions.clone();
+    let dismissed: Vec<(&Finding, &verify::Decision)> = decisions
+        .iter()
+        .filter(|d| d.verdict == Verdict::Dismissed)
+        .map(|d| {
+            let finding = findings
+                .iter()
+                .find(|f| f.id == d.id)
+                .ok_or("The saved dismissals do not match the findings. Restore the saved run state, then call done.")?;
+            Ok((finding, d))
+        })
+        .collect::<Result<_>>()?;
+    let ids: Vec<String> = dismissed.iter().map(|(f, _)| f.id.clone()).collect();
+    let model = harness_model(ctx.run_dir, state.round, crate::dismissal::ROLE)?
+        .unwrap_or_else(|| "unknown".into());
+    let checks = crate::dismissal::read_answer(ctx.top, &path, &dismissed, &model)?;
+    apply_checks(&mut decisions, &ids, checks);
+    state.pending_decisions.clear();
+    settle(ctx, state, &findings, decisions, after)
+}
+/// Record the verifier's decisions, after any check of its dismissals.
+fn settle(
+    ctx: &StepContext,
+    state: &mut State,
+    findings: &[Finding],
+    decisions: Vec<verify::Decision>,
+    after: String,
+) -> Result<Action> {
     state.confirmed = findings
         .iter()
         .filter(|f| {
@@ -1795,7 +2000,12 @@ pub fn terminal_kind(run_dir: &Path, kind: Kind) -> Result<Option<Terminal>> {
     let result = match state.phase {
         Phase::Passed => adlc_evidence::StepResult::Pass,
         Phase::Owner => adlc_evidence::StepResult::NeedsAttention,
-        Phase::NotRun => adlc_evidence::StepResult::NotRun { reason: state.not_run_reason.clone().unwrap_or_else(|| "No reviewer provider key. Set AI_GATEWAY_API_KEY; ask the owner to stop this run and start a new one (stop it with the `confirm` action, kind `stop`).".into()) },
+        Phase::NotRun => adlc_evidence::StepResult::NotRun {
+            reason: state
+                .not_run_reason
+                .clone()
+                .unwrap_or_else(|| NO_SUBAGENTS.into()),
+        },
         _ => return Ok(None),
     };
     let all = state

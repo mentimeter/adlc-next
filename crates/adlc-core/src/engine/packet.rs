@@ -591,9 +591,6 @@ impl Engine {
             instruction = format!("{} {instruction}", stale.stale_prefix());
         }
         let build_dispatch = |d: &crate::steps::Dispatch| -> Result<Value, Refusal> {
-            if d.role.starts_with("reviewer.") && crate::review_step::privacy_requested() {
-                return Err(crate::review_step::privacy_refusal());
-            }
             let harness = adapter::parse_harness(st.harness.as_ref())?;
             let shape = if d.brief.contains("{ticketShape}") {
                 crate::signals::ticket_shape(&state_dir, st)?
@@ -789,7 +786,8 @@ impl Engine {
                 let model = dispatch["model"]
                     .as_str()
                     .and_then(|_| dispatch["gatewayModel"].as_str());
-                adlc_review::step::record_harness_model(&state_dir, id, model).map_err(
+                let kind = adlc_review::step::Kind::for_step(step);
+                adlc_review::step::record_harness_model(&state_dir, kind, id, model).map_err(
                     |message| {
                         Refusal::new(
                             "review-state",

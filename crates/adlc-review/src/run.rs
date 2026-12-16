@@ -161,20 +161,30 @@ pub(crate) fn harness_packet_with(
     extra: &str,
 ) -> Result<String> {
     reviewers::validate()?;
-    let spec = reviewers::all()
-        .iter()
-        .find(|spec| spec.id == id)
-        .ok_or_else(|| {
-            "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
-        })?;
-    let builder = adlc_models::resolve(config, &Role::Builder);
-    let resolution = adlc_models::resolve_reviewer(config, &Role::Reviewer(id.into()), &builder);
+    // `second-opinion` reviews the whole change with its own prompt and role.
+    let (resolution, mut instructions) = if id == "second-opinion" {
+        (
+            adlc_models::resolve(config, &Role::SecondOpinion),
+            SECOND_OPINION_PROMPT.to_string(),
+        )
+    } else {
+        let spec = reviewers::all()
+            .iter()
+            .find(|spec| spec.id == id)
+            .ok_or_else(|| {
+                "Unknown reviewer. Restore the run reviewer list and retry done.".to_string()
+            })?;
+        let builder = adlc_models::resolve(config, &Role::Builder);
+        (
+            adlc_models::resolve_reviewer(config, &Role::Reviewer(id.into()), &builder),
+            packet_instructions(spec, packet),
+        )
+    };
     let data = packet.render_for(id)?;
     let request = harness_request(
         adlc_models::call::role_request(&resolution, &data, findings::harness_schema()),
         answer,
     );
-    let mut instructions = packet_instructions(spec, packet);
     if !extra.is_empty() {
         instructions.push('\n');
         instructions.push_str(extra);

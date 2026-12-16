@@ -1818,8 +1818,8 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
-| `review` | Dispatches harness reviewers when keyless, then the verifier or fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding | By signal |
-| `second-opinion` | Nothing | A model of another family reviews; if it cannot run, the statement says so | By signal |
+| `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | By signal |
+| `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
 | `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
 
@@ -4665,8 +4665,9 @@ fixes").
 - Each chosen reviewer runs once in the round.
 - Findings below the autofix level become follow-ups. The verifier does not check them and the fixer does not fix
   them.
-- A finding that the verifier dismisses never waits for a person, whatever its severity. With a provider key, the
-  dismissal stands only when the provider upholds it (see "Review: proof of reviewer answers and verdicts").
+- A finding that the verifier dismisses never waits for a person, whatever its severity. On a harness with
+  `subagents`, the dismissal stands only when the dismissal check upholds it (see "Review: proof of reviewer answers
+  and verdicts").
 - A dismissal that stands makes the finding disputed. The human reviewer of the pull request judges it.
 
 The **autofix level** is the `review.autofix` setting (§12, "Personal settings"). It names the lowest severity that
@@ -4795,8 +4796,8 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
 
-The core adds `providerCheck` to the recorded verdict of each dismissal that a provider checked. It holds `model`,
-`upheld` and `reason`. The verifier does not write this field.
+The core adds `providerCheck` to the recorded verdict of each dismissal that the dismissal check checked. It holds
+`model`, `upheld` and `reason`. The verifier does not write this field.
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
 command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
@@ -5039,8 +5040,8 @@ The check is `the_review_packet_names_the_visual_changes_with_links_and_no_image
 
 #### Review: routes for reviewers
 
-Without a provider key, review dispatches every reviewer of the round through the harness at once. Each is a
-fresh-context `reviewer.<id>` subagent:
+Review dispatches every reviewer of the round through the harness at once, with or without a provider key. The core
+makes no model call for a review role. Each reviewer is a fresh-context `reviewer.<id>` subagent:
 
 1. The step packet names every reviewer that has not answered in `dispatches` (§7.2, "Packet field: `dispatches`").
    The main agent dispatches them in parallel, each with its own packet.
@@ -5066,10 +5067,13 @@ verifier"). The first 10 waits at a step add no tries and move nothing toward a 
 `The reviewers have not written all their answers after many checks.` and spends a normal try. A set with an invalid or
 unproven answer is not a wait: it spends a try.
 
-With a key, reviewers run through the provider in parallel. The route stays fixed during a round. `second-opinion` and
-typed judgments have no harness route.
+`second-opinion` is a reviewer on the same route, as `reviewer.second-opinion`. Its dispatch names the model that
+§9.2 chooses: a third family, apart from the builder and the reviewers. It needs a harness that reports `subagents`
+(§7.4). Without them, `second-opinion` does not run. Its `not-run` statement gives the reason, and the run asks the
+owner.
 
-A failed provider round needs its key restored. Otherwise the agent asks the owner to stop this run and start a new one.
+A round that a provider started stays as it is while it can finish. When some of its reviewers did not answer, the
+core asks the owner to restart the step at round 1 on the current tree. The core no longer uses that route.
 
 While reviewers answer, `done` refuses a tree that changes files outside the reviewer answers. The refusal names every
 such path. Its next action names the one restore line that the path guard then allows (§8, "Restores that a review
@@ -5090,7 +5094,7 @@ them. The core cannot see who wrote a file. It applies these rules:
 | Statement mark | Every statement with a harness-route reviewer answer | `missingCapabilities` holds `reviewer-model-proof` (§9.2). The gate and the owner see it. |
 | Subagent call | The harness reports `toolHook` and `subagents` (§7.4) | `done` takes a reviewer answer or a verdict file only after the holder's allowed `task` or `subagent` call for that role. Each reviewer role needs its own call. Parallel calls count the same as serial calls. |
 | Finished answer | Every harness-route reviewer answer | `done` takes a reviewer answer only when it holds `"complete": true`. An empty findings list alone is not a review. |
-| Provider check | A provider key exists | The provider checks each dismissal. A dismissal stands only when the provider upholds it. |
+| Dismissal check | The harness reports `subagents` (§7.4) | A `reviewer.dismissal` subagent checks each dismissal. A dismissal stands only when the check upholds it. |
 | Owner | Never | A dismissal that stands does not hand over to the owner. The finding is disputed, and the pull request lists it with the verifier's reason. |
 
 **Subagent call.** The core keeps the call for the round, apart from the wait record
@@ -5121,13 +5125,17 @@ that the review finished:
   tries and handover"). No result and no statement records that reviewer as passed.
 - The provider route has no `complete`. Its answer is the reply of one call, not a file that a subagent leaves.
 
-**Provider check.** The check is a packet-only call as `reviewer.dismissal`. `models.roles` can set that role.
+**Dismissal check.** After the verifier, a round with a dismissed finding goes to a dismissal phase. The step packet dispatches one `reviewer.dismissal` subagent. `models.roles` can set that role.
 
-- Its packet holds each dismissed finding, the verifier's reason and the diff of each cited file.
-- The answer has one `{"id", "upheld", "reason"}` check for each dismissed finding.
-- A dismissal that the provider does not uphold counts as confirmed. Its recorded verdict becomes `confirmed`, and
+- Its packet holds each dismissed finding, the verifier's reason and the diff of each cited file. It reads only that
+  packet.
+- It writes one `{"id", "upheld", "reason"}` check for each dismissed finding to
+  `.adlc/changes/<run>/review-r<round>-dismissal.json`. That file is run data (§9.2).
+- The main agent commits only that path, then calls `done`. Without the file, `done` waits for it.
+- A dismissal that the check does not uphold counts as confirmed. Its recorded verdict becomes `confirmed`, and
   the finding goes to the fixer.
-- A failed or invalid check refuses `done`. The next action is to call `done` again.
+- An invalid answer refuses `done`. The next action is to dispatch `reviewer.dismissal` again to rewrite the file.
+- The core records the dispatched model, or `unknown` when the harness does not name one.
 - The verifier itself stays a harness subagent, because it reads the repository and runs code.
 
 **Limits.** These rules do not prove who wrote a file:
@@ -5136,12 +5144,14 @@ that the review finished:
   that the subagent wrote the file, that it read its packet, or which model ran.
 - `"complete": true` shows that the answer states the review finished. It does not prove that the reviewer read the
   whole packet.
-- The provider check reads the diff and the verifier's reason. It does not read the repository or run code.
+- The dismissal check reads the diff and the verifier's reason. It does not read the repository or run code. The
+  core does not ask for its subagent call.
 - The verifier does not check findings below the autofix level. They are follow-ups for the owner.
-- Without a provider key, no one checks a dismissal before the human review of the pull request.
+- On a harness without `subagents`, no one checks a dismissal before the human review of the pull request.
 - A `confirmed` verdict has no check. A wrong confirmation costs a fix and hides nothing.
 
-The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs). They include
+The pinning tests are in [`provenance.rs`](../crates/adlc-review/tests/it/provenance.rs), with
+`a_medium_dismissal_stands_only_when_its_check_upholds_it` for the dismissal check. They include
 `keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it` in
 [`review.rs`](../crates/adlc-core/tests/it/review.rs). The finished-answer rule is pinned by the vectors in
 [`harness-answers.jsonl`](../conformance/vectors/review/harness-answers.jsonl), run by `harness_answer_vectors_pass` in
@@ -11384,8 +11394,8 @@ name.
 
 While a `review` or `second-opinion` round waits for more than one reviewer answer, the packet has `dispatches`. It
 is a list of dispatch objects, one for each waiting reviewer, in reviewer order. A batch of review eval trials uses
-the same field, one entry for each answer of the batch (§11.2, "Review eval in a run"). Otherwise the field is
-absent.
+the same field, one entry for each answer of the batch (§11.2, "Review eval in a run"). The dismissal check is one
+dispatch, so it has no `dispatches`. Otherwise the field is absent.
 
 - Each entry has the same fields and rules as `dispatch`, with its own `role`, `title`, `brief` and model.
 - `dispatch` is the first entry. The agent does not dispatch it twice.
@@ -12797,11 +12807,11 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `planner` | Subagent | frontier | The harness (it reads the repo) | The plan, for every change |
 | `investigator` | Not built yet. Subagent | cheap | The harness | Finding files and facts for the planner or the builder |
 | `builder` | Subagent | mid | The harness | `test-first` and `build`, for every change; one session from `test-first` through `mutation` unless the run has a split signal (§6, "One builder across steps") |
-| `reviewer.<id>` | Direct calls in parallel with a key; fresh-context subagents in parallel without one | mid, from a model family other than the builder's, unless its model is pinned | A provider, or the harness | One review angle on a packet |
+| `reviewer.<id>` | Fresh-context subagents in parallel | mid, from a model family other than the builder's, unless its model is pinned | The harness | One review angle on a packet |
 | `verifier` | Subagent | mid | The harness (it runs code) | Confirming or dismissing each finding |
-| `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
+| `reviewer.dismissal` | Subagent, fresh context, only when the harness reports `subagents` | mid, from a model family other than the builder's, unless its model is pinned | The harness | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
-| `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
+| `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
 | `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
 | `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
@@ -12845,7 +12855,7 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 
 Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
 
-The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. With the setting on, review refuses an unverified reviewer harness route or a queued reviewer handoff; it requires a direct gateway route. If a run already has a queued reviewer harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
+The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. Review roles take only the harness route, so the setting does not change review. A failed direct premortem does not fall back to the harness (§6). If a run already has a queued premortem harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
 
 OpenCode can add [provider request body fields](https://opencode.ai/docs/providers/#requests). Claude Code can merge [`CLAUDE_CODE_EXTRA_BODY`](https://code.claude.com/docs/en/env-vars) into model requests. Neither route is enforced or verified by the core. OpenCode model or variant settings and later plugins can change requests; Claude Code excludes some non-conversation requests, and older versions may not pass the variable to background sessions. The core can dispatch a fallback model or leave the model to the session (§8).
 
@@ -15332,7 +15342,7 @@ rules.
 
 The **route variables** choose where the core sends model packets, keys and GitHub calls, and which programs send
 them. A process with other values could send every packet and the real key to its own program, or answer every
-reviewer with "no findings". So the core pins them.
+model call itself. So the core pins them.
 
 | Variable | What it selects | Held as |
 |---|---|---|
@@ -15342,7 +15352,7 @@ reviewer with "no findings". So the core pins them.
 | `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
 | `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
 | `ADLC_AI_GATEWAY_PRIVACY` | The direct AI Gateway privacy restrictions (§7.4). | SHA-256 |
-| `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
+| `AI_GATEWAY_API_KEY` | The gateway key. | Presence |
 | `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
 | `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
 | `ADLC_NEXT_GH`, `GH_HOST`, `GH_CONFIG_DIR`, `GITHUB_API_URL` | The `gh` program, its host and login, and the GitHub API. | SHA-256 |
@@ -15414,20 +15424,8 @@ The core never starts curl by a bare name, because the agent's shell can change 
 The gateway base and the judge endpoint must use HTTPS. Only a test build accepts plain HTTP on loopback, for its
 fixtures.
 
-Review and `second-opinion` choose their model route from the run's pinned routes, not from the live environment:
-
-- The gateway route is used only when the pin holds `AI_GATEWAY_API_KEY`. Otherwise review takes the harness route,
-  and a key or gateway base set after start is ignored.
-- With a pinned key, `ADLC_CURL`, `curl-program`, the proxy and CA variables, `ADLC_AI_GATEWAY_URL` and the
-  presence of `AI_GATEWAY_API_KEY` must match the pin. A gateway base that was unset at start means the default base.
-  Any other value refuses `route-changed` for the owner, also when the value was added after start.
-- With a pinned key, a gateway that cannot be built refuses `route-unusable` for the owner. Examples are a base that
-  is not HTTPS and a malformed key. The refusal names the cause. Review never moves to the harness route while the
-  pin holds the key. A run that may take its route from the process refuses the same way when a key is set.
-- A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
-  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process; `eval.json` pins the privacy setting and, for owner-model runs, gateway inputs (§7.5). A test build does
-  so too when it pins no routes.
-- The review statement names the endpoint ("Review endpoint evidence" in §9.2).
+Review and `second-opinion` always take the harness route (§6, "Review: routes for reviewers"). A pinned gateway key
+does not move them to a provider. The review statement names the route ("Review endpoint evidence" in §9.2).
 
 #### Re-pinning a run's routes
 
@@ -17305,7 +17303,9 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
-  - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests` or `second-opinion`.
+  - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests`, `second-opinion` or
+    `dismissal`. `dismissal` is the answer of the dismissal check (§6, "Review: proof of reviewer answers and
+    verdicts").
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
@@ -17382,12 +17382,11 @@ core's planning and test checks are separate.
 
 A `review` or `second-opinion` statement has one evidence entry that names the model endpoint that judged it.
 
-- On the gateway route, its name is `review-endpoint:` and the host of the gateway base, such as
-  `review-endpoint:gateway.example.test`. The host is in lower case, without the scheme, user information, port, path
-  or query. On the harness route, the name is `review-endpoint:harness`.
-- Its digest pins scrubbed JSON with `schema` (`adlc.review-endpoint/1`), `route` (`gateway` or `harness`) and `host`
-  (the host, or `null`).
-- The core takes the route from the run's pinned routes (§8, "Route variables"). It never records a path or a key.
+- Its name is `review-endpoint:harness`, because every review role takes the harness route.
+- Its digest pins scrubbed JSON with `schema` (`adlc.review-endpoint/1`), `route` (`harness`) and `host` (`null`).
+- An older statement can name a gateway host, such as `review-endpoint:gateway.example.test`, with `route` `gateway`.
+  The gate does not read this entry, so such a statement stays valid. The pinning test is
+  `review_endpoint_evidence_of_either_route_passes` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs).
 
 #### Review autofix evidence
 
@@ -22983,7 +22982,9 @@ The dashboard orders the groups as in this table, from top to bottom:
 
 #### Review state
 
-`review.json` adds the phase `answering`, with no new fields.
+`review.json` adds the phases `answering` and `dismissing`. The dismissal check runs in `dismissing`. The state adds
+`harness_model`, the model that the `second-opinion` dispatch names, and `pending_decisions`, the verdicts that wait for
+the dismissal check.
 
 - The first reviewer without a passed result is current.
 - Each `<state dir>/review-packet-<id>.txt` holds the full prepared instructions, the response schema and the

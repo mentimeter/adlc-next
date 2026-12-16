@@ -325,3 +325,79 @@ fn second_opinion_on_a_third_virtual_alias_records_assumed_family() {
         ["second-opinion-family-proof"]
     );
 }
+
+#[test]
+fn without_a_provider_second_opinion_is_a_harness_reviewer_from_a_third_family() {
+    let config = ModelsConfig::builtin();
+    let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
+    let reviewer = adlc_models::resolve_reviewer(
+        &config,
+        &adlc_models::Role::Reviewer("correctness".into()),
+        &builder,
+    );
+    let third = adlc_models::resolve_second_opinion(
+        &config,
+        &builder,
+        std::slice::from_ref(&reviewer.family),
+    )
+    .unwrap();
+    // The mapped model that the harness reported, and the mark that the statement gets.
+    for (recorded, mark) in [
+        (Some(third.model.as_str()), None),
+        (
+            Some(reviewer.model.as_str()),
+            Some("second-opinion-third-family"),
+        ),
+        (None, Some("second-opinion-third-family")),
+    ] {
+        let repo = Repo::default();
+        repo.write("src/a.rs", "change\n");
+        let ctx = Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            signals: vec!["sensitive-code".into()],
+            config: &config,
+            provider: None,
+            autofix: Default::default(),
+        };
+        assert_eq!(
+            step::advance_kind(&ctx, Kind::SecondOpinion).unwrap(),
+            Action::Continue
+        );
+        let handoffs = step::reviewer_dispatches_kind(&repo.dir, Kind::SecondOpinion).unwrap();
+        assert_eq!(handoffs.len(), 1);
+        assert_eq!(handoffs[0].role, "reviewer.second-opinion");
+        // The handoff names a model outside the reviewers' family.
+        assert_eq!(handoffs[0].model.as_deref(), Some(third.model.as_str()));
+        let path = format!(".adlc/changes/{RUN}/review-r1-second-opinion.json");
+        assert_eq!(
+            step::may_write_kind(&repo.dir, RUN, Kind::SecondOpinion).unwrap(),
+            std::slice::from_ref(&path)
+        );
+        let packet = std::fs::read_to_string(&handoffs[0].file).unwrap();
+        assert!(packet.contains("Review the whole change as second-opinion"));
+        assert!(packet.contains(&path));
+        step::record_harness_model(&repo.dir, Kind::SecondOpinion, "second-opinion", recorded)
+            .unwrap();
+        repo.write(
+            &path,
+            &support::finished(json!({"findings": []})).to_string(),
+        );
+        assert_eq!(
+            step::advance_kind(&ctx, Kind::SecondOpinion).unwrap(),
+            Action::Pass,
+            "{recorded:?}"
+        );
+        let terminal = step::terminal_kind(&repo.dir, Kind::SecondOpinion)
+            .unwrap()
+            .unwrap();
+        let expected: Vec<&str> = mark.into_iter().chain(["reviewer-model-proof"]).collect();
+        assert_eq!(terminal.missing_capabilities, expected, "{recorded:?}");
+    }
+}

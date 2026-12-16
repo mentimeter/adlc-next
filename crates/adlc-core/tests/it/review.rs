@@ -345,41 +345,23 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         answers: &[],
         on_done: true,
     };
-    assert!(matches!(
-        adlc_core::review_step::check_with_privacy(&ctx, None, true),
-        Outcome::Refused(ref refusal) if refusal.code == "review-privacy"
-    ));
-    assert!(adlc_review::state::load(&dir).unwrap().is_none());
+    let _ = &ctx;
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+    // Gateway privacy does not refuse the harness route: request privacy is the harness's job.
+    assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
     if std::env::var_os("ADLC_TEST_REVIEW_PRIVACY_CHILD").is_some() {
-        assert_eq!(reply["refusal"]["code"], "review-privacy", "{reply}");
-        let next = ask(&engine, "next");
-        assert_eq!(next["refusal"]["code"], "review-privacy", "{next}");
-
         // Exercise the production review step, not only the injected provider path above.
         let repo = Repo::default();
         let engine = Engine::new(
             repo.top.clone(),
             StepTable::new(vec![adlc_core::review_step::step()]).unwrap(),
         );
-        let run = start(&repo, &engine);
+        start(&repo, &engine);
         repo.write("src/a.rs", "changed\n");
         commit(&repo);
         let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
-        assert_eq!(reply["refusal"]["code"], "review-privacy", "{reply}");
-        let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-        assert!(adlc_review::state::load(&dir).unwrap().is_none());
+        assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
         return;
-    }
-    assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
-    for provider in [
-        None,
-        Some(&StandIn::default() as &dyn adlc_models::Provider),
-    ] {
-        assert!(matches!(
-            adlc_core::review_step::check_with_privacy(&ctx, provider, true),
-            Outcome::Refused(ref refusal) if refusal.code == "review-privacy"
-        ));
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([

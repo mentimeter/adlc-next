@@ -19,7 +19,7 @@ Use a small repository and a small request for your first run.
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
 | For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
-| An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, reviewers run as subagents of the harness, runs ask more questions, and you must agree to skip `second-opinion`. |
+| An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, runs ask more questions. |
 
 You can also use OpenChamber connected to an OpenCode server.
 Install everything on the server, not in the client.

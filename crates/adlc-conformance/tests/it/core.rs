@@ -37,6 +37,30 @@ fn mutation_static_failure_keeps_mutation_open_contract() {
     mutation_rebuild_contract(true, false, false, false);
 }
 
+/// Writes a finished, empty review to every answer path that a reviewer dispatch in `reply`
+/// may write, and commits them. Returns whether `reply` was such a dispatch.
+fn answer_reviewers(top: &Path, reply: &Value) -> bool {
+    let reviewer = reply["dispatch"]["role"]
+        .as_str()
+        .is_some_and(|role| role.starts_with("reviewer."));
+    let Some(paths) = reply["mayWrite"].as_array().filter(|_| reviewer) else {
+        return false;
+    };
+    let paths: Vec<&str> = paths.iter().filter_map(Value::as_str).collect();
+    for path in &paths {
+        std::fs::write(
+            top.join(path),
+            json!({"findings":[],"complete":true}).to_string(),
+        )
+        .unwrap();
+    }
+    let mut args = vec!["add", "--"];
+    args.extend(&paths);
+    scheduling_repo::git(top, &args);
+    scheduling_repo::git(top, &["commit", "-qm", "Review"]);
+    true
+}
+
 #[test]
 fn review_pass_rechecks_a_tree_changed_since_build_contract() {
     mutation_rebuild_contract(false, true, false, false);
@@ -111,13 +135,7 @@ fn mutation_rebuild_contract(
             json!({"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}});
     }
     repo.commit(".adlc/config.json", &config.to_string());
-    let mut responses = vec![];
-    if test_review || not_run_second_opinion {
-        responses.extend((0..2).map(|_| Response::json(
-            200,
-            json!({"model":"synthetic/reviewer","choices":[{"message":{"content":"{\"findings\":[]}"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        )));
-    }
+    let responses = vec![];
     let stub = Stub::start(responses);
     let key = ["synthetic", "key"].join("-");
     let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
@@ -137,9 +155,20 @@ fn mutation_rebuild_contract(
         request["id"] = json!(op);
         request["session"] = json!("conformance");
         request["op"] = json!(op);
-        // The signal judge answers through the harness at start.
-        let answer = (op == "start").then(core::behavior_change_verdict);
-        core::HarnessJudge::answering(answer).ask(&mut serve, request, Duration::from_secs(90))
+        loop {
+            // The signal judge answers through the harness at start.
+            let answer = (op == "start").then(core::behavior_change_verdict);
+            let reply = core::HarnessJudge::answering(answer).ask(
+                &mut serve,
+                request.clone(),
+                Duration::from_secs(90),
+            );
+            // Review roles take the harness route: act as the reviewer subagents, each with
+            // a finished review that has no findings, and commit only their answer paths.
+            if op != "done" || !answer_reviewers(&repo.0, &reply) {
+                return reply;
+            }
+        }
     };
     let started = ask("start", json!({"request":"Make answer return forty-two"}));
     assert_eq!(started["step"], "plan", "{started}");

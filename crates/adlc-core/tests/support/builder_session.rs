@@ -168,6 +168,10 @@ impl BuilderRun {
             "request":if second_signal {"Make ready return true; cover tests/ready.rs"} else {"Make ready return true"}
         }));
         fixture.run = started["run"].as_str().unwrap().into();
+        // The scenario's harness has subagents, as the shipped adapters report.
+        support::review_harness::report_subagents(
+            &fixture.top.join(".git/adlc-next/runs").join(&fixture.run),
+        );
         while let Some(question) = started["questions"].as_array().and_then(|q| q.first()) {
             assert!(
                 question["id"].as_str().unwrap().starts_with("not-run-"),
@@ -186,14 +190,18 @@ impl BuilderRun {
     fn ask(&mut self, session: &str, op: &str, mut extra: Value) -> Value {
         extra["session"] = json!(session);
         extra["op"] = json!(op);
-        if matches!(op, "start" | "done") {
-            return self
-                .judge
-                .ask(&mut self.serve, extra, Duration::from_secs(90));
+        let reply = if matches!(op, "start" | "done") {
+            self.judge
+                .ask(&mut self.serve, extra.clone(), Duration::from_secs(90))
+        } else {
+            self.serve
+                .ask(&extra.to_string(), Duration::from_secs(90))
+                .unwrap()
+        };
+        if op == "done" && support::review_harness::answer(&self.top, &reply, &self._stub.url()) {
+            return self.ask(session, op, extra);
         }
-        self.serve
-            .ask(&extra.to_string(), Duration::from_secs(90))
-            .unwrap()
+        reply
     }
 
     fn guard(&mut self, path: &str) -> Value {

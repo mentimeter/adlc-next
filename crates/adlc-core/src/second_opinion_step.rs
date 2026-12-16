@@ -11,13 +11,6 @@ pub fn review_like(id: &str) -> bool {
     matches!(id, "review" | "second-opinion")
 }
 
-/// The model route of a review-like step, from the run's pinned routes.
-pub(crate) fn pinned_review_route(
-    ctx: &CheckCtx,
-) -> Result<crate::routes::ReviewRoute, crate::refusal::Refusal> {
-    let st = crate::state::load_from_dir(ctx.state_dir, ctx.run)?;
-    crate::routes::review_route(ctx.run, st.routes.as_ref(), ctx.eval.is_some() || st.eval)
-}
 /// The run's `review.autofix` level, fixed at start. A run without a recorded level, such
 /// as one started before the setting existed, uses `medium`.
 pub(crate) fn run_autofix(ctx: &CheckCtx) -> adlc_review::config::Autofix {
@@ -88,13 +81,9 @@ pub fn step() -> Step {
     }
 }
 fn check(ctx: &CheckCtx) -> Outcome {
-    // The provider comes from the run's pinned routes, never from the live environment
-    // alone (contract §8, "Route variables").
-    let route = match crate::second_opinion_step::pinned_review_route(ctx) {
-        Ok(route) => route,
-        Err(refusal) => return Outcome::Refused(refusal),
-    };
-    check_with_provider(ctx, route.provider.as_ref().map(|p| p as &dyn Provider))
+    // Second-opinion runs through the harness, as every reviewer does (contract §6,
+    // "Review: routes for reviewers"). A pinned gateway key does not change it.
+    check_with_provider(ctx, None)
 }
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
     let result = || -> Result<Action, String> {
