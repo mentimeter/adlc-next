@@ -105,7 +105,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 }
 
 const BRIEF: &str = concat!(
-    r#"Before planning, read `{requestFile}` verbatim; this brief omits the request.
+    r#"Read `{requestFile}` verbatim before planning; brief omits it.
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
@@ -115,7 +115,7 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Done-when first lines read alone. {textLimits} Appendix: each link, status and one clause; Changes: files+mechanism, no code; Test plan skips ## Changed tests files. Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior kept (e.g. refactor)? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
+Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Done-when lines stand alone. {textLimits} Appendix: one line per link, status and one clause; Changes: files+mechanism, no code; Test plan skips ## Changed tests files. Done-when line N: one Check N runnable here. Core runs test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
 spec.md:
 # <title>
 ## Intent
