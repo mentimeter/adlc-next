@@ -18,18 +18,23 @@ You need:
   signed in.
 - [OpenCode](https://opencode.ai), or OpenChamber connected to an OpenCode server.
 
-To install, run these commands in a terminal:
+To install, paste this line into the agent's chat:
 
-```sh
-cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core
-adlc-next doctor
+```text
+Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh and tell me each "adlc-next:" line it prints.
 ```
 
-- Cargo builds `adlc-next` from the newest commit of `main`. The first build takes 3 to 5 minutes.
-- Doctor installs the OpenCode plugin. After the first install, restart OpenCode once.
-- To update, type `/adlc-next-update` in the chat, or run `adlc-next update main` or `adlc-next update <tag>` in a
-  terminal. Running OpenCode sessions then switch to the new core at their next request. A session that started with
-  an older plugin needs one OpenCode restart.
+- The [install script](install.sh) builds `adlc-next`, installs it and runs doctor. The first build takes 3 to 5
+  minutes.
+- After the first install, restart OpenCode once. The script's last lines tell you how.
+- To update, paste the same line again, or type `/adlc-next-update` in the chat. Running OpenCode sessions switch to
+  the new core at their next request. A session that started with an older plugin needs one OpenCode restart; the
+  script says so.
+- To build a known commit, put `ADLC_REF=<commit>` before `sh`: `… install.sh | ADLC_REF=<commit> sh`.
+- The script never asks a question, and a stop at any point leaves the installed binary whole.
+
+> **Trust.** The script builds whatever `main` holds when you run it, which can be newer than any release. To build a
+> commit that you checked, set `ADLC_REF` to that commit.
 
 Then continue with [try a first change](docs/getting-started.md), from step 2.
 
