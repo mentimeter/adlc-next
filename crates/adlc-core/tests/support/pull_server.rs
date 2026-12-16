@@ -102,7 +102,7 @@ impl Server {
     /// Like `open`, with `extra` at the end of the description.
     #[allow(dead_code)]
     pub fn open_with(&self, sha: &str, run: &str, extra: &str) {
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         let body = format!(
             "Synthetic fixture change.\n\n- See [spec](https://github.com/example/project/blob/{sha}/.adlc/changes/{run_folder}/spec.md).\n{extra}"
         );

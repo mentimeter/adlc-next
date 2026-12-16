@@ -525,7 +525,7 @@ fn relay_skip_team_review_keeps_plan_approval_open() {
         json!({"request":"Export synthetic rows"}),
     );
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();

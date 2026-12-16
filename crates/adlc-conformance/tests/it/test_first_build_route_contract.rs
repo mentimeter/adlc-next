@@ -109,7 +109,7 @@ fn the_test_first_packet_lists_test_module_files_apart() {
     let started = ask(&mut serve, "start", json!({"request":"Add a vector row"}));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();

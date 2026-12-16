@@ -172,6 +172,7 @@ Return the files uncommitted; don't call done. The coordinator commits and calls
 
 /// An issue brief without links.
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn issue_brief(
     dispatch: &Dispatch,
     run: &str,

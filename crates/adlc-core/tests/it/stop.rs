@@ -151,7 +151,10 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     assert_eq!(written.sha256, adlc_evidence::sha256(&record));
     let committed = git_out(
         &path,
-        &["show", &format!("HEAD:{}", decision_record::path(&run))],
+        &[
+            "show",
+            &format!("HEAD:{}", decision_record::path(saved.folder())),
+        ],
     );
     assert_eq!(committed.as_bytes(), record);
     let parsed: Value = serde_json::from_slice(&record).unwrap();
@@ -233,7 +236,7 @@ fn a_stop_adds_no_run_folder_to_a_branch_without_one() {
 
 /// Commits the run folder and certifies HEAD with an unsigned certificate. Returns the branch.
 fn certify(path: &Path, run: &str) -> String {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = path.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
@@ -376,7 +379,11 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
     let certified_bytes = decision_record::bytes(&st);
-    std::fs::write(path.join(decision_record::path(&run)), &certified_bytes).unwrap();
+    std::fs::write(
+        path.join(decision_record::path(st.folder())),
+        &certified_bytes,
+    )
+    .unwrap();
     git(&path, &["add", "-A"]);
     git(&path, &["commit", "-q", "-m", "Certified change"]);
     let certified = git_out(&path, &["rev-parse", "HEAD"]).trim().to_owned();
@@ -422,7 +429,10 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     assert_eq!(
         git_out(
             &path,
-            &["show", &format!("HEAD:{}", decision_record::path(&run))]
+            &[
+                "show",
+                &format!("HEAD:{}", decision_record::path(st.folder()))
+            ]
         )
         .as_bytes(),
         certified_bytes,

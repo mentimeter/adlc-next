@@ -153,7 +153,7 @@ fn mutation_rebuild_contract(
     let started = ask("start", json!({"request":"Make answer return forty-two"}));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     std::fs::create_dir_all(repo.0.join(&folder)).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(

@@ -19,7 +19,12 @@ fn active_locked_approval_revision_allows_only_scoped_git_commands() {
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     let approval = model.one(Call::send("done"));
     let state_dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::lock_ticket(&model.repo, &run, &state_dir).unwrap();
+    adlc_packs::test_record::lock_ticket(
+        &model.repo,
+        &adlc_evidence::run_folder::name(&run, None),
+        &state_dir,
+    )
+    .unwrap();
     let change = model.one(Call::send_with(
         "answer",
         json!({"question":approval["questions"][0]["id"],"text":"change"}),
@@ -81,7 +86,12 @@ fn locked_approval_dirty_spec_refusal_requires_owner_to_commit_only_spec() {
     let approval = model.one(Call::send("done"));
     assert_eq!(approval["step"], "plan-approval", "{approval}");
     let state_dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::lock_ticket(&model.repo, &run, &state_dir).unwrap();
+    adlc_packs::test_record::lock_ticket(
+        &model.repo,
+        &adlc_evidence::run_folder::name(&run, None),
+        &state_dir,
+    )
+    .unwrap();
     assert!(state_dir.join("ticket-lock.json").exists());
     struct Yes;
     impl adlc_core::approve::Confirm for Yes {

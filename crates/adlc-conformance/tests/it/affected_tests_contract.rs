@@ -119,7 +119,7 @@ fn write_spec(repo: &fixture::Repo, run: &str, changed: &str, unchanged: &str) {
 }
 
 fn write_spec_text(repo: &fixture::Repo, run: &str, text: &str, changed: &str, unchanged: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = text
         .replace("{changed}", changed)
@@ -129,7 +129,7 @@ fn write_spec_text(repo: &fixture::Repo, run: &str, text: &str, changed: &str, u
 }
 
 fn commit(repo: &fixture::Repo, run: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     fixture::git(&repo.0, &["add", "--", &folder]);
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);

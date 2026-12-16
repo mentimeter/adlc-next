@@ -36,7 +36,7 @@ fn plan_with_a_question(label: &str, eval: bool) -> Value {
         &json!({"op":"start","session":"owner-wait","request":"Synthetic change"}),
     );
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&repo, run);
     std::fs::write(
         repo.join(format!(".adlc/changes/{run_folder}/questions.json")),

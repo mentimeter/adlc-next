@@ -47,7 +47,7 @@ fn start(label: &str, gates: Option<Value>) -> (Model, String) {
 }
 
 fn write(model: &mut Model, run: &str, file: &str, text: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     model.replay(vec![Call::write(
         format!(".adlc/changes/{run_folder}/{file}"),
         text,
@@ -55,7 +55,7 @@ fn write(model: &mut Model, run: &str, file: &str, text: &str) {
 }
 
 fn ticket(model: &Model, run: &str) -> Value {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     serde_json::from_str(
         &std::fs::read_to_string(
             model

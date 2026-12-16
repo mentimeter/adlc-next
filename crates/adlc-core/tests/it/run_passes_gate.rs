@@ -1294,7 +1294,12 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     ticket["tests"] = json!({"required":false,"skipReason":"No test required for this step"});
     run.repo.commit(&path, &ticket.to_string());
     std::fs::remove_file(dir.join("ticket-seal.json")).unwrap();
-    adlc_packs::test_record::accept_planner_ticket(&run.repo.0, &run.id, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &run.repo.0,
+        &adlc_evidence::run_folder::name(&run.id, None),
+        &dir,
+    )
+    .unwrap();
     std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
 
     let packet = run.call(&["done"]);
@@ -3039,7 +3044,10 @@ fn committed_record(run: &Run) -> Value {
         &run.repo.0,
         &[
             "show",
-            &format!("HEAD:{}", adlc_core::decision_record::path(&run.id)),
+            &format!(
+                "HEAD:{}",
+                adlc_core::decision_record::path(&adlc_evidence::run_folder::name(&run.id, None))
+            ),
         ],
     ))
     .unwrap()
@@ -3055,7 +3063,7 @@ fn record_parent(run: &Run) -> String {
             &run.repo.0,
             &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
         ),
-        adlc_core::decision_record::path(&run.id)
+        adlc_core::decision_record::path(&adlc_evidence::run_folder::name(&run.id, None))
     );
     git(&run.repo.0, &["rev-parse", "HEAD^"])
 }

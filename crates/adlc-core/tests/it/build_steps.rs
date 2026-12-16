@@ -195,7 +195,12 @@ fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     ticket["decisions"] = json!([]);
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
-    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &s.top,
+        &adlc_evidence::run_folder::name(&s.run, None),
+        &s.state(),
+    )
+    .unwrap();
     let state = s.state();
     let ctx = adlc_core::steps::CheckCtx {
         eval: None,
@@ -866,7 +871,12 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
     ticket["tests"]["skipReason"] = json!("Documentation only");
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
     // This isolated build table starts after approval; approve the repaired plan.
-    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &s.top,
+        &adlc_evidence::run_folder::name(&s.run, None),
+        &s.state(),
+    )
+    .unwrap();
     assert_eq!(s.done()["step"], "build");
     assert!(s.state().join("ticket-lock.json").exists());
     s.ask("next", json!({}));

@@ -1865,7 +1865,7 @@ fn spec_paths_add_sensitive_code(after_questions: bool) {
     let started = r.call(&["start", "Clarify the documentation"]);
     assert_eq!(started["step"], "plan", "{started}");
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     let has_sensitive = |saved: &Value| {
         saved["signals"]
             .as_array()
@@ -1948,7 +1948,7 @@ fn spec_paths_ignore_appendix_and_run_folder() {
     let started = r.call(&["start", "Clarify the documentation"]);
     assert_eq!(started["step"], "plan", "{started}");
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     let spec = support::planning::SPEC
         .replace(
@@ -1992,7 +1992,7 @@ fn spec_paths_use_the_parser_boundary_after_the_first_section() {
     let started = r.call(&["start", "Clarify the documentation"]);
     assert_eq!(started["step"], "plan", "{started}");
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     let spec = support::planning::SPEC
         .replace("# Export rows\n", "# Export rows\n\n---\n")
@@ -2019,7 +2019,7 @@ fn spec_paths_scan_all_text_when_the_spec_has_no_valid_boundary() {
         let started = r.call(&["start", "Clarify the documentation"]);
         assert_eq!(started["step"], "plan", "{started}");
         let id = started["run"].as_str().unwrap();
-        let id_folder = adlc_evidence::run_folder::name(&id, None);
+        let id_folder = adlc_evidence::run_folder::name(id, None);
         support::planning::write_plan(&r.repo, id);
         let spec = support::planning::SPEC
             .replace("\n---\n", divider)
@@ -2238,7 +2238,7 @@ fn planner_ids_survive_foreign_sources_extra_fields_and_ticket_rewrite() {
     let r = Run::new("signals-planner-ids");
     let p = r.call(&["start", "Edit README.md"]);
     let id = p["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     let path = r
         .repo
@@ -2285,7 +2285,7 @@ fn agent_edit_refusal_names_the_sealed_copy() {
     let r = Run::new("signals-sealed-copy");
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     for question in started["questions"].as_array().unwrap() {
         r.call(&["answer", question["id"].as_str().unwrap(), "continue"]);
     }
@@ -2326,7 +2326,12 @@ fn agent_edit_refusal_names_the_sealed_copy() {
         original
     );
     std::fs::copy(state.join("ticket-sealed.json"), r.repo.join(path)).unwrap();
-    adlc_packs::test_record::verify_ticket(&r.repo, id, &state).unwrap();
+    adlc_packs::test_record::verify_ticket(
+        &r.repo,
+        &adlc_evidence::run_folder::name(id, None),
+        &state,
+    )
+    .unwrap();
 }
 fn user_path(p: &std::path::Path) -> String {
     #[cfg(windows)]
@@ -2476,7 +2481,7 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     let r = Run::new("signals-approval-revision");
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     for question in started["questions"].as_array().unwrap() {
         assert_eq!(
             r.call(&["answer", question["id"].as_str().unwrap(), "continue"])["ok"],
@@ -2940,7 +2945,7 @@ fn builtin_docs_run_executes_static_checks_after_minimal() {
     r.table = "builtin";
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     assert_eq!(r.saved(id)["steps"], json!(["minimal", "static-checks"]));
     std::fs::write(r.repo.join("README.md"), "Own docs change\n").unwrap();
     r.commit_all();
@@ -2985,7 +2990,7 @@ fn websocket_outside_states_require_a_changed_test_file_before_build() {
     let started = r.call(&["start", "Show a retry while the websocket is down"]);
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(brief.contains("## Outside states"), "{brief}");
     assert!(brief.contains("otherwise omit the section"), "{brief}");
@@ -3443,7 +3448,7 @@ fn builtin_trust_run_builds_without_requiring_a_test_first_step() {
     }
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     let dir = r.repo.join(format!(".adlc/changes/{id_folder}"));
     let path = dir.join("ticket.json");
@@ -3585,7 +3590,7 @@ fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
     r.configure_test_command();
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     assert_eq!(r.call(&["done"])["step"], "questions");
     let approval = r.call(&["done"]);
@@ -3641,7 +3646,7 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     r.table = "builtin";
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     std::fs::write(r.repo.join("README.md"), "First change\n").unwrap();
     r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
@@ -3887,7 +3892,7 @@ fn escalated_minimal_build_is_followed_by_static_checks_on_the_final_snapshot() 
     }
     let started = r.call(&["start", "Edit README.md"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     std::fs::write(r.repo.join("README.md"), "Docs change\n").unwrap();
     r.commit_all();
     assert_eq!(r.call(&["done"])["step"], "static-checks");
@@ -4141,7 +4146,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
     }
     let started = r.call(&["start", "Change the result"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     let spec = r.repo.join(format!(".adlc/changes/{id_folder}/spec.md"));
     std::fs::write(
@@ -4226,7 +4231,7 @@ fn late_sensitive_build_fixture() -> (Run, String) {
 }
 
 fn assert_current_ticket_seal(r: &Run, id: &str) {
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     let state = r.repo.join(format!(".git/adlc-next/runs/{id}"));
     let path = format!(".adlc/changes/{id_folder}/ticket.json");
     let actual = adlc_packs::test_record::freeze(&r.repo, std::slice::from_ref(&path)).unwrap();
@@ -4241,7 +4246,7 @@ fn assert_current_ticket_seal(r: &Run, id: &str) {
 }
 
 fn assert_ticket_edit_refused(r: &Run, id: &str) {
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     let before = r.saved(id);
     let reply = r.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "not-ready", "{reply}");
@@ -4275,7 +4280,7 @@ fn planner_run_fields_are_normalized_against_core_state_not_the_draft() {
     let r = Run::new("signals-draft-normalization");
     let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     for q in started["questions"].as_array().unwrap() {
         r.call(&["answer", q["id"].as_str().unwrap(), "continue"]);
     }
@@ -4331,7 +4336,7 @@ fn scope_edit_after_approval_is_refused_before_test_first_can_freeze_it() {
     }
     let started = r.call(&["start", "Improve it"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
     assert_eq!(r.call(&["done"])["step"], "questions");
     let approval = r.call(&["done"]);
@@ -4534,7 +4539,7 @@ fn config_refusal_after_signal_update_leaves_done_resumable() {
     );
     let started = r.call(&["start", "Clarify the documentation"]);
     let id = started["run"].as_str().unwrap();
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     assert_eq!(started["step"], "plan", "{started}");
     support::planning::write_plan(&r.repo, id);
     // A recorded planner answer keeps the planner dispatch, which reads the
@@ -4775,7 +4780,7 @@ fn start_refuses_an_unknown_rule_pack() {
 }
 
 fn ticket_at(r: &Run, id: &str) -> (PathBuf, Value) {
-    let id_folder = adlc_evidence::run_folder::name(&id, None);
+    let id_folder = adlc_evidence::run_folder::name(id, None);
     let path = r
         .repo
         .join(format!(".adlc/changes/{id_folder}/ticket.json"));

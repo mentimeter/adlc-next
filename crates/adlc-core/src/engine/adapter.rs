@@ -1989,7 +1989,9 @@ mod done_running_tests {
     #[test]
     fn a_done_in_another_thread_marks_itself_while_it_runs() {
         let (top, engine, dir, run) = started("done-running-thread");
-        let notes = top.join(".adlc/changes").join(&run);
+        let notes = top
+            .join(".adlc/changes")
+            .join(adlc_evidence::run_folder::name(&run, None));
         std::fs::create_dir_all(&notes).unwrap();
         let note = notes.join("stub-one.md");
         // The check reads the note. A pipe makes that read wait until the test writes it.

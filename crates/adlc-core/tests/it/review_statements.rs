@@ -144,7 +144,12 @@ impl Run {
             id,
             base,
         };
-        adlc_packs::test_record::accept_planner_ticket(&run.repo.top, &run.id, &run.dir()).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(
+            &run.repo.top,
+            &adlc_evidence::run_folder::name(&run.id, None),
+            &run.dir(),
+        )
+        .unwrap();
         run.commit();
         run
     }
@@ -254,8 +259,13 @@ impl Run {
         )
         .unwrap();
         if let Some(written) = written {
-            adlc_packs::test_record::seal_ticket(&self.repo.top, &self.id, &self.dir(), &written)
-                .unwrap();
+            adlc_packs::test_record::seal_ticket(
+                &self.repo.top,
+                &adlc_evidence::run_folder::name(&self.id, None),
+                &self.dir(),
+                &written,
+            )
+            .unwrap();
         }
         self.commit();
     }
@@ -281,11 +291,12 @@ impl Run {
     fn stage_builtin_review(&mut self) {
         self.prepare_builtin_ticket();
         let dir = self.dir();
+        let ctx_folder = adlc_evidence::run_folder::name(&self.id, None);
         let ctx = CheckCtx {
             eval: None,
             top: &self.repo.top,
             run: &self.id,
-            folder: &self.id,
+            folder: &ctx_folder,
             state_dir: &dir,
             answers: &[],
             on_done: true,
@@ -989,11 +1000,12 @@ fn a_committed_verdict_file_stays_and_a_stale_one_refuses() {
 fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
     let run = Run::new(clean, false);
     let dir = run.dir();
+    let ctx_folder = adlc_evidence::run_folder::name(&run.id, None);
     let ctx = CheckCtx {
         eval: None,
         top: &run.repo.top,
         run: &run.id,
-        folder: &run.id,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -1025,11 +1037,12 @@ fn changed_head_after_review_records_tree_mismatch_instead_of_pass() {
 fn changed_worktree_after_review_is_refused_without_statement() {
     let run = Run::new(clean, false);
     let dir = run.dir();
+    let ctx_folder = adlc_evidence::run_folder::name(&run.id, None);
     let ctx = CheckCtx {
         eval: None,
         top: &run.repo.top,
         run: &run.id,
-        folder: &run.id,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,

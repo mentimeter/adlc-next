@@ -74,7 +74,7 @@ fn start_repairs_and_commits_only_gitignore_once() {
     assert_eq!(repaired, ".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n");
     let head = repo.git(&["rev-parse", "HEAD"]);
     let run = reply["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = repo.0.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&folder).unwrap();
     for step in ["stub-one", "stub-two", "stub-three"] {

@@ -82,7 +82,7 @@ impl Fixture {
     }
 
     fn plan(&self, run: &str) -> String {
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         support::planning::write_plan(&self.path, run);
         let folder = format!(".adlc/changes/{run_folder}");
         git(&self.path, &["add", "-f", "--", &folder]);

@@ -65,7 +65,7 @@ fn packets(label: &str, files: &[(&str, &str)]) -> (Value, Value) {
     let engine = Engine::new(top.clone(), steps::build_steps());
     let start = ask(&engine, "start");
     let run = start["run"].as_str().unwrap_or_else(|| panic!("{start}"));
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(top, run);
     commit(top, &format!(".adlc/changes/{run_folder}"));
     let test_first = ask(&engine, "next");

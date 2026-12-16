@@ -1721,7 +1721,7 @@ mod express_tests {
         ticket["decisions"] = json!([]);
         let mut spec = SPEC.to_owned();
         edit(&mut ticket, &mut spec);
-        let folder: PathBuf = top.join(".adlc/changes").join(run);
+        let folder: PathBuf = top.join(".adlc/changes").join(st.folder());
         fs::create_dir_all(&folder).unwrap();
         fs::write(folder.join("spec.md"), spec).unwrap();
         fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
@@ -1908,7 +1908,7 @@ mod express_tests {
                 .unwrap()
                 .is_some()
         );
-        let folder = repo.top.join(".adlc/changes").join(&st.run);
+        let folder = repo.top.join(".adlc/changes").join(st.folder());
         fs::write(
             folder.join("questions.json"),
             r#"[{"id":"D1","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,
@@ -1942,7 +1942,7 @@ mod express_tests {
             by: Default::default(),
             at: 0,
         });
-        let folder = repo.top.join(".adlc/changes").join(&st.run);
+        let folder = repo.top.join(".adlc/changes").join(st.folder());
         fs::write(
             folder.join("questions.json"),
             r#"[{"id":"D1","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,

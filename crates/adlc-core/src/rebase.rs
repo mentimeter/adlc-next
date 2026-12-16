@@ -132,7 +132,7 @@ pub(crate) fn changed_rules(changed: &[(char, String)], folder: &str) -> Vec<Str
 /// `scope` entry of `ticket.json`, or a word in backticks in `spec.md` or `questions.json`.
 pub(crate) fn lost_plan_paths(
     top: &Path,
-    run: &str,
+    folder: &str,
     to: &str,
     changed: &[(char, String)],
 ) -> Result<Vec<String>, Refusal> {
@@ -144,7 +144,7 @@ pub(crate) fn lost_plan_paths(
     if deleted.is_empty() {
         return Ok(vec![]);
     }
-    let folder = top.join(".adlc/changes").join(run);
+    let folder = top.join(".adlc/changes").join(folder);
     let mut words: Vec<String> = Vec::new();
     if let Ok(bytes) = std::fs::read(folder.join("ticket.json"))
         && let Ok(ticket) = serde_json::from_slice::<Value>(&bytes)
@@ -357,7 +357,7 @@ pub(crate) fn rebase(
     }
     let (signals, steps_changed) =
         crate::signals::rederive_at(&repo.top, dir, st, table, mode, &from, &to)?;
-    let lost = lost_plan_paths(&repo.top, &st.run, &to, &changed)?;
+    let lost = lost_plan_paths(&repo.top, st.folder(), &to, &changed)?;
     if !lost.is_empty() {
         let listed: Vec<&str> = lost.iter().map(String::as_str).collect();
         return Err(Refusal::new(

@@ -5,18 +5,37 @@ use std::path::Path;
 pub const SPEC: &str = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md");
 const TICKET: &str = include_str!("../../../adlc-ticket/tests/fixtures/tickets/good/basic.json");
 
+/// The run's folder under `.adlc/changes/`: the one its state records, else the run id.
+pub fn folder(repo: &Path, run: &str) -> String {
+    std::fs::read(
+        repo.join(".git/adlc-next/runs")
+            .join(run)
+            .join("state.json"),
+    )
+    .ok()
+    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    .and_then(|state| state["folder"].as_str().map(str::to_owned))
+    .unwrap_or_else(|| run.to_owned())
+}
+
 pub fn write_ticket(repo: &Path, run: &str) {
     let mut ticket: Value = serde_json::from_str(TICKET).unwrap();
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
-    let dir = repo.join(".adlc/changes").join(run);
+    let dir = repo.join(".adlc/changes").join(folder(repo, run));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
 }
 
 pub fn write_plan(repo: &Path, run: &str) {
     write_ticket(repo, run);
-    std::fs::write(repo.join(".adlc/changes").join(run).join("spec.md"), SPEC).unwrap();
+    std::fs::write(
+        repo.join(".adlc/changes")
+            .join(folder(repo, run))
+            .join("spec.md"),
+        SPEC,
+    )
+    .unwrap();
 }
 
 pub fn waiting_away(label: &str, setting: &str) -> (super::model::Model, String, Value) {

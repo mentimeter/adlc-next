@@ -45,14 +45,14 @@ fn start(repo: &Repo, engine: &Engine) -> String {
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
-        &run,
+        &adlc_evidence::run_folder::name(&run, None),
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
     )
     .unwrap();
     run
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     let verdicts = state
@@ -96,7 +96,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     let started = ask(&engine, "start");
     assert_eq!(started["step"], "review", "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     review_signals(&repo, run, &["review"]);
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -109,7 +109,12 @@ fn changed_tests_review_packet(case: &str) -> Value {
         &format!(".adlc/changes/{run_folder}/ticket.json"),
         &ticket.to_string(),
     );
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     let spec_path = format!(".adlc/changes/{run_folder}/spec.md");
     let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\n- Other changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     let spec = if case == "long-approved" {
@@ -159,13 +164,14 @@ fn changed_tests_review_packet(case: &str) -> Value {
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     if case == "broken-approval" {
+        let ctx_folder = adlc_evidence::run_folder::name(run, None);
         // Isolate the optional review lookup from the engine's mandatory chain checks.
         let outcome = adlc_core::review_step::check_with_provider(
             &CheckCtx {
                 eval: None,
                 top: &repo.top,
                 run,
-                folder: run,
+                folder: &ctx_folder,
                 state_dir: &dir,
                 answers: &[],
                 on_done: true,
@@ -235,7 +241,7 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
     );
     let started = ask(&engine, "start");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     review_signals(&repo, run, &["review"]);
     let mut signals: Value =
@@ -254,7 +260,12 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
         &format!(".adlc/changes/{run_folder}/ticket.json"),
         &ticket.to_string(),
     );
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     repo.write(&format!(".adlc/changes/{run_folder}/spec.md"), spec);
     commit(&repo);
@@ -309,7 +320,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     let report = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
     assert_eq!(report["ok"], true, "{report}");
     let run = report["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
         &format!(".adlc/changes/{run_folder}/spec.md"),
         "Synthetic spec\n",
@@ -317,18 +328,19 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
-        run,
+        &adlc_evidence::run_folder::name(run, None),
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
     )
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let ctx_folder = adlc_evidence::run_folder::name(run, None);
     let ctx = CheckCtx {
         eval: None,
         top: &repo.top,
         run,
-        folder: run,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -424,7 +436,7 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     });
     assert_eq!(report["ok"], true, "{report}");
     let run = report["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
         &format!(".adlc/changes/{run_folder}/spec.md"),
         "Synthetic spec\n",
@@ -432,7 +444,7 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
-        run,
+        &adlc_evidence::run_folder::name(run, None),
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
     )
     .unwrap();
@@ -463,14 +475,19 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     let started = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":model_per_dispatch},"harness":harness}));
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
         &format!(".adlc/changes/{run_folder}/spec.md"),
         "Synthetic spec\n",
     );
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -558,14 +575,19 @@ fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
     }));
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
         &format!(".adlc/changes/{run_folder}/spec.md"),
         "Synthetic spec\n",
     );
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -599,14 +621,19 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     let started = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"toolHook":true,"subagents":true}}));
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
         &format!(".adlc/changes/{run_folder}/spec.md"),
         "Synthetic spec\n",
     );
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -1282,7 +1309,7 @@ fn a_builder_done_while_the_verifier_runs_hands_back_without_a_try() {
 
 /// Commit a verdict file from an earlier round before the review starts.
 fn stale_verdicts(repo: &Repo, run: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
         &format!(".adlc/changes/{run_folder}/review-verdicts.json"),
         "{\"verdicts\":[]}",

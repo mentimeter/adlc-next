@@ -95,7 +95,12 @@ fn run_from(
     );
     repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, &run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(&run, None),
+        &dir,
+    )
+    .unwrap();
     let common = repo.top.join(".git");
     let mut state = adlc_core::state::load(&common, &run).unwrap();
     state.signal_base = Some(adlc_core::state::SignalBase {
@@ -156,7 +161,7 @@ fn commit(repo: &Repo) {
     );
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state: Value =
         serde_json::from_slice(&std::fs::read(dir.join("second-opinion.json")).unwrap()).unwrap();

@@ -709,7 +709,7 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
     )]);
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&model.repo, run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")),
         json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
@@ -1036,7 +1036,7 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
     )]);
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = start["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&model.repo, run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")), json!([
         {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
@@ -1195,7 +1195,7 @@ fn away_partial_failure_notifies_a_new_wait() {
         json!({"request":"Export rows", "capabilities":{"notifications":true}}),
     ));
     let run = start["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&model.repo, run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")), json!([
         {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
@@ -1276,7 +1276,7 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
         )]);
         let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
         let run = start["run"].as_str().unwrap();
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         support::planning::write_plan(&model.repo, run);
         std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")), json!([
             {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},

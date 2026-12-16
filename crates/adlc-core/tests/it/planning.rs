@@ -246,7 +246,7 @@ esac
         let mut fx =
             Fixture::with_table(Some("git@github.com:example/widgets.git"), false, "builtin");
         let (issue, brief, run) = fx.start(&format!("Do #17 then #18. {}", "word ".repeat(300)));
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = support::planning::folder(&fx.repo.0, &run);
         let text = fs::read_to_string(&issue).expect("start should save issue.md");
         assert!(
             text.lines()
@@ -487,9 +487,11 @@ esac
         assert_eq!(
             brief
                 .replace(with_origin.repo.0.to_str().unwrap(), "<repo>")
+                .replace(&adlc_evidence::run_folder::name(&run, None), "<run>")
                 .replace(&run, "<run>"),
             other_brief
                 .replace(no_origin.repo.0.to_str().unwrap(), "<repo>")
+                .replace(&adlc_evidence::run_folder::name(&other_run, None), "<run>")
                 .replace(&other_run, "<run>")
         );
     }
@@ -655,7 +657,7 @@ fn plan_files_commit_after_init_unignores_them() {
     let reply = ask(&mut serve, "start");
     assert_packet(&reply, "plan", [1, 7]);
     let run = reply["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let relative = format!(".adlc/changes/{run_folder}");
     let folder = repo.0.join(&relative);
     std::fs::create_dir_all(&folder).unwrap();
@@ -2495,7 +2497,7 @@ fn recording_an_owner_answer_records_the_core_ticket_digest() {
     let mut model = Model::builtin("planning-ticket-seal");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     questions(&mut model, run);
     answer(&mut model, "D1", "CSV");
     let path = format!(".adlc/changes/{run_folder}/ticket.json");
@@ -2997,14 +2999,14 @@ fn start(label: &str) -> (Model, String) {
     (model, run)
 }
 fn write(model: &mut Model, run: &str, file: &str, text: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = support::planning::folder(&model.repo, run);
     model.replay(vec![Call::write(
         format!(".adlc/changes/{run_folder}/{file}"),
         text,
     )]);
 }
 fn ticket(model: &Model, run: &str) -> Value {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = support::planning::folder(&model.repo, run);
     serde_json::from_str(
         &std::fs::read_to_string(
             model
@@ -3314,7 +3316,7 @@ fn long_request_is_available_verbatim_beyond_the_brief_budget() {
     let reply = model.one(Call::send_with("start", json!({"request":request})));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     let run = reply["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     assert!(
         brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
         "{brief}"
@@ -4106,7 +4108,10 @@ fn a_plan_approval_signs_from_the_prompt_only_for_the_recorded_prompt_and_a_fres
     let message = shown["systemMessage"].as_str().unwrap();
     assert!(
         message.starts_with("adlc-next: this prompt approves the plan above. Full spec: ")
-            && message.ends_with(&format!("{run}/spec.md")),
+            && message.ends_with(&format!(
+                "{}/spec.md",
+                adlc_evidence::run_folder::name(&run, None)
+            )),
         "{message}"
     );
     assert!(!message.contains("## Intent"), "{message}");

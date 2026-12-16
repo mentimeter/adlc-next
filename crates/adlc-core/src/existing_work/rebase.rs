@@ -279,7 +279,7 @@ pub(crate) fn rebase(
     }
     let (mut signals, steps_changed) =
         crate::signals::rederive_at(&repo.top, dir, st, table, mode, &from, &to)?;
-    let lost = lost_plan_paths(&repo.top, &st.run, &to, &changed)?;
+    let lost = lost_plan_paths(&repo.top, st.folder(), &to, &changed)?;
     if !lost.is_empty() {
         let listed: Vec<&str> = lost.iter().map(String::as_str).collect();
         return Err(refuse(

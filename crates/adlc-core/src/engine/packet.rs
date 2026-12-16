@@ -878,6 +878,8 @@ impl Engine {
         let mut packet = json!({
             "ok": true,
             "run": st.run,
+            "folder": st.folder(),
+            "handle": st.handle(),
             "step": step,
             "position": self.position(st,repo),
             "instruction": instruction,

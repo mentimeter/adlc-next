@@ -636,6 +636,7 @@ fn stated_section(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn check_step(
     top: &Path,
     run: &str,
@@ -659,6 +660,7 @@ pub fn check_step(
 }
 
 /// The supplied digest must come from a core-verified approval.
+#[allow(clippy::too_many_arguments)]
 pub fn check_step_with_coverage(
     top: &Path,
     run: &str,

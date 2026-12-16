@@ -97,7 +97,7 @@ fn run_folder_vectors_execute_through_plan_done() {
         let start = ask(&mut serve, "start");
         assert_eq!(start["step"], "plan", "{}: {start}", case.at());
         let run = start["run"].as_str().unwrap();
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         let folder = format!(".adlc/changes/{run_folder}");
         let dir = repo.0.join(&folder);
         support::planning::write_plan(&repo.0, run);
@@ -186,7 +186,7 @@ fn validation_retry_vectors_do_not_request_a_premature_commit() {
         let start = ask(&mut serve, "start");
         assert_eq!(start["step"], "plan", "{}: {start}", case.at());
         let run = start["run"].as_str().unwrap();
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         let folder = format!(".adlc/changes/{run_folder}");
         let dir = repo.0.join(&folder);
         support::planning::write_plan(&repo.0, run);

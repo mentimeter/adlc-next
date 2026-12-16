@@ -106,7 +106,7 @@ impl Scenario {
         scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
         adlc_packs::test_record::accept_planner_ticket(
             &scenario.top,
-            &scenario.run,
+            &adlc_evidence::run_folder::name(&scenario.run, None),
             &scenario.state(),
         )
         .unwrap();

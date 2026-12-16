@@ -2881,7 +2881,7 @@ pub(crate) fn why_person_notice(repo: &Repo, st: &RunState) -> Result<String, Re
     let ticket = repo
         .top
         .join(".adlc/changes")
-        .join(&st.run)
+        .join(st.folder())
         .join("ticket.json");
     if let Ok(bytes) = std::fs::read(ticket)
         && let Ok(ticket) = serde_json::from_slice::<serde_json::Value>(&bytes)

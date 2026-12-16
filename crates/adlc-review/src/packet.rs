@@ -882,6 +882,7 @@ impl Packet {
         let to = snapshot::tree(top)?;
         Self::between(top, base, from, &to, run, run, round, &to)
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn between(
         top: &Path,
         base: &str,

@@ -1718,7 +1718,7 @@ mod tests {
             signals.as_bytes(),
         )));
         crate::state::save_atomic(&dir, &state).unwrap();
-        let changes = top.join(format!(".adlc/changes/{run}"));
+        let changes = top.join(format!(".adlc/changes/{}", state.folder()));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
             "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -1932,7 +1932,7 @@ mod tests {
         });
         state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         crate::state::save_atomic(&dir, &state).unwrap();
-        let changes = top.join(format!(".adlc/changes/{run}"));
+        let changes = top.join(format!(".adlc/changes/{}", state.folder()));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
             "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"

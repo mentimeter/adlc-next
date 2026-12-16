@@ -156,7 +156,7 @@ fn verdict(result: Result<(), PackError>) -> Verdict {
     result.map_or_else(Verdict::from, |()| Verdict::Pass)
 }
 fn change_dir(ctx: &Ctx) -> PathBuf {
-    ctx.top.join(".adlc/changes").join(ctx.run)
+    ctx.top.join(".adlc/changes").join(ctx.folder)
 }
 fn changed(ctx: &Ctx) -> Result<Vec<String>, PackError> {
     changes::changed_files(ctx.top, &changes::base(ctx.run_dir)?)

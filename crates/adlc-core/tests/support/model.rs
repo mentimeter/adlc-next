@@ -276,7 +276,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// The path of the note that a builtin stub step wants.
 pub fn note_path(run: &str, step: &str) -> String {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     format!(".adlc/changes/{run_folder}/{step}.md")
 }
 

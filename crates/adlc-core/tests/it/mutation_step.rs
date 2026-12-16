@@ -42,7 +42,7 @@ fn flip_tests_required(s: &Scenario) -> (std::path::PathBuf, Vec<u8>) {
 }
 
 fn assert_ticket_frozen(reply: &Value, run: &str) {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     assert_refusal(reply, "not-ready");
     assert!(
         reply["refusal"]["message"]

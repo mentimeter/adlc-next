@@ -468,7 +468,7 @@ fn team_review_asks_again_after_a_committed_plan_change() {
     ));
     assert!(asked["dispatch"].is_object(), "{asked}");
     let run = first["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     model.replay(vec![Call::write(
         format!(".adlc/changes/{run_folder}/spec.md"),
         support::planning::SPEC.replace("Remote storage.", "Local caching."),
@@ -723,7 +723,7 @@ fn relayed_team_review_skip_refuses_a_changed_plan() {
     let (mut model, _) = setup(true, &host);
     let packet = open_approval(&mut model, true);
     let run = packet["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let prompt = model.one(Call::send_with(
         "confirm",
         json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
@@ -936,7 +936,7 @@ fn open_approval_with_spec(
         json!({"request":"Export rows", "capabilities":capabilities}),
     ));
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
@@ -1037,11 +1037,11 @@ fn off_keeps_the_approval_packet() {
     assert!(!model.repo.join(".git/personal/settings.json").exists());
     let packet = approval_packet(&mut model);
     let run = packet["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let repo = adlc_core::git::discover(&model.repo).unwrap();
     let spec = repo.top.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let path = spec.to_string_lossy().replace('\\', "/");
-    let placeholder = "<repo>/.adlc/changes/<run>/spec.md";
+    let placeholder = "<repo>/.adlc/changes/<folder>/spec.md";
     let nonce = packet["forward"].as_str().expect("serve forwards a nonce");
     assert!(
         nonce.len() == 64
@@ -1056,6 +1056,7 @@ fn off_keeps_the_approval_packet() {
     let actual = actual
         .replace(&format!("<{path}>"), placeholder)
         .replace(&path, placeholder)
+        .replace(&adlc_evidence::run_folder::name(run, None), "<folder>")
         .replace(run, "<run>");
     let golden = r####"{
   "approvalPrompt": {
@@ -1073,7 +1074,7 @@ fn off_keeps_the_approval_packet() {
               "label": "Change"
             }
           ],
-          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\nWhat changes:\n- `src/**`\n\n[See full spec](<repo>/.adlc/changes/<run>/spec.md)"
+          "question": "Approve this plan? Export rows\n\nKeep exported rows readable.\n\nDone when:\n- Rows are exported.\n- Empty input works.\n\nWhat changes:\n- `src/**`\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
         }
       ]
     },
@@ -1081,15 +1082,17 @@ fn off_keeps_the_approval_packet() {
     "tool": "question"
   },
   "dispatch": null,
+  "folder": "<folder>",
   "forward": "<forward>",
+  "handle": "<folder>",
   "id": "r-3",
   "instruction": "Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options and askedByAgent: true. If their exact choice matches an option, or the question is free text, put it in recommended. Otherwise keep a valid recommended option and put their exact choice in earlierAnswer. Commit it with the plan files. The core asks the owner to confirm it, and only that answer counts.",
   "mayWrite": [
-    ".adlc/changes/<run>/**"
+    ".adlc/changes/<folder>/**"
   ],
   "ok": true,
   "openSpec": {
-    "path": "<repo>/.adlc/changes/<run>/spec.md"
+    "path": "<repo>/.adlc/changes/<folder>/spec.md"
   },
   "position": [
     3,
@@ -1102,7 +1105,7 @@ fn off_keeps_the_approval_packet() {
         "approve",
         "change"
       ],
-      "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: Appendix, Tests.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<run>/spec.md)"
+      "text": "# Export rows\n\n## Intent\nKeep exported rows readable.\n\n## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\n- Remote storage.\n\nNot shown here: Appendix, Tests.\n\nIf no buttons show, reply `approve` here or say what to change.\n\n[See full spec](<repo>/.adlc/changes/<folder>/spec.md)"
     }
   ],
   "run": "<run>",
@@ -1125,7 +1128,7 @@ fn express_settles_approval_and_returns_the_next_step() {
     assert_eq!(packet["step"], "test-first", "{packet}");
     assert!(packet.get("approvalPrompt").is_none(), "{packet}");
     let run = packet["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let chain = adlc_evidence::read_chain(&model.repo, run).unwrap();
     let [(commit, bytes)] = chain.as_slice() else {
         panic!("expected one approval: {chain:?}");
@@ -1239,7 +1242,7 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
     );
     assert_eq!(packet["step"], "plan", "{packet}");
     let run = packet["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&repo, run);
     support::planning::commit(&repo, &format!(".adlc/changes/{run_folder}"));
     let mut done = |id| ask(json!({"id":id,"session":"owner","op":"done"}));

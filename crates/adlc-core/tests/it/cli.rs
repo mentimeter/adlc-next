@@ -151,7 +151,10 @@ fn cli_verbs_round_trip() {
     assert_eq!(code, 1, "{refused}");
     assert_eq!(refused["refusal"]["code"], "not-ready");
 
-    let note = repo.join(format!(".adlc/changes/{run_id}/stub-one.md"));
+    let note = repo.join(format!(
+        ".adlc/changes/{}/stub-one.md",
+        adlc_evidence::run_folder::name(&run_id, None)
+    ));
     std::fs::create_dir_all(note.parent().unwrap()).unwrap();
     std::fs::write(&note, "done\n").unwrap();
     let (code, advanced) = run(&repo, &["done", "--step", "stub-one"]);

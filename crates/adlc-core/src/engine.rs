@@ -2797,7 +2797,10 @@ mod tests {
     }
 
     fn write_note(repo: &Path, run: &str, step: &str) {
-        let dir = repo.join(".adlc").join("changes").join(run);
+        let dir = repo
+            .join(".adlc")
+            .join("changes")
+            .join(crate::state::folder_at(repo, run));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(format!("{step}.md")), "done\n").unwrap();
     }

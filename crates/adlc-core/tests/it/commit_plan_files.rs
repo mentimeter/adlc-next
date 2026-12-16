@@ -54,7 +54,7 @@ fn start_shape_plan(
 fn planning_dirty_review_clean_before_test_command_question() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-question", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     std::fs::write(
         repo.join(".adlc/config.json"),
@@ -108,7 +108,7 @@ fn planning_dirty_review_clean_before_test_command_question() {
 fn planning_dirty_review_skip_worktree_repeat_counts() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-skip", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     support::planning::commit(&repo, &folder);
     let path = format!("{folder}/spec.md");
@@ -196,7 +196,7 @@ fn planning_dirty_repeats_handover_and_retry() {
 fn planning_dirty_different_message_is_free() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-different", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     support::planning::commit(&repo, &folder);
     let spec = repo.join(&folder).join("spec.md");
@@ -236,7 +236,7 @@ fn planning_dirty_different_message_is_free() {
 fn planning_dirty_counted_try_resets_marker() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-other", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let spec = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let first = ask(&mut serve, "done", json!({}));
     assert_eq!(first["refusal"]["code"], "uncommitted-changes", "{first}");
@@ -270,7 +270,7 @@ fn planning_dirty_counted_try_resets_marker() {
 fn plan_packet_names_the_refusal_commit_command() {
     let (repo, mut serve, started) = start_shape_plan("plan-packet-commit-command", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let instruction = started["instruction"].as_str().unwrap();
     let packet_command = instruction
@@ -347,7 +347,7 @@ fn planning_dirty_early_refusal_keeps_marker() {
 fn planning_dirty_pass_clears_marker() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-pass", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let state_path = repo.join(format!(".git/adlc-next/runs/{run}/state.json"));
     let first = ask(&mut serve, "done", json!({}));
@@ -366,7 +366,7 @@ fn planning_dirty_pass_clears_marker() {
 fn planning_dirty_questions_and_approval_count_repeats() {
     let (repo, mut serve, started) = start_shape_plan("planning-dirty-stages", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = repo.join(&folder).join("spec.md");
     let first = ask(&mut serve, "done", json!({}));
@@ -433,7 +433,7 @@ fn brief_shape(packet: &Value) -> Value {
 fn committed_duplicate_signal_key_is_refused_before_sealing() {
     let (repo, mut serve, started) = start_shape_plan("duplicate-signal-draft", false);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.join(format!(".git/adlc-next/runs/{run}"));
     let seal_before = std::fs::read(dir.join("ticket-seal.json")).ok();
     let sealed_before = std::fs::read(dir.join("ticket-sealed.json")).ok();
@@ -482,7 +482,7 @@ fn committed_duplicate_signal_key_is_refused_before_sealing() {
 fn plan_step_that_follows_the_brief_passes_done_first() {
     let (repo, mut serve, started) = start_shape_plan("plan-follows-brief", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let instruction = started["instruction"].as_str().unwrap();
@@ -526,7 +526,7 @@ fn plan_step_that_follows_the_brief_passes_done_first() {
 fn coordinator_commits_before_each_plan_done() {
     let (repo, mut serve, started) = start_shape_plan("commit-each-plan-done", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let instruction = started["instruction"].as_str().unwrap();
@@ -588,7 +588,7 @@ fn coordinator_commits_before_each_plan_done() {
 fn draft_with_other_run_fields_passes_done_first() {
     let (repo, mut serve, started) = start_shape_plan("first-done-other-fields", true);
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     support::planning::commit(&repo, &folder);
     let before = git(&repo, &["rev-parse", "HEAD"]);
@@ -691,7 +691,7 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
         json!({"request":"Record synthetic planning fields"}),
     );
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     assert_eq!(started["step"], "plan", "{started}");
     support::planning::write_plan(&repo, run);
     if commit {
@@ -763,7 +763,7 @@ fn agent_commit(serve: &mut Serve, repo: &Path, text: &str, folder: &str) {
 }
 
 fn finish_dirty(serve: &mut Serve, repo: &Path, run: &str, step: &str) -> Value {
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let ticket = repo.join(&folder).join("ticket.json");
     let signals = repo.join(format!(".git/adlc-next/runs/{run}/signals.json"));
@@ -883,7 +883,7 @@ fn agent_commits_planning_files_before_test_first() {
     let started = ask(&mut serve, "start", json!({"request":"Add double helper"}));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&repo, run);
     let folder = format!(".adlc/changes/{run_folder}");
     let spec = support::planning::SPEC.replace("cargo test", "cargo test --offline doubles");

@@ -119,7 +119,7 @@ impl Fixture {
         reply
     }
     fn write_plan(&mut self, run: &str) {
-        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let run_folder = adlc_evidence::run_folder::name(run, None);
         support::planning::write_plan(&self.repo, run);
         let spec = self
             .repo
@@ -381,7 +381,7 @@ fn plan_with_known_gaps_is_refused_in_a_normal_run() {
     );
     let reply = f.ask("start", json!({"request":"Export invoice totals"}));
     let run = reply["run"].as_str().unwrap();
-    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     support::planning::write_plan(&f.repo, run);
     let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let text = std::fs::read_to_string(&path).unwrap();
