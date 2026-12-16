@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 const read = (path: string) => readFileSync(new URL(`../workflows/${path}`, import.meta.url), "utf8");
 const platforms = read("platforms.yml");
@@ -200,7 +201,7 @@ test("the test shards watch the free disk and start the tests without a cleanup"
     assert.notEqual(index, -1, `missing step ${name}`);
     return index;
   };
-  const order = ["Watch the free disk", "Hostile global git config", "Download the test archive", "Make the scratch folder", "cargo nextest", "Disk use after the tests"];
+  const order = ["Watch the free disk", "Hostile global git config", "Hostile personal settings", "Download the test archive", "Make the scratch folder", "cargo nextest", "Disk use after the tests"];
   for (let index = 1; index < order.length; index++) {
     assert.equal(at(order[index]), at(order[index - 1]) + 1, `${order[index]} must follow ${order[index - 1]}`);
   }
@@ -339,4 +340,42 @@ test("the site job builds on the plan with a frozen lockfile and no registry tok
   assert.doesNotMatch(site, /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|registry-url/);
   // A required job may not need the site job, so a skipped site build never blocks a pull request.
   for (const name of ["rust", "secret-scan"]) assert.doesNotMatch(job(ci, name), /^ {4}needs: .*\bsite\b/m);
+});
+
+test("CI plants a hostile personal settings file before every Rust test and conformance run", () => {
+  for (const [workflow, name, runner] of [
+    [ci, "rust-checks", "conformance (ADLC_NEXT_BIN)"],
+    [ci, "rust-tests", "cargo nextest"],
+    [platforms, "macos", "cargo nextest"],
+    [platforms, "windows-tests", "cargo nextest"],
+    [platforms, "windows-conformance", "conformance (ADLC_NEXT_BIN)"],
+  ] as const) {
+    const text = job(workflow, name);
+    const hostile = text.indexOf("run: bash scripts/hostile-personal-settings.sh ");
+    const target = text.indexOf(`- name: ${runner}`);
+    assert.ok(hostile !== -1 && target !== -1 && hostile < target, `${name} must plant hostile personal settings before ${runner}`);
+  }
+  const script = fileURLToPath(new URL("../../scripts/hostile-personal-settings.sh", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "hostile-personal-settings-"));
+  try {
+    const target = join(dir, ".config", "adlc", "settings.json");
+    execFileSync("bash", [script, dir]);
+    const written = readFileSync(target, "utf8");
+    assert.throws(() => JSON.parse(written), "hostile settings must be invalid JSON");
+    // Re-running on its own marker file succeeds.
+    execFileSync("bash", [script, dir]);
+    assert.equal(readFileSync(target, "utf8"), written);
+    // Refuses to overwrite a person's real file.
+    const real = mkdtempSync(join(tmpdir(), "real-personal-settings-"));
+    try {
+      const realTarget = join(real, ".config", "adlc", "settings.json");
+      execFileSync("bash", ["-c", 'mkdir -p "$(dirname "$1")" && printf "%s\\n" "$2" > "$1"', "sh", realTarget, '{"pullRequest":{"hold":true}}']);
+      assert.throws(() => execFileSync("bash", [script, real], { stdio: "pipe" }));
+      assert.equal(readFileSync(realTarget, "utf8"), '{"pullRequest":{"hold":true}}\n');
+    } finally {
+      rmSync(real, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
