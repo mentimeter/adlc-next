@@ -466,31 +466,24 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
     ]});
-    let stub = Stub::start(vec![
-        Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        ),
-        Response::json(200, support::premortem_completion()),
-    ]);
-    let key = ["synthetic", "key"].join("-");
+    let mut judge = HarnessJudge::answering([verdict]);
     let mut serve = Serve::start_with_env(
         std::path::Path::new(support::BIN),
         &repo,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "builtin"),
-            (adlc_models::GatewayProvider::BASE_ENV, &stub.url()),
-            (adlc_models::ApiKey::ENV, &key),
-        ],
+        &[("ADLC_NEXT_STEP_TABLE", "builtin")],
     )
     .unwrap();
     let mut ask = |op: &str, mut extra: Value| -> Value {
         extra["id"] = json!(op);
         extra["session"] = json!("synthetic");
         extra["op"] = json!(op);
-        serve
-            .ask(&extra.to_string(), Duration::from_secs(90))
-            .unwrap()
+        if matches!(op, "start" | "done") {
+            judge.ask(&mut serve, extra, Duration::from_secs(90))
+        } else {
+            serve
+                .ask(&extra.to_string(), Duration::from_secs(90))
+                .unwrap()
+        }
     };
 
     let started = ask("start", json!({"request":"Export synthetic rows"}));
@@ -512,9 +505,7 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         "{first}"
     );
     let planned = ask("done", json!({"run": run}));
-    assert_eq!(planned["step"], "premortem", "{planned}");
-    let premortem = ask("done", json!({"run": run}));
-    assert_eq!(premortem["step"], "test-first", "{premortem}");
+    assert_eq!(planned["step"], "test-first", "{planned}");
 
     std::fs::create_dir_all(repo.join("tests")).unwrap();
     std::fs::write(

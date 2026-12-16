@@ -10,7 +10,7 @@ pub mod signing;
 
 pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// The text that agent text shows for `file` in the run folder of `run`, when the Git common
