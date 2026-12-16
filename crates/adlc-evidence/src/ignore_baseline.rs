@@ -491,7 +491,8 @@ fn hidden(
         }
     }
     for path in files {
-        let digest = digest(top, &path)?;
+        // Git lists a nested repository as one `path/` entry and never descends into it.
+        let digest = local_digest(top, &path)?;
         out.insert(path, digest);
     }
     Ok(out)
@@ -690,8 +691,8 @@ fn run(command: &mut Command, input: &[u8], limits: Limits) -> Result<std::proce
 
 const MAX_GITFILE_BYTES: u64 = 64 * 1024;
 
-/// Hashes a clone-local ignored entry: a nested repository fingerprint for folder entries
-/// (`path/`), or a file/link digest otherwise.
+/// Hashes an ignored entry: a nested repository fingerprint for folder entries (`path/`),
+/// or a file/link digest otherwise. A folder entry without a `.git` entry refuses.
 fn local_digest(top: &Path, path: &str) -> Result<String, Error> {
     if path.ends_with('/') {
         nested_repo_digest(top, path)
@@ -718,8 +719,13 @@ fn nested_repo_digest(top: &Path, path: &str) -> Result<String, Error> {
         return Err(unreadable("not a regular folder".into()));
     }
     let dot_git = dir.join(".git");
-    let dot_git_meta =
-        std::fs::symlink_metadata(&dot_git).map_err(|error| unreadable(error.to_string()))?;
+    let dot_git_meta = std::fs::symlink_metadata(&dot_git).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            unreadable("it is a folder without a .git entry".into())
+        } else {
+            unreadable(error.to_string())
+        }
+    })?;
     let (kind, gitfile_bytes): (&[u8], Vec<u8>) = if dot_git_meta.file_type().is_symlink() {
         return Err(unreadable(".git is a symlink".into()));
     } else if dot_git_meta.is_dir() {
@@ -817,6 +823,13 @@ fn digest(top: &Path, path: &str) -> Result<String, Error> {
             }
             hash.update(&buffer[..count]);
         }
+    } else if metadata.is_dir() {
+        // Only a nested repository may stand for a whole folder; see [`nested_repo_digest`].
+        return Err(Error::new(
+            "uncommitted-changes",
+            format!("Cannot check {path}: it is a folder, not a file or a nested repository."),
+            "Remove the folder, or move it out of the checkout, then retry.",
+        ));
     } else {
         hash.update(b"other\0");
     }
