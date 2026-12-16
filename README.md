@@ -28,7 +28,8 @@ adlc-next doctor
 - Cargo builds `adlc-next` from the newest commit of `main`. The first build takes 3 to 5 minutes.
 - Doctor installs the OpenCode plugin. After the first install, restart OpenCode once.
 - To update, type `/adlc-next-update` in the chat, or run `adlc-next update main` or `adlc-next update <tag>` in a
-  terminal.
+  terminal. Running OpenCode sessions then switch to the new core at their next request. A session that started with
+  an older plugin needs one OpenCode restart.
 
 Then continue with [try a first change](docs/getting-started.md), from step 2.
 

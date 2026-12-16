@@ -6433,6 +6433,10 @@ loader update fails. A running OpenCode instance loads a changed
 - The `opencode_plugin_reloads_changed_code` test in
   [opencode_adapter.rs](../crates/adlc-core/tests/it/opencode_adapter.rs) pins these rules.
 
+An older `index.ts` that does not import `./lifecycle.mjs` cannot reload. A running OpenCode instance keeps that code
+until it restarts. When doctor replaces such a file, it prints `plugin: updated, restart OpenCode once (<folder>)` in
+place of `plugin: updated (<folder>)`.
+
 **Report skill.** When enabled, doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a
 `skill:` line. In that state it prints `OK` only when the plugin and both skills are current.
 
@@ -6624,8 +6628,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release, a
 build of `main` or another branch, a pull request of this repository or a local clone from chat. They type
 `/adlc-next-update` ("The chat command"), and the core's confirmation page shows the exact target (`confirm` kind
-`update-core`, §7.2). Only their click on that page installs it. Running OpenCode sessions then switch to the new core
-at their next request, without a restart. From another
+`update-core`, §7.2). Only their click on that page installs it. Running OpenCode sessions with a plugin that reloads
+then switch to the new core at their next request ("Restart", below). From another
 machine, the owner can sign the install of a release for the machine that holds a run, on the core's page in a chat
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
@@ -6659,8 +6663,10 @@ notice) and bold text. The restart notice shows its first sentence in bold and w
 terminal view. Off a terminal, the lines stay plain. A branch build gives cargo the install folder's `bin` last on
 `PATH`, so cargo does not warn that the folder is missing from `PATH`.
 
-**Restart.** A running OpenCode instance switches to the new core and the new plugin code at its next request,
-without a restart. A successful install says so in its restart notice.
+**Restart.** A running OpenCode instance with a plugin that reloads switches to the new core and the new plugin code
+at its next request, without a restart. A successful install says so in its restart notice. The notice also says that
+an instance that started before the first plugin install, or with an older plugin that cannot reload, needs one
+OpenCode restart.
 
 - The old `adlc-next serve` of each instance finds the replaced file at its next request. It refuses that request
   unhandled and stops (§8, "The serve verb"). The plugin then starts the new core and sends the request again
@@ -6668,6 +6674,9 @@ without a restart. A successful install says so in its restart notice.
 - Doctor installs the new plugin code after the install. The plugin loads it at its next hook call (§7.1, "Check the
   setup", "Plugin reload").
 - The first install of the plugin always needs an OpenCode restart, because OpenCode loads plugins when it starts.
+- An older plugin that cannot reload keeps its code in memory, and its old `adlc-next serve` does not check for a
+  replaced file. Such an instance needs one restart. Doctor says so when it replaces that plugin (§7.1, "Check the
+  setup", "Plugin reload").
 - A Claude Code session keeps its loaded MCP server until it restarts. Its hooks start the new binary at each call.
 
 **Refusals.** Each refusal exits one, keeps the installed binary and names the next action. The refusal line starts
@@ -8751,8 +8760,9 @@ The plan approval question has its own command, `approve --remote`. Other owner 
    executable and computes its SHA-256. The agent's machine never supplies this value.
 3. It shows the run, the repository, the tag, the version, `stable` or `pre-release`, the target, the download and
    its SHA-256, the executable's SHA-256, and whether a downgrade is allowed. It says that the agent's core installs only an executable with this
-   SHA-256, within one hour. It also says that a running OpenCode session switches to the new core at its next
-   request, and that a session of another harness must restart to load it.
+   SHA-256, within one hour. It also says that a running OpenCode session with a plugin that reloads switches to the
+   new core at its next request. A session of another harness, or an OpenCode session with an older plugin that
+   cannot reload, must restart to load it.
 4. It asks the owner to type `update-core`.
 
 A branch build has no remote form. A build of a commit is not the same file on two machines, so the owner's machine
@@ -9583,8 +9593,8 @@ release included (§7.1, "Update the core").
 - For `branch`, `pr` and `local`, the page shows the branch, the pull request or the clone's path, the full commit and
   its time. A warning line says that the build holds code that may not be reviewed, and that it is not a release.
 - For `local`, the page also lists the uncommitted files that the build leaves out: the first 20, then how many more.
-- After the install, the reply names the commit that was built. It says that running OpenCode instances switch to the
-  new core at their next request, without a restart.
+- After the install, the reply names the commit that was built. It has the restart notice (§7.1, "Update the core",
+  "Restart").
 - The page names each program that the install runs: `gh`, except for a local build, and `cargo` or `tar` when
   needed. It shows each
   program's path on PATH and its SHA-256. The install runs that path unresolved, because a rustup proxy or a BusyBox

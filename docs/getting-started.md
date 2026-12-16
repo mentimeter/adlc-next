@@ -137,9 +137,14 @@ Use one of these ways:
 | Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on the core's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
 | Run `adlc-next update main` or `adlc-next update <tag>` in a terminal | A build of `main`, or that release. See below. |
 
-After an update, running OpenCode sessions switch to the new core on their next `adlc_next` call. You do not need to
-restart OpenCode. Only the first install needs a restart, because OpenCode loads the plugin only when it starts. In
-Claude Code, start a new session after an update.
+After an update, running OpenCode sessions switch to the new core on their next `adlc_next` call, when their plugin
+can reload. Restart OpenCode once in these cases:
+
+- The session started before the first plugin install. OpenCode loads plugins only when it starts.
+- The session started with an older plugin that cannot reload. Doctor then prints
+  `plugin: updated, restart OpenCode once`.
+
+In Claude Code, start a new session after an update.
 
 **The confirmation page.** It shows the executable, what it installs and how the core checks it. It builds the exact
 commit that it shows. For a branch, a pull request or a local clone, it warns that the code may not be reviewed. For a
@@ -211,8 +216,8 @@ Tab completion for your shell: zsh, bash or fish. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
-- Restart OpenCode once when doctor prints `plugin: installed`, the first install. After `plugin: updated`, running
-  sessions switch on their next `adlc_next` call, without a restart.
+- Restart OpenCode once when doctor prints `plugin: installed` or `plugin: updated, restart OpenCode once`. After
+  `plugin: updated`, running sessions switch on their next `adlc_next` call, without a restart.
 - In Claude Code, ask the agent to run `adlc-next doctor`. Check three lines: `harness: claude-code`,
   `claude-code-hooks: ok` and `claude-code-session: ok`. If `claude-code-session` says `missing`, the session started
   before the hooks. Start a new session.

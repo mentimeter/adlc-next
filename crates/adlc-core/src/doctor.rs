@@ -1081,6 +1081,8 @@ const PACKAGE: &str = include_str!("../../../adapters/opencode/package.json");
 pub enum PluginState {
     Installed,
     Updated,
+    /// Updated over an `index.ts` that cannot reload, so a running OpenCode keeps the old code until it restarts.
+    UpdatedRestart,
     UpToDate,
 }
 
@@ -1089,10 +1091,14 @@ impl PluginState {
         match self {
             Self::Installed => "installed",
             Self::Updated => "updated",
+            Self::UpdatedRestart => "updated, restart OpenCode once",
             Self::UpToDate => "up to date",
         }
     }
 }
+
+/// Every `index.ts` that reloads `undo.mjs` imports this module. An older `index.ts` without it cannot reload.
+const RELOADING_LOADER_MARK: &[u8] = b"./lifecycle.mjs";
 
 pub fn plugin_path(config_dir: &Path) -> PathBuf {
     config_dir.join("plugins/adlc-next")
@@ -1147,6 +1153,13 @@ fn install_plugin_files_ordered(
     let dir = plugin_path(config_dir);
     let had_index = dir.join("index.ts").is_file();
     let existed = dir.join("index.ts").exists() || dir.join("package.json").exists();
+    // A running OpenCode keeps an index.ts that cannot reload until it restarts.
+    let static_index = std::fs::read(dir.join("index.ts")).is_ok_and(|bytes| {
+        !bytes
+            .windows(RELOADING_LOADER_MARK.len())
+            .any(|window| window == RELOADING_LOADER_MARK)
+    });
+    let mut replaced_static_index = false;
     std::fs::create_dir_all(&dir)?;
     let mut changed = false;
     // A loader must never be installed before the stable module it imports.
@@ -1192,10 +1205,15 @@ fn install_plugin_files_ordered(
         if name == "lifecycle.mjs" && was_missing {
             new_lifecycle = true;
         }
+        if name == "index.ts" && static_index {
+            replaced_static_index = true;
+        }
         changed = true;
     }
     Ok(if !changed {
         PluginState::UpToDate
+    } else if replaced_static_index {
+        PluginState::UpdatedRestart
     } else if existed {
         PluginState::Updated
     } else {
@@ -2741,6 +2759,35 @@ mod tests {
                 std::fs::read_to_string(dir.join("lifecycle.mjs")).unwrap(),
                 OPENCODE_LIFECYCLE
             );
+        }
+    }
+    #[test]
+    fn plugin_state_says_when_the_replaced_loader_cannot_reload() {
+        let reloading = format!("{OPENCODE_PLUGIN}\n// earlier loader\n");
+        let cases: [(&str, Option<&str>, PluginState); 4] = [
+            ("first install", None, PluginState::Installed),
+            (
+                "static plugin",
+                Some("import { plugin } from \"./undo.mjs\";\n"),
+                PluginState::UpdatedRestart,
+            ),
+            ("earlier loader", Some(&reloading), PluginState::Updated),
+            (
+                "current loader",
+                Some(OPENCODE_PLUGIN),
+                PluginState::Updated,
+            ),
+        ];
+        for (case, index, expected) in cases {
+            let root = crate::testutil::temp_dir("doctor-plugin-state");
+            let dir = plugin_path(&root);
+            if let Some(index) = index {
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("index.ts"), index).unwrap();
+                std::fs::write(dir.join("undo.mjs"), "// earlier logic\n").unwrap();
+            }
+            let state = install_plugin_files(&root, "\"/bin/adlc-next\"", temp_name).unwrap();
+            assert_eq!(state, expected, "{case}");
         }
     }
     #[test]
