@@ -29,7 +29,7 @@ pub struct Question {
     pub reason: Option<String>,
     /// The planner recommends the option only because it has the smallest scope, not for its
     /// effect on users.
-    pub smallest_scope: bool,
+    pub scope_only: bool,
 }
 pub enum Progress {
     Pass,
@@ -351,7 +351,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let invalid = || {
         io_problem(
             "questions.json",
-            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, smallestScope?} questions",
+            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?} questions",
         )
     };
     let entries = value.as_array().ok_or_else(invalid)?;
@@ -367,7 +367,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "options",
                 "recommended",
                 "reason",
-                "smallestScope",
+                "scopeOnly",
             ]
             .contains(&key.as_str())
         }) {
@@ -427,12 +427,12 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
         {
             return Err(shape_problem("an effect only repeats its label."));
         }
-        let smallest_scope = match entry.get("smallestScope") {
+        let scope_only = match entry.get("scopeOnly") {
             None => false,
             Some(Value::Bool(flag)) if !options.is_empty() || !flag => *flag,
             Some(_) => {
                 return Err(shape_problem(
-                    "smallestScope must be true or false, and only a question with options can set it.",
+                    "scopeOnly must be true or false, and only a question with options can set it.",
                 ));
             }
         };
@@ -475,7 +475,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             effects,
             recommended: Some(recommended.into()),
             reason: Some(reason.into()),
-            smallest_scope,
+            scope_only,
         });
     }
     Ok(questions)
@@ -689,7 +689,7 @@ pub fn check_step_with_coverage(
                 effects: vec![],
                 recommended: None,
                 reason: None,
-                smallest_scope: false,
+                scope_only: false,
             }])),
             approval::State::ChangeAsked => {
                 let id = approval::change_id(&covered);
@@ -701,7 +701,7 @@ pub fn check_step_with_coverage(
                         effects: vec![],
                         recommended: None,
                         reason: None,
-                        smallest_scope: false,
+                        scope_only: false,
                     }]));
                 };
                 approval::record_change(state_dir, &covered, text)

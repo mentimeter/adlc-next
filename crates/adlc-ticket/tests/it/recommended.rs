@@ -159,7 +159,7 @@ fn each_option_says_what_it_does_for_users() {
 #[test]
 fn a_question_keeps_its_effects_and_scope_flag() {
     let mut q = question();
-    q["smallestScope"] = json!(true);
+    q["scopeOnly"] = json!(true);
     let Ok(plan::Progress::Ask(asked)) = check(q.clone()) else {
         panic!("expected the question");
     };
@@ -167,9 +167,9 @@ fn a_question_keeps_its_effects_and_scope_flag() {
         asked[0].effects,
         ["Effect 0 for users.", "Effect 1 for users."]
     );
-    assert!(asked[0].smallest_scope);
+    assert!(asked[0].scope_only);
     for flag in [json!("yes"), json!(1)] {
-        q["smallestScope"] = flag;
+        q["scopeOnly"] = flag;
         assert!(matches!(
             check(q.clone()),
             Err(plan::CheckError::Problems(_))
@@ -177,6 +177,6 @@ fn a_question_keeps_its_effects_and_scope_flag() {
     }
     let mut free = question();
     free["options"] = json!([]);
-    free["smallestScope"] = json!(true);
+    free["scopeOnly"] = json!(true);
     assert!(matches!(check(free), Err(plan::CheckError::Problems(_))));
 }

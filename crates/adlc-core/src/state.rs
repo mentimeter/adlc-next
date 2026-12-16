@@ -49,10 +49,10 @@ pub struct Question {
     /// The recommendation is only the option with the smallest scope.
     #[serde(
         default,
-        rename = "smallestScope",
+        rename = "scopeOnly",
         skip_serializing_if = "std::ops::Not::not"
     )]
-    pub smallest_scope: bool,
+    pub scope_only: bool,
 }
 
 /// An answer, kept word for word.

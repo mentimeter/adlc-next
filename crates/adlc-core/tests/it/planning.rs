@@ -680,7 +680,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id,text,options:[{label,effect}],recommended,reason,smallestScope?}",
+        "{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}",
         "Recommend one option verbatim",
         "one-line reason",
         "quotes allowed",

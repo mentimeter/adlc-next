@@ -1934,7 +1934,7 @@ pub(crate) fn question_options(q: &Question) -> Vec<Value> {
 /// How a question names its recommended option: `recommended`, or `smallest scope` when the
 /// planner recommends it only for its scope.
 pub(crate) fn recommendation_tag(q: &Question) -> &'static str {
-    if q.smallest_scope {
+    if q.scope_only {
         "smallest scope"
     } else {
         "recommended"
@@ -1982,7 +1982,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         let name = format!("q{}", i + 1);
         let mut text = q.text.clone();
         if let Some(recommended) = q.recommended.as_deref() {
-            let tag = if q.smallest_scope {
+            let tag = if q.scope_only {
                 "Smallest scope"
             } else {
                 "Recommended"
@@ -2503,14 +2503,14 @@ mod tests {
 
     #[test]
     fn option_descriptions_carry_effects_and_the_recommendation_tag() {
-        let question = |effects: &[&str], smallest_scope: bool| Question {
+        let question = |effects: &[&str], scope_only: bool| Question {
             id: "D1".into(),
             text: "Which format?".into(),
             options: vec!["CSV".into(), "TSV".into()],
             effects: effects.iter().map(|e| e.to_string()).collect(),
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
-            smallest_scope,
+            scope_only,
         };
         let cases = [
             (

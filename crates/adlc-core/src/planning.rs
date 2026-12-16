@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact; smallestScope:true if only scope; single-answer: don't ask."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact; scopeOnly:true if only scope; single-answer: don't ask."
     };
 }
 pub(crate) use standard_questions;
@@ -72,7 +72,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, smallestScope:true if only for scope; options:[]: suggest free-text answer.",
+        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, scopeOnly:true if only for scope; options:[]: suggest free-text answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -106,7 +106,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,smallestScope?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -731,7 +731,7 @@ fn check_with_ticket_write(
                     effects: q.effects,
                     recommended: q.recommended,
                     reason: q.reason,
-                    smallest_scope: q.smallest_scope,
+                    scope_only: q.scope_only,
                 })
                 .chain(link_questions)
                 .collect(),

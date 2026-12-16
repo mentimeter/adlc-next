@@ -839,7 +839,7 @@ Each option says what it does, so that the owner can decide from the question al
 - The core refuses a question with an option that has no label or no effect, with one option only, with two options
   that have the same effect, or with an effect that only repeats its label. A free-text question has `options: []`.
 - When only one answer lets the run go on, the planner asks no question. It states the fact in the spec.
-- `smallestScope: true` says that the planner recommends the option only because it has the smallest scope. The
+- `scopeOnly: true` says that the planner recommends the option only because it has the smallest scope. The
   prompt then names the recommendation `smallest scope` instead of `recommended`. Only a question with options sets
   it.
 
@@ -11073,10 +11073,10 @@ At any other step, with open questions, or while the run waits for the owner, th
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, smallestScope?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, dispatch? }`.
 
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
-  questions have it. `smallestScope` is present and `true` when the planner recommends the option only for its scope
+  questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
   (§4, "Concerns about the request").
 - Planner entries in `questions.json` write each option as `{label, effect}`.
 - Planner entries in `questions.json` require `recommended`, one non-empty string.
@@ -11115,7 +11115,7 @@ Its shape is
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
-  `Option <n>, recommended: <reason>` without an effect. With `smallestScope`, `smallest scope` replaces
+  `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
   `recommended`.
 - A free-text question offers its recommendation as the one option. The harness adds a typed answer.
 
@@ -11147,7 +11147,7 @@ An open handover or approval question leaves it out. When the guard refuses the 
 It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
 
 - It has one card per open question, in packet order. The card shows the question, the recommended answer and the
-  reason. With `smallestScope`, the card names the recommendation `Smallest scope` instead of `Recommended`.
+  reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`.
 - A question with options has one `Choice` field. A free-text question has one `Input` field, with the
   recommendation as its placeholder.
 - The field name is the question id.
