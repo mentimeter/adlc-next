@@ -88,8 +88,8 @@ impl GatewayProvider {
 
     /// Require Vercel's request-level privacy filters on the official endpoint.
     pub fn with_privacy(mut self) -> Result<Self, ProviderError> {
-        if !self.serves(Self::DEFAULT_BASE)
-            && !(cfg!(feature = "stub") && self.base.starts_with("http://127.0.0.1:"))
+        if !(self.serves(Self::DEFAULT_BASE)
+            || cfg!(feature = "stub") && self.base.starts_with("http://127.0.0.1:"))
         {
             return Err(ProviderError::Transport {
                 message: "Gateway privacy requires the official Vercel AI Gateway endpoint.".into(),

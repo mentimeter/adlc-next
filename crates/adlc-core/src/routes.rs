@@ -863,6 +863,16 @@ mod tests {
         .err()
         .expect("refused");
         assert!(refusal.message.contains("ADLC_AI_GATEWAY_URL"));
+        let private = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_PRIVACY", "1"),
+        ]));
+        let refusal = review_route_with("r1", Some(&private), true, &default, || {
+            panic!("removing privacy must not build a provider")
+        })
+        .err()
+        .expect("refused");
+        assert!(refusal.message.contains("ADLC_AI_GATEWAY_PRIVACY"));
     }
 
     #[test]

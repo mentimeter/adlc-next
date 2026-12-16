@@ -1796,7 +1796,7 @@ The outcome:
   orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
 - **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
   packet-only roles (§7.4).
-- **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
+- **Without a key, or after a failed call or an unusable reply.** With gateway privacy off (§7.4), when the harness reported `subagents` (§8), the core
   writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
   `.adlc/changes/<run>/premortem.json`. The agent commits that file in a scoped commit form (§8) and calls `done`.
   An invalid file refuses and names the new dispatch.
@@ -1804,9 +1804,9 @@ The outcome:
   action names the scoped commit of that file alone.
 - **Harness spend.** An accepted harness answer appends one spend line with `model` and `family` `harness`, zero
   tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.
-- **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
-  It writes no statement.
-- **No question.** The step never asks the owner. A missing key never stops a run.
+- **Not run.** With gateway privacy off and without `subagents`, the step records that it did not run, with the reason, and passes with no items. It writes no statement.
+- **Gateway privacy.** With gateway privacy on (§7.4), a missing or failed direct route stops the step instead of using the harness or recording a pass.
+- **No question.** The step never asks the owner.
 - **No agent work.** When the check makes no model call, the core runs it in the `done` that opened the step. This
   holds when the step passed before, or when the run has no gateway key.
   - When the step passes at once, the agent sees the next step.
@@ -12591,7 +12591,7 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 
 Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
 
-The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. Configure and verify those routes separately before sending sensitive data. For OpenCode, see its [provider request settings](https://opencode.ai/docs/providers/#requests); the core does not verify what the harness sends. A failed direct premortem can fall back to the harness (§6).
+The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. Configure and verify those routes separately before sending sensitive data. For OpenCode, see its [provider request settings](https://opencode.ai/docs/providers/#requests); the core does not verify what the harness sends. With the setting on, a failed direct premortem does not fall back to the harness (§6).
 
 Vercel's [ZDR](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr) and [prompt training](https://vercel.com/docs/ai-gateway/security-and-compliance/disallow-prompt-training) controls have separate limits. ZDR requires an eligible account. Vercel permits short-lived provider caches and excludes some provider-run tools. Prompt-training filtering does not apply to BYOK keys; the owner's provider agreement governs those keys. These request options are not proof of a provider's data handling.
 

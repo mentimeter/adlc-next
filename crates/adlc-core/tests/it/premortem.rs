@@ -203,6 +203,24 @@ fn a_failed_call_hands_over_to_the_harness() {
     };
     assert!(message.contains("premortem call failed"), "{message}");
     assert!(premortem_step::dispatch(&f.ctx(false)).is_some());
+
+    for with_provider in [false, true] {
+        let f = Fixture::new("private-failed");
+        let provider = ScriptedProvider::new(vec![
+            Err(ProviderError::Http {
+                status: 400,
+                body: "no eligible providers".into(),
+            }),
+            Err(ProviderError::Http {
+                status: 400,
+                body: "no eligible providers".into(),
+            }),
+        ]);
+        let provider = with_provider.then_some(&provider as &dyn adlc_models::Provider);
+        let outcome = premortem_step::check_with_privacy(&f.ctx(true), provider, true, true);
+        assert!(matches!(outcome, Outcome::NotReady { .. }), "{outcome:?}");
+        assert!(premortem_step::dispatch(&f.ctx(false)).is_none());
+    }
 }
 
 #[test]

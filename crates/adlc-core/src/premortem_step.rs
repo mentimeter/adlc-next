@@ -182,7 +182,14 @@ fn not_ready(message: String) -> Outcome {
 
 fn check(ctx: &CheckCtx) -> Outcome {
     let provider = GatewayProvider::from_env().ok();
-    check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
+    let privacy =
+        std::env::var_os(GatewayProvider::PRIVACY_ENV).is_some_and(|value| !value.is_empty());
+    check_with_privacy(
+        ctx,
+        provider.as_ref().map(|p| p as &dyn Provider),
+        subagents(ctx.state_dir),
+        privacy,
+    )
 }
 
 /// The reason a keyless run on a harness without subagents does not run the check.
@@ -220,11 +227,24 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
 
 /// The step's check with an injected provider and the harness's `subagents` capability.
 pub fn check_with(ctx: &CheckCtx, provider: Option<&dyn Provider>, subagents: bool) -> Outcome {
+    check_with_privacy(ctx, provider, subagents, false)
+}
+
+/// Keep a restricted direct call from silently falling back to an unverified harness route.
+pub fn check_with_privacy(
+    ctx: &CheckCtx,
+    provider: Option<&dyn Provider>,
+    subagents: bool,
+    privacy: bool,
+) -> Outcome {
     if ctx.state_dir.join(ITEMS_FILE).is_file() {
         return Outcome::Pass;
     }
     if !ctx.on_done {
         return Outcome::Continue;
+    }
+    if privacy && (provider.is_none() || ctx.state_dir.join(HARNESS_MARKER).is_file()) {
+        return not_ready("Gateway privacy is enabled, but the premortem has no verified direct gateway route. Check the gateway key and privacy settings before retrying.".into());
     }
     if provider.is_none() && !subagents && !ctx.state_dir.join(HARNESS_MARKER).is_file() {
         return not_run(ctx.state_dir, NOT_RUN);
@@ -248,6 +268,11 @@ pub fn check_with(ctx: &CheckCtx, provider: Option<&dyn Provider>, subagents: bo
             Err(reason) => reason,
         },
     };
+    if privacy {
+        return not_ready(format!(
+            "{reason}. Gateway privacy is enabled, so the premortem will not fall back to the harness. Check the gateway settings before retrying."
+        ));
+    }
     if !subagents {
         return not_run(
             ctx.state_dir,
