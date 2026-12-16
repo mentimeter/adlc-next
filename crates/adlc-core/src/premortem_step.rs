@@ -504,7 +504,15 @@ pub fn require_cover(
         "Write {path} with one entry for each item of `{}`, in order: {{\"schema\":\"{COVER_SCHEMA}\",\"items\":[{{\"item\":1,\"status\":\"covered\",\"by\":\"<the test or spec change that covers it>\"}},{{\"item\":2,\"status\":\"dismissed\",\"reason\":\"<why it needs none>\"}}]}}. Commit it with `git add -- {path}` and then `git commit -m \"chore(adlc): record premortem cover\" -- {path}`, each run from the repository root, then call done.",
         crate::path_text::run_path(&state_dir.join(ITEMS_FILE)).display()
     );
-    let record = match read_cover(&top.join(&path)) {
+    // After a finish, the cover record lives in the decision record (contract §7.2, "Folded
+    // run files"). A feedback round's build reads it there.
+    let folded = || {
+        let dir = top.join(&path);
+        let dir = dir.parent()?;
+        adlc_evidence::run_data::folded(dir, COVER_FILE)
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+    };
+    let record = match read_cover(&top.join(&path)).map(|record| record.or_else(folded)) {
         Ok(Some(record)) => record,
         Ok(None) => {
             return Err(refuse(

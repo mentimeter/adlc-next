@@ -918,6 +918,34 @@ fn a_pass_on_explanations_records_each_explained_survivor() {
     );
     // Status totals keep their shape.
     assert!(adlc_packs::mutation::totals(&s.state).is_some());
+
+    // After a finish, the explanations live in the decision record. A later round keeps them,
+    // whether all of them are folded or a new mutation.json adds some.
+    let record = path.with_file_name("decision-record.json");
+    let folded = |notes: &[Value]| {
+        json!({"runFiles":{"mutation.json":{"schema":"adlc.mutation-notes/1","explanations":notes}}})
+            .to_string()
+    };
+    let (earlier, later) = notes.split_at(notes.len() / 2);
+    for (in_record, in_file) in [(&notes[..], None), (earlier, Some(later))] {
+        std::fs::write(&record, folded(in_record)).unwrap();
+        match in_file {
+            Some(own) => std::fs::write(
+                &path,
+                json!({"schema":"adlc.mutation-notes/1","explanations":own}).to_string(),
+            )
+            .unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        // The feedback round builds again after the finish commit.
+        assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+        let totals = adlc_packs::mutation::check_with_totals(&s.ctx()).unwrap();
+        let mut got = totals["explained"].as_array().unwrap().clone();
+        got.sort_by_key(|entry| entry["mutant"].to_string());
+        let mut want = expected.clone();
+        want.sort_by_key(|entry| entry["mutant"].to_string());
+        assert_eq!(got, want, "in the file: {in_file:?}");
+    }
 }
 
 #[test]

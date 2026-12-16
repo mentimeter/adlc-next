@@ -499,6 +499,14 @@ pub struct RunState {
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Value>,
+    /// The run files that a finish folded into the decision record, by file name, as the
+    /// record keeps them in `runFiles` (contract 7.2, "Folded run files").
+    #[serde(
+        default,
+        rename = "runFiles",
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub run_files: std::collections::BTreeMap<String, Value>,
     /// A person-approved team-review skip, bound to the covered plan digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team_review_skip: Option<String>,
@@ -1659,6 +1667,7 @@ mod tests {
             stopped_at: None,
             stopped_step: None,
             decision_record: None,
+            run_files: Default::default(),
             follow_ups: Vec::new(),
             stats: None,
             team_review_skip: None,

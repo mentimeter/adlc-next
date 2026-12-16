@@ -360,7 +360,15 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let path = plan.change_dir.join("questions.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        // After a finish, the questions live in the decision record.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            match adlc_evidence::run_data::folded(&plan.change_dir, "questions.json") {
+                Some(bytes) => {
+                    String::from_utf8(bytes).map_err(|e| io_problem("questions.json", e))?
+                }
+                None => return Ok(Vec::new()),
+            }
+        }
         Err(e) => return Err(io_problem("questions.json", e)),
     };
     let value: Value = serde_json::from_str(&text).map_err(|e| io_problem("questions.json", e))?;

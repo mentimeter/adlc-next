@@ -996,10 +996,10 @@ pub(crate) fn check_shown_questions(
     let folder = top.join(format!(".adlc/changes/{folder}"));
     let ticket = adlc_ticket::ticket::load(&folder.join("ticket.json"), run).ok();
     // Ordinary schema and missing-file feedback belongs to check_plan.
-    let listed: Vec<serde_json::Value> = std::fs::read(folder.join("questions.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
+    let listed: Vec<serde_json::Value> =
+        adlc_evidence::run_data::read_run_file(&folder, "questions.json")
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
     for answer in answers
         .iter()
         .filter(|a| crate::answer_choice::is_planner_question(&a.question))

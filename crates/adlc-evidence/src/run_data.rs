@@ -95,6 +95,67 @@ pub fn listed(file: &str) -> bool {
         .contains(&id)
 }
 
+/// The run files that stay on the branch after a finish. The finish folds every other listed
+/// file into the decision record and deletes it (contract §7.2, "Folded run files").
+pub const KEPT: &[&str] = &["ticket.json", "spec.md", DECISION_RECORD];
+
+/// The key of the decision record that holds the folded run files, by file name.
+pub const FOLDED_KEY: &str = "runFiles";
+
+/// Whether the finish folds `file` into the decision record and deletes it.
+pub fn folds(file: &str) -> bool {
+    listed(file) && !KEPT.contains(&file)
+}
+
+/// The value that a folded run file keeps in the record. JSON text keeps its value; other text
+/// keeps a string. `None` for an empty file: no text, or a JSON value that holds nothing, such
+/// as `{"items":[]}`. The record never keeps an empty file.
+pub fn folded_value(bytes: &[u8]) -> Option<serde_json::Value> {
+    let value = match serde_json::from_slice::<serde_json::Value>(bytes) {
+        Ok(value) => value,
+        Err(_) => {
+            let text = String::from_utf8_lossy(bytes);
+            return (!text.trim().is_empty()).then(|| serde_json::Value::String(text.into_owned()));
+        }
+    };
+    (!empty(&value)).then_some(value)
+}
+
+fn empty(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => true,
+        serde_json::Value::String(text) => text.trim().is_empty(),
+        serde_json::Value::Array(items) => items.is_empty(),
+        // An object holds nothing when each value is empty. A field such as `schema` alone does
+        // not count as content.
+        serde_json::Value::Object(map) => map
+            .iter()
+            .all(|(key, value)| key == "schema" || empty(value)),
+        _ => false,
+    }
+}
+
+/// Reads run file `name` of the run folder `folder_dir` in a checkout. When the file is absent,
+/// it reads the copy that the finish folded into the folder's decision record. `None` when
+/// neither holds it.
+pub fn read_run_file(folder_dir: &Path, name: &str) -> Option<Vec<u8>> {
+    match std::fs::read(folder_dir.join(name)) {
+        Ok(bytes) => Some(bytes),
+        Err(_) => folded(folder_dir, name),
+    }
+}
+
+/// The copy of run file `name` that the decision record in `folder_dir` holds. `None` when the
+/// record is absent, unreadable, or holds no such file.
+pub fn folded(folder_dir: &Path, name: &str) -> Option<Vec<u8>> {
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder_dir.join(DECISION_RECORD)).ok()?).ok()?;
+    match record.get(FOLDED_KEY)?.get(name)? {
+        serde_json::Value::String(text) => Some(text.clone().into_bytes()),
+        value => serde_json::to_vec(value).ok(),
+    }
+}
+
 /// The broader signals-only file-name rule, without a run or mode exemption.
 pub fn data_name(file: &str) -> bool {
     let folded: String = file
@@ -594,6 +655,17 @@ mod tests {
         ]);
         assert_eq!(change_diff(&repo.0, &own_head, change).unwrap(), baseline);
 
+        // The finish folds run files into the record and deletes them: the patch id stays.
+        let folded = ".adlc/changes/ABC-12-p9qw4b/premortem.json";
+        let with_files = commit_files(&[(folded, r#"{"items":[{"text":"Synthetic"}]}"#)]);
+        assert_eq!(change_diff(&repo.0, &with_files, change).unwrap(), baseline);
+        crate::git::fixtures::git(&repo.0, &["rm", "-q", "--", folded]);
+        let finished = commit_files(&[(
+            ".adlc/changes/ABC-12-p9qw4b/decision-record.json",
+            r#"{"runFiles":{"premortem.json":{"items":[{"text":"Synthetic"}]}}}"#,
+        )]);
+        assert_eq!(change_diff(&repo.0, &finished, change).unwrap(), baseline);
+
         // Another folder with the same 6-char code and another run's id is NOT exempt.
         let same_code_head = commit_files(&[
             (
@@ -608,6 +680,70 @@ mod tests {
             String::from_utf8_lossy(&diff_with_other)
                 .contains(".adlc/changes/XYZ-1-p9qw4b/spec.md")
         );
+    }
+
+    #[test]
+    fn the_finish_folds_each_listed_file_but_the_kept_three_and_never_an_empty_one() {
+        for (name, folds) in [
+            ("ticket.json", false),
+            ("spec.md", false),
+            ("decision-record.json", false),
+            ("questions.json", true),
+            ("premortem.json", true),
+            ("premortem-cover.json", true),
+            ("mutation.json", true),
+            ("review-verdicts.json", true),
+            ("second-opinion-verdicts.json", true),
+            ("review-eval-3.json", true),
+            ("review-r2-dismissal.json", true),
+            ("review-r1-security.json", true),
+            ("notes.json", false),
+        ] {
+            assert_eq!(super::folds(name), folds, "{name}");
+        }
+        for (text, kept) in [
+            (r#"{"items":[]}"#, None),
+            (
+                r#"{"schema":"adlc.mutation-notes/1","explanations":[]}"#,
+                None,
+            ),
+            ("[]", None),
+            ("{}", None),
+            ("null", None),
+            ("  \n", None),
+            ("", None),
+            (r#"[{"id":"D2"}]"#, Some(serde_json::json!([{"id":"D2"}]))),
+            (
+                r#"{"items":[{"text":"x"}]}"#,
+                Some(serde_json::json!({"items":[{"text":"x"}]})),
+            ),
+            ("not json", Some(serde_json::json!("not json"))),
+        ] {
+            assert_eq!(folded_value(text.as_bytes()), kept, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_run_file_is_read_from_the_record_after_the_finish_deletes_it() {
+        let repo = crate::git::fixtures::Repo::empty();
+        let dir = repo.0.clone();
+        // Neither the file nor a record: nothing.
+        assert_eq!(read_run_file(&dir, "questions.json"), None);
+        std::fs::write(
+            dir.join(DECISION_RECORD),
+            r#"{"runFiles":{"questions.json":[{"id":"D2"}],"notes.txt":"plain"}}"#,
+        )
+        .unwrap();
+        // The folded copy, as JSON text or as the kept string.
+        assert_eq!(
+            read_run_file(&dir, "questions.json").unwrap(),
+            br#"[{"id":"D2"}]"#
+        );
+        assert_eq!(folded(&dir, "notes.txt").unwrap(), b"plain");
+        assert_eq!(read_run_file(&dir, "premortem.json"), None);
+        // The file, when present, comes first.
+        std::fs::write(dir.join("questions.json"), "[]").unwrap();
+        assert_eq!(read_run_file(&dir, "questions.json").unwrap(), b"[]");
     }
 
     #[test]
