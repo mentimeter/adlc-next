@@ -396,7 +396,7 @@ fn opencode_shim_registers_tool_and_command() {
     };
     assert_eq!(
         r[0],
-        json!({"tools":["adlc_next"],"commands":["adlc-next"]})
+        json!({"tools":["adlc_next"],"commands":["adlc-next", "adlc-next-update"]})
     );
 }
 #[test]
