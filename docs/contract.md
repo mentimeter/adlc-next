@@ -2625,10 +2625,22 @@ The core records which test targets failed. The record is `build-test-failure.js
   does. A
   record without `tests` names no test. A name that is not letters, digits, `_` and `::` voids the record.
 - A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own, such as a
-  shared helper module, can be used by any target. The core then calls no failed target untouched.
+  shared helper module, can be used by any target. The core then calls no failed target untouched. A failed test
+  command then writes the record with `unclassified`, the list of those files, and no failed target or test. A
+  record without `unclassified` sorted its tests. A path in it that is not a relative path under a `tests/` folder
+  ending in `.rs`, or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the
+  record.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
+
+When the record has `unclassified`, the refusal of the failed test command says that the core cannot tell which
+failed tests are outside the change, names the files and says that the core reruns no failed test and calls none of
+them outside the change. Its next action says that a report cannot reach the owner while the core cannot tell. It
+tells the builder to read each failure, and to give a test that reads state of this machine, such as personal
+settings, the home folder or an environment variable, its own fixture. It says not to ask the owner to change their
+settings or machine so that tests pass. The text is `unclassified_text` and `UNCLASSIFIED_NEXT` in
+[`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
 When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that they
 are tests that this run did not write or change. The next action tells the builder to check first that the change does
@@ -2641,6 +2653,11 @@ with `done`:
   ([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
 - With no record of a failure at the tree at HEAD, such as on the first try, `done` refuses `not-ready`: "The last
   build check at HEAD recorded no failed test."
+- When the record has `unclassified`, `done` refuses `not-ready`: "The last build check at HEAD failed, but it
+  recorded no test outside the change.", then the refusal's words above. The next action is "Fix the failure so the
+  test command passes, then call done.", then the refusal's next action above. The core asks no one. When the
+  builder still cannot go on, the turn-end handover shows the owner the counted refusal with these words ("Rules
+  for `done`: turn end with spent nudges").
 - When a test of test-first or a changed test failed, `done` refuses `not-ready`: "The last build check at HEAD failed
   in tests that this run wrote or changed: …". The next action is "Fix the change or those tests so they pass, then
   call done. A test that this run wrote at test-first may change when it is wrong."
@@ -22247,6 +22264,11 @@ Examples for each level:
 - `ADLC_NEXT_SETTINGS` overrides the path. An empty value selects personal defaults for reads and refuses writes.
   `settings set` also refuses a relative value, so the working folder cannot choose where the file lands.
 - A missing personal settings file uses defaults.
+- Only the `adlc-next` process that a person or harness starts reads that path from its environment. It gives the
+  path to the engine ([`Engine::with_settings`](../crates/adlc-core/src/engine.rs)). An engine that a caller builds
+  without a path, such as an in-process engine in a test, reads no personal file and uses defaults. The person's
+  home folder and `ADLC_NEXT_SETTINGS` then change nothing. A test that tests settings chooses its own file.
+  [`settings_isolation.rs`](../crates/adlc-core/tests/it/settings_isolation.rs) pins this.
 
 | Key | Values | Default |
 |---|---|---|

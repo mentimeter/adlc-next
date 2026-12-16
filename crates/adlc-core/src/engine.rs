@@ -107,6 +107,9 @@ pub struct Engine {
     cwd: PathBuf,
     pub(crate) table: StepTable,
     repo_list: Option<PathBuf>,
+    /// The personal settings file that this engine reads. `None` reads none, so every
+    /// setting has its default.
+    settings: Option<PathBuf>,
     eval: Option<crate::eval::EvalMode>,
     grant: Option<crate::grant::LaunchGrant>,
     /// Whether the process runs in a Claude Code cloud session. Only a notice reads it.
@@ -270,13 +273,14 @@ fn done_reply_budget(
 }
 
 impl Engine {
-    /// Construct an engine without personal-state writes. Person-facing callers
-    /// opt in with a resolved repository-list path.
+    /// Construct an engine without personal state: it reads no personal settings and writes
+    /// no repository list. Person-facing callers opt in with resolved paths.
     pub fn new(cwd: PathBuf, table: StepTable) -> Self {
         Self {
             cwd,
             table,
             repo_list: None,
+            settings: None,
             eval: None,
             grant: None,
             cloud_session: false,
@@ -303,6 +307,19 @@ impl Engine {
     pub fn with_repo_list(mut self, path: Option<PathBuf>) -> Self {
         self.repo_list = path;
         self
+    }
+
+    /// Configure the personal settings file once, rather than reading the process
+    /// environment during a run. `None` reads no file, for embedded callers and tests, so
+    /// a person's own settings never change what they check.
+    pub fn with_settings(mut self, path: Option<PathBuf>) -> Self {
+        self.settings = path;
+        self
+    }
+
+    /// Runs `f` with this engine's personal settings file.
+    pub(crate) fn scoped<R>(&self, f: impl FnOnce() -> R) -> R {
+        crate::settings::with_file(self.settings.as_deref(), f)
     }
     /// Binds the run's grant at `start` (contract §12, "Run grants"): `--grant`, else the
     /// launch grant, else this clone's standing grant. A standing grant that does not
@@ -384,7 +401,7 @@ impl Engine {
         // A ref's answer is kept until the read phase ends: a ref change by this
         // thread, a check boundary or the request's end (contract §7.3, "Ref reads within a
         // request").
-        timing::scope(|| {
+        self.scoped(|| timing::scope(|| {
             adlc_evidence::reuse_object_reads(|| {
                 let phased = req["op"] == "start"
                     && req["replyBudget"] == true
@@ -467,7 +484,7 @@ impl Engine {
                 }
                 reply
             })
-        })
+        }))
     }
 
     /// Answers a tool call from `session`. The run is found by session, not by

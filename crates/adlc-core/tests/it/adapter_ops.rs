@@ -1050,7 +1050,6 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
     state["asked"]["D2"] = json!(1);
     state["capabilities"]["modelPerDispatch"] = json!(true);
     std::fs::write(&path, state.to_string()).unwrap();
-    let settings = model.repo.join(".git/personal/settings.json");
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -1058,7 +1057,6 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
             "--nocapture",
         ])
         .env("AWAY_PARTIAL_REPO", &model.repo)
-        .env("ADLC_NEXT_SETTINGS", settings)
         .output()
         .unwrap();
     assert!(
@@ -1171,7 +1169,9 @@ fn away_partial_injected_turn() {
         .unwrap()
         .path();
     custom.bind(&dir).unwrap();
-    let engine = Engine::new(repo, custom);
+    // The parent wrote the owner's settings in the fixture repository; the engine reads them.
+    let settings = std::path::Path::new(&repo).join(".git/personal/settings.json");
+    let engine = Engine::new(repo, custom).with_settings(Some(settings));
     let op = std::env::var("AWAY_PARTIAL_OP").unwrap_or_else(|_| "turn-ended".into());
     let extra = if op == "answer" {
         json!({"question":"unknown","text":"x"})
@@ -1218,10 +1218,6 @@ fn away_partial_failure_notifies_a_new_wait() {
         ])
         .env("AWAY_PARTIAL_REPO", &model.repo)
         .env("AWAY_PARTIAL_NOTIFY", "1")
-        .env(
-            "ADLC_NEXT_SETTINGS",
-            model.repo.join(".git/personal/settings.json"),
-        )
         .output()
         .unwrap();
     assert!(
@@ -1298,10 +1294,6 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
             ])
             .env("AWAY_PARTIAL_REPO", &model.repo)
             .env("AWAY_PARTIAL_OP", op)
-            .env(
-                "ADLC_NEXT_SETTINGS",
-                model.repo.join(".git/personal/settings.json"),
-            )
             .output()
             .unwrap();
         assert!(

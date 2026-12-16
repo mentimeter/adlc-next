@@ -17,11 +17,13 @@ use serde_json::{Value, json};
 impl Engine {
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
-        timing::phase("packet", || {
-            // Packet guidance must not stop the owner's answer if the settings
-            // file has become invalid.
-            let settings = Self::packet_settings(st);
-            self.packet_inner(st, repo, &settings)
+        self.scoped(|| {
+            timing::phase("packet", || {
+                // Packet guidance must not stop the owner's answer if the settings
+                // file has become invalid.
+                let settings = Self::packet_settings(st);
+                self.packet_inner(st, repo, &settings)
+            })
         })
     }
 
