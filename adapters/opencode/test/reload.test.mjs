@@ -1,0 +1,63 @@
+// An install that changes undo.mjs takes effect at the next hook call, without an OpenCode restart.
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { fakeContext } from "./fake-context.mjs";
+import { loadPlugin } from "./load-plugin.mjs";
+
+const fixture = fileURLToPath(new URL("./fake-core.mjs", import.meta.url));
+const spawn = childProcess.spawn;
+// Longer than the loader's one-second check interval.
+const pause = () => new Promise(resolve => setTimeout(resolve, 1100));
+
+test("a changed undo.mjs reaches the next hook call, and a broken one keeps the loaded code", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-reload-"));
+  const closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, argv, opts) => {
+    const child = spawn(process.execPath, [fixture, "normal", "0", "0", "[]", ...argv], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const folder = {}, fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await loadPlugin(folder)).setup(fake.ctx);
+    const status = { args: { action: "status" } };
+    assert.equal((await fake.drive(status)).result.reloaded, undefined);
+
+    // An install writes new plugin code: here, code that marks each reply of the agent tool.
+    const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
+    const marked = code.replace("return { content: JSON.stringify(r) };", "return { content: JSON.stringify({ ...r, reloaded: true }) };");
+    assert.notEqual(marked, code);
+    await writeFile(file, marked);
+    await pause();
+    assert.equal((await fake.drive(status)).result.reloaded, true);
+    // The old copy had no call in progress, so it closed and stopped its core.
+    await closed[0];
+    assert.equal(closed.length, 2);
+
+    // Code that does not load leaves the loaded code in place, with one notice.
+    await writeFile(file, `${marked}\nthis is not JavaScript\n`);
+    await pause();
+    assert.equal((await fake.drive(status)).result.reloaded, true);
+    await pause();
+    assert.equal((await fake.drive(status)).result.reloaded, true);
+    const notices = await fake.drive({ kind: "prompts" });
+    assert.equal(notices.length, 1, JSON.stringify(notices));
+    assert.equal(notices[0].kind, "synthetic");
+    assert.match(notices[0].text, /could not load its new plugin code/);
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

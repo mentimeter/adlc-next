@@ -111,7 +111,10 @@ cargo test -p adlc-core --test it dispatch_vectors::
 cargo test -p adlc-conformance adapter_binary_missing
 ```
 
-[`index.ts`](index.ts) only registers the OpenCode hooks. [`undo.mjs`](undo.mjs) holds what each hook does.
+[`index.ts`](index.ts) is a small loader. It registers the OpenCode hooks once and passes each call to
+[`undo.mjs`](undo.mjs), which holds what each hook does. When doctor installs a new `undo.mjs`, the loader loads it at
+the next hook call, without an OpenCode restart. See
+[plugin reload](../../docs/contract.md#check-the-setup-adlc-next-doctor).
 
 Node runs `index.ts` as plain JavaScript, without a TypeScript loader. Without Node, the local shim tests print a
 skip. In CI, they fail instead.

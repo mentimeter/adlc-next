@@ -6346,6 +6346,25 @@ Doctor also reads the binary records that it does not write. Each record can sel
 - Two cores can have different step tables. One core then refuses the runs of the other with `table-mismatch` (§13).
 - This line does not fail doctor.
 
+**Plugin reload.** The installed [`index.ts`](../adapters/opencode/index.ts) is a small loader, and
+[`undo.mjs`](../adapters/opencode/undo.mjs) beside it holds the logic of the plugin. A running OpenCode instance
+loads a changed `undo.mjs` without a restart, for example after doctor installs a new one:
+
+- The loader registers the OpenCode hooks, the `adlc_next` tool and the `/adlc-next` command once. Each of them
+  passes the call to the current copy of the logic.
+- Before a hook call, at most once a second, the loader compares the size and the modification time of `undo.mjs`.
+  When they changed, it reads the file. When the SHA-256 of the file changed, it imports a new copy.
+- Each copy is a file with its own name in a private temporary folder that the loader makes. So the runtime never
+  returns a cached module. The loader removes the folder when OpenCode closes the plugin.
+- New calls go to the new copy. The after hook of a call goes to the copy that checked the call.
+- The old copy finishes the calls that it started, then closes, after 10 minutes at the latest. Its core and the
+  wakes that it scheduled stop with it. The new copy starts its own core and reads the events from then on.
+- The forward nonces stay in the process, so the new copy forwards them (§7.1, "Plan approval in the chat").
+- When the new code does not load, the loader keeps the old copy and shows one synthetic message in the session of
+  the call. It tries again only when the file changes.
+- The `opencode_plugin_reloads_changed_code` test in
+  [opencode_adapter.rs](../crates/adlc-core/tests/it/opencode_adapter.rs) pins these rules.
+
 **Report skill.** When enabled, doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a
 `skill:` line. In that state it prints `OK` only when the plugin and both skills are current.
 
@@ -6560,13 +6579,14 @@ notice) and bold text. The restart notice shows its first sentence in bold and w
 terminal view. Off a terminal, the lines stay plain. A branch build gives cargo the install folder's `bin` last on
 `PATH`, so cargo does not warn that the folder is missing from `PATH`.
 
-**Restart.** A running OpenCode instance switches to the new core at its next request, without a restart. A
-successful install says so in its restart notice.
+**Restart.** A running OpenCode instance switches to the new core and the new plugin code at its next request,
+without a restart. A successful install says so in its restart notice.
 
 - The old `adlc-next serve` of each instance finds the replaced file at its next request. It refuses that request
   unhandled and stops (§8, "The serve verb"). The plugin then starts the new core and sends the request again
   (§7.3, "A replaced core").
-- An instance keeps the plugin code that it loaded until OpenCode restarts.
+- Doctor installs the new plugin code after the install. The plugin loads it at its next hook call (§7.1, "Check the
+  setup", "Plugin reload").
 - The first install of the plugin always needs an OpenCode restart, because OpenCode loads plugins when it starts.
 - A Claude Code session keeps its loaded MCP server until it restarts. Its hooks start the new binary at each call.
 

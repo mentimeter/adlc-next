@@ -1324,7 +1324,7 @@ fn replace(new: &Path, target: &Path, expected: Option<&str>) -> Result<(), Fail
 }
 
 /// What every successful install says: running sessions switch to the new core on their next request.
-pub(crate) const RESTART_NOTICE: &str = "Running OpenCode instances switch to the new core at their next adlc-next request, without a restart. An instance keeps the plugin code that it loaded until OpenCode restarts. The first install of the plugin always needs an OpenCode restart.";
+pub(crate) const RESTART_NOTICE: &str = "Running OpenCode instances switch to the new core and plugin code at their next adlc-next request, without a restart. The first install of the plugin always needs an OpenCode restart.";
 
 /// Run the new binary's `doctor` with its output in a file, and stop it after `limit`. Returns whether it
 /// passed, and the last lines of its output.

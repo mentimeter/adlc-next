@@ -207,6 +207,34 @@ fn opencode_plugin_failure_causes() {
 }
 
 #[test]
+fn opencode_plugin_reloads_changed_code() {
+    let test =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/reload.test.mjs");
+    let output = match std::process::Command::new("node")
+        .arg("--test")
+        .arg(test)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            adlc_conformance::test_env::skip(
+                "opencode_plugin_reloads_changed_code",
+                "the program `node`",
+                "Install Node 24.",
+            );
+            return;
+        }
+        Err(err) => panic!("could not run the OpenCode plugin test: {err}"),
+    };
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn opencode_plugin_usage_reporting() {
     let test =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/opencode/test/usage.test.mjs");
