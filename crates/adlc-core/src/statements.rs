@@ -377,8 +377,55 @@ fn check_clean_with_baseline(
         &mut hidden,
         &mut changed,
     )?;
+    let nested_next = if step == "start" && hidden.is_empty() {
+        start_nested_next(repo, &changed, next.0)
+    } else {
+        None
+    };
+    let next = (nested_next.as_deref().unwrap_or(next.0), next.1);
     clean_paths(step, hidden, changed, next, baseline.as_ref())?;
     Ok(baseline)
+}
+
+/// Adds the local-exclude option only for untracked nested repositories in the
+/// top-level repository. Submodules use the strict check, and run files are never exempt.
+fn start_nested_next(repo: &Repo, changed: &[String], next: &str) -> Option<String> {
+    let nested: Vec<_> = changed
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.ends_with('/'))
+        .collect();
+    if nested.is_empty() {
+        return None;
+    }
+    // If this second read fails, omit the optional advice rather than guess which
+    // repository contains a path. The original refusal still names the changes.
+    let untracked = adlc_evidence::GitReader::open(&repo.top)
+        .ok()?
+        .untracked()
+        .ok()?;
+    let eligible: Vec<_> = nested
+        .iter()
+        .copied()
+        .filter(|path| {
+            !path
+                .get(..".adlc/changes/".len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(".adlc/changes/"))
+                && untracked.iter().any(|entry| entry.as_str() == *path)
+        })
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    let advice = if nested.len() == 1 {
+        "If no higher-priority ignore rule keeps it visible, ask the owner to choose: Move the nested repository out of the checkout, or add its folder to `.git/info/exclude`, then retry. `git stash` does not save nested repositories.".to_owned()
+    } else {
+        format!(
+            "For these nested repositories only, the owner can add their folders to `.git/info/exclude` if no higher-priority ignore rule keeps them visible: {}.",
+            list_paths(&eligible)
+        )
+    };
+    Some(format!("{advice} {next}"))
 }
 
 /// Planning may leave unrelated work alone, but its own run folder must be
@@ -497,8 +544,6 @@ fn explain(baseline: Option<&crate::ignore_baseline::Baseline>, path: &str) -> S
     baseline.map_or_else(|| path.to_owned(), |baseline| baseline.explain(path))
 }
 
-const START_NESTED_REPO_NEXT: &str = "Move the nested repository out of the checkout, or add its folder to `.git/info/exclude`, then retry. `git stash` does not save nested repositories.";
-
 fn clean_paths(
     step: &str,
     hidden: Vec<String>,
@@ -525,11 +570,6 @@ fn clean_paths(
     if changed.is_empty() {
         return Ok(());
     }
-    let next = if step == "start" && changed.iter().any(|path| path.ends_with('/')) {
-        START_NESTED_REPO_NEXT
-    } else {
-        next
-    };
     let changed: Vec<String> = changed.iter().map(|path| explain(baseline, path)).collect();
     Err(Refusal::new(
         "uncommitted-changes",
@@ -2191,6 +2231,23 @@ mod tests {
             );
             std::fs::remove_file(sub.join("hidden.rs")).unwrap();
         }
+
+        std::fs::remove_file(sub.join(".gitignore")).unwrap();
+        let nested = sub.join("cache/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        crate::testutil::git(&nested, &["init", "--quiet"]).unwrap();
+        let error = super::require_clean(
+            &repo,
+            "start",
+            (
+                crate::existing_work::entry::DIRTY_NEXT,
+                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "uncommitted-changes");
+        assert!(error.message.contains("sub/cache/nested/"), "{error:?}");
+        assert!(!error.next.contains(".git/info/exclude"), "{error:?}");
     }
 
     #[test]

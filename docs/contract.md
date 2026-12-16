@@ -11241,20 +11241,21 @@ rules.
 
 - `start` first checks for detached HEAD and an open run.
 - Then it refuses `uncommitted-changes`, before it creates a run folder or records the base.
-- With or without a request, the next action is the text below.
+- With or without a request, the next action follows the rules below.
 - For hidden index flags, the next action first names clearing skip-worktree and assume-unchanged. Then it asks the
-  owner to commit or stash, and tells the agent not to move, delete or revert the files.
+  owner to choose how to handle the changes, and tells the agent not to move, delete or revert the files.
 - The core takes no working-tree snapshot.
 - With a request, fixed step tables may still start on a dirty tree.
 - Work brought back after start still counts as the run's change. Examples are a stash pop or a cherry-pick. The core
   cannot tell it apart.
 
-Without a request, `start` requires a clean tree even with a fixed step table. The next action for uncommitted
-changes is:
+Without a request, `start` requires a clean tree even with a fixed step table. For uncommitted changes, the next action
+asks the owner to choose how to handle each change. The owner can commit changes, or preserve them elsewhere and
+restore tracked files or move untracked files out of the checkout.
 
-> These changes are not committed, so a run cannot start. Ask the owner to choose. To include them, the owner runs
-> `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To set them aside, the owner runs
-> `git stash push -u`. Do not move, delete or revert these files yourself. Then call start again.
+Ignored files may need to be unignored or deliberately force-added before a commit. Nested repositories must be handled
+separately: `git stash` does not save them. The advice does not suggest `git stash push -u`, which also leaves ignored
+files behind.
 
 The core never commits for the owner. The agent never moves, deletes or reverts the owner's files to pass this check.
 
@@ -11524,7 +11525,7 @@ Before it creates a run folder, the core checks these entry refusals, in this or
 | `detached-head` | No branch | Check out a branch |
 | `run-open` | This branch has an open run | Call `next`, unless a different request from outside the run requires owner confirmation (§8) |
 | `run-documents-ignored` | Git ignores `.adlc/changes/`, and the root ignore file cannot safely fix it | See below |
-| `uncommitted-changes` | Dirty tree | Ask the owner, then commit or stash as above |
+| `uncommitted-changes` | Dirty tree | Ask the owner how to handle each change as above |
 | `no-existing-work` | Unborn HEAD: this branch has no commits | See below |
 | `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
 | `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
@@ -18187,8 +18188,12 @@ Rules:
 - Files and nested repositories under `.adlc/changes/` are never saved.
 - A nested repository that only a clone-local source hides is saved, with a hash of its kind, its `.git` entry and its
   HEAD commit.
-- A nested repository that nothing hides is still a change. At `start`, its refusal tells the owner to move it out of
-  the checkout or add its folder to `.git/info/exclude`, because `git stash` does not save nested repositories.
+- A nested repository that nothing hides is still a change. At `start`, the refusal asks the owner to relocate nested
+  repositories safely outside the checkout, because `git stash` does not save them. It also gives advice for other
+  listed files.
+- When the top-level untracked listing can be read, the refusal also suggests adding an untracked nested repository's
+  folder to `.git/info/exclude`, if it is outside `.adlc/changes/` and no higher-priority ignore rule keeps it visible.
+  This option does not exempt a nested repository under `.adlc/changes/` or inside a submodule.
 - A refusal names the clone-local source next to a listed path that only that source hides, for example
   `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule
