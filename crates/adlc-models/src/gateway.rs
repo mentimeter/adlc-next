@@ -24,11 +24,13 @@ pub struct GatewayProvider {
     base: String,
     curl: OsString,
     deadline: Option<Instant>,
+    privacy: bool,
 }
 
 impl GatewayProvider {
     pub const BASE_ENV: &str = "ADLC_AI_GATEWAY_URL";
     pub const CURL_ENV: &str = "ADLC_CURL";
+    pub const PRIVACY_ENV: &str = "ADLC_AI_GATEWAY_PRIVACY";
     pub const DEFAULT_BASE: &str = "https://ai-gateway.vercel.sh/v1";
 
     pub fn catalogue_wall_limit() -> Duration {
@@ -52,6 +54,17 @@ impl GatewayProvider {
             }
         };
         let mut provider = Self::new(key, &base)?;
+        match std::env::var(Self::PRIVACY_ENV) {
+            Err(std::env::VarError::NotPresent) => {}
+            Ok(value) if value.is_empty() => {}
+            Ok(value) if value == "1" => provider = provider.with_privacy()?,
+            _ => {
+                return Err(ProviderError::Transport {
+                    message: "ADLC_AI_GATEWAY_PRIVACY is invalid.".into(),
+                    next: "Set ADLC_AI_GATEWAY_PRIVACY to 1, or unset it.",
+                });
+            }
+        }
         if let Some(key) = ApiKey::judge_from_env() {
             provider = provider.with_scrub_key(key);
         }
@@ -69,7 +82,22 @@ impl GatewayProvider {
             // never a bare name that a later search path could answer.
             curl: crate::curl::curl_program(),
             deadline: None,
+            privacy: false,
         })
+    }
+
+    /// Require Vercel's request-level privacy filters on the official endpoint.
+    pub fn with_privacy(mut self) -> Result<Self, ProviderError> {
+        if !(self.serves(Self::DEFAULT_BASE)
+            || cfg!(feature = "stub") && self.base.starts_with("http://127.0.0.1:"))
+        {
+            return Err(ProviderError::Transport {
+                message: "Gateway privacy requires the official Vercel AI Gateway endpoint.".into(),
+                next: "Unset ADLC_AI_GATEWAY_URL or use the official AI Gateway base.",
+            });
+        }
+        self.privacy = true;
+        Ok(self)
     }
 
     /// The host of this gateway's base URL, without the scheme, user information, port or
@@ -331,6 +359,12 @@ impl Provider for GatewayProvider {
         });
         if let Some(effort) = &request.effort {
             body["reasoning_effort"] = json!(effort);
+        }
+        if self.privacy {
+            body["providerOptions"] = json!({"gateway": {
+                "zeroDataRetention": true,
+                "disallowPromptTraining": true
+            }});
         }
         let request =
             build_curl_request_with_timeout(&self.key, &self.base, &body, request.timeout)?;

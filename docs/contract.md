@@ -1796,7 +1796,7 @@ The outcome:
   orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
 - **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
   packet-only roles (§7.4).
-- **Without a key, or after a failed call or an unusable reply.** When the harness reported `subagents` (§8), the core
+- **Without a key, or after a failed call or an unusable reply.** With gateway privacy off (§7.4), when the harness reported `subagents` (§8), the core
   writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
   `.adlc/changes/<run>/premortem.json`. The agent commits that file in a scoped commit form (§8) and calls `done`.
   An invalid file refuses and names the new dispatch.
@@ -1804,9 +1804,9 @@ The outcome:
   action names the scoped commit of that file alone.
 - **Harness spend.** An accepted harness answer appends one spend line with `model` and `family` `harness`, zero
   tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.
-- **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
-  It writes no statement.
-- **No question.** The step never asks the owner. A missing key never stops a run.
+- **Not run.** With gateway privacy off and without `subagents`, the step records that it did not run, with the reason, and passes with no items. It writes no statement.
+- **Gateway privacy.** With gateway privacy on (§7.4), a missing or failed direct route stops the step instead of using the harness or recording a pass.
+- **No question.** The step never asks the owner.
 - **No agent work.** When the check makes no model call, the core runs it in the `done` that opened the step. This
   holds when the step passed before, or when the run has no gateway key.
   - When the step passes at once, the agent sees the next step.
@@ -12587,6 +12587,18 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
   harness reports.
 - The policy maps each role to a strength or a model. It may change any row of the table above.
 
+#### AI Gateway privacy
+
+Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
+
+The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. With the setting on, a failed direct premortem does not fall back to the harness (§6). If an older run already has a queued premortem harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
+
+OpenCode can add [provider request body fields](https://opencode.ai/docs/providers/#requests). Claude Code can merge [`CLAUDE_CODE_EXTRA_BODY`](https://code.claude.com/docs/en/env-vars) into model requests. Neither route is enforced or verified by the core. OpenCode model or variant settings and later plugins can change requests; Claude Code excludes some non-conversation requests, and older versions may not pass the variable to background sessions. The core can dispatch a fallback model or leave the model to the session (§8).
+
+Before using a model that requires these restrictions, verify every harness route, including the main session, subagents, auxiliary calls and fallbacks. An existing campaign-isolated AI Gateway team with both team-wide restrictions and a non-exempt key can enforce the gateway filters for requests routed through it. Verify its BYOK agreements and other data paths separately. If that boundary is not available, do not use that model for sensitive work until a fail-closed harness integration is tested.
+
+Vercel's [ZDR](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr) and [prompt training](https://vercel.com/docs/ai-gateway/security-and-compliance/disallow-prompt-training) controls have separate limits. ZDR requires an eligible account. Vercel permits short-lived provider caches and excludes some provider-run tools. Prompt-training filtering does not apply to BYOK keys; the owner's provider agreement governs those keys. These request options are not proof of a provider's data handling.
+
 #### Model fallback for packet-only roles
 
 For packet-only roles resolved from a strength, the core walks the remaining models of that strength in order.
@@ -12934,6 +12946,8 @@ Limits on owner-model calls:
 - Bad provider replies and spend failures also disable further calls in that settlement.
 - Invalid answer shapes or options still use `otherwise`.
 - A serialized packet over 64 KiB uses `packet-too-large` and `otherwise`, before any provider call.
+
+Every eval run pins the gateway privacy setting in `eval.json`, including when it is unset. `next`, `done` and `answer` refuse a changed or missing privacy pin before dispatch or model work. Status and stop stay open. An older eval run without the pin must be stopped and started again.
 
 For owner-model runs, `eval.json` also pins `gateway_digest`. It is the SHA-256 of the run id, the eval config digest
 and these startup inputs:
@@ -15075,6 +15089,7 @@ reviewer with "no findings". So the core pins them.
 | `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256; for `HTTPS_PROXY` and `ALL_PROXY`, of the scheme, host and port only. See the list below the table. |
 | `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
 | `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
+| `ADLC_AI_GATEWAY_PRIVACY` | The direct AI Gateway privacy restrictions (§7.4). | SHA-256 |
 | `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
 | `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
 | `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |
@@ -15158,7 +15173,7 @@ Review and `second-opinion` choose their model route from the run's pinned route
   is not HTTPS and a malformed key. The refusal names the cause. Review never moves to the harness route while the
   pin holds the key. A run that may take its route from the process refuses the same way when a key is set.
 - A run without pinned routes refuses `route-unpinned` for the owner. The refusal says that the run was started before
-  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process, which `eval.json` pins (§7.4). A test build does
+  routes were pinned. Its next action asks the person to stop the run and start a new one. An eval run takes its route from the process; `eval.json` pins the privacy setting and, for owner-model runs, gateway inputs (§7.5). A test build does
   so too when it pins no routes.
 - The review statement names the endpoint ("Review endpoint evidence" in §9.2).
 

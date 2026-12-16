@@ -305,6 +305,15 @@ fn bad_reply_next_actions_match_the_failure() {
 
 #[test]
 fn gateway_sends_typed_request_and_reads_usage_and_cost() {
+    if let Ok(mode) = std::env::var("ADLC_TEST_GATEWAY_PRIVACY_CHILD") {
+        let provider = GatewayProvider::from_env();
+        if mode == "invalid" {
+            assert!(provider.is_err());
+        } else {
+            provider.unwrap().send(&support::request()).unwrap();
+        }
+        return;
+    }
     let stub = Stub::start(vec![Response::json(200, support::completion())]);
     let raw = support::secret();
     let provider = GatewayProvider::new(ApiKey::new(raw.clone()).unwrap(), &stub.url()).unwrap();
@@ -327,10 +336,103 @@ fn gateway_sends_typed_request_and_reads_usage_and_cost() {
     assert_eq!(body["messages"][1]["content"], "ping");
     assert_eq!(body["reasoning_effort"], "high");
     assert_eq!(body["response_format"]["type"], "json_schema");
+    assert!(body.get("providerOptions").is_none());
     assert_eq!(
         body["response_format"]["json_schema"]["schema"],
         support::request().schema
     );
+
+    // Both the successful call and a rejected call carry the restrictions.
+    let stub = Stub::start(vec![
+        Response::json(200, support::completion()),
+        Response::text(400, "no eligible providers".into()),
+    ]);
+    let provider = GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url())
+        .unwrap()
+        .with_privacy()
+        .unwrap();
+    assert!(provider.send(&support::request()).is_ok());
+    assert!(matches!(
+        provider.send(&support::request()),
+        Err(ProviderError::Http { status: 400, .. })
+    ));
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(
+            body["providerOptions"],
+            json!({"gateway": {
+                "zeroDataRetention": true,
+                "disallowPromptTraining": true
+            }})
+        );
+    }
+    for base in [
+        "https://example.test/v1",
+        "https://ai-gateway.vercel.sh.evil.test/v1",
+        "https://ai-gateway.vercel.sh/other",
+    ] {
+        let provider = GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), base).unwrap();
+        assert!(provider.with_privacy().is_err(), "{base}");
+    }
+    let provider = GatewayProvider::new(
+        ApiKey::new(support::secret()).unwrap(),
+        "https://ai-gateway.vercel.sh/v1",
+    )
+    .unwrap();
+    assert!(provider.with_privacy().is_ok());
+
+    // Exercise the launch environment in separate processes, without mutating this test's environment.
+    let stub = Stub::start(vec![
+        Response::json(200, support::completion()),
+        Response::json(200, support::completion()),
+        Response::json(200, support::completion()),
+    ]);
+    for (value, base, mode) in [
+        (None, stub.url(), "send"),
+        (Some(""), stub.url(), "send"),
+        (Some("1"), stub.url(), "send"),
+        (Some("true"), stub.url(), "invalid"),
+        (Some("1"), "https://example.test/v1".to_string(), "invalid"),
+    ] {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child
+            .args([
+                "--exact",
+                "gateway::gateway_sends_typed_request_and_reads_usage_and_cost",
+                "--nocapture",
+            ])
+            .env("ADLC_TEST_GATEWAY_PRIVACY_CHILD", mode)
+            .env("AI_GATEWAY_API_KEY", support::secret())
+            .env("ADLC_AI_GATEWAY_URL", base)
+            .env_remove("ADLC_CURL");
+        if let Some(value) = value {
+            child.env("ADLC_AI_GATEWAY_PRIVACY", value);
+        } else {
+            child.env_remove("ADLC_AI_GATEWAY_PRIVACY");
+        }
+        let output = child.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        adlc_conformance::test_env::assert_ran_one_test(&output);
+    }
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 3);
+    for (index, request) in requests.iter().enumerate() {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(
+            body["providerOptions"]["gateway"]["zeroDataRetention"] == true,
+            index == 2
+        );
+        assert_eq!(
+            body["providerOptions"]["gateway"]["disallowPromptTraining"] == true,
+            index == 2
+        );
+    }
 }
 
 #[test]

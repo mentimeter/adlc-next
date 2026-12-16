@@ -3202,6 +3202,61 @@ fn one_done_after_approval_names_the_premortem_subagent_without_a_key() {
             .unwrap_or_default()
             .contains(adlc_core::premortem_step::OPENED_NOTICE)
     }));
+
+    // An already queued marker must not issue a harness handoff under privacy.
+    let call = |op: &str, key: &str| {
+        let output = support::command()
+            .args([op])
+            .current_dir(&r.repo)
+            .env("ADLC_NEXT_SESSION", "signals-test")
+            .env("ADLC_NEXT_STEP_TABLE", r.table)
+            .env("ADLC_AI_GATEWAY_URL", r.stub.url())
+            .env("AI_GATEWAY_API_KEY", key)
+            .env("ADLC_AI_GATEWAY_PRIVACY", "1")
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let resumed = call("next", "");
+    assert_eq!(resumed["ok"], true, "{resumed}");
+    assert_eq!(resumed["step"], "premortem", "{resumed}");
+    assert!(resumed["dispatch"].is_null(), "{resumed}");
+    let blocked = call("done", "");
+    assert!(
+        blocked["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("queued premortem"),
+        "{blocked}"
+    );
+    assert!(
+        blocked["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("start a new run"),
+        "{blocked}"
+    );
+    assert!(dir.join("premortem-harness.json").is_file());
+
+    // Once there is no marker, construction errors retain the route recovery action.
+    std::fs::remove_file(dir.join("premortem-harness.json")).unwrap();
+    let mut state = adlc_core::state::load(&repo.common_dir, &id).unwrap();
+    state.flail.remove("premortem");
+    state.counted_refusal = None;
+    adlc_core::state::save_atomic(&dir, &state).unwrap();
+    for (key, expected) in [
+        ("", "AI_GATEWAY_API_KEY is not set"),
+        ("invalid key", "AI_GATEWAY_API_KEY contains"),
+    ] {
+        let reply = call("done", key);
+        let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+        let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+        assert!(message.contains(expected), "{reply}");
+        assert!(
+            next.contains("re-pin") && next.contains("start a new"),
+            "{reply}"
+        );
+    }
 }
 
 #[test]

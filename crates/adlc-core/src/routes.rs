@@ -44,6 +44,7 @@ pub const VARIABLES: &[(&str, Pin)] = &[
     ("SSL_CERT_FILE", Pin::Digest),
     ("SSL_CERT_DIR", Pin::Digest),
     (adlc_models::GatewayProvider::BASE_ENV, Pin::Digest),
+    (adlc_models::GatewayProvider::PRIVACY_ENV, Pin::Digest),
     (adlc_models::ApiKey::ENV, Pin::Presence),
     (adlc_models::judge_endpoint::URL_ENV, Pin::Digest),
     (adlc_models::judge_endpoint::MODEL_ENV, Pin::Digest),
@@ -576,7 +577,7 @@ fn valid_snapshot(held: &Snapshot) -> bool {
 
 /// The route variables that choose the gateway of review and second-opinion, and the
 /// programs and hops that carry its packets and key.
-const GATEWAY_ROUTE: [&str; 13] = [
+const GATEWAY_ROUTE: [&str; 14] = [
     adlc_models::GatewayProvider::CURL_ENV,
     CURL_PROGRAM,
     "HTTPS_PROXY",
@@ -589,6 +590,7 @@ const GATEWAY_ROUTE: [&str; 13] = [
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     adlc_models::GatewayProvider::BASE_ENV,
+    adlc_models::GatewayProvider::PRIVACY_ENV,
     adlc_models::ApiKey::ENV,
 ];
 
@@ -832,6 +834,15 @@ mod tests {
                 ],
                 "ADLC_CURL",
             ),
+            // Privacy changes are also route changes.
+            (
+                vec![
+                    ("AI_GATEWAY_API_KEY", "k"),
+                    ("ADLC_AI_GATEWAY_URL", BASE),
+                    ("ADLC_AI_GATEWAY_PRIVACY", "1"),
+                ],
+                "ADLC_AI_GATEWAY_PRIVACY",
+            ),
             // A dropped key, which would move review to the harness route.
             (vec![("ADLC_AI_GATEWAY_URL", BASE)], "AI_GATEWAY_API_KEY"),
         ] {
@@ -852,6 +863,16 @@ mod tests {
         .err()
         .expect("refused");
         assert!(refusal.message.contains("ADLC_AI_GATEWAY_URL"));
+        let private = snapshot(env(&[
+            ("AI_GATEWAY_API_KEY", "k"),
+            ("ADLC_AI_GATEWAY_PRIVACY", "1"),
+        ]));
+        let refusal = review_route_with("r1", Some(&private), true, &default, || {
+            panic!("removing privacy must not build a provider")
+        })
+        .err()
+        .expect("refused");
+        assert!(refusal.message.contains("ADLC_AI_GATEWAY_PRIVACY"));
     }
 
     #[test]

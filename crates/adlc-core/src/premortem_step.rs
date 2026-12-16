@@ -180,9 +180,54 @@ fn not_ready(message: String) -> Outcome {
     }
 }
 
+fn privacy_enabled() -> bool {
+    std::env::var_os(GatewayProvider::PRIVACY_ENV).is_some_and(|value| !value.is_empty())
+}
+
+fn privacy_not_ready(message: String) -> Outcome {
+    Outcome::NotReady {
+        message,
+        next: "Retry without changing the route. To change a pinned route, ask the owner to re-pin it if offered; otherwise stop the run and start a new one with the corrected settings. Eval runs cannot re-pin.".into(),
+    }
+}
+
+fn queued_handoff_not_ready() -> Outcome {
+    Outcome::NotReady {
+        message: "Gateway privacy is enabled, so the queued premortem harness handoff cannot continue.".into(),
+        next: "Ask the owner to stop this run and start a new run with the required privacy settings. Retrying or re-pinning cannot clear the queued handoff.".into(),
+    }
+}
+
 fn check(ctx: &CheckCtx) -> Outcome {
-    let provider = GatewayProvider::from_env().ok();
-    check_with_provider(ctx, provider.as_ref().map(|p| p as &dyn Provider))
+    let privacy = privacy_enabled();
+    if privacy
+        && ctx.on_done
+        && !ctx.state_dir.join(ITEMS_FILE).is_file()
+        && ctx.state_dir.join(HARNESS_MARKER).is_file()
+    {
+        return queued_handoff_not_ready();
+    }
+    let provider = GatewayProvider::from_env();
+    if privacy
+        && ctx.on_done
+        && !ctx.state_dir.join(ITEMS_FILE).is_file()
+        && let Err(error) = &provider
+    {
+        let cause = match error {
+            ProviderError::NoKey => "AI_GATEWAY_API_KEY is not set.",
+            ProviderError::Transport { message, .. } => message.as_str(),
+            _ => "The gateway configuration is unusable.",
+        };
+        return privacy_not_ready(format!(
+            "Gateway privacy is enabled, but the premortem cannot use the direct gateway: {cause}"
+        ));
+    }
+    check_with_privacy(
+        ctx,
+        provider.as_ref().ok().map(|p| p as &dyn Provider),
+        subagents(ctx.state_dir),
+        privacy,
+    )
 }
 
 /// The reason a keyless run on a harness without subagents does not run the check.
@@ -220,11 +265,30 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
 
 /// The step's check with an injected provider and the harness's `subagents` capability.
 pub fn check_with(ctx: &CheckCtx, provider: Option<&dyn Provider>, subagents: bool) -> Outcome {
+    check_with_privacy(ctx, provider, subagents, false)
+}
+
+/// Keep a restricted direct call from silently falling back to an unverified harness route.
+pub fn check_with_privacy(
+    ctx: &CheckCtx,
+    provider: Option<&dyn Provider>,
+    subagents: bool,
+    privacy: bool,
+) -> Outcome {
     if ctx.state_dir.join(ITEMS_FILE).is_file() {
         return Outcome::Pass;
     }
     if !ctx.on_done {
         return Outcome::Continue;
+    }
+    if privacy && ctx.state_dir.join(HARNESS_MARKER).is_file() {
+        return queued_handoff_not_ready();
+    }
+    if privacy && provider.is_none() {
+        return privacy_not_ready(
+            "Gateway privacy is enabled, but the premortem has no verified direct gateway route."
+                .into(),
+        );
     }
     if provider.is_none() && !subagents && !ctx.state_dir.join(HARNESS_MARKER).is_file() {
         return not_run(ctx.state_dir, NOT_RUN);
@@ -248,6 +312,11 @@ pub fn check_with(ctx: &CheckCtx, provider: Option<&dyn Provider>, subagents: bo
             Err(reason) => reason,
         },
     };
+    if privacy {
+        return privacy_not_ready(format!(
+            "{reason}. Gateway privacy is enabled, so the premortem will not fall back to the harness."
+        ));
+    }
     if !subagents {
         return not_run(
             ctx.state_dir,
@@ -609,7 +678,10 @@ pub fn require_cover(
 
 /// The harness handoff while the step waits for a subagent's answer.
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
-    if !ctx.state_dir.join(HARNESS_MARKER).is_file() || ctx.state_dir.join(ITEMS_FILE).is_file() {
+    if privacy_enabled()
+        || !ctx.state_dir.join(HARNESS_MARKER).is_file()
+        || ctx.state_dir.join(ITEMS_FILE).is_file()
+    {
         return None;
     }
     let file: PathBuf = ctx.state_dir.join(PACKET_FILE);
