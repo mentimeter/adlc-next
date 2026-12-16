@@ -12587,6 +12587,14 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
   harness reports.
 - The policy maps each role to a strength or a model. It may change any row of the table above.
 
+#### AI Gateway privacy
+
+Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
+
+The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. Configure and verify those routes separately before sending sensitive data. For OpenCode, see its [provider request settings](https://opencode.ai/docs/providers/#requests); the core does not verify what the harness sends. A failed direct premortem can fall back to the harness (§6).
+
+Vercel's [ZDR](https://vercel.com/docs/ai-gateway/security-and-compliance/zdr) and [prompt training](https://vercel.com/docs/ai-gateway/security-and-compliance/disallow-prompt-training) controls have separate limits. ZDR requires an eligible account. Vercel permits short-lived provider caches and excludes some provider-run tools. Prompt-training filtering does not apply to BYOK keys; the owner's provider agreement governs those keys. These request options are not proof of a provider's data handling.
+
 #### Model fallback for packet-only roles
 
 For packet-only roles resolved from a strength, the core walks the remaining models of that strength in order.
@@ -15075,6 +15083,7 @@ reviewer with "no findings". So the core pins them.
 | `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, each also in lower case | The proxy that curl sends packets and keys through. | SHA-256; for `HTTPS_PROXY` and `ALL_PROXY`, of the scheme, host and port only. See the list below the table. |
 | `CURL_CA_BUNDLE`, `SSL_CERT_FILE`, `SSL_CERT_DIR` | The certificates that curl trusts. | SHA-256 |
 | `ADLC_AI_GATEWAY_URL` | The gateway base URL. | SHA-256 |
+| `ADLC_AI_GATEWAY_PRIVACY` | The direct AI Gateway privacy restrictions (§7.4). | SHA-256 |
 | `AI_GATEWAY_API_KEY` | The gateway key. Without it, review takes the harness route. | Presence |
 | `ADLC_JUDGE_URL`, `ADLC_JUDGE_MODEL` | The judge endpoint and its model. | SHA-256 |
 | `ADLC_JUDGE_API_KEY` | The judge endpoint key. | Presence |

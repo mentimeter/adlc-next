@@ -224,7 +224,7 @@ pub struct Record {
 /// Bind the service and credential/transport selection, never their raw values.
 /// This is not a fingerprint of the executable, proxy, TLS roots or remote service.
 fn gateway_inputs() -> Vec<(&'static str, Option<Vec<u8>>)> {
-    [
+    let mut inputs: Vec<_> = [
         (
             adlc_models::GatewayProvider::BASE_ENV,
             Some(adlc_models::GatewayProvider::DEFAULT_BASE),
@@ -243,7 +243,16 @@ fn gateway_inputs() -> Vec<(&'static str, Option<Vec<u8>>)> {
                 .map(|value| value.as_encoded_bytes().to_vec()),
         )
     })
-    .collect()
+    .collect();
+    if let Some(value) = std::env::var_os(adlc_models::GatewayProvider::PRIVACY_ENV)
+        .filter(|value| !value.is_empty())
+    {
+        inputs.push((
+            adlc_models::GatewayProvider::PRIVACY_ENV,
+            Some(value.as_encoded_bytes().to_vec()),
+        ));
+    }
+    inputs
 }
 
 fn gateway_snapshot() -> String {

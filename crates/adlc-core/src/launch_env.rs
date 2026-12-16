@@ -42,6 +42,7 @@ pub const VARIABLES: &[&str] = &[
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
     "ADLC_AI_GATEWAY_URL",
+    "ADLC_AI_GATEWAY_PRIVACY",
     "AI_GATEWAY_API_KEY",
     "ADLC_JUDGE_URL",
     "ADLC_JUDGE_MODEL",

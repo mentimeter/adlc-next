@@ -327,10 +327,52 @@ fn gateway_sends_typed_request_and_reads_usage_and_cost() {
     assert_eq!(body["messages"][1]["content"], "ping");
     assert_eq!(body["reasoning_effort"], "high");
     assert_eq!(body["response_format"]["type"], "json_schema");
+    assert!(body.get("providerOptions").is_none());
     assert_eq!(
         body["response_format"]["json_schema"]["schema"],
         support::request().schema
     );
+
+    // Both the successful call and a rejected call carry the restrictions.
+    let stub = Stub::start(vec![
+        Response::json(200, support::completion()),
+        Response::text(400, "no eligible providers".into()),
+    ]);
+    let provider = GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), &stub.url())
+        .unwrap()
+        .with_privacy()
+        .unwrap();
+    assert!(provider.send(&support::request()).is_ok());
+    assert!(matches!(
+        provider.send(&support::request()),
+        Err(ProviderError::Http { status: 400, .. })
+    ));
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(
+            body["providerOptions"],
+            json!({"gateway": {
+                "zeroDataRetention": true,
+                "disallowPromptTraining": true
+            }})
+        );
+    }
+    for base in [
+        "https://example.test/v1",
+        "https://ai-gateway.vercel.sh.evil.test/v1",
+        "https://ai-gateway.vercel.sh/other",
+    ] {
+        let provider = GatewayProvider::new(ApiKey::new(support::secret()).unwrap(), base).unwrap();
+        assert!(provider.with_privacy().is_err(), "{base}");
+    }
+    let provider = GatewayProvider::new(
+        ApiKey::new(support::secret()).unwrap(),
+        "https://ai-gateway.vercel.sh/v1",
+    )
+    .unwrap();
+    assert!(provider.with_privacy().is_ok());
 }
 
 #[test]
