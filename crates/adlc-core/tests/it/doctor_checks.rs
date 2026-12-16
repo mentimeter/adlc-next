@@ -532,7 +532,8 @@ fn signing_problems_name_a_missing_key_file_and_a_clone_signing_program() {
 }
 
 #[test]
-fn doctor_names_the_missing_judge_only_in_a_cloud_session() {
+fn doctor_names_no_missing_judge_in_a_cloud_session() {
+    // The `adlc_next` MCP tool runs the judge as a subagent, so no key is needed for one.
     let judge_line = |vars: &[(&str, &str)]| {
         let vars: Vec<(String, String)> = vars
             .iter()
@@ -548,55 +549,14 @@ fn doctor_names_the_missing_judge_only_in_a_cloud_session() {
         .collect::<Vec<_>>()
     };
     let cloud = [("CLAUDECODE", "1"), ("CLAUDE_CODE_REMOTE", "true")];
-    let lines = judge_line(&cloud);
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    let line = &lines[0];
-    assert!(
-        line.starts_with("judge: missing: no signal judge in this cloud session"),
-        "{line}"
-    );
-    for text in [
-        "AI_GATEWAY_API_KEY is not set",
-        "ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY is not set",
-        "without a judgment",
-        "Fix: add AI_GATEWAY_API_KEY to the cloud environment",
-    ] {
-        assert!(line.contains(text), "{text}: {line}");
-    }
-    // The line follows the gateway line.
-    let all = prerequisite_checks(
-        |name| {
-            cloud
-                .iter()
-                .find(|(k, _)| *k == name)
-                .map(|(_, v)| v.to_string())
-        },
-        |_, _| None,
-        &GitHubAccess::NoGh,
-    );
-    let gateway = all.iter().position(|l| l.starts_with("gateway:")).unwrap();
-    assert!(all[gateway + 1].starts_with("judge: missing:"), "{all:?}");
-
-    let key = ["synthetic", "value"].join("-");
-    let with_gateway = [cloud[0], cloud[1], ("AI_GATEWAY_API_KEY", key.as_str())];
-    assert!(judge_line(&with_gateway).is_empty());
-    let with_endpoint = [
-        cloud[0],
-        cloud[1],
-        ("ADLC_JUDGE_URL", "https://judge.example.test/v1"),
-        ("ADLC_JUDGE_API_KEY", key.as_str()),
-    ];
-    assert!(judge_line(&with_endpoint).is_empty());
-    // A URL without its key is not a judge.
     let url_only = [
         cloud[0],
         cloud[1],
         ("ADLC_JUDGE_URL", "https://judge.example.test/v1"),
     ];
-    assert_eq!(judge_line(&url_only).len(), 1);
-    // Outside a cloud session, the gateway line is enough.
-    assert!(judge_line(&[("CLAUDECODE", "1")]).is_empty());
-    assert!(judge_line(&[]).is_empty());
+    for vars in [&cloud[..], &url_only[..], &[("CLAUDECODE", "1")][..], &[]] {
+        assert!(judge_line(vars).is_empty(), "{vars:?}");
+    }
 }
 
 #[test]

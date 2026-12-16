@@ -81,7 +81,7 @@ pub const AGENT_VERBS: &[&str] = adlc_paths::shell::AGENT_VERBS;
 pub const MCP_SERVER: &str = "adlc-next";
 /// The one tool of the MCP server.
 pub const MCP_TOOL: &str = "adlc_next";
-/// The fields of the `adlc_next` MCP tool. Each is text.
+/// The text fields of the `adlc_next` MCP tool. [`MCP_JUDGE_REPLIES`] is the one other field.
 pub const MCP_FIELDS: &[&str] = &[
     "session",
     "action",
@@ -95,6 +95,53 @@ pub const MCP_FIELDS: &[&str] = &[
     "proxy",
     "proxyNote",
 ];
+
+/// The one field of the `adlc_next` MCP tool that is not text: the judge subagents' replies,
+/// an object of packet ids to reply text (contract §5, "The judge through the harness").
+pub const MCP_JUDGE_REPLIES: &str = "judgeReplies";
+
+/// Every field name of the `adlc_next` MCP tool, for a denial that lists them.
+pub fn mcp_field_list() -> String {
+    MCP_FIELDS
+        .iter()
+        .chain([&MCP_JUDGE_REPLIES])
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Whether the action takes [`MCP_JUDGE_REPLIES`]: only `start` and `done` ask the judge.
+pub fn takes_judge_replies(verb: &str) -> bool {
+    matches!(verb, "start" | "done")
+}
+
+/// The denial of [`MCP_JUDGE_REPLIES`] on an action that does not take it, or with a value
+/// that is not an object of text. `None` when the call has no such field, or a valid one.
+pub fn mcp_judge_replies_denial(
+    verb: &str,
+    object: &serde_json::Map<String, Value>,
+) -> Option<(String, String)> {
+    let value = object.get(MCP_JUDGE_REPLIES)?;
+    if !takes_judge_replies(verb) {
+        return Some((
+            format!(
+                "The adlc_next action `{verb}` has no field `{MCP_JUDGE_REPLIES}`. Only `start` and `done` take the judge's replies."
+            ),
+            format!("Call adlc_next with action `{verb}` without `{MCP_JUDGE_REPLIES}`."),
+        ));
+    }
+    let valid = value
+        .as_object()
+        .is_some_and(|replies| replies.values().all(Value::is_string));
+    (!valid).then(|| {
+        (
+            format!("The adlc_next field `{MCP_JUDGE_REPLIES}` is not an object of text."),
+            format!(
+                "Pass `{MCP_JUDGE_REPLIES}` as an object that maps each judge packet id to the subagent's reply text."
+            ),
+        )
+    })
+}
 
 /// The action of the `adlc_next` MCP tool that takes `reply` for a planner question: the
 /// owner's own words, as `answer --reply` takes them on the command line.
@@ -202,7 +249,7 @@ pub fn mcp_tool_name() -> String {
 /// denial. MCP calls carry no session id, so the input names its session. It must be the
 /// calling session; a subagent names its child session `<session_id>:<agent_id>`.
 pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, String)> {
-    let fields = MCP_FIELDS.join(", ");
+    let fields = mcp_field_list();
     let Some(object) = input.as_object() else {
         return Err((
             "The adlc_next tool input is not a JSON object.".into(),
@@ -211,7 +258,7 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
     };
     if let Some(key) = object
         .keys()
-        .find(|key| !MCP_FIELDS.contains(&key.as_str()))
+        .find(|key| !MCP_FIELDS.contains(&key.as_str()) && *key != MCP_JUDGE_REPLIES)
     {
         return Err((
             format!("The adlc_next tool has no field `{key}`."),
@@ -241,6 +288,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
     };
     if object.contains_key("reply") && !takes_reply(verb) {
         return Err(mcp_reply_denial(verb));
+    }
+    if let Some(denial) = mcp_judge_replies_denial(verb, object) {
+        return Err(denial);
     }
     if owner_relay(verb)
         && let Some(denial) = mcp_approve_denial(object)

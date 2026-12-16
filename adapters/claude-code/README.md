@@ -179,23 +179,21 @@ if [ "$count" -gt 0 ] 2>/dev/null; then exit 0; fi
 
 Sessions without an open run keep the hook's own checks.
 
-### A judge in a cloud session
+### The signal judge
 
-The judge decides signals that rules cannot decide, such as `behavior-change`. Claude Code cannot run the judge as a
-subagent. So without a provider route, the core adds those signals conservatively, and the run has more steps. See
+The judge decides signals that rules cannot decide, such as `behavior-change`. It runs as a subagent:
+
+1. A `start` or `done` through the `adlc_next` tool refuses with `judge-dispatch` and names a judge subagent.
+2. The agent runs that subagent once. It reads only its packet and returns a typed answer.
+3. The agent calls the same action again, with the subagent's reply in `judgeReplies`. The core checks the reply.
+
+So a cloud session needs no key for the judge. See
 [the judge through the harness](../../docs/contract.md#the-judge-through-the-harness).
 
-To give a cloud session a judge, set one of these in the cloud environment's settings, then start a new session:
-
-| Route | What to set | Host to allow |
-|---|---|---|
-| AI Gateway | `AI_GATEWAY_API_KEY` | `ai-gateway.vercel.sh` |
-| A System One judge endpoint | `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` | The host of `ADLC_JUDGE_URL` |
-
-- Keep each key in the environment's secret settings where they are offered. Do not commit a key.
-- In the new session, ask the agent to run `adlc-next doctor`. Check the `gateway:` or `judge-endpoint:` line. See
-  [troubleshooting](../../docs/troubleshooting.md).
-- The same gateway key also lets `premortem` and the reviewers call models directly. See
+- A shell `adlc-next start` has no field for the reply. It adds those signals conservatively, so the run can have more
+  steps. Use the `adlc_next` tool.
+- `AI_GATEWAY_API_KEY`, or `ADLC_JUDGE_URL` with `ADLC_JUDGE_API_KEY`, still gives the judge a direct route, and a direct
+  route wins. Keep each key in the environment's secret settings where they are offered. Do not commit a key. See
   [configuration](../../docs/configuration.md).
 
 ### Update the core in a running cloud session
@@ -341,6 +339,8 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
 - The server checks a launch grant or eval mode against what Claude Code started with, as the command line does.
 - `answer` takes the owner's own words in `reply`, as `adlc-next answer --reply` does. Only `approve` also takes
   `reply`.
+- `start` and `done` take `judgeReplies`: each judge subagent's reply text under its packet id. See
+  [the signal judge](#the-signal-judge).
 - A call that runs longer than 45 s replies `running` in time, and the core goes on. The same call again waits for
   its reply. `status` answers in time while it runs.
 - An agent command that starts `adlc-next mcp` itself is denied.
