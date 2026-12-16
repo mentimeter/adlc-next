@@ -370,7 +370,19 @@ impl Run {
         // The closing certificate has already pinned the head checked here.
         let reply = self.call(&["next"]);
         assert_eq!(reply["step"], "pull-request", "{reply}");
-        let reply = self.call(&["done"]);
+        let mut reply = self.call(&["done"]);
+        // The core writes its footer block into the body file; the agent edits the pull
+        // request with it.
+        if let Some(next) = reply["refusal"]["next"].as_str()
+            && reply["refusal"]["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("footer block"))
+        {
+            let path = next.split('`').nth(1).unwrap();
+            self.host
+                .open_body(&head, &std::fs::read_to_string(path).unwrap());
+            reply = self.call(&["done"]);
+        }
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(reply["step"].is_null(), "{reply}");
     }
