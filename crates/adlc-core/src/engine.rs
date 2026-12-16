@@ -628,7 +628,30 @@ impl Engine {
         } else {
             runs
         };
-        if let Err(refusal) = runs.check_table_binding() {
+        // A run that a newer core saved is not this core's to judge. Outside an eval, the call
+        // passes with a warning, as when the core is down (contract section 8, "A core older
+        // than the run").
+        let stale = |refusals: &[Refusal]| {
+            self.eval.is_none()
+                && !refusals.is_empty()
+                && refusals
+                    .iter()
+                    .all(|refusal| refusal.code == "core-too-old")
+        };
+        // The lookup denies when a run does not load. Read the causes only then.
+        let damaged: Vec<_> = if runs.denied() {
+            state::damaged_runs(&repo.common_dir).collect()
+        } else {
+            Vec::new()
+        };
+        if stale(&damaged) {
+            return Ok(stale_allow(&damaged[0]));
+        }
+        let refusals = runs.table_binding_refusals();
+        if stale(&refusals) {
+            return Ok(stale_allow(&refusals[0]));
+        }
+        if let Some(refusal) = refusals.into_iter().next() {
             return Ok(
                 json!({"ok": true, "decision": "deny", "reason": refusal.message, "next": refusal.next}),
             );
@@ -2123,6 +2146,19 @@ fn open_covered_plan(st: &RunState, repo: &Repo) -> Option<adlc_ticket::approval
     let covered = crate::planning::covered_plan(&repo.top, &st.run).ok()?;
     let id = format!("approval-{}", &covered.hash()[7..19]);
     st.questions.iter().any(|q| q.id == id).then_some(covered)
+}
+
+/// The `tool-before` reply when a newer core saved a run: the call passes, and the warning says
+/// why the guard did not check it and how to update.
+fn stale_allow(refusal: &Refusal) -> Value {
+    json!({
+        "ok": true,
+        "decision": "allow",
+        "warning": format!(
+            "{} This adlc-next is older than the run, so the guard let this call through without a check. Update adlc-next: run /adlc-next-update in the chat, or adlc-next update in the shell.",
+            refusal.message
+        ),
+    })
 }
 
 fn bad_request(message: &str, next: impl Into<String>) -> Refusal {

@@ -940,14 +940,21 @@ pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> 
 /// state that is JSON and says `finished` or `stopped` is closed, and a closed
 /// run governs no call.
 pub(crate) fn damaged_run(common_dir: &Path) -> Option<Refusal> {
+    damaged_runs(common_dir).next()
+}
+
+/// Each refusal of [`damaged_run`], one for each run folder whose state does not load, in
+/// name order.
+pub(crate) fn damaged_runs(common_dir: &Path) -> impl Iterator<Item = Refusal> + '_ {
     let mut names: Vec<String> = std::fs::read_dir(runs_dir(common_dir))
-        .ok()?
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| crate::ids::is_ticket_id(name))
         .collect();
     names.sort();
-    names.into_iter().find_map(|name| {
+    names.into_iter().filter_map(move |name| {
         let path = run_dir(common_dir, &name).join(STATE_FILE);
         if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
             return None;

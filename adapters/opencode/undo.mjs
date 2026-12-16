@@ -372,9 +372,12 @@ function toolCalls() {
 }
 
 // The `execute.before` hook: the core allows or denies every tool call. While the core is down, every tool
-// works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8).
+// works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8). An
+// allow with a `warning`, from a core older than the run, shows that warning once per session.
 function guard(ctx, { core, look, calls, undo, notices }) {
-  const parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
+  const notify = (sessionID, text) =>
+    void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
+  const warned = new Set(), parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
   return async e => {
     calls.prune();
@@ -395,6 +398,10 @@ function guard(ctx, { core, look, calls, undo, notices }) {
           r.next ?? r.refusal?.next ?? "Call adlc_next with action next.",
         ].join(" "));
       }
+      if (typeof r.warning === "string" && r.warning && !warned.has(sessionID)) {
+        warned.add(sessionID);
+        notify(sessionID, r.warning);
+      }
     } catch (error) {
       const down = error?.down === true;
       const read = isRead(tool) && !evalMode;
@@ -404,8 +411,7 @@ function guard(ctx, { core, look, calls, undo, notices }) {
       }
       if (!read && !notices.has(sessionID)) {
         notices.add(sessionID);
-        const text = `${error.message} Tools still work, but the guard cannot check them until adlc-next answers.`;
-        void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
+        notify(sessionID, `${error.message} Tools still work, but the guard cannot check them until adlc-next answers.`);
       }
     }
     calls.admit(e, entry);

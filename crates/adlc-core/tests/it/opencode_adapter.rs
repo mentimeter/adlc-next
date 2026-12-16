@@ -1283,6 +1283,37 @@ fn opencode_outage_allows_writes_at_an_empty_git_folder() {
     assert_eq!(r[0]["decision"], "allow", "{r:?}");
 }
 
+/// A core older than the run allows each call with a warning. Each session sees it once, and the
+/// calls pass.
+#[test]
+fn opencode_shows_a_stale_core_warning_once_per_session() {
+    let Some(r) = fake(
+        "stale-warning",
+        &[
+            json!({"tool":"write"}),
+            json!({"tool":"bash"}),
+            json!({"tool":"write","session":"s-2"}),
+            json!({"kind":"prompts"}),
+        ],
+    ) else {
+        return;
+    };
+    for reply in &r[..3] {
+        assert_eq!(reply["decision"], "allow", "{r:?}");
+    }
+    let notices = r[3].as_array().unwrap();
+    assert_eq!(notices.len(), 2, "{r:?}");
+    for (notice, session) in notices.iter().zip(["s-1", "s-2"]) {
+        assert_eq!(notice["kind"], "synthetic", "{notice}");
+        assert_eq!(notice["sessionID"], session, "{notice}");
+        assert_eq!(notice["resume"], false, "{notice}");
+        assert_eq!(
+            notice["text"],
+            "Synthetic run of a newer core. Update adlc-next."
+        );
+    }
+}
+
 #[test]
 fn opencode_retries_a_failed_core_and_notices_again_after_recovery() {
     let repo = scratch_repo("shim-restore-core");

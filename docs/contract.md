@@ -13521,6 +13521,26 @@ down.
   least five seconds after the failure. A core that a new install replaced is the exception: the next call starts the
   new core at once (§7.3, "A replaced core").
 
+#### A core older than the run
+
+A run that a newer core saved is not for an older core to judge (§13, "The run's writer"). So `tool-before` does not
+refuse the call:
+
+- When every run that blocks the decision has a writer newer than the core, the reply is `ok: true`,
+  `decision: "allow"` and a `warning`. A blocking run is one that governs the caller and fails its step table
+  check, or one whose state does not load.
+- The warning holds the `core-too-old` message. It says that the guard let the call through without a check, and
+  that `/adlc-next-update` in the chat or `adlc-next update` in the shell updates the core.
+- Any other refusal, and any `deny` decision, still blocks the call. When one blocking run is not newer, the call
+  is denied as before.
+- An eval core still denies, as in an outage (§7.5).
+- The OpenCode adapter shows the warning once per session, as a synthetic message that does not resume the session,
+  and lets the call through.
+- The `a_core_older_than_the_run_writer_refuses_contract` test in
+  [run_writer.rs](../crates/adlc-core/tests/it/run_writer.rs) and the
+  `opencode_shows_a_stale_core_warning_once_per_session` test in
+  [opencode_adapter.rs](../crates/adlc-core/tests/it/opencode_adapter.rs) pin these rules.
+
 #### Native owner questions
 
 A **native question prompt** is a harness tool that asks the person a question with options, notifies them, and waits
@@ -22445,6 +22465,8 @@ Before the core uses a run for a request, it compares `writer` with its own buil
   versions are equal.
 - The core makes this check before the step table check. So an older core never moves a newer core's run to its own
   step table.
+- `tool-before` does not refuse for this reason. It allows the call with a warning (§8, "A core older than the
+  run").
 - A save does not replace a `state.json` whose writer is newer. It fails with the same text.
 - A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
   file, whichever build of the same version wrote the run last.

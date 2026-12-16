@@ -87,4 +87,36 @@ fn a_core_older_than_the_run_writer_refuses_contract() {
     // The refusal changes neither the state nor the step table.
     assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
     assert_eq!(std::fs::read(dir.join("step-table.json")).unwrap(), table);
+
+    // The guard cannot judge a call for a newer core's run, so the call passes with a warning
+    // (contract 8, "A core older than the run"). The rows are a state that this core reads, one
+    // that it cannot read, and an eval core, which denies the call.
+    let folder = Scratch::under(repo.parent().unwrap(), "writer-eval");
+    let config = folder.canonicalize().unwrap().join("config.json");
+    std::fs::write(&config, json!({"schema": "adlc.eval/1"}).to_string()).unwrap();
+    let engine = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::stubs());
+    let eval = adlc_core::engine::Engine::new(repo.path.clone(), adlc_core::steps::stubs())
+        .with_eval(Some(
+            adlc_core::eval::EvalMode::load(&repo, &config).unwrap(),
+        ));
+    let write = json!({"session": state(&dir)["session"], "op": "tool-before", "tool": "write",
+        "args": {"filePath": "src/lib.rs", "content": "x"}});
+    for (name, status, engine, decision) in [
+        ("readable", "open", &engine, "allow"),
+        ("unreadable", "a-future-status", &engine, "allow"),
+        ("eval", "open", &eval, "deny"),
+    ] {
+        let mut value = state(&dir);
+        value["status"] = json!(status);
+        std::fs::write(dir.join("state.json"), value.to_string()).unwrap();
+        let reply = support::handle(engine, &write);
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        assert_eq!(reply["decision"], decision, "{name}: {reply}");
+        let text = reply["warning"].as_str().or(reply["reason"].as_str());
+        let text = text.unwrap_or_else(|| panic!("{name}: {reply}"));
+        assert!(text.contains("999.0.0+commit.0123abc"), "{name}: {text}");
+        if decision == "allow" {
+            assert!(text.contains("adlc-next update"), "{name}: {text}");
+        }
+    }
 }

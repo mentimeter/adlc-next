@@ -163,21 +163,34 @@ impl<'a> StoreLookup<'a> {
 
     /// A wrong table must refuse, not look like a missing run (which allows writes).
     pub fn check_table_binding(&self) -> Result<(), Refusal> {
+        match self.table_binding_refusals().into_iter().next() {
+            Some(refusal) => Err(refusal),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the lookup denies every call, for example because a run does not load.
+    pub(crate) fn denied(&self) -> bool {
+        self.runs.is_err()
+    }
+
+    /// The refusal of each governing run whose step table binding fails, in run order.
+    pub(crate) fn table_binding_refusals(&self) -> Vec<Refusal> {
         let Ok(runs) = &self.runs else {
             // The decision returns the caller-chain denial unchanged.
-            return Ok(());
+            return Vec::new();
         };
+        let mut refusals = Vec::new();
         for run in runs {
             let dir = state::run_dir(&self.repo.common_dir, &run.run);
-            let checked = self.table.check_binding(&dir);
-            if let Err(mut refusal) = checked {
+            if let Err(mut refusal) = self.table.check_binding(&dir) {
                 if runs.len() > 1 {
                     refusal.message = format!("Run {}: {}", run.run, refusal.message);
                 }
-                return Err(refusal);
+                refusals.push(refusal);
             }
         }
-        Ok(())
+        refusals
     }
 
     /// The same distinct open runs used for path decisions, without resolving steps.
