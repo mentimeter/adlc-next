@@ -577,6 +577,9 @@ impl Engine {
             instruction = format!("{} {instruction}", stale.stale_prefix());
         }
         let build_dispatch = |d: &crate::steps::Dispatch| -> Result<Value, Refusal> {
+            if d.role.starts_with("reviewer.") && crate::review_step::privacy_requested() {
+                return Err(crate::review_step::privacy_refusal());
+            }
             let harness = adapter::parse_harness(st.harness.as_ref())?;
             let shape = if d.brief.contains("{ticketShape}") {
                 crate::signals::ticket_shape(&state_dir, st)?
