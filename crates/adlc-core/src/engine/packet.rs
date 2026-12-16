@@ -702,7 +702,18 @@ impl Engine {
                     },
                 )
             };
-            if st.capabilities.get("modelPerDispatch") == Some(&true) {
+            if st.capabilities.get("modelPerDispatch") == Some(&true)
+                && let Some(model) = d.model.as_deref()
+            {
+                // The step named the model, such as a review eval trial's cheap reviewer.
+                Ok(adlc_models::harness_dispatch(
+                    harness.as_ref(),
+                    &d.role,
+                    Some(model),
+                    d.effort,
+                    &brief,
+                ))
+            } else if st.capabilities.get("modelPerDispatch") == Some(&true) {
                 let config = crate::models::load(&repo.top)?;
                 let role = adlc_models::Role::parse(&d.role).map_err(|message| {
                     Refusal::new(

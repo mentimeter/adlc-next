@@ -390,8 +390,81 @@ fn changed(top: &Path, base: &str, head: &str) -> Result<Vec<String>> {
     crate::snapshot::paths(top, base, head)
 }
 
+/// One uncached trial: one example on one side, with the packet of that side's rules.
+#[derive(Debug, Clone)]
+pub struct Trial {
+    /// The cache key of the trial's findings.
+    pub key: String,
+    pub example: String,
+    /// `a` for the base rules, `b` for the head rules.
+    pub side: &'static str,
+    pub packet: Packet,
+}
+
+/// What a route gives for an uncached trial.
+pub enum Answer {
+    Findings(Vec<Finding>),
+    /// The trial has no answer yet. Only the harness route waits.
+    Pending,
+    /// The route cannot run the trial. The eval ends as `partial` with this reason.
+    Stop(String),
+}
+
+/// The result of an eval through a route that can wait for answers.
+pub enum Progress {
+    Done(Box<Report>),
+    /// These uncached trials have no answer yet, in eval order.
+    Waiting(Vec<Trial>),
+}
+
 /// Run the eval. Without a rule change it skips and makes no model call.
+/// Uncached trials call the provider, within the cost cap.
 pub fn run(eval: &Eval) -> Result<Report> {
+    let spend = eval.work_dir.join("spend.jsonl");
+    let mut provider_route = |trial: &Trial| -> Result<Answer> {
+        let spent = adlc_models::spend::summary(&spend)
+            .map(|s| s.run.cost_usd)
+            .unwrap_or(0.0);
+        let Some(provider) = eval.provider else {
+            return Ok(Answer::Stop(
+                "No model provider: set AI_GATEWAY_API_KEY to run uncached trials.".into(),
+            ));
+        };
+        if spent >= eval.options.max_cost_usd {
+            return Ok(Answer::Stop(format!(
+                "The cost cap of ${:.2} stopped the eval before every trial ran.",
+                eval.options.max_cost_usd
+            )));
+        }
+        let ids: Vec<String> = REVIEWERS.iter().map(|id| id.to_string()).collect();
+        let cited = CitingProvider { provider };
+        let results =
+            crate::run::run_reviewers(&cited, eval.config, &trial.packet, &ids, eval.work_dir)?;
+        if results
+            .iter()
+            .any(|r| matches!(r.status, crate::run::Status::Failed))
+        {
+            return Ok(Answer::Stop(format!(
+                "A reviewer failed on example {}.",
+                trial.example
+            )));
+        }
+        Ok(Answer::Findings(
+            results.into_iter().flat_map(|r| r.findings).collect(),
+        ))
+    };
+    match evaluate(eval, &mut provider_route)? {
+        Progress::Done(report) => Ok(*report),
+        Progress::Waiting(_) => Err(
+            "The review eval provider route left a trial without an answer. Retry review-eval."
+                .into(),
+        ),
+    }
+}
+
+/// Run the eval with `route` for each uncached trial. A trial that the route leaves
+/// pending is not scored, and the eval reports every pending trial instead of a report.
+pub fn evaluate(eval: &Eval, route: &mut dyn FnMut(&Trial) -> Result<Answer>) -> Result<Progress> {
     let base_rules = rules::read(eval.top, eval.base, &rules::every(eval.top, eval.base)?)?;
     let head_rules = rules::read(eval.top, eval.head, &rules::every(eval.top, eval.head)?)?;
     let changed = changed(eval.top, eval.base, eval.head)?;
@@ -410,7 +483,7 @@ pub fn run(eval: &Eval) -> Result<Report> {
     if base_rules.guides == head_rules.guides {
         report.outcome = Outcome::Skip;
         report.reasons.push("No team rule changed.".into());
-        return Ok(report);
+        return Ok(Progress::Done(Box::new(report)));
     }
     // Mechanical rules: the head rules must pass the base examples and their own.
     report.lint_examples = adlc_packs::team_lint::check_examples(&head_rules, &base_rules)
@@ -435,6 +508,7 @@ pub fn run(eval: &Eval) -> Result<Report> {
     })?;
     let config_digest = digest(&[&format!("{:?}", eval.config)]);
     let mut partial = false;
+    let mut pending = vec![];
     'sides: for (side, rev) in [("a", eval.base), ("b", eval.head)] {
         let rules_digest = digest(&[&serde_json::to_string(if side == "a" {
             &base_rules.guides
@@ -462,51 +536,30 @@ pub fn run(eval: &Eval) -> Result<Report> {
                 {
                     Some(findings) => findings,
                     None => {
-                        let spent = adlc_models::spend::summary(&spend)
-                            .map(|s| s.run.cost_usd)
-                            .unwrap_or(0.0);
-                        let Some(provider) = eval.provider else {
-                            partial = true;
-                            report.reasons.push(
-                                "No model provider: set AI_GATEWAY_API_KEY to run uncached trials."
-                                    .into(),
-                            );
-                            break 'sides;
+                        let trial = Trial {
+                            key,
+                            example: example.id.clone(),
+                            side,
+                            packet: packet.clone(),
                         };
-                        if spent >= eval.options.max_cost_usd {
-                            partial = true;
-                            report.reasons.push(format!(
-                                "The cost cap of ${:.2} stopped the eval before every trial ran.",
-                                eval.options.max_cost_usd
-                            ));
-                            break 'sides;
+                        match route(&trial)? {
+                            Answer::Findings(findings) => {
+                                let _ = std::fs::write(
+                                    &file,
+                                    serde_json::to_vec(&findings).unwrap_or_default(),
+                                );
+                                findings
+                            }
+                            Answer::Pending => {
+                                pending.push(trial);
+                                continue;
+                            }
+                            Answer::Stop(reason) => {
+                                partial = true;
+                                report.reasons.push(reason);
+                                break 'sides;
+                            }
                         }
-                        let ids: Vec<String> = REVIEWERS.iter().map(|id| id.to_string()).collect();
-                        let cited = CitingProvider { provider };
-                        let results = crate::run::run_reviewers(
-                            &cited,
-                            eval.config,
-                            &packet,
-                            &ids,
-                            eval.work_dir,
-                        )?;
-                        if results
-                            .iter()
-                            .any(|r| matches!(r.status, crate::run::Status::Failed))
-                        {
-                            partial = true;
-                            report
-                                .reasons
-                                .push(format!("A reviewer failed on example {}.", example.id));
-                            break 'sides;
-                        }
-                        let findings: Vec<Finding> =
-                            results.into_iter().flat_map(|r| r.findings).collect();
-                        let _ = std::fs::write(
-                            &file,
-                            serde_json::to_vec(&findings).unwrap_or_default(),
-                        );
-                        findings
                     }
                 };
                 let score = if side == "a" {
@@ -518,11 +571,14 @@ pub fn run(eval: &Eval) -> Result<Report> {
             }
         }
     }
+    if !pending.is_empty() {
+        return Ok(Progress::Waiting(pending));
+    }
     report.cost_usd = adlc_models::spend::summary(&spend)
         .map(|s| s.run.cost_usd)
         .unwrap_or(0.0);
     judge(&mut report, &changed, eval.options.trials, partial);
-    Ok(report)
+    Ok(Progress::Done(Box::new(report)))
 }
 
 /// Apply the policy to the scores.

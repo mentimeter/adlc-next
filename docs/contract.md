@@ -11347,7 +11347,9 @@ name.
 #### Packet field: `dispatches`
 
 While a `review` or `second-opinion` round waits for more than one reviewer answer, the packet has `dispatches`. It
-is a list of dispatch objects, one for each waiting reviewer, in reviewer order. Otherwise the field is absent.
+is a list of dispatch objects, one for each waiting reviewer, in reviewer order. A batch of review eval trials uses
+the same field, one entry for each answer of the batch (§11.2, "Review eval in a run"). Otherwise the field is
+absent.
 
 - Each entry has the same fields and rules as `dispatch`, with its own `role`, `title`, `brief` and model.
 - `dispatch` is the first entry. The agent does not dispatch it twice.
@@ -17302,6 +17304,8 @@ this run's ticket id, and it must be safe: ASCII letters, digits and hyphens onl
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
   - `<id>` is `accessibility`, `contract`, `correctness`, `security`, `spec-diff`, `tests` or `second-opinion`.
+- `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
+  canonical decimal.
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte,
 with case preserved. Any other name counts, such as `package.json`, `AGENTS.override.md` or `Spec.md`.
@@ -21241,7 +21245,8 @@ Examples are folders under `.adlc/review-evals/<id>/` with two files. The core r
   runs `--trials` trials of each example.
 - A cache in `<git dir>/adlc-next/review-eval/` keeps each trial's findings, keyed by the rules, the example, the
   models config and the trial. A cached trial makes no model call.
-- The cost cap stops the eval before a model call once the spend reaches it.
+- The cost cap stops the eval before a model call once the spend reaches it. In a run, trials go through the harness
+  instead, with no cap (see "Review eval in a run" below).
 
 Team lint rules (§11.3, "Team lint rules") need no model. An `adlc-lint-examples` block holds
 `{"<rule id>": {"path": …, "match": […], "noMatch": […]}}`, with ids without the `team-` prefix. The head rules must
@@ -21273,10 +21278,35 @@ secret of the `review-eval` environment is not set.
 - An eval of the same reviewed tree runs once. A newer eval replaces the older entry.
 - `block` and `needs-owner` hand the step to the owner, with the report line and reasons. An owner who accepts it
   passes the step as `needs-attention`, and the gate still reports the eval.
-- `partial` refuses the step and records nothing. The next action names the cap and the provider key. Cached trials
-  keep their results, so a retry pays only for the rest.
-- The cost cap is the highest `review.evalMaxCost` (US dollars) in the base config and the working tree config, and
-  at least 2.00. The cap only limits spend, so the working tree may raise it.
+
+Uncached trials run through the harness, in batches:
+
+1. The core takes the next 3 uncached trials, in eval order. Each trial needs one answer from each eval reviewer,
+   `correctness` and `security`, so a batch has 6 answers.
+2. The core writes one reviewer packet for each answer. The packet is the reviewer's harness packet (§6, "Review:
+   routes for reviewers") for the example, with the rules of the trial's side and the rule-marker instruction of the
+   eval. It names the answer file `.adlc/changes/<run>/review-eval-<n>.json`.
+3. The step packet names every answer of the batch in `dispatches` (§7.2, "Packet field: `dispatches`"), as
+   `reviewer.<id>`. On a harness that takes a model per dispatch (§8), each entry names the cheap reviewer model of
+   the base models config. `mayWrite` lists the answer paths.
+4. The main agent dispatches them in parallel, commits the answers, then calls `done`.
+5. `done` takes a trial when both of its answers are valid. It caches the trial like a provider trial, then starts
+   the next batch. When all trials have findings, the eval ends.
+
+- `<n>` counts up through the run and is never used twice. So an answer from an earlier batch never counts for a later
+  one. The answers are run data (§9.2, "Subject and patch id"), so they do not change the reviewed tree.
+- An answer has the rules of a harness reviewer answer: the findings schema with `"complete": true`, at most 64 KiB,
+  and no secret or diff. It cites the example's changed lines.
+- A batch with missing answers is a wait, as for reviewer answers. `done` names each missing answer path.
+- An answer that `done` cannot take refuses the step. The refusal names the answer path, and the next action
+  dispatches that entry again.
+- The core cannot see the cost of a harness trial. So `review.evalMaxCost` does not limit the trials of a run, and the
+  report's `costUsd` counts only provider spend. The base fixes the bound: its examples, 2 sides and 3 trials. A
+  person approved those examples on the base.
+- A harness answer writes no spend line.
+
+The case is `an_eval_in_a_run_runs_uncached_trials_through_the_harness` in
+[`review_eval.rs`](../crates/adlc-review/tests/it/review_eval.rs).
 
 ### 11.3 Lint rules
 

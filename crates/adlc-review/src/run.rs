@@ -150,6 +150,16 @@ pub fn harness_packet(
     id: &str,
     answer: &str,
 ) -> Result<String> {
+    harness_packet_with(config, packet, id, answer, "")
+}
+/// Like [`harness_packet`], with `extra` added to the reviewer instructions.
+pub(crate) fn harness_packet_with(
+    config: &ModelsConfig,
+    packet: &Packet,
+    id: &str,
+    answer: &str,
+    extra: &str,
+) -> Result<String> {
     reviewers::validate()?;
     let spec = reviewers::all()
         .iter()
@@ -164,12 +174,13 @@ pub fn harness_packet(
         adlc_models::call::role_request(&resolution, &data, findings::harness_schema()),
         answer,
     );
-    let request = prepare_request(
-        &request,
-        &packet_instructions(spec, packet),
-        !packet.earlier.is_empty(),
-    )
-    .map_err(|e| scrub(&e.to_string()))?;
+    let mut instructions = packet_instructions(spec, packet);
+    if !extra.is_empty() {
+        instructions.push('\n');
+        instructions.push_str(extra);
+    }
+    let request = prepare_request(&request, &instructions, !packet.earlier.is_empty())
+        .map_err(|e| scrub(&e.to_string()))?;
     Ok(format!(
         "{}\nResponse schema: {}\n{}",
         request.system,
