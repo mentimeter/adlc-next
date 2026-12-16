@@ -238,7 +238,7 @@ pub(crate) fn last_freeze(top: &Path, run: &str) -> Result<Option<String>, Refus
 
 /// The paths under a `.adlc` folder that differ between two bases. Only the folders of other
 /// runs do not count: a move after approval keeps the run's config, rules and proof inputs.
-fn changed_rules(top: &Path, from: &str, to: &str, run: &str) -> Result<Vec<String>, Refusal> {
+fn changed_rules(top: &Path, from: &str, to: &str, folder: &str) -> Result<Vec<String>, Refusal> {
     let out = read(
         top,
         &[
@@ -253,7 +253,7 @@ fn changed_rules(top: &Path, from: &str, to: &str, run: &str) -> Result<Vec<Stri
             "--",
         ],
     )?;
-    let own = format!(".adlc/changes/{run}/");
+    let own = format!(".adlc/changes/{folder}/");
     Ok(out
         .split('\0')
         .filter(|path| !path.is_empty())
@@ -666,7 +666,7 @@ pub(crate) fn prepare(
             RESTART,
         ));
     }
-    let rules = changed_rules(&repo.top, &from, &to, &st.run)?;
+    let rules = changed_rules(&repo.top, &from, &to, st.folder())?;
     if !rules.is_empty() {
         let listed: Vec<&str> = rules.iter().map(String::as_str).collect();
         return Err(refuse(
@@ -1041,6 +1041,7 @@ fn check_replay(top: &Path, plan: &Plan, record: &BaseMoveRecord) -> Result<(), 
     if before.patch_id.is_none() || before.patch_id != after.patch_id {
         return Err(changed("changed the run's change: its patch id differs"));
     }
+    let run_folder = crate::state::folder_at(top, &plan.run);
     let folder = |commit: &str| -> Result<Option<String>, Refusal> {
         commit_of(top, commit)?;
         let out = trusted(
@@ -1049,7 +1050,7 @@ fn check_replay(top: &Path, plan: &Plan, record: &BaseMoveRecord) -> Result<(), 
                 "rev-parse",
                 "-q",
                 "--verify",
-                &format!("{commit}:.adlc/changes/{}", plan.run),
+                &format!("{commit}:.adlc/changes/{run_folder}"),
             ],
             false,
         )?;

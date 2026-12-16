@@ -207,8 +207,9 @@ fn scenario_with_usage(
     let started = ask(&mut serve, "start");
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&repo.0, run);
-    let changes = repo.0.join(format!(".adlc/changes/{run}"));
+    let changes = repo.0.join(format!(".adlc/changes/{run_folder}"));
     if unclear {
         std::fs::write(
             changes.join("questions.json"),

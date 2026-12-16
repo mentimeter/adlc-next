@@ -468,8 +468,9 @@ fn team_review_asks_again_after_a_committed_plan_change() {
     ));
     assert!(asked["dispatch"].is_object(), "{asked}");
     let run = first["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     model.replay(vec![Call::write(
-        format!(".adlc/changes/{run}/spec.md"),
+        format!(".adlc/changes/{run_folder}/spec.md"),
         support::planning::SPEC.replace("Remote storage.", "Local caching."),
     )]);
     let calls = host.requests.lock().unwrap().len();
@@ -477,7 +478,7 @@ fn team_review_asks_again_after_a_committed_plan_change() {
     waiting(&uncommitted, "waiting");
     assert_eq!(host.requests.lock().unwrap().len(), calls);
     assert_eq!(git(&origin, &["rev-parse", "refs/heads/change"]), old);
-    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run_folder}"));
     let revised = model.one(Call::send("done"));
     waiting(&revised, "waiting");
     assert_eq!(first["planReview"]["url"], revised["planReview"]["url"]);
@@ -722,19 +723,22 @@ fn relayed_team_review_skip_refuses_a_changed_plan() {
     let (mut model, _) = setup(true, &host);
     let packet = open_approval(&mut model, true);
     let run = packet["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let prompt = model.one(Call::send_with(
         "confirm",
         json!({"kind":"skip-team-review","params":{"run":run},"reason":"Proceed"}),
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let path = model.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = model
+        .repo
+        .join(format!(".adlc/changes/{run_folder}/spec.md"));
     let old = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
         old.replace("Rows are exported.", "Rows are exported safely."),
     )
     .unwrap();
-    support::planning::commit(&model.repo, &format!(".adlc/changes/{run}/spec.md"));
+    support::planning::commit(&model.repo, &format!(".adlc/changes/{run_folder}/spec.md"));
     let reply = model.one(Call::send_with(
         "confirm",
         json!({"kind":"skip-team-review","reply":"continue without review"}),
@@ -932,6 +936,7 @@ fn open_approval_with_spec(
         json!({"request":"Export rows", "capabilities":capabilities}),
     ));
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
     ))
@@ -940,13 +945,13 @@ fn open_approval_with_spec(
     ticket["decisions"] = json!([]);
     model.replay(vec![
         Call::write(
-            format!(".adlc/changes/{run}/ticket.json"),
+            format!(".adlc/changes/{run_folder}/ticket.json"),
             ticket.to_string(),
         ),
-        Call::write(format!(".adlc/changes/{run}/spec.md"), spec),
+        Call::write(format!(".adlc/changes/{run_folder}/spec.md"), spec),
     ]);
     if committed {
-        support::planning::commit(&model.repo, &format!(".adlc/changes/{run}"));
+        support::planning::commit(&model.repo, &format!(".adlc/changes/{run_folder}"));
     }
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     model.one(Call::send("done"))
@@ -1032,8 +1037,9 @@ fn off_keeps_the_approval_packet() {
     assert!(!model.repo.join(".git/personal/settings.json").exists());
     let packet = approval_packet(&mut model);
     let run = packet["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let repo = adlc_core::git::discover(&model.repo).unwrap();
-    let spec = repo.top.join(format!(".adlc/changes/{run}/spec.md"));
+    let spec = repo.top.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let path = spec.to_string_lossy().replace('\\', "/");
     let placeholder = "<repo>/.adlc/changes/<run>/spec.md";
     let nonce = packet["forward"].as_str().expect("serve forwards a nonce");
@@ -1119,6 +1125,7 @@ fn express_settles_approval_and_returns_the_next_step() {
     assert_eq!(packet["step"], "test-first", "{packet}");
     assert!(packet.get("approvalPrompt").is_none(), "{packet}");
     let run = packet["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let chain = adlc_evidence::read_chain(&model.repo, run).unwrap();
     let [(commit, bytes)] = chain.as_slice() else {
         panic!("expected one approval: {chain:?}");
@@ -1159,7 +1166,7 @@ fn express_settles_approval_and_returns_the_next_step() {
         json!({"by":"express","commit":commit,"digest":digest}),
     );
     model.replay(vec![Call::write(
-        format!(".adlc/changes/{run}/spec.md"),
+        format!(".adlc/changes/{run_folder}/spec.md"),
         support::planning::SPEC.replace("Remote storage.", "Local caching."),
     )]);
     assert!(
@@ -1232,8 +1239,9 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
     );
     assert_eq!(packet["step"], "plan", "{packet}");
     let run = packet["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&repo, run);
-    support::planning::commit(&repo, &format!(".adlc/changes/{run}"));
+    support::planning::commit(&repo, &format!(".adlc/changes/{run_folder}"));
     let mut done = |id| ask(json!({"id":id,"session":"owner","op":"done"}));
     let mut reply = done("plan");
     if support::planning::commit_after_refusal(&repo, &reply) {
@@ -1248,7 +1256,7 @@ fn a_real_run_with_unclear_request_still_asks_a_person() {
     assert_eq!(reply["waitingFor"], "owner");
     assert_eq!(reply["approvalPrompt"]["tool"], "question");
     let ticket: Value = serde_json::from_slice(
-        &std::fs::read(repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+        &std::fs::read(repo.join(format!(".adlc/changes/{run_folder}/ticket.json"))).unwrap(),
     )
     .unwrap();
     assert!(

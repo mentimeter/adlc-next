@@ -61,7 +61,10 @@ impl Run {
             .unwrap_or_else(|| panic!("{start}"))
             .into();
         support::planning::write_plan(&run.top, &run.id);
-        run.commit(&format!(".adlc/changes/{}", run.id));
+        run.commit(&format!(
+            ".adlc/changes/{}",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
         run
     }
 
@@ -277,7 +280,10 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     assert_eq!(before, after);
     assert_eq!(run.done()["step"], "build");
     fs::write(run.top.join("result.txt"), "Synthetic result\n").unwrap();
-    let spec = run.top.join(format!(".adlc/changes/{}/spec.md", run.id));
+    let spec = run.top.join(format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     fs::write(
         spec,
         support::planning::SPEC.replace("cargo test", "git --version"),
@@ -389,7 +395,10 @@ fn repair_git_reads_are_guarded_and_root_only() {
 #[test]
 fn legacy_build_raises_trust_root_and_reopens_plan_approval() {
     let run = Run::new(steps::builtin(), None);
-    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    let spec = format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     fs::write(
         run.top.join(&spec),
         support::planning::SPEC.replace("cargo test", "git --version"),
@@ -445,7 +454,10 @@ fn legacy_build_raises_trust_root_and_reopens_plan_approval() {
 #[test]
 fn dirty_test_config_is_in_scope_during_legacy_repair() {
     let run = Run::new(steps::builtin(), None);
-    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    let spec = format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     fs::write(
         run.top.join(&spec),
         support::planning::SPEC.replace("cargo test", "git --version"),

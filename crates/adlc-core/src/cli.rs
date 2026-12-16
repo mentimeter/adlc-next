@@ -68,6 +68,25 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
     if verb == "__complete" {
         return Ok(crate::completion::run(rest));
     }
+    // A local `--run` takes a run id, or the handle, code or folder of one run in this clone's
+    // store (contract §2, "Run folders"). A remote form names a run of another machine: its id.
+    if !rest.iter().any(|arg| arg == "--remote")
+        && (run_id.is_some() || rest.iter().any(|arg| arg == "--run"))
+        && let Ok(repo) = crate::git::discover(&cwd)
+    {
+        let select = |text: &str| crate::state::select_run(&repo.common_dir, text).map_err(Usage);
+        if let Some(text) = &run_id {
+            run_id = Some(select(text)?);
+        }
+        let mut index = 0;
+        while index + 1 < rest.len() {
+            if rest[index] == "--run" {
+                rest[index + 1] = select(&rest[index + 1])?;
+                index += 1;
+            }
+            index += 1;
+        }
+    }
     if rest.as_slice() == ["--help"] {
         if verb == "confirm" {
             println!("confirm is an adlc_next tool action, not a command-line verb.\n");

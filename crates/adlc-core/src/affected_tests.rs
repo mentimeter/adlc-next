@@ -456,7 +456,8 @@ fn files_with(
 /// costs no new planner dispatch.
 pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     let plan = crate::planning::checked_plan(top, run)?;
-    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
+    let folder = crate::state::folder_at(top, run);
+    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md")))
         .unwrap_or_default();
     let is_test = crate::signals::test_path_matcher()?;
     let (terms, many_terms) = terms(&text, &is_test);
@@ -484,7 +485,8 @@ pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
 /// The note for the approval request that names the names the hint did not check,
 /// because too many test files hold them. Empty when there are none.
 pub(crate) fn common_names_notice(top: &Path, run: &str) -> String {
-    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
+    let folder = crate::state::folder_at(top, run);
+    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md")))
         .unwrap_or_default();
     let Ok(is_test) = crate::signals::test_path_matcher() else {
         return String::new();

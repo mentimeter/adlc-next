@@ -12,7 +12,8 @@ fn active_locked_approval_revision_allows_only_scoped_git_commands() {
     let mut model = Model::builtin("plan-hygiene-locked-change");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap().to_owned();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     support::planning::write_plan(&model.repo, &run);
     support::planning::commit(&model.repo, &folder);
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
@@ -72,7 +73,8 @@ fn locked_approval_dirty_spec_refusal_requires_owner_to_commit_only_spec() {
     let mut model = Model::builtin("plan-hygiene-locked");
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap().to_owned();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     support::planning::write_plan(&model.repo, &run);
     support::planning::commit(&model.repo, &folder);
     assert_eq!(model.one(Call::send("done"))["step"], "questions");

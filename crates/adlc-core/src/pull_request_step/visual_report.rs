@@ -42,6 +42,8 @@ pub(crate) struct VisualPage {
     pub shots: Vec<PageShot>,
     /// How many shots are `same`.
     pub same: usize,
+    /// The run's readable handle, such as `ABC-12`. The page title starts with it.
+    pub handle: Option<String>,
 }
 
 /// The order of shots on the page: findings first, then flaky shots, each by name.
@@ -154,14 +156,22 @@ impl VisualPage {
                     .filter(|bytes| visual::decode_png(bytes).is_ok())
             },
         )
+        .map(|page| Self {
+            handle: crate::state::readable_handle_in_dir(dir, run),
+            ..page
+        })
     }
 
     /// The page as one self-contained HTML document.
     pub(crate) fn render(&self) -> String {
         let mut out = String::with_capacity(64 * 1024);
+        let title = escape(&match &self.handle {
+            Some(handle) => format!("{handle} · Visual changes"),
+            None => "Visual changes".to_owned(),
+        });
         let _ = write!(
             out,
-            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Visual changes</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next visual check</p><h1>Visual changes</h1><p class=\"meta\">{} shots differ · {} same · rung <code>{}</code> · {} retakes · tolerance {} pixels, channel {}</p><p class=\"note\">The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p></header>",
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next visual check</p><h1>{title}</h1><p class=\"meta\">{} shots differ · {} same · rung <code>{}</code> · {} retakes · tolerance {} pixels, channel {}</p><p class=\"note\">The core compared decoded pixels. No model judged an image. A flaky shot is a warning only.</p></header>",
             self.shots.len(),
             self.same,
             escape(&self.rung),

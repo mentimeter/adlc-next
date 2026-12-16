@@ -119,16 +119,21 @@ impl Fixture {
         reply
     }
     fn write_plan(&mut self, run: &str) {
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         support::planning::write_plan(&self.repo, run);
-        let spec = self.repo.join(format!(".adlc/changes/{run}/spec.md"));
+        let spec = self
+            .repo
+            .join(format!(".adlc/changes/{run_folder}/spec.md"));
         let text = std::fs::read_to_string(&spec).unwrap();
         std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
-        let path = self.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+        let path = self
+            .repo
+            .join(format!(".adlc/changes/{run_folder}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] =
             json!({"text":self.state(run)["request"],"source":{"kind":"existing-work","ref":null}});
         std::fs::write(path, ticket.to_string()).unwrap();
-        support::planning::commit(&self.repo, &format!(".adlc/changes/{run}"));
+        support::planning::commit(&self.repo, &format!(".adlc/changes/{run_folder}"));
     }
     fn approval(&mut self) -> (String, Value) {
         let reply = self.ask("start", json!({"capabilities":{"approvalPrompt":true}}));
@@ -351,12 +356,13 @@ fn commits_brief_names_the_request_file_and_copies_none_of_it() {
 fn plan_without_known_gaps_is_refused_for_existing_work_with_the_fix() {
     let mut f = Fixture::new("existing-gaps-missing", "Add CSV export for invoices");
     let run = f.start();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     f.ask("done", json!({}));
     f.write_plan(&run);
-    let path = f.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, text.replace("## Known gaps\nNone.\n\n", "")).unwrap();
-    support::planning::commit(&f.repo, &format!(".adlc/changes/{run}"));
+    support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
     let reply = f.done_plan();
     refused(&reply, "not-ready");
     let refusal = format!(
@@ -375,15 +381,16 @@ fn plan_with_known_gaps_is_refused_in_a_normal_run() {
     );
     let reply = f.ask("start", json!({"request":"Export invoice totals"}));
     let run = reply["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&f.repo, run);
-    let path = f.repo.join(format!(".adlc/changes/{run}/spec.md"));
+    let path = f.repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
         text.replace("\n---", "\n## Known gaps\nNone.\n\n---"),
     )
     .unwrap();
-    support::planning::commit(&f.repo, &format!(".adlc/changes/{run}"));
+    support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
     let reply = f.done_plan();
     refused(&reply, "not-ready");
     let refusal = format!(
@@ -732,6 +739,7 @@ fn intent_file_is_quoted_capped_and_scrubbed() {
 fn approval_prompt_shows_owner_and_intent_source() {
     let mut f = Fixture::new("existing-approval-prompt", "Add CSV export for invoices");
     let (run, reply) = f.approval();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let prompt = reply["questions"][0]["text"].as_str().unwrap();
     for expected in [
         "Base:",
@@ -743,7 +751,11 @@ fn approval_prompt_shows_owner_and_intent_source() {
         assert!(prompt.contains(expected), "{prompt}");
     }
     let ticket: Value = serde_json::from_slice(
-        &std::fs::read(f.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+        &std::fs::read(
+            f.repo
+                .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(ticket["existingWork"]["head"], f.head);
@@ -868,13 +880,16 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
 fn planner_cannot_edit_existing_work_field() {
     let mut f = Fixture::new("existing-planner-field", "Add CSV export for invoices");
     let run = f.start();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     f.ask("done", json!({}));
     f.write_plan(&run);
-    let path = f.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let path = f
+        .repo
+        .join(format!(".adlc/changes/{run_folder}/ticket.json"));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     ticket["existingWork"] = json!({"base":"forged"});
     std::fs::write(&path, ticket.to_string()).unwrap();
-    support::planning::commit(&f.repo, &format!(".adlc/changes/{run}"));
+    support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
     let reply = f.done_plan();
     assert_eq!(reply["step"], "questions", "{reply}");
     let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -978,13 +993,16 @@ fn person_approval_opens_base_proof() {
 fn intent_answer_is_bound_to_intent_before_approval() {
     let mut f = Fixture::new("existing-d1-ticket", "wip");
     let run = f.start();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     f.ask("done", json!({}));
     let answer = "People need monthly invoice exports";
     f.ask("answer", json!({"question":"D1","text":answer}));
     f.write_plan(&run);
     let reply = f.done_plan();
     assert_eq!(reply["step"], "questions", "{reply}");
-    let path = f.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let path = f
+        .repo
+        .join(format!(".adlc/changes/{run_folder}/ticket.json"));
     let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(ticket["decisions"][0]["id"], "D1");
     assert_eq!(ticket["decisions"][0]["answer"], answer);
@@ -1016,6 +1034,7 @@ fn eval_script_preserves_intent_provenance_and_can_stop() {
         )
         .unwrap();
         let run = f.start();
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         let reply = f.ask("done", json!({}));
         assert_eq!(reply["waitingFor"], "agent", "{reply}");
         assert!(reply["questions"].is_null(), "{reply}");
@@ -1030,7 +1049,9 @@ fn eval_script_preserves_intent_provenance_and_can_stop() {
             f.write_plan(&run);
             let reply = f.done_plan();
             assert_eq!(reply["step"], "questions", "{reply}");
-            let path = f.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+            let path = f
+                .repo
+                .join(format!(".adlc/changes/{run_folder}/ticket.json"));
             let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
             assert_eq!(ticket["decisions"][0]["answer"], answer);
             assert_eq!(ticket["decisions"][0]["by"], "eval");
@@ -1046,10 +1067,11 @@ fn eval_script_preserves_intent_provenance_and_can_stop() {
 fn merge_commit_with_code_before_approval_is_refused() {
     let mut f = Fixture::new("existing-evil-merge", "Add CSV export for invoices");
     let run = f.start();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let head = git(&f.repo, &["rev-parse", "HEAD"]);
     git(&f.repo, &["checkout", "-q", "-b", "side"]);
-    let spec = format!(".adlc/changes/{run}/spec.md");
-    std::fs::create_dir_all(f.repo.join(format!(".adlc/changes/{run}"))).unwrap();
+    let spec = format!(".adlc/changes/{run_folder}/spec.md");
+    std::fs::create_dir_all(f.repo.join(format!(".adlc/changes/{run_folder}"))).unwrap();
     std::fs::write(f.repo.join(&spec), "draft\n").unwrap();
     git(&f.repo, &["add", &spec]);
     git(&f.repo, &["commit", "-q", "-m", "side"]);

@@ -38,6 +38,7 @@ fn an_unreadable_link_reaches_the_owner_contract() {
         json!({"request": format!("Export synthetic rows like the prototype at {LINK}")}),
     );
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let listed = repo.0.join(format!(".git/adlc-next/runs/{run}/links.txt"));
     let list = std::fs::read_to_string(&listed).unwrap();
     assert!(
@@ -52,9 +53,9 @@ fn an_unreadable_link_reaches_the_owner_contract() {
     .unwrap();
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
-    std::fs::create_dir_all(repo.0.join(format!(".adlc/changes/{run}"))).unwrap();
+    std::fs::create_dir_all(repo.0.join(format!(".adlc/changes/{run_folder}"))).unwrap();
     repo.commit(
-        &format!(".adlc/changes/{run}/ticket.json"),
+        &format!(".adlc/changes/{run_folder}/ticket.json"),
         &ticket.to_string(),
     );
     let spec = include_str!("../../../adlc-ticket/tests/fixtures/specs/listed.md").replacen(
@@ -62,7 +63,7 @@ fn an_unreadable_link_reaches_the_owner_contract() {
         &format!("## Appendix\n\n### Links\n- `{LINK}`: unreadable, it asks for a sign-in.\n\n"),
         1,
     );
-    repo.commit(&format!(".adlc/changes/{run}/spec.md"), &spec);
+    repo.commit(&format!(".adlc/changes/{run_folder}/spec.md"), &spec);
 
     let asked = ask(&mut serve, &mut id, "done", json!({}));
     assert_eq!(asked["step"], "plan", "{asked}");

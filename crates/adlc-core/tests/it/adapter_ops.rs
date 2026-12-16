@@ -709,8 +709,9 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
     )]);
     let started = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&model.repo, run);
-    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")),
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")),
         json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
     let reply = model.one(Call::send("turn-ended"));
@@ -801,6 +802,7 @@ fn duplicate_away_wakes_report_answers_only_once() {
 fn spent_away_failure_opens_one_owner_handover() {
     use support::model::Call;
     let (mut model, run, _) = support::planning::waiting_away("spent-away-settings", "5m");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     model.replay(vec![Call::write(".git/personal/settings.json", "{")]);
     let path = model
         .repo
@@ -877,7 +879,12 @@ fn spent_away_failure_opens_one_owner_handover() {
     let state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(state["nudges"].get("questions").is_none(), "{state}");
     let ticket: Value = serde_json::from_slice(
-        &std::fs::read(model.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(ticket["decisions"][0]["answer"], "TSV", "{ticket}");
@@ -1029,8 +1036,9 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
     )]);
     let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
     let run = start["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&model.repo, run);
-    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")), json!([
         {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
         {"id":"D2","text":"Which header?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Readable."}
     ]).to_string()).unwrap();
@@ -1066,7 +1074,12 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
     assert_eq!(state["answers"][0]["question"], "D1", "{state}; {reply}");
     assert_eq!(state["questions"][0]["id"], "D2");
     let ticket: Value = serde_json::from_slice(
-        &std::fs::read(model.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+        &std::fs::read(
+            model
+                .repo
+                .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(ticket["decisions"][0]["id"], "D1");
@@ -1182,8 +1195,9 @@ fn away_partial_failure_notifies_a_new_wait() {
         json!({"request":"Export rows", "capabilities":{"notifications":true}}),
     ));
     let run = start["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&model.repo, run);
-    std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
+    std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")), json!([
         {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
         {"id":"D2","text":"Which header?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Readable."}
     ]).to_string()).unwrap();
@@ -1262,8 +1276,9 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
         )]);
         let start = model.one(Call::send_with("start", json!({"request":"Export rows"})));
         let run = start["run"].as_str().unwrap();
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         support::planning::write_plan(&model.repo, run);
-        std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
+        std::fs::write(model.repo.join(format!(".adlc/changes/{run_folder}/questions.json")), json!([
             {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
             {"id":"D2","text":"Which header?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Readable."}
         ]).to_string()).unwrap();
@@ -1306,7 +1321,12 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
         assert_eq!(state["answers"][0]["by"], "away", "{op}: {state}");
         assert_eq!(state["questions"][0]["id"], "D2", "{op}: {state}");
         let ticket: Value = serde_json::from_slice(
-            &std::fs::read(model.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+            &std::fs::read(
+                model
+                    .repo
+                    .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+            )
+            .unwrap(),
         )
         .unwrap();
         assert_eq!(ticket["decisions"][0]["id"], "D1", "{op}: {ticket}");

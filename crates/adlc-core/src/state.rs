@@ -338,6 +338,10 @@ pub struct RunState {
     )]
     pub named_issue: Option<NamedIssue>,
     pub run: String,
+    /// The name of the run's folder under `.adlc/changes/`, set once at start (contract §2,
+    /// "Run folders"). Older runs have none: their folder is named by the run id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     pub request: String,
     pub branch: Option<String>,
     pub session: String,
@@ -577,6 +581,23 @@ fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
 }
 
 impl RunState {
+    /// The name of the run's folder under `.adlc/changes/`. A recorded name that is not a valid
+    /// folder of this run falls back to the run id, so no other name reaches a path.
+    pub fn folder(&self) -> &str {
+        self.folder
+            .as_deref()
+            .filter(|folder| {
+                adlc_evidence::run_folder::valid(folder)
+                    && adlc_evidence::run_folder::belongs(folder, &self.run)
+            })
+            .unwrap_or(&self.run)
+    }
+
+    /// The run's handle, such as `ABC-12`, `#242` or `t-k7q2mp`. Older runs show their id.
+    pub fn handle(&self) -> String {
+        adlc_evidence::run_folder::folder_handle(self.folder()).unwrap_or_else(|| self.run.clone())
+    }
+
     /// Records when and at which step the run stopped, for the decision record.
     pub(crate) fn mark_stopped(&mut self, step: Option<String>) {
         self.stopped_at = Some(crate::engine::now_millis());
@@ -679,6 +700,93 @@ pub fn runs_dir(common_dir: &Path) -> PathBuf {
 /// [`crate::ids::is_ticket_id`].
 pub fn run_dir(common_dir: &Path, run: &str) -> PathBuf {
     runs_dir(common_dir).join(run)
+}
+
+/// The name of the run's folder under `.adlc/changes/`, from its run state (contract §2, "Run
+/// folders"). A run without a readable state uses its id.
+pub fn folder_of(common_dir: &Path, run: &str) -> String {
+    load(common_dir, run).map_or_else(|_| run.to_string(), |st| st.folder().to_string())
+}
+
+/// The folder of `run` under `.adlc/changes/` for a checkout at `top`: the folder that the run's
+/// state records, else the one in the working tree, else the run id.
+pub fn folder_at(top: &Path, run: &str) -> String {
+    if let Ok(repo) = crate::git::discover(top)
+        && let Ok(st) = load(&repo.common_dir, run)
+    {
+        return st.folder().to_string();
+    }
+    adlc_evidence::run_folder::in_worktree(top, run).unwrap_or_else(|| run.to_string())
+}
+
+/// [`folder_of`] for the run whose state folder is `dir`.
+/// The readable handle of the run whose state is in `dir`, such as `ABC-12`. `None` for a run
+/// whose folder is its id, and for a run without a readable state.
+pub fn readable_handle_in_dir(dir: &Path, run: &str) -> Option<String> {
+    let st = load_from_dir(dir, run).ok()?;
+    adlc_evidence::run_folder::folder_handle(st.folder())
+}
+
+pub fn folder_in_dir(dir: &Path, run: &str) -> String {
+    load_from_dir(dir, run).map_or_else(|_| run.to_string(), |st| st.folder().to_string())
+}
+
+/// The id of the run in this clone whose folder under `.adlc/changes/` is `folder`. A folder
+/// named by a run id is that run. A readable folder name is the run whose state records it.
+pub fn run_for_folder(common_dir: &Path, folder: &str) -> Option<String> {
+    if crate::ids::is_ticket_id(folder) {
+        return Some(folder.to_string());
+    }
+    if !adlc_evidence::run_folder::valid(folder) {
+        return None;
+    }
+    let entries = std::fs::read_dir(runs_dir(common_dir)).ok()?;
+    entries
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|id| crate::ids::is_ticket_id(id))
+        .filter(|id| adlc_evidence::run_folder::belongs(folder, id))
+        .find(|id| load(common_dir, id).is_ok_and(|st| st.folder() == folder))
+}
+
+/// The run that the text after `--run` names: a run id, or the handle, code or folder name of
+/// one run in the store (contract §2, "Run folders"). Text that names no run in the store comes
+/// back as it is, so the caller refuses it as an unknown run. Text that names more than one run
+/// is a usage error that lists them.
+pub fn select_run(common_dir: &Path, text: &str) -> Result<String, String> {
+    if crate::ids::is_ticket_id(text) {
+        return Ok(text.to_string());
+    }
+    let mut found: Vec<(String, String)> = std::fs::read_dir(runs_dir(common_dir))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter(|id| crate::ids::is_ticket_id(id))
+        .filter_map(|id| {
+            let folder = load(common_dir, &id).ok()?.folder().to_string();
+            adlc_evidence::run_folder::selects(text, &id, &folder).then_some((id, folder))
+        })
+        .collect();
+    found.sort();
+    match found.as_slice() {
+        [] => Ok(text.to_string()),
+        [(id, _)] => Ok(id.clone()),
+        many => Err(format!(
+            "--run {text} names more than one run: {}. Pass one run id or folder name.",
+            many.iter()
+                .map(|(id, folder)| format!("{id} ({folder})"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The folder of `run` under `.adlc/changes/` in the tree of `commit`: the one folder whose
+/// ticket holds the run id. Without one, the run id names it, as for older runs.
+pub fn folder_in_tree(top: &Path, commit: &str, run: &str) -> String {
+    match adlc_evidence::run_folder::in_tree(top, commit, run).as_deref() {
+        Ok([folder]) => folder.clone(),
+        _ => run.to_string(),
+    }
 }
 
 const STATE_FILE: &str = "state.json";
@@ -1477,6 +1585,7 @@ mod tests {
             stopped: None,
             existing_work: None,
             named_issue: None,
+            folder: None,
             run: "T-0000000000000000000000000A".into(),
             request: "do a thing".into(),
             branch: Some("main".into()),

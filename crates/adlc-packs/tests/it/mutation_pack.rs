@@ -245,6 +245,7 @@ fn step_ctx<'a>(top: &'a Path, state: &'a Path) -> adlc_packs::steps::Ctx<'a> {
     adlc_packs::steps::Ctx {
         top,
         run: "T-00000000000000000000000000",
+        folder: "T-00000000000000000000000000",
         run_dir: state,
         deadline: Instant::now() + adlc_packs::steps::STEP_BUDGET,
         tests_required: true,

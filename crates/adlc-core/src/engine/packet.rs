@@ -85,8 +85,8 @@ impl Engine {
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
-                step.instruction_for(&st.run),
-                step.may_write_for(&st.run),
+                step.instruction_for(&st.run, st.folder()),
+                step.may_write_for(&st.run, st.folder()),
             ),
             None if st.status == RunStatus::Stopped => (
                 Value::Null,
@@ -200,6 +200,7 @@ impl Engine {
             eval: self.eval.as_ref(),
             top: &repo.top,
             run: &st.run,
+            folder: st.folder(),
             state_dir: &state_dir,
             answers: &st.answers,
             on_done: false,
@@ -218,7 +219,7 @@ impl Engine {
             // List only the test globs of the packs this run's changes use.
             may_write = adlc_packs::steps::may_write_mutation_in_use(&repo.top, &state_dir)
                 .iter()
-                .map(|glob| crate::steps::fill(glob, &st.run))
+                .map(|glob| crate::steps::fill(glob, &st.run, st.folder()))
                 .collect();
             may_write.extend(adlc_packs::steps::test_data_globs(&repo.top, &state_dir));
         }
@@ -262,10 +263,13 @@ impl Engine {
         );
         if existing_build {
             let items = state_dir.join(crate::premortem_step::ITEMS_FILE);
-            instruction = existing_build_brief.replace("{run}", &st.run).replace(
-                "{premortemFile}",
-                &crate::path_text::run_path(&items).to_string_lossy(),
-            );
+            instruction = existing_build_brief
+                .replace("{run}", &st.run)
+                .replace("{folder}", st.folder())
+                .replace(
+                    "{premortemFile}",
+                    &crate::path_text::run_path(&items).to_string_lossy(),
+                );
         }
         let review_rebuild =
             step == "build" && crate::build_steps::reopened_after_review(&state_dir, st.open);
@@ -295,6 +299,7 @@ impl Engine {
                 eval: self.eval.as_ref(),
                 top: &repo.top,
                 run: &st.run,
+                folder: st.folder(),
                 state_dir: &state_dir,
                 answers: &st.answers,
                 on_done: false,
@@ -650,6 +655,7 @@ impl Engine {
                 crate::planning::issue_brief_with_links(
                     d,
                     &st.run,
+                    st.folder(),
                     &st.request,
                     &state_dir,
                     &shape,
@@ -667,6 +673,7 @@ impl Engine {
                 crate::planning::brief_with_issue_context(
                     d,
                     &st.run,
+                    st.folder(),
                     &st.request,
                     &state_dir.join("request.txt"),
                     &shape,
@@ -680,6 +687,7 @@ impl Engine {
                 crate::planning::brief_with_issue_context(
                     d,
                     &st.run,
+                    st.folder(),
                     &st.request,
                     &state_dir.join("request.txt"),
                     &shape,
@@ -692,6 +700,7 @@ impl Engine {
             } else {
                 d.brief_with_context(
                     &st.run,
+                    st.folder(),
                     &st.request,
                     &state_dir.join("request.txt"),
                     &shape,

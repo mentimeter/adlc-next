@@ -191,7 +191,7 @@ pub(crate) fn rebase(
             "Call next to continue the run on its base.",
         ));
     };
-    let folder = format!(".adlc/changes/{}", st.run);
+    let folder = format!(".adlc/changes/{}", st.folder());
     crate::statements::require_clean_outside(
         repo,
         "rebase",
@@ -249,7 +249,7 @@ pub(crate) fn rebase(
         ));
     }
     let changed = changed_paths(&repo.top, &from, &to)?;
-    let rules = changed_rules(&changed, &st.run);
+    let rules = changed_rules(&changed, st.folder());
     if !rules.is_empty() {
         let listed: Vec<&str> = rules.iter().map(String::as_str).collect();
         return Err(refuse(

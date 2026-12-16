@@ -413,9 +413,10 @@ fn run_ab(
 }
 
 /// The original existing work must not acquire new non-metadata work after its head.
+/// `folder` names the run folder under `.adlc/changes`.
 pub fn only_run_metadata_between(
     top: &std::path::Path,
-    run: &str,
+    folder: &str,
     base: &str,
     head: &str,
 ) -> Result<bool, PackError> {
@@ -443,7 +444,7 @@ pub fn only_run_metadata_between(
     }
     let history = std::str::from_utf8(&history.stdout)
         .map_err(|e| error(format!("Invalid existing-work history: {e}.")))?;
-    let prefix = format!(".adlc/changes/{run}/");
+    let prefix = format!(".adlc/changes/{folder}/");
     for line in history.lines() {
         let mut ids = line.split_whitespace();
         let commit = ids
@@ -499,8 +500,8 @@ pub fn only_run_metadata_between(
 
 /// The core supplies its checked merge-base and the same context as test-first.
 pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
-    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-    let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.run);
+    test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
+    let ticket_path = format!(".adlc/changes/{}/ticket.json", ctx.folder);
     let ticket =
         adlc_ticket::ticket::load(&ctx.top.join(&ticket_path), ctx.run).map_err(steps::problems)?;
     let packs = manifest::builtin()?;
@@ -624,7 +625,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     }
     tree.validate_tests(&proof.tests)?;
     frozen.unchanged(ctx.top, "base-proof")?;
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     proof.run_a = exit_code(a.exit);
     proof.run_b = exit_code(b.exit);
     Ok(proof)

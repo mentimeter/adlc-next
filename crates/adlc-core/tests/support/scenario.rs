@@ -97,7 +97,10 @@ impl Scenario {
         .unwrap();
         ticket["id"] = json!(scenario.run);
         ticket["tests"] = json!({"required":required,"skipReason":reason});
-        let dir = scenario.top.join(format!(".adlc/changes/{}", scenario.run));
+        let dir = scenario.top.join(format!(
+            ".adlc/changes/{}",
+            adlc_evidence::run_folder::name(&scenario.run, None)
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("ticket.json"), ticket.to_string()).unwrap();
         scenario.spec("cargo test --offline", &super::file_check("NOTES.md"));
@@ -139,7 +142,7 @@ impl Scenario {
         self.top.join(".git/adlc-next/runs").join(&self.run)
     }
     pub fn spec(&self, first: &str, second: &str) {
-        std::fs::write(self.top.join(format!(".adlc/changes/{}/spec.md", self.run)),
+        std::fs::write(self.top.join(format!(".adlc/changes/{}/spec.md", adlc_evidence::run_folder::name(&self.run, None))),
             format!("# Shipping\n\n## Intent\nKeep checks core-driven.\n\n## Done when\nTests pass.\nNotes exist.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{first}`\nCheck 2: `{second}`\n")).unwrap();
     }
 }

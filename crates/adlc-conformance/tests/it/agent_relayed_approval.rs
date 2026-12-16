@@ -34,7 +34,8 @@ fn approval_packet_with_prompt(
         json!({"request":"Export synthetic rows","capabilities":{"approvalPrompt":prompt}}),
     );
     let run = started["run"].as_str().unwrap().to_owned();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -236,6 +237,7 @@ fn stale_id_after_plan_revision_names_current_id_and_signs_nothing() {
     let mut serve =
         Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
     let (run, packet) = approval_packet(&repo, &mut serve);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let old_id = packet["questions"][0]["id"].as_str().unwrap();
     let change = ask(
         &mut serve,
@@ -251,7 +253,7 @@ fn stale_id_after_plan_revision_names_current_id_and_signs_nothing() {
         json!({"question":followup,"text":"Keep rows compact"}),
     );
     assert_eq!(answered["ok"], true, "{answered}");
-    let spec = format!(".adlc/changes/{run}/spec.md");
+    let spec = format!(".adlc/changes/{run_folder}/spec.md");
     let path = repo.0.join(&spec);
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
@@ -300,8 +302,9 @@ fn changed_covered_plan_cannot_use_an_open_old_question() {
     let mut serve =
         Serve::start_with_env(&bin, &repo.0, &[("ADLC_NEXT_STEP_TABLE", "builtin")]).unwrap();
     let (run, packet) = approval_packet(&repo, &mut serve);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let id = packet["questions"][0]["id"].as_str().unwrap();
-    let spec = format!(".adlc/changes/{run}/spec.md");
+    let spec = format!(".adlc/changes/{run_folder}/spec.md");
     let path = repo.0.join(&spec);
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(

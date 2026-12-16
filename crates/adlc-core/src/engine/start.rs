@@ -237,12 +237,24 @@ fn failed_start_refs_note(
 }
 
 /// Makes the folder of a new run. A folder that exists means an id clash, so
-/// a new id is minted.
-fn new_run_dir(common_dir: &Path) -> Result<(String, PathBuf), Refusal> {
+/// a new id is minted. An id whose code a change folder in `top` already uses is
+/// skipped too, so each run folder belongs to one run (contract §2, "Run folders").
+fn new_run_dir(common_dir: &Path, top: &Path) -> Result<(String, PathBuf), Refusal> {
     let runs = state::runs_dir(common_dir);
     std::fs::create_dir_all(&runs).map_err(|e| state_io(&runs, &e))?;
+    let folders: Vec<String> = std::fs::read_dir(top.join(".adlc").join("changes"))
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
     for _ in 0..8 {
         let run = ids::new_ticket_id();
+        if folders
+            .iter()
+            .any(|folder| adlc_evidence::run_folder::belongs(folder, &run))
+        {
+            continue;
+        }
         let dir = runs.join(&run);
         match std::fs::create_dir(&dir) {
             Ok(()) => return Ok((run, dir)),
@@ -774,7 +786,7 @@ impl Engine {
             })
         };
         check_start_git_deadline(phased).map_err(&report_repair)?;
-        let (run, dir) = new_run_dir(&repo.common_dir).map_err(&report_repair)?;
+        let (run, dir) = new_run_dir(&repo.common_dir, &repo.top).map_err(&report_repair)?;
         // This fresh ticket's folder was created exclusively by this start, so its
         // new refs belong to it. Refs already present in the snapshot are never touched.
         let before = adlc_evidence::local_refs(&repo.top, &run);
@@ -801,6 +813,7 @@ impl Engine {
                 last_notified_moment: None,
                 existing_work,
                 named_issue: None,
+                folder: Some(crate::named_issue::folder_name(&run, &request)),
                 run,
                 request,
                 branch: Some(branch.clone()),

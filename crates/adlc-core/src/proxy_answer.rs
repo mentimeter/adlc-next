@@ -269,6 +269,7 @@ fn planner_question(repo: &Repo, st: &RunState, id: &str) -> bool {
     let Ok(plan) = adlc_ticket::plan::check_plan(
         &repo.top,
         &st.run,
+        st.folder(),
         &adlc_ticket::program::Lookup::from_env(&repo.top),
     ) else {
         return false;

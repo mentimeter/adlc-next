@@ -20,7 +20,8 @@ fn run(repo: &Path, args: &[&str]) -> (i32, Value) {
 }
 
 fn note(repo: &Path, run: &str, step: &str) {
-    let path = repo.join(format!(".adlc/changes/{run}/{step}.md"));
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let path = repo.join(format!(".adlc/changes/{run_folder}/{step}.md"));
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "Synthetic note\n").unwrap();
 }

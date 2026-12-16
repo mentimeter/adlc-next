@@ -41,16 +41,18 @@ impl BuilderRun {
         assert_eq!(started["step"], "plan", "{started}");
         support::planning::write_plan(&fixture.top, &fixture.run);
         if !test_first {
-            let path = fixture
-                .top
-                .join(format!(".adlc/changes/{}/ticket.json", fixture.run));
+            let path = fixture.top.join(format!(
+                ".adlc/changes/{}/ticket.json",
+                adlc_evidence::run_folder::name(&fixture.run, None)
+            ));
             let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
             ticket["signals"] = json!([]);
             std::fs::write(path, ticket.to_string()).unwrap();
         }
-        let spec = fixture
-            .top
-            .join(format!(".adlc/changes/{}/spec.md", fixture.run));
+        let spec = fixture.top.join(format!(
+            ".adlc/changes/{}/spec.md",
+            adlc_evidence::run_folder::name(&fixture.run, None)
+        ));
         std::fs::write(spec, format!("# Ready\n\n## Intent\nReturn true when ready.\n\n## Done when\nReady is true.\nThe package stays valid.\n\n## Out of scope\n- Other behavior.\n\n{changed_tests}---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\nCheck 2: `git rev-parse --is-inside-work-tree`\n")).unwrap();
         commit(&fixture.top);
         let mut planned = fixture.ask("s", "done", json!({}));
@@ -395,7 +397,10 @@ fn minimal_test_rewrite_escalates_to_a_plan_and_build() {
             .is_empty()
     );
     support::planning::write_plan(&f.top, &f.run);
-    let spec = f.top.join(format!(".adlc/changes/{}/spec.md", f.run));
+    let spec = f.top.join(format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&f.run, None)
+    ));
     std::fs::write(
         &spec,
         support::planning::SPEC.replace("cargo test", "git --version"),

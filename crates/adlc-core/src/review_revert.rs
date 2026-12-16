@@ -86,6 +86,7 @@ pub(crate) fn on_last_try(
         &repo.top,
         &dir,
         &st.run,
+        st.folder(),
         Kind::for_step(review),
         check,
         at,

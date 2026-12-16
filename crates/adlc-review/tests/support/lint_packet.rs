@@ -112,7 +112,7 @@ fn lint_listing_is_rebuilt_from_the_reviewed_tree_and_scrubbed() {
     );
     repo.write("src/sample.ts", "run();\n");
     let rebuilt = Packet::between(
-        &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
+        &repo.top, &repo.base, &repo.base, &packet.to, RUN, RUN, 1, &packet.to,
     )
     .unwrap();
     assert_eq!(rebuilt.render().unwrap(), packet.render().unwrap());
@@ -177,7 +177,7 @@ fn run_data_ignores_survive_padding_with_scrubbed_reasons_and_multiple_rules() {
         );
         assert!(!packet.render().unwrap().contains(&secret));
         let rebuilt = Packet::between(
-            &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
+            &repo.top, &repo.base, &repo.base, &packet.to, RUN, RUN, 1, &packet.to,
         )
         .unwrap();
         assert_eq!(packet.render().unwrap(), rebuilt.render().unwrap());
@@ -291,7 +291,7 @@ fn files_the_lint_could_not_finish_are_named_in_the_packet() {
         serde_json::json!(["src/sample.ts"])
     );
     let rebuilt = Packet::between(
-        &repo.top, &repo.base, &repo.base, &packet.to, RUN, 1, &packet.to,
+        &repo.top, &repo.base, &repo.base, &packet.to, RUN, RUN, 1, &packet.to,
     )
     .unwrap();
     assert_eq!(rebuilt.render().unwrap(), packet.render().unwrap());

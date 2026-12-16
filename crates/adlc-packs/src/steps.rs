@@ -34,6 +34,8 @@ pub struct ExistingWork {
 pub struct Ctx<'a> {
     pub top: &'a Path,
     pub run: &'a str,
+    /// The name of the run's folder under `.adlc/changes/` (contract §2, "Run folders").
+    pub folder: &'a str,
     pub run_dir: &'a Path,
     pub deadline: Instant,
     /// The run may require tests even when its saved planning ticket did not.
@@ -112,7 +114,7 @@ pub fn statement_replaced_checks(
 
 /// Check the sealed ticket.
 pub fn verify_ticket(ctx: &Ctx) -> Result<(), PackError> {
-    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)
+    test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
 /// Rebuild scope evidence from the checked tree and the run's config.
@@ -237,8 +239,8 @@ pub fn test_first(ctx: &Ctx) -> Verdict {
 /// match its seal, and the core locks it as any passed `test-first` does.
 pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
-        test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+        test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
+        test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
     })())
 }
 pub fn test_first_on_base(
@@ -252,7 +254,7 @@ fn test_first_check(
     ctx: &Ctx,
     base: Option<(&str, bool)>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
-    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     // Only the test command of this check names the tests that failed before the change.
     crate::test_failure::clear_before(ctx.run_dir)?;
     let ticket = ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
@@ -325,7 +327,7 @@ fn test_first_check(
     frozen.unchanged(ctx.top, "the test command")?;
     let proof = proof?;
     test_file_checks(ctx, packs, &tests, &frozen, true)?;
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     Ok(proof)
 }
 
@@ -1110,22 +1112,22 @@ pub(crate) fn without_tests(ctx: &Ctx, ticket: &serde_json::Value) -> Result<(),
             "Dispatch the planner to say in tests.skipReason why no failing test is needed, or set tests.required to true, then call done.",
         ));
     }
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
 /// The check of the core-verified config-only exception, without a test claim.
 pub(crate) fn config_only(ctx: &Ctx, head: &str) -> Result<(), PackError> {
     config::test_command(ctx.top, config::At::Run(ctx.run_dir))?;
-    let ticket = format!(".adlc/changes/{}/ticket.json", ctx.run);
+    let ticket = format!(".adlc/changes/{}/ticket.json", ctx.folder);
     test_record::verify_committed_metadata(ctx.top, head, ".adlc/config.json", false)?;
     test_record::verify_committed_metadata(ctx.top, head, &ticket, true)?;
-    test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+    test_record::lock_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
 /// The check before build when the run does not require a test-first step.
 pub fn prepare_without_test_first(ctx: &Ctx) -> Verdict {
     verdict((|| {
-        test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+        test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
         let ticket =
             ticket::load(&change_dir(ctx).join("ticket.json"), ctx.run).map_err(problems)?;
         if ctx.tests_required || ticket["tests"]["required"] != false {
@@ -2095,7 +2097,7 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     if !adlc_evidence::object_id(&commit) {
         return Err(unreadable("the run log names no commit"));
     }
-    let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.run);
+    let object = format!("{commit}:.adlc/changes/{}/spec.md", ctx.folder);
     let output = changes::git(ctx.top, &["cat-file", "blob", &object])?;
     if !output.status.success() {
         return Err(unreadable("git cannot find it"));
@@ -2886,7 +2888,7 @@ pub fn may_write_mutation() -> &'static [&'static str] {
     static GLOBS: OnceLock<Vec<&'static str>> = OnceLock::new();
     GLOBS.get_or_init(|| {
         let mut globs = may_write_test_first().to_vec();
-        globs.push(".adlc/changes/{run}/mutation.json");
+        globs.push(".adlc/changes/{folder}/mutation.json");
         globs
     })
 }
@@ -2911,7 +2913,7 @@ pub fn may_write_mutation_in_use(top: &Path, run_dir: &Path) -> Vec<String> {
     if globs.is_empty() {
         return all();
     }
-    globs.push(".adlc/changes/{run}/mutation.json".into());
+    globs.push(".adlc/changes/{folder}/mutation.json".into());
     globs
 }
 fn sorted_test_files<'a>(packs: impl IntoIterator<Item = &'a manifest::Pack>) -> Vec<String> {

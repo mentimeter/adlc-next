@@ -21,6 +21,7 @@ fn check(question: Value) -> Result<plan::Progress, plan::CheckError> {
     plan::check_step(
         &top,
         run,
+        run,
         &state,
         &[],
         &Lookup::from_env(&top),

@@ -728,16 +728,28 @@ fn quote(value: &str) -> String {
     }
 }
 
-/// The `worktree` name of an OpenChamber move: the issue number, then at most four words of the
-/// request's first line, in lower case and joined by `-`, such as `242-export-all-rows`. Links
-/// and issue references give no words. `None` when nothing is left.
+/// The `worktree` name of an OpenChamber move: the issue, then at most four words of the
+/// request's first line, in lower case and joined by `-`, such as `abc-12-export-all-rows` or
+/// `242-export-all-rows`. The issue is the Linear key, else the GitHub issue number. Links and
+/// issue references give no words. `None` when nothing is left.
 pub fn worktree_name(request: &str) -> Option<String> {
     let line =
         crate::settings::scrub_title(crate::settings::first_title_line(request.trim_start()));
-    let issue = crate::session_title::issue_number(&line).map(|number| number.to_string());
+    let linear = crate::named_issue::linear(&line).map(|issue| issue.reference);
+    let is_key = |token: &str| {
+        linear.as_deref().is_some_and(|key| {
+            token
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric())
+                .eq_ignore_ascii_case(key)
+        })
+    };
+    let issue = match &linear {
+        Some(key) => Some(key.to_ascii_lowercase()),
+        None => crate::session_title::issue_number(&line).map(|number| number.to_string()),
+    };
     let words = line
         .split_whitespace()
-        .filter(|token| !token.contains("://") && !token.starts_with('#'))
+        .filter(|token| !token.contains("://") && !token.starts_with('#') && !is_key(token))
         .flat_map(|token| token.split(|c: char| !c.is_ascii_alphanumeric()))
         .filter(|word| !word.is_empty())
         .map(str::to_ascii_lowercase)
@@ -1075,6 +1087,11 @@ mod tests {
                 Some("242-export-all-rows-for"),
             ),
             ("#242 Export rows", Some("242-export-rows")),
+            ("abc-12", Some("abc-12")),
+            (
+                "Export rows https://linear.app/acme/issue/ABC-12 for #242",
+                Some("abc-12-export-rows-for"),
+            ),
             (
                 "Fix https://github.com/acme/app/issues/77 now",
                 Some("77-fix-now"),

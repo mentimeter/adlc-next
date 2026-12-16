@@ -276,7 +276,8 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// The path of the note that a builtin stub step wants.
 pub fn note_path(run: &str, step: &str) -> String {
-    format!(".adlc/changes/{run}/{step}.md")
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    format!(".adlc/changes/{run_folder}/{step}.md")
 }
 
 /// Asserts `reply` is a root step packet with exactly the fields of contract 7.2.

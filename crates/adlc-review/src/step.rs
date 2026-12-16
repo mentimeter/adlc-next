@@ -138,6 +138,8 @@ pub struct Context<'a> {
     pub top: &'a Path,
     pub run_dir: &'a Path,
     pub run: &'a str,
+    /// The name of the run's folder under `.adlc/changes/` (contract §2, "Run folders").
+    pub folder: &'a str,
     pub base: &'a str,
     pub reviewers: Vec<String>,
     pub may_write: Vec<String>,
@@ -222,7 +224,7 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     }
     if state.phase == Phase::Verifying {
         brief.push_str(&format!(
-            " Write verifier output to `.adlc/changes/{{run}}/{}`, not the core state folder.",
+            " Write verifier output to `.adlc/changes/{{folder}}/{}`, not the core state folder.",
             kind.file("-verdicts.json")
         ));
     }
@@ -259,19 +261,20 @@ fn reviewer_handoffs(dir: &Path, state: &State) -> Vec<Handoff> {
 fn packet_file(id: &str) -> String {
     format!("review-packet-{id}.txt")
 }
-pub fn may_write(dir: &Path, run: &str) -> Result<Vec<String>> {
-    may_write_kind(dir, run, Kind::Review)
+/// The files a review step may write. `folder` names the run folder under `.adlc/changes`.
+pub fn may_write(dir: &Path, folder: &str) -> Result<Vec<String>> {
+    may_write_kind(dir, folder, Kind::Review)
 }
-pub fn may_write_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
+pub fn may_write_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(match state::load_kind(dir, kind)? {
         Some(state) if state.phase == Phase::Answering => waiting_reviewers(&state)
             .iter()
-            .map(|id| answer_path(run, state.round, id))
+            .map(|id| answer_path(folder, state.round, id))
             .collect(),
         Some(state) if state.phase == Phase::Fixing => state.may_write,
         Some(state) if state.phase == Phase::Verifying => {
             vec![format!(
-                ".adlc/changes/{run}/{}",
+                ".adlc/changes/{folder}/{}",
                 kind.file("-verdicts.json")
             )]
         }
@@ -324,15 +327,15 @@ fn clear_restore(dir: &Path, kind: Kind) -> Result<()> {
         _ => Ok(()),
     }
 }
-pub fn frozen_kind(dir: &Path, run: &str, kind: Kind) -> Result<Vec<String>> {
+pub fn frozen_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(state::load_kind(dir, kind)?
-        .map(|state| frozen_for(&state, run))
+        .map(|state| frozen_for(&state, folder))
         .unwrap_or_default())
 }
-fn frozen_for(state: &State, run: &str) -> Vec<String> {
+fn frozen_for(state: &State, folder: &str) -> Vec<String> {
     let mut frozen = state.frozen.clone();
     if matches!(state.phase, Phase::Verifying | Phase::Fixing) {
-        frozen.push(format!(".adlc/changes/{run}/review-r*-*.json"));
+        frozen.push(format!(".adlc/changes/{folder}/review-r*-*.json"));
     }
     frozen
 }
@@ -441,7 +444,7 @@ fn issued_record(dir: &Path, kind: Kind, round: u8, role: &str) -> bool {
 fn verdict_file(ctx: &StepContext) -> PathBuf {
     ctx.top.join(format!(
         ".adlc/changes/{}/{}",
-        ctx.run,
+        ctx.folder,
         ctx.kind.file("-verdicts.json")
     ))
 }
@@ -683,6 +686,7 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         &state.from,
         &state.to,
         ctx.run,
+        ctx.folder,
         state.round,
         &state.documents_from,
     )?;
@@ -819,12 +823,12 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
         packet.add_earlier(
             ctx.top,
             ctx.base,
-            ctx.run,
+            ctx.folder,
             &state.frozen,
             run::system_bytes(
                 ctx.config,
                 &ids,
-                &|id| answer_path(ctx.run, round, id),
+                &|id| answer_path(ctx.folder, round, id),
                 crate::reviewers::TestsData::default(),
                 packet.has_lint_ignores(),
             )?,
@@ -833,12 +837,12 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
             variant.add_earlier(
                 ctx.top,
                 ctx.base,
-                ctx.run,
+                ctx.folder,
                 &state.frozen,
                 run::system_bytes(
                     ctx.config,
                     std::slice::from_ref(id),
-                    &|id| answer_path(ctx.run, round, id),
+                    &|id| answer_path(ctx.folder, round, id),
                     variant.tests_data(),
                     variant.has_lint_ignores(),
                 )?,
@@ -937,8 +941,8 @@ fn waiting_reviewers(state: &State) -> Vec<String> {
         .cloned()
         .collect()
 }
-fn answer_path(run: &str, round: u8, id: &str) -> String {
-    format!(".adlc/changes/{run}/review-r{round}-{id}.json")
+fn answer_path(folder: &str, round: u8, id: &str) -> String {
+    format!(".adlc/changes/{folder}/review-r{round}-{id}.json")
 }
 fn start_harness(
     ctx: &StepContext,
@@ -965,7 +969,7 @@ fn start_harness(
                 ctx.config,
                 packets.for_reviewer(id),
                 id,
-                &answer_path(ctx.run, state.round, id),
+                &answer_path(ctx.folder, state.round, id),
             )
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1085,14 +1089,14 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         }
         [id] => format!(
             "{} changed, commit it",
-            answer_path(ctx.run, state.round, id)
+            answer_path(ctx.folder, state.round, id)
         ),
         _ => "the reviewer answers changed, commit them".to_string(),
     };
     let allowed = state
         .reviewers
         .iter()
-        .map(|id| answer_path(ctx.run, state.round, id))
+        .map(|id| answer_path(ctx.folder, state.round, id))
         .collect::<BTreeSet<_>>();
     let outside = changed
         .iter()
@@ -1109,6 +1113,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
         &state.from,
         &state.to,
         ctx.run,
+        ctx.folder,
         state.round,
         &state.documents_from,
     )?;
@@ -1117,7 +1122,7 @@ fn answer(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let mut problems = Vec::new();
     let mut answers = Vec::new();
     for id in waiting {
-        let path = answer_path(ctx.run, state.round, &id);
+        let path = answer_path(ctx.folder, state.round, &id);
         if !changed.contains(&path) {
             problems.push(Problem {
                 missing: true,
@@ -1241,7 +1246,7 @@ fn incomplete_answers(problems: &[Problem]) -> String {
     )
 }
 fn read_answer(ctx: &StepContext, round: u8, packet: &Packet, id: &str) -> Result<Vec<Finding>> {
-    let path = answer_path(ctx.run, round, id);
+    let path = answer_path(ctx.folder, round, id);
     let cannot_read = || {
         format!(
             "reviewer.{id} answer cannot be read. Dispatch reviewer.{id} again to rewrite {path}, commit it, then call done."
@@ -1348,7 +1353,7 @@ fn conclude(ctx: &StepContext, state: &mut State) -> Result<Action> {
 fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
     let filename = ctx.kind.file("-verdicts.json");
-    let response_path = format!(".adlc/changes/{}/{filename}", ctx.run);
+    let response_path = format!(".adlc/changes/{}/{filename}", ctx.folder);
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
     if changed.iter().any(|path| path != &response_path) {
         return Err(format!(
@@ -1412,6 +1417,7 @@ fn verify(ctx: &StepContext, state: &mut State) -> Result<Action> {
             &state.from,
             &state.to,
             ctx.run,
+            ctx.folder,
             state.round,
             &state.documents_from,
         )?;
@@ -1509,7 +1515,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         ctx.top,
         &state.to,
         &state.may_write,
-        &frozen_for(state, ctx.run),
+        &frozen_for(state, ctx.folder),
     )?;
     if after == state.to {
         return Err(
@@ -1550,7 +1556,7 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
         .map_err(|e| format!("{} {}", e.message, e.next))?
     {
         state.unreviewed_fix = true;
-        let run_data = format!(".adlc/changes/{}/", ctx.run);
+        let run_data = format!(".adlc/changes/{}/", ctx.folder);
         for path in crate::snapshot::paths(ctx.top, &state.to, &after)? {
             if !path.starts_with(&run_data) && !state.fixed_paths.contains(&path) {
                 state.fixed_paths.push(path);

@@ -32,13 +32,14 @@ pub(crate) struct BriefText<'a> {
 
 impl Dispatch {
     /// Preserve the request's whitespace; a bounded excerpt always names its source.
-    pub fn brief_for(&self, run: &str, request: &str, request_file: &Path) -> String {
-        self.brief_for_with_ticket_shape(run, request, request_file, "")
+    pub fn brief_for(&self, run: &str, folder: &str, request: &str, request_file: &Path) -> String {
+        self.brief_for_with_ticket_shape(run, folder, request, request_file, "")
     }
 
     pub fn brief_for_with_ticket_shape(
         &self,
         run: &str,
+        folder: &str,
         request: &str,
         request_file: &Path,
         ticket_shape: &str,
@@ -48,12 +49,13 @@ impl Dispatch {
             context: "",
             rules: "",
         };
-        self.brief_with_context(run, request, request_file, ticket_shape, text)
+        self.brief_with_context(run, folder, request, request_file, ticket_shape, text)
     }
 
     pub(crate) fn brief_with_context(
         &self,
         run: &str,
+        folder: &str,
         request: &str,
         request_file: &Path,
         ticket_shape: &str,
@@ -73,10 +75,12 @@ impl Dispatch {
         let path = crate::path_text::run_path(request_file);
         let path = path.to_string_lossy();
         let premortem = request_file.with_file_name(crate::premortem_step::ITEMS_FILE);
-        let template = fill(template, run).replace("{requestFile}", &path).replace(
-            "{premortemFile}",
-            &crate::path_text::run_path(&premortem).to_string_lossy(),
-        );
+        let template = fill(template, run, folder)
+            .replace("{requestFile}", &path)
+            .replace(
+                "{premortemFile}",
+                &crate::path_text::run_path(&premortem).to_string_lossy(),
+            );
         // Insert the shape last: signal reasons are data, not placeholders.
         let render = |request: &str| {
             let brief = template
@@ -124,6 +128,8 @@ pub struct CheckCtx<'a> {
     pub eval: Option<&'a crate::eval::EvalMode>,
     pub top: &'a Path,
     pub run: &'a str,
+    /// The name of the run's folder under `.adlc/changes/` (contract §2, "Run folders").
+    pub folder: &'a str,
     pub state_dir: &'a Path,
     pub answers: &'a [Answer],
     /// Commands and freeze writes are permitted only on an explicit `done`.
@@ -187,14 +193,17 @@ pub struct StepTable {
 }
 
 impl Step {
-    /// The globs the agent may write, with `{run}` filled in.
-    pub fn may_write_for(&self, run: &str) -> Vec<String> {
-        self.may_write.iter().map(|g| fill(g, run)).collect()
+    /// The globs the agent may write, with `{run}` and `{folder}` filled in.
+    pub fn may_write_for(&self, run: &str, folder: &str) -> Vec<String> {
+        self.may_write
+            .iter()
+            .map(|g| fill(g, run, folder))
+            .collect()
     }
 
-    /// The instruction, with `{run}` filled in.
-    pub fn instruction_for(&self, run: &str) -> String {
-        fill(self.instruction, run)
+    /// The instruction, with `{run}` and `{folder}` filled in.
+    pub fn instruction_for(&self, run: &str, folder: &str) -> String {
+        fill(self.instruction, run, folder)
     }
 }
 
@@ -206,8 +215,9 @@ pub fn test_step_may_write(
     top: &std::path::Path,
     run_dir: &std::path::Path,
     run: &str,
+    folder: &str,
 ) -> Vec<String> {
-    let mut paths = step.may_write_for(run);
+    let mut paths = step.may_write_for(run, folder);
     paths.extend(adlc_packs::steps::test_data_globs(top, run_dir));
     if step.id == "test-first" {
         paths.extend(adlc_packs::steps::test_module_files(top));
@@ -215,9 +225,10 @@ pub fn test_step_may_write(
     paths
 }
 
-/// Replaces `{run}` in `template` with the run's id.
-pub fn fill(template: &str, run: &str) -> String {
-    let mut filled = template.replace("{run}", run);
+/// Replaces `{run}` in `template` with the run's id, and `{folder}` with the name of its
+/// folder under `.adlc/changes/` (contract §2, "Run folders").
+pub fn fill(template: &str, run: &str, folder: &str) -> String {
+    let mut filled = template.replace("{folder}", folder).replace("{run}", run);
     if filled.contains(TEXT_LIMITS) {
         filled = filled.replace(TEXT_LIMITS, &adlc_ticket::spec::text_limits());
     }
@@ -693,24 +704,24 @@ pub fn stubs() -> StepTable {
     let steps = vec![
         Step {
             id: "stub-one",
-            instruction: "Write a short note in `.adlc/changes/{run}/stub-one.md`, then call `done`.",
-            may_write: &[".adlc/changes/{run}/stub-one.md"],
+            instruction: "Write a short note in `.adlc/changes/{folder}/stub-one.md`, then call `done`.",
+            may_write: &[".adlc/changes/{folder}/stub-one.md"],
             why: "A placeholder step. It proves the loop: the core hands out a step, the agent works, the core checks the work before it moves on.",
             check: stub_one,
             dispatch: None,
         },
         Step {
             id: "stub-two",
-            instruction: "Write a short note in `.adlc/changes/{run}/stub-two.md`, then call `done`.",
-            may_write: &[".adlc/changes/{run}/stub-two.md"],
+            instruction: "Write a short note in `.adlc/changes/{folder}/stub-two.md`, then call `done`.",
+            may_write: &[".adlc/changes/{folder}/stub-two.md"],
             why: "A placeholder step. It proves that steps come in order and that none can be skipped.",
             check: stub_two,
             dispatch: None,
         },
         Step {
             id: "stub-three",
-            instruction: "Write a short note in `.adlc/changes/{run}/stub-three.md`, then call `done`.",
-            may_write: &[".adlc/changes/{run}/stub-three.md"],
+            instruction: "Write a short note in `.adlc/changes/{folder}/stub-three.md`, then call `done`.",
+            may_write: &[".adlc/changes/{folder}/stub-three.md"],
             why: "A placeholder step. The last one: when its check passes, the run is finished.",
             check: stub_three,
             dispatch: None,
@@ -739,7 +750,7 @@ fn stub_three(ctx: &CheckCtx) -> Outcome {
 /// Passes when `.adlc/changes/<run>/<step>.md` has more than white space.
 #[cfg(feature = "fixture-tables")]
 fn stub_check(ctx: &CheckCtx, step: &str) -> Outcome {
-    let relative = format!(".adlc/changes/{}/{step}.md", ctx.run);
+    let relative = format!(".adlc/changes/{}/{step}.md", ctx.folder);
     let path = ctx.top.join(&relative);
     match std::fs::read_to_string(&path) {
         Ok(text) if !text.trim().is_empty() => Outcome::Pass,
@@ -938,6 +949,7 @@ mod tests {
             eval: None,
             top: &top,
             run,
+            folder: run,
             state_dir: &top,
             answers: &[],
             on_done: true,
@@ -973,6 +985,7 @@ mod tests {
             eval: None,
             top: &top,
             run: "T-0000000000000000000000000A",
+            folder: "T-0000000000000000000000000A",
             state_dir: &top,
             answers: &[],
             on_done: false,

@@ -455,7 +455,10 @@ impl Run {
             assert_eq!(packet["step"], "plan", "{packet}");
         }
         support::planning::write_plan(&run.repo.0, &run.id);
-        let folder = run.repo.0.join(format!(".adlc/changes/{}", run.id));
+        let folder = run.repo.0.join(format!(
+            ".adlc/changes/{}",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
         let path = folder.join("ticket.json");
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if !behavior_change {
@@ -1281,7 +1284,10 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
     state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&signals)));
     adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let path = format!(".adlc/changes/{}/ticket.json", run.id);
+    let path = format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     let mut ticket: Value =
         serde_json::from_slice(&std::fs::read(run.repo.0.join(&path)).unwrap()).unwrap();
     ticket["signals"] = json!([]);
@@ -2354,7 +2360,10 @@ fn uncommitted_changes_refuse_done_and_write_no_statement() {
     std::fs::remove_file(run.repo.0.join("untracked.md")).unwrap();
 
     // The list names run notes too, and shows at most four paths.
-    let note = format!(".adlc/changes/{}/notes.md", run.id);
+    let note = format!(
+        ".adlc/changes/{}/notes.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     std::fs::write(run.repo.0.join(&note), "Uncommitted run note\n").unwrap();
     for i in 0..6 {
         std::fs::write(run.repo.0.join(format!("dirty-{i}.md")), "Untracked\n").unwrap();
@@ -2595,10 +2604,10 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
         "src/late.rs",
         "pub fn value() -> u8 { 0 }\npub fn extra() -> u8 { 1 }\n",
     );
-    let ticket = run
-        .repo
-        .0
-        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let ticket = run.repo.0.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     let original = std::fs::read(&ticket).unwrap();
     let planned: Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(planned["tests"]["required"], false);
@@ -2857,10 +2866,10 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
             ".github/workflows/README.md",
             "# Synthetic workflow documentation\n",
         );
-        let ticket = run
-            .repo
-            .0
-            .join(format!(".adlc/changes/{}/ticket.json", run.id));
+        let ticket = run.repo.0.join(format!(
+            ".adlc/changes/{}/ticket.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
         let original = std::fs::read(&ticket).unwrap();
         // The adapter of this run shows the approval in the harness prompt.
         let mut state = run.state();
@@ -3229,10 +3238,10 @@ fn committed_test_first_passes_verify() {
         .code(),
         Some(1)
     );
-    let ticket = run
-        .repo
-        .0
-        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let ticket = run.repo.0.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     let sealed_ticket = std::fs::read(&ticket).unwrap();
     let packet = run.call(&["next"]);
     for text in ["instruction", "dispatch"] {
@@ -3883,7 +3892,10 @@ fn review_rechecks_when_the_mutation_evidence_cannot_be_trusted() {
 
     // Only the run's data changed.
     run.repo.commit(
-        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
     );
     let packet = run.call(&["done"]);
@@ -4053,7 +4065,10 @@ fn mutation_static_checks_run_on_the_new_test_paths_only() {
     // Only the run's data changed.
     at_mutation.restore(&run);
     run.repo.commit(
-        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
     );
     reaches_review(&run, "run data only");
@@ -4254,7 +4269,10 @@ fn review_verdict(run: &Run, verdict: &str) {
         ));
     }
     run.repo.commit(
-        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
+        &format!(
+            ".adlc/changes/{}/review-verdicts.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"verdicts":verdicts}).to_string(),
     );
 }
@@ -4340,7 +4358,7 @@ fn second_opinion_reruns_the_checks_after_a_change() {
         .unwrap();
     let finding = &state.results[0].findings[0];
     run.repo.commit(
-        &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
+        &format!(".adlc/changes/{}/second-opinion-verdicts.json", adlc_evidence::run_folder::name(&run.id, None)),
         &json!({"verdicts":[{"id":finding.id,"verdict":"confirmed","reason":"Checked the documentation","checked":{"paths":[finding.path],"commands":[]}}]}).to_string(),
     );
     let packet = run.call(&["done"]);
@@ -4434,7 +4452,7 @@ fn second_opinion_change_breaking_a_static_check_is_refused() {
         .unwrap()
         .unwrap();
     run.repo.commit(
-        &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
+        &format!(".adlc/changes/{}/second-opinion-verdicts.json", adlc_evidence::run_folder::name(&run.id, None)),
         &json!({"verdicts":[{"id":state.results[0].findings[0].id,"verdict":"confirmed","reason":"Checked the workflow","checked":{"paths":[state.results[0].findings[0].path],"commands":[]}}]}).to_string(),
     );
     assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");

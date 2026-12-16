@@ -20,13 +20,19 @@ pub fn exempt(run: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8>])
     {
         return false;
     }
-    let prefix = format!(".adlc/changes/{run}/");
-    let Some(file) = path.strip_prefix(prefix.as_bytes()) else {
+    let Some(rest) = path.strip_prefix(b".adlc/changes/".as_slice()) else {
         return false;
     };
-    let Ok(file) = std::str::from_utf8(file) else {
+    let Ok(rest) = std::str::from_utf8(rest) else {
         return false;
     };
+    // The run's folder is its id or its readable name (contract §2, "Run folders").
+    let Some((folder, file)) = rest.split_once('/') else {
+        return false;
+    };
+    if !crate::run_folder::belongs(folder, run) {
+        return false;
+    }
     listed(file)
         && !paths.iter().any(|other| {
             other
@@ -487,6 +493,29 @@ mod tests {
             b"000000",
             &[b".adlc/changes/T-1/ticket.json/code.rs".to_vec()]
         ));
+    }
+
+    #[test]
+    fn run_data_is_exempt_only_in_the_runs_own_folder() {
+        let run = "T-01M9TQMVKFTVR9BX7M4EP9QW4B";
+        // (name, folder, exempt)
+        let rows = [
+            ("id folder", run, true),
+            ("linear folder", "ABC-12-p9qw4b", true),
+            ("github folder", "242-p9qw4b", true),
+            ("fallback folder", "t-p9qw4b", true),
+            ("another run's code", "ABC-12-p9qw4c", false),
+            ("another run's id", "T-01M9TQMVKFTVR9BX7M4EP9QW4C", false),
+            ("bare key", "ABC-12", false),
+        ];
+        for (label, folder, expected) in rows {
+            let path = format!(".adlc/changes/{folder}/spec.md");
+            assert_eq!(
+                exempt(run, path.as_bytes(), b"000000", b"100644", &[]),
+                expected,
+                "{label}"
+            );
+        }
     }
 
     #[test]

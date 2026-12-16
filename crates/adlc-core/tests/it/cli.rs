@@ -36,7 +36,7 @@ fn stubs_cannot_finish_a_planning_run() {
     let started = default(&["start", "Export rows"]);
     let dir = repo.join(format!(
         ".adlc/changes/{}",
-        started["run"].as_str().unwrap()
+        adlc_evidence::run_folder::name(started["run"].as_str().unwrap(), None)
     ));
     std::fs::create_dir_all(&dir).unwrap();
     for step in ["stub-one", "stub-two", "stub-three"] {
@@ -72,7 +72,7 @@ fn table_mismatch_is_refused_for_tool_before() {
     .unwrap();
     let reply = serve.ask(&serde_json::json!({
         "id":"table-check", "op":"tool-before", "session":"child", "parentSession":"cli",
-        "tool":"write", "args":{"filePath":format!(".adlc/changes/{}/stub-one.md", started["run"].as_str().unwrap()),"content":"Synthetic note"}
+        "tool":"write", "args":{"filePath":format!(".adlc/changes/{}/stub-one.md", adlc_evidence::run_folder::name(started["run"].as_str().unwrap(), None)),"content":"Synthetic note"}
     }).to_string(), std::time::Duration::from_secs(30)).unwrap();
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["decision"], "deny", "{reply}");

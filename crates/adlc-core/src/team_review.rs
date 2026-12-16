@@ -265,7 +265,7 @@ pub(crate) fn refresh(
                 review.commit = None;
                 review.error = Some(format!(
                     "Commit the covered plan before opening team review. {}",
-                    planning::approval_commit_next(&st.run, &dir)
+                    planning::approval_commit_next(st.folder(), &dir)
                 ));
                 Ok(())
             }
@@ -327,9 +327,10 @@ fn safe_error(message: &str) -> String {
 fn committed_plan(repo: &Repo, st: &RunState, head: &str) -> Option<Covered> {
     let show = |name: &str| {
         let out = adlc_evidence::git_output(
-            adlc_evidence::git_read_command(&repo.top)
-                .ok()?
-                .args(["show", &format!("{head}:.adlc/changes/{}/{name}", st.run)]),
+            adlc_evidence::git_read_command(&repo.top).ok()?.args([
+                "show",
+                &format!("{head}:.adlc/changes/{}/{name}", st.folder()),
+            ]),
             &[],
         )
         .ok()?;

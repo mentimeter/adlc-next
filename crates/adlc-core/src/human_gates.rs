@@ -102,7 +102,7 @@ impl Policy {
     /// Whether the plan's change list meets a `floorPaths` entry or `.adlc/` outside the
     /// run's own folder. A plan without a change list meets none: the diff check holds.
     fn plans_floor_path(&self, st: &RunState) -> bool {
-        let own = format!(".adlc/changes/{}/", st.run);
+        let own = format!(".adlc/changes/{}/", st.folder());
         self.planned.iter().any(|planned| {
             (may_overlap(".adlc/**", planned)
                 && !planned.starts_with(&own)
@@ -173,7 +173,7 @@ impl Policy {
     /// Whether the run's diff changes a `floorPaths` entry or `.adlc/` outside the run's
     /// own folder. Then every decision after the plan needs a person.
     fn changes_floor_path(&self, st: &RunState) -> bool {
-        let own = format!(".adlc/changes/{}/", st.run);
+        let own = format!(".adlc/changes/{}/", st.folder());
         self.changed.iter().any(|path| {
             under_adlc(path, &own)
                 || self
@@ -285,7 +285,7 @@ impl Policy {
 pub(crate) fn planned_paths(repo: &Repo, st: &RunState) -> Vec<String> {
     std::fs::read(
         repo.top
-            .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+            .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
     )
     .ok()
     .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -397,7 +397,7 @@ pub(crate) fn lapsed(
     if gates.is_empty() {
         return None;
     }
-    let own = format!(".adlc/changes/{}/", st.run);
+    let own = format!(".adlc/changes/{}/", st.folder());
     if let Some(path) = policy.changed.iter().find(|path| {
         under_adlc(path, &own)
             || policy

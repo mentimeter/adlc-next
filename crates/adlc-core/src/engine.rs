@@ -914,6 +914,7 @@ impl Engine {
             eval: self.eval.as_ref(),
             top: &repo.top,
             run: &st.run,
+            folder: st.folder(),
             state_dir: dir,
             answers: &st.answers,
             on_done: false,
@@ -1640,14 +1641,15 @@ impl Engine {
             eval: self.eval.as_ref(),
             top: &repo.top,
             run: &st.run,
+            folder: st.folder(),
             state_dir: &state_dir,
             answers: &st.answers,
             on_done: false,
         };
         let verified = if crate::planning::ticket_is_editable(&ctx, step.id) {
-            adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
         } else {
-            adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
         };
         if verified.is_err() {
             return;
@@ -1743,6 +1745,8 @@ impl Engine {
         let mut reply = json!({
             "ok": true,
             "run": st.run,
+            "folder": st.folder(),
+            "handle": st.handle(),
             "step": step.map(|s| s.id),
             "position": self.position(st,repo),
             "waitingFor": st.waiting_for,

@@ -173,6 +173,7 @@ impl Scenario {
         Ctx {
             top: &self.scratch.path,
             run: RUN,
+            folder: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + crate::steps::STEP_BUDGET,
             tests_required: true,

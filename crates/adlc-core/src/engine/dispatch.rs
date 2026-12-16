@@ -686,7 +686,7 @@ impl Engine {
         // Approval refresh can return a packet without entering done(). Check first,
         // before probing the revised plan or publishing it for team review.
         let approval_hygiene = if refresh_approval {
-            crate::plan_hygiene::check(&repo.top, &st.run).err()
+            crate::plan_hygiene::check(&repo.top, st.folder()).err()
         } else {
             None
         };

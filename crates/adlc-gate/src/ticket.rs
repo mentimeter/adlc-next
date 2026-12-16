@@ -8,6 +8,9 @@ use std::path::Path;
 /// The run the gate judges.
 pub(crate) struct Found {
     pub id: String,
+    /// The run's folder under `.adlc/changes/`: the id, or a readable name (contract §2,
+    /// "Run folders").
+    pub folder: String,
     pub ticket: Value,
     /// Set when the branch also carries merged parent tickets (§10, "Stacked pull requests").
     pub stacked: Option<stack::Stacked>,
@@ -21,27 +24,59 @@ pub(crate) fn find(top: &Path, base: &str, head: &str, diff: &Diff) -> Result<Fo
         .iter()
         .filter_map(|f| {
             let rest = f.path.strip_prefix(".adlc/changes/")?;
-            let (id, file) = rest.split_once('/')?;
-            (file == "ticket.json").then_some((id, f.path.as_str()))
+            let (folder, file) = rest.split_once('/')?;
+            (file == "ticket.json").then_some((folder, f.path.as_str()))
         })
         .collect();
-    match paths.as_slice() {
+    let mut runs: Vec<(String, &str, &str)> = Vec::with_capacity(paths.len());
+    for (folder, path) in paths {
+        let bytes = match git::file(top, head, path)? {
+            Some(bytes) => Some(bytes),
+            None => git::file(top, base, path)?,
+        };
+        let id = adlc_evidence::run_folder::run_of(folder, bytes.as_deref()).ok_or_else(|| Error {
+            message: format!(
+                "The run folder {} does not hold its run: its ticket.json id does not end in the folder's code.",
+                crate::report::name(folder)
+            ),
+            next: "Restore the run folder name and its ticket.json that start gave, commit them, then retry verify.".into(),
+        })?;
+        if let Some((_, other, _)) = runs.iter().find(|(run, _, _)| *run == id) {
+            return Err(Error {
+                message: format!(
+                    "Two folders hold run {}: {} and {}.",
+                    crate::report::name(&id),
+                    crate::report::name(other),
+                    crate::report::name(folder)
+                ),
+                next: "Keep one folder for the run, remove the other from the branch, commit, then retry verify.".into(),
+            });
+        }
+        runs.push((id, folder, path));
+    }
+    match runs.as_slice() {
         [] => Err(Error {
             message: "Expected one changed ticket.json; run adlc-next on this branch and commit its ticket.".into(),
             next: "Make the change through an adlc-next run on this branch and commit its ticket, or ignore this finding in warn mode.".into(),
         }),
-        [(id, path)] => Ok(Found {
-            id: (*id).into(),
+        [(id, folder, path)] => Ok(Found {
+            id: id.clone(),
+            folder: (*folder).into(),
             ticket: read(top, head, id, path)?,
             stacked: None,
         }),
-        _ => stacked(top, base, head, &paths),
+        _ => stacked(top, base, head, &runs),
     }
 }
 
-fn stacked(top: &Path, base: &str, head: &str, paths: &[(&str, &str)]) -> Result<Found, Error> {
+fn stacked(
+    top: &Path,
+    base: &str,
+    head: &str,
+    paths: &[(String, &str, &str)],
+) -> Result<Found, Error> {
     let mut candidates = Vec::with_capacity(paths.len());
-    for (id, path) in paths {
+    for (id, _, path) in paths {
         // A merged ticket's parent link comes from the trusted base. Only the
         // selected ticket must be valid; the links here only choose it.
         let on_base = git::file(top, base, path)?;
@@ -51,7 +86,7 @@ fn stacked(top: &Path, base: &str, head: &str, paths: &[(&str, &str)]) -> Result
             None => git::file(top, head, path)?,
         };
         candidates.push(Candidate {
-            id: (*id).into(),
+            id: id.clone(),
             parent: bytes.as_deref().and_then(parent),
             merged,
         });
@@ -66,12 +101,13 @@ fn stacked(top: &Path, base: &str, head: &str, paths: &[(&str, &str)]) -> Result
     };
     match stack::select(&candidates) {
         Ok(selected) => {
-            let (id, path) = paths
+            let (id, folder, path) = paths
                 .iter()
-                .find(|(id, _)| *id == selected.child)
+                .find(|(id, _, _)| *id == selected.child)
                 .expect("selected child is a candidate");
             Ok(Found {
                 id: selected.child.clone(),
+                folder: (*folder).into(),
                 ticket: read(top, head, id, path)?,
                 stacked: Some(selected),
             })

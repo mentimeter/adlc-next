@@ -266,8 +266,8 @@ pub(crate) fn prompt_args(question: &str) -> Value {
 }
 
 /// The spec of `run`, as an absolute path.
-pub fn spec_path(repo: &Repo, run: &str) -> std::path::PathBuf {
-    repo.top.join(format!(".adlc/changes/{run}/spec.md"))
+pub fn spec_path(repo: &Repo, folder: &str) -> std::path::PathBuf {
+    repo.top.join(format!(".adlc/changes/{folder}/spec.md"))
 }
 
 /// Runs every check that signing runs and that does not need the owner, so a plan that
@@ -1651,7 +1651,7 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
     let plan = planning::checked_plan(&repo.top, run)?;
     crate::existing_work::ticket::reserved_question_ids(
         &repo.top,
-        run,
+        st.folder(),
         st.existing_work.is_some(),
         &st.answers,
     )?;
@@ -1664,8 +1664,14 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
     if !errors.is_empty() {
         return Err(planning::problems(errors));
     }
-    planning::check_answer_sources(&repo.top, run, &st.answers)?;
-    planning::check_shown_questions(&repo.top, run, &st.answers, &st.planning_questions)?;
+    planning::check_answer_sources(&repo.top, run, st.folder(), &st.answers)?;
+    planning::check_shown_questions(
+        &repo.top,
+        run,
+        st.folder(),
+        &st.answers,
+        &st.planning_questions,
+    )?;
     check_no_unanswered_question(&plan, st)?;
     Ok(plan)
 }
@@ -1798,7 +1804,7 @@ mod express_tests {
     fn only_the_prompt_that_the_core_issued_counts_as_shown() {
         let (_scratch, repo, st, _) = fixture(|_, _| {});
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let spec = spec_path(&repo, &st.run);
+        let spec = spec_path(&repo, st.folder());
         let question = format!(
             "Approve this plan?\n\n- one check\n\n{}",
             link("See full spec", &spec)
@@ -2005,7 +2011,15 @@ mod express_tests {
         let (_scratch, repo, st, settings) = fixture(|ticket, _| {
             ticket["decisions"] = json!([{"id":"D1","question":"Which format?","answer":"CSV","by":"owner","specSection":null,"noChange":true}]);
         });
-        assert!(plan::check_plan(&repo.top, &st.run, &Lookup::from_env(&repo.top)).is_ok());
+        assert!(
+            plan::check_plan(
+                &repo.top,
+                &st.run,
+                st.folder(),
+                &Lookup::from_env(&repo.top)
+            )
+            .is_ok()
+        );
         assert!(
             express_eligible(&repo, &st, &settings, &[])
                 .unwrap()

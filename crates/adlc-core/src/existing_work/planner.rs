@@ -9,7 +9,7 @@ as-built spec from B..H and intent.txt: ## Intent: why; ## Done when: diff behav
     crate::planning::request_check_plan!(),
     r#"
 Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Paths/commands/implementation below ---. Optional ### Changes/Implementation choices/Test plan, then ### Checks: one runnable Check N per outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; scripts for pipes/redirects/`;`/`&&`/`$`.
-Write .adlc/changes/{run}/spec.md, ticket.json: {ticketShape}
+Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
 Core-owned: existingWork/signals/steps/size/tests. Preserve answers exactly. Answered D1: specSection=Intent, not noChange. questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+).
 Return uncommitted; don't call done."#
 );
@@ -21,7 +21,7 @@ as-built: ## Intent: request; ## Done when: existing behavior, explicitly reques
     crate::planning::request_check_plan!(),
     r#"
 Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Each Done-when outcome's first line reads alone. {textLimits} Config-only without new tests: ## Behavior choices: `- No new test: <reason>`. Other paths/commands/implementation below ---. Optional ### Changes/Implementation choices/Test plan, then ### Checks: one runnable Check N per outcome; never repeat the full test command. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; may quote an argument; scripts for pipes/redirects/`;`/`&&`/`$`.
-Write .adlc/changes/{run}/spec.md, ticket.json: {ticketShape}
+Write .adlc/changes/{folder}/spec.md, ticket.json: {ticketShape}
 questions.json:[{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D2+). Core-owned: existingWork/signals/steps/size/tests. Preserve answers exactly.
 Return uncommitted; don't call done."#
 );
@@ -125,6 +125,7 @@ mod tests {
                 for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                     let brief = dispatch.brief_with_context(
                         "T-00000000000000000000000000",
+                        "T-00000000000000000000000000",
                         &request,
                         std::path::Path::new("request.txt"),
                         "",
@@ -167,6 +168,7 @@ mod tests {
             top: Path::new("/repo one two three"),
             state_dir,
             run,
+            folder: run,
             answers: &[],
             on_done: false,
         };
@@ -182,7 +184,7 @@ mod tests {
             let template = crate::planning::outside_states_brief(dispatch.brief, level);
             for rules in ["", "Team rules (run base): `/run/team-rules.md`."] {
                 let brief = crate::planning::issue_brief(
-                    &dispatch, run, request, state_dir, "", &template, rules,
+                    &dispatch, run, run, request, state_dir, "", &template, rules,
                 );
                 let case = format!("{level:?}, rules {rules:?}");
                 let words = word_count(&brief);

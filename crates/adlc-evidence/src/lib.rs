@@ -25,6 +25,7 @@ mod program;
 mod refs;
 mod remote;
 pub mod run_data;
+pub mod run_folder;
 mod scrub;
 mod settings;
 mod sha;

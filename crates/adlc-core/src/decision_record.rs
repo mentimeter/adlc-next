@@ -16,8 +16,8 @@ use std::path::Path;
 pub const SCHEMA: &str = "adlc.decision-record/2";
 
 /// The record's path, relative to the repository root.
-pub fn path(run: &str) -> String {
-    format!(".adlc/changes/{run}/{DECISION_RECORD}")
+pub fn path(folder: &str) -> String {
+    format!(".adlc/changes/{folder}/{DECISION_RECORD}")
 }
 
 /// The kind of decision that an answer settles.
@@ -281,8 +281,8 @@ pub fn has_entries(st: &RunState) -> bool {
 
 /// The `followUps` that the committed record at `HEAD` holds for `run`, for a clone whose
 /// run folder has no review records. Empty when the record is missing or unreadable.
-pub(crate) fn committed_follow_ups(top: &Path, run: &str) -> Vec<Value> {
-    let record = path(run);
+pub(crate) fn committed_follow_ups(top: &Path, folder: &str) -> Vec<Value> {
+    let record = path(folder);
     read(top, &["cat-file", "blob", &format!("HEAD:{record}")])
         .ok()
         .filter(|output| output.status.success())
@@ -294,8 +294,8 @@ pub(crate) fn committed_follow_ups(top: &Path, run: &str) -> Vec<Value> {
 
 /// The `stats` that the committed record at `HEAD` holds for `run`. `None` when the record is
 /// missing, unreadable or has no `stats`.
-pub(crate) fn committed_stats(top: &Path, run: &str) -> Option<Value> {
-    let record = path(run);
+pub(crate) fn committed_stats(top: &Path, folder: &str) -> Option<Value> {
+    let record = path(folder);
     read(top, &["cat-file", "blob", &format!("HEAD:{record}")])
         .ok()
         .filter(|output| output.status.success())
@@ -322,8 +322,8 @@ pub struct Written {
 /// The commit message of the core's record commit.
 pub const COMMIT_MESSAGE: &str = "chore(adlc): record run decisions";
 
-fn forged(run: &str, written: Option<&Written>) -> Refusal {
-    let path = path(run);
+fn forged(folder: &str, written: Option<&Written>) -> Refusal {
+    let path = path(folder);
     match written {
         None => Refusal::new(
             "decision-record-forged",
@@ -359,10 +359,10 @@ fn unreadable(path: &str, error: impl std::fmt::Display) -> Refusal {
 /// the written bytes.
 pub(crate) fn check_unwritten(
     top: &Path,
-    run: &str,
+    folder: &str,
     written: Option<&Written>,
 ) -> Result<(), Refusal> {
-    let path = path(run);
+    let path = path(folder);
     let matches = |bytes: &[u8]| {
         written.is_some_and(|written| adlc_evidence::sha256(bytes) == written.sha256)
     };
@@ -370,10 +370,10 @@ pub(crate) fn check_unwritten(
         Ok(meta) if written.is_some() && meta.is_file() => {
             let bytes = std::fs::read(top.join(&path)).map_err(|e| unreadable(&path, e))?;
             if !matches(&bytes) {
-                return Err(forged(run, written));
+                return Err(forged(folder, written));
             }
         }
-        Ok(_) => return Err(forged(run, written)),
+        Ok(_) => return Err(forged(folder, written)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(unreadable(&path, error)),
     }
@@ -389,11 +389,11 @@ pub(crate) fn check_unwritten(
         return Ok(());
     }
     if written.is_none() || !listed.starts_with("100644 blob ") {
-        return Err(forged(run, written));
+        return Err(forged(folder, written));
     }
     let committed = read(top, &["cat-file", "blob", &format!("HEAD:{path}")])?;
     if !committed.status.success() || !matches(&committed.stdout) {
-        return Err(forged(run, written));
+        return Err(forged(folder, written));
     }
     Ok(())
 }
@@ -504,9 +504,9 @@ fn checkout_of(top: &Path, branch: &str) -> Result<Option<std::path::PathBuf>, R
 
 /// Puts the record's bytes into a checkout's working tree. Every folder on the way must be a
 /// real folder, and the file, when present, a regular file.
-fn place(checkout: &Path, run: &str, bytes: &[u8]) -> Result<(), Refusal> {
+fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
     let mut dir = checkout.to_path_buf();
-    for part in [".adlc", "changes", run] {
+    for part in [".adlc", "changes", folder] {
         dir.push(part);
         match std::fs::symlink_metadata(&dir) {
             Ok(meta) if meta.is_dir() => {}
@@ -570,22 +570,22 @@ fn default_branch(top: &Path) -> Option<String> {
 fn check_checkout_copy(
     top: &Path,
     checkout: &Path,
-    run: &str,
+    folder: &str,
     at_tip: Option<&[u8]>,
     bytes: &[u8],
     written: Option<&Written>,
 ) -> Result<(), Refusal> {
-    let record = path(run);
+    let record = path(folder);
     let file = checkout.join(&record);
     let dirty = |copy: &[u8]| copy != bytes && Some(copy) != at_tip;
     match std::fs::symlink_metadata(&file) {
         Ok(meta) if meta.is_file() => {
             let copy = std::fs::read(&file).map_err(|e| unreadable(&record, e))?;
             if dirty(&copy) {
-                return Err(forged(run, written));
+                return Err(forged(folder, written));
             }
         }
-        Ok(_) => return Err(forged(run, written)),
+        Ok(_) => return Err(forged(folder, written)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(unreadable(&record, error)),
     }
@@ -595,7 +595,7 @@ fn check_checkout_copy(
         &["-C", &checkout, "cat-file", "blob", &format!(":{record}")],
     )?;
     if staged.status.success() && dirty(&staged.stdout) {
-        return Err(forged(run, written));
+        return Err(forged(folder, written));
     }
     Ok(())
 }
@@ -652,7 +652,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             "The run has no branch, so the core cannot commit the decision record.",
         ));
     };
-    let record = path(&st.run);
+    let record = path(st.folder());
     let bytes = bytes(st);
     let sha256 = adlc_evidence::sha256(&bytes);
     let reference = format!("refs/heads/{branch}");
@@ -699,7 +699,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         check_checkout_copy(
             top,
             checkout,
-            &st.run,
+            st.folder(),
             held.status.success().then_some(held.stdout.as_slice()),
             &bytes,
             st.decision_record.as_ref(),
@@ -767,7 +767,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     })?);
     verify_record_commit(top, &tip, &commit, &record)?;
     if let Some(checkout) = &checkout {
-        place(checkout, &st.run, &bytes)?;
+        place(checkout, st.folder(), &bytes)?;
     }
     run_git(
         top,
@@ -840,11 +840,11 @@ pub(crate) fn undo(top: &Path, st: &mut RunState, made: Commit) -> Result<(), Re
         &[],
         None,
     )?;
-    let record = path(&st.run);
+    let record = path(st.folder());
     if let Some(checkout) = &made.checkout {
         let file = checkout.join(&record);
         match &made.before {
-            Some((_, bytes)) => place(checkout, &st.run, bytes)?,
+            Some((_, bytes)) => place(checkout, st.folder(), bytes)?,
             None => {
                 let _ = std::fs::remove_file(&file);
             }
@@ -877,7 +877,7 @@ pub(crate) fn folder_on_branch(top: &Path, st: &RunState) -> bool {
     let Some(branch) = &st.branch else {
         return true;
     };
-    let folder = format!(".adlc/changes/{}/", st.run);
+    let folder = format!(".adlc/changes/{}/", st.folder());
     match read(
         top,
         &[

@@ -222,6 +222,7 @@ pub(crate) fn diff_signals(
 pub(crate) fn check(
     view: &git::View,
     id: &str,
+    folder: &str,
     ticket: &Value,
     policy: &BasePolicy,
     host: &dyn HostVerifier,
@@ -783,7 +784,7 @@ pub(crate) fn check(
             digest,
             statement.predicate.step == "plan-approval",
             (statement.predicate.step == "base-proof")
-                .then(|| format!(".adlc/changes/{id}/ticket.json"))
+                .then(|| format!(".adlc/changes/{folder}/ticket.json"))
                 .as_deref(),
         )?
         else {
@@ -822,7 +823,7 @@ pub(crate) fn check(
         if statement.predicate.step == "plan-approval"
             && statement.predicate.result == StepResult::Pass
         {
-            let path = format!(".adlc/changes/{id}/spec.md");
+            let path = format!(".adlc/changes/{folder}/spec.md");
             let bytes = git::file(top, head, &path)?.ok_or_else(|| {
                 error(
                     "Restore spec.md before checking plan approval.",
@@ -959,7 +960,7 @@ pub(crate) fn check(
                 head,
                 &change.digest,
                 false,
-                Some(&format!(".adlc/changes/{id}/ticket.json")),
+                Some(&format!(".adlc/changes/{folder}/ticket.json")),
                 Some(plan),
             )?
             && approved_config_at_proof(
@@ -2318,13 +2319,25 @@ fn matching_subject_with_plan(
     Ok(None)
 }
 
+/// The folder of `run` in the tree of `commit`: its one folder there, or the run id when the
+/// tree holds none or more than one (contract §2, "Run folders").
+fn folder_at(top: &Path, commit: &str, run: &str) -> Result<String, Error> {
+    Ok(
+        match adlc_evidence::run_folder::in_tree(top, commit, run)?.as_slice() {
+            [folder] => folder.clone(),
+            _ => run.to_string(),
+        },
+    )
+}
+
 fn config_plan_at(
     top: &Path,
     run: &str,
     commit: &str,
     (approval, legacy): (adlc_evidence::ApprovalEvidence<'_>, bool),
 ) -> Result<bool, Error> {
-    let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{run}/spec.md"))? else {
+    let folder = folder_at(top, commit, run)?;
+    let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{folder}/spec.md"))? else {
         return Ok(false);
     };
     let Some(spec) = std::str::from_utf8(&bytes)
@@ -2336,7 +2349,8 @@ fn config_plan_at(
     if spec.config_no_test_reason().is_none() {
         return Ok(false);
     }
-    let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{run}/ticket.json"))? else {
+    let Some(bytes) = git::file(top, commit, &format!(".adlc/changes/{folder}/ticket.json"))?
+    else {
         return Ok(false);
     };
     let Ok(ticket) = adlc_ticket::ticket::from_bytes(&bytes, run) else {
@@ -2564,7 +2578,8 @@ fn approved_config_at_proof(
     if !git::is_ancestor(top, &approval_subject, proof)? {
         return Ok(false);
     }
-    let path = format!(".adlc/changes/{}/spec.md", change.run);
+    let folder = folder_at(top, proof, change.run)?;
+    let path = format!(".adlc/changes/{folder}/spec.md");
     let Some(bytes) = git::file(top, proof, &path)? else {
         return Ok(false);
     };
@@ -2577,7 +2592,7 @@ fn approved_config_at_proof(
     if spec.config_no_test_reason().is_none() {
         return Ok(false);
     }
-    let path = format!(".adlc/changes/{}/ticket.json", change.run);
+    let path = format!(".adlc/changes/{folder}/ticket.json");
     let Some(bytes) = git::file(top, proof, &path)? else {
         return Ok(false);
     };
@@ -2954,6 +2969,7 @@ mod tests {
         let policy = BasePolicy::read(&view.path, &view.base, None).unwrap();
         let error = match check(
             &view,
+            "synthetic",
             "synthetic",
             &serde_json::json!({}),
             &policy,

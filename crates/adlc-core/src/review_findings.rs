@@ -176,7 +176,10 @@ pub(crate) fn groups(dir: &Path) -> Option<Value> {
 /// clone, falls back to the `followUps` of the decision record that `HEAD` holds.
 pub(crate) fn groups_or_record(top: &Path, dir: &Path, run: &str) -> Option<Value> {
     if adlc_review::state::unfixed(dir).is_empty() {
-        return groups_from_record(&crate::decision_record::committed_follow_ups(top, run));
+        return groups_from_record(&crate::decision_record::committed_follow_ups(
+            top,
+            &crate::state::folder_in_dir(dir, run),
+        ));
     }
     groups(dir)
 }

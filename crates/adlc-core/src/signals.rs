@@ -458,7 +458,7 @@ pub(crate) fn check_existing_work_ticket(
         .as_ref()
         .map(crate::existing_work::ticket::for_ticket);
     let ticket = adlc_ticket::ticket::load(
-        &top.join(format!(".adlc/changes/{}/ticket.json", st.run)),
+        &top.join(format!(".adlc/changes/{}/ticket.json", st.folder())),
         &st.run,
     )
     .map_err(|_| {
@@ -626,7 +626,7 @@ pub(crate) fn minimal_test_base(
             ));
         }
     }
-    if has_non_test_change(top, run, minimal, "HEAD")? {
+    if has_non_test_change(top, st.folder(), minimal, "HEAD")? {
         return Err(Refusal::new(
             "not-ready",
             "Files outside tests and this run's planning folder changed since minimal.",
@@ -647,9 +647,14 @@ pub(crate) fn is_ancestor(top: &Path, before: &str, after: &str) -> Result<bool,
         .success())
 }
 
-fn has_non_test_change(top: &Path, run: &str, before: &str, after: &str) -> Result<bool, Refusal> {
+fn has_non_test_change(
+    top: &Path,
+    folder: &str,
+    before: &str,
+    after: &str,
+) -> Result<bool, Refusal> {
     let packs = adlc_packs::manifest::builtin().map_err(|error| failure(error.message))?;
-    let plan = format!(".adlc/changes/{run}/");
+    let plan = format!(".adlc/changes/{folder}/");
     let diff = adlc_signals::diff_between(top, before, after).map_err(diff_failure)?;
     Ok(diff.files.iter().any(|file| {
         std::iter::once(file.path.as_str())
@@ -664,12 +669,12 @@ fn has_non_test_change(top: &Path, run: &str, before: &str, after: &str) -> Resu
 /// or cannot decide it, so docs alone do not count.
 pub(crate) fn production_change(
     top: &Path,
-    run: &str,
+    folder: &str,
     before: &str,
     after: &str,
 ) -> Result<bool, Refusal> {
     let packs = adlc_packs::manifest::builtin().map_err(|error| failure(error.message))?;
-    let plan = format!(".adlc/changes/{run}/");
+    let plan = format!(".adlc/changes/{folder}/");
     let mut diff = adlc_signals::diff_between(top, before, after).map_err(diff_failure)?;
     diff.files.retain(|file| {
         let paths = || std::iter::once(file.path.as_str()).chain(file.status.renamed_from());
@@ -722,7 +727,7 @@ pub(crate) fn no_test_proof(
     let Some(start) = frozen_base(top, run, dir)? else {
         return Ok(None);
     };
-    if production_change(top, run, &start, "HEAD")? {
+    if production_change(top, st.folder(), &start, "HEAD")? {
         return Ok(None);
     }
     Ok(Some(
@@ -1768,7 +1773,7 @@ pub(crate) fn retract_before_record(
     if !table.signal_driven() {
         return Ok(());
     }
-    let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    let changes = repo.top.join(format!(".adlc/changes/{}", st.folder()));
     let read = |name: &str| -> Value {
         std::fs::read(changes.join(name))
             .ok()
@@ -3163,15 +3168,16 @@ pub(crate) fn after_with_eval(
         eval: mode,
         top: &repo.top,
         run: &st.run,
+        folder: st.folder(),
         state_dir: &dir,
         answers: &st.answers,
         on_done: true,
     };
     let editable = crate::planning::ticket_is_editable(&ctx, step);
     let verified = if editable {
-        adlc_packs::test_record::verify_planning_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_planning_ticket(&repo.top, st.folder(), &dir)
     } else {
-        adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
+        adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
     };
     verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
     let sealed = adlc_packs::test_record::core_run_fields(&dir)
@@ -3207,7 +3213,7 @@ pub(crate) fn after_with_eval(
             }
         }
     }
-    let changes = repo.top.join(format!(".adlc/changes/{}", st.run));
+    let changes = repo.top.join(format!(".adlc/changes/{}", st.folder()));
     let spec = std::fs::read_to_string(changes.join("spec.md")).ok();
     let planned = crate::human_gates::planned_paths(repo, st);
     if matches!(step, "plan" | "questions") && (spec.is_some() || !planned.is_empty()) {
@@ -3369,9 +3375,9 @@ pub(crate) fn after_with_eval(
         });
     if matches!(step, "plan" | "questions") || initial_approval {
         let verified = if editable {
-            adlc_packs::test_record::accept_planner_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::accept_planner_ticket(&repo.top, st.folder(), &dir)
         } else {
-            adlc_packs::test_record::verify_ticket(&repo.top, &st.run, &dir)
+            adlc_packs::test_record::verify_ticket(&repo.top, st.folder(), &dir)
         };
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let expected = adlc_packs::test_record::sealed_ticket_digest(&dir)
@@ -3394,7 +3400,7 @@ pub(crate) fn after_with_eval(
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
-                .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+                .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
             &fields["signals"],
             &steps,
             fields["size"].as_str().unwrap(),
@@ -3407,13 +3413,13 @@ pub(crate) fn after_with_eval(
                 .get_ref()
                 .is_some_and(|error| error.is::<adlc_ticket::Changed>())
             {
-                crate::planning::ticket_write_error(&repo.top, &st.run, &dir, &error)
+                crate::planning::ticket_write_error(&repo.top, st.folder(), &dir, &error)
             } else {
                 failure(error)
             }
         })?;
         if let Some(written) = written {
-            adlc_packs::test_record::seal_ticket(&repo.top, &st.run, &dir, &written)
+            adlc_packs::test_record::seal_ticket(&repo.top, st.folder(), &dir, &written)
                 .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         }
     }
@@ -3434,6 +3440,7 @@ pub(crate) fn after_with_eval(
             eval: mode,
             top: &repo.top,
             run: &st.run,
+            folder: st.folder(),
             state_dir: &dir,
             answers: &st.answers,
             on_done: true,
@@ -3469,7 +3476,7 @@ pub(crate) fn after_with_eval(
             head(&repo.top)?,
         ) && start != head
         {
-            has_non_test_change(&repo.top, &st.run, start, &head)?.then_some(head)
+            has_non_test_change(&repo.top, st.folder(), start, &head)?.then_some(head)
         } else {
             None
         };
@@ -3483,7 +3490,7 @@ pub(crate) fn after_with_eval(
             && let Some(head) = head(&repo.top)?
             && before != head
             && is_ancestor(&repo.top, before, &head)?
-            && has_non_test_change(&repo.top, &st.run, before, &head)?
+            && has_non_test_change(&repo.top, st.folder(), before, &head)?
         {
             st.minimal_head = Some(head);
             st.minimal_head_advanced = true;

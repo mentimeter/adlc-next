@@ -114,8 +114,9 @@ impl Marks {
     }
 }
 
-/// The run's label: `#N · <ticket title>` with an issue number, else the ticket title, else
-/// the request's first words. The ticket title exists once `plan` writes the ticket.
+/// The run's label: `<issue> · <ticket title>` with an issue, else the ticket title, else
+/// the request's first words. The issue is the Linear key, else `#N` (contract §2, "Run
+/// folders"). The ticket title exists once `plan` writes the ticket.
 pub(crate) fn request_label(
     request: &str,
     ticket_title: impl FnOnce() -> std::io::Result<Option<String>>,
@@ -132,9 +133,12 @@ pub(crate) fn request_label(
                 .to_owned()
         })
         .filter(|title| !title.is_empty());
-    match (issue_number(&request), title) {
-        (Some(number), Some(title)) => format!("#{number}{SEP}{title}"),
-        (Some(number), None) => format!("#{number}"),
+    let issue = crate::named_issue::linear(&request)
+        .map(|issue| issue.reference)
+        .or_else(|| issue_number(&request).map(|number| format!("#{number}")));
+    match (issue, title) {
+        (Some(issue), Some(title)) => format!("{issue}{SEP}{title}"),
+        (Some(issue), None) => issue,
         (None, Some(title)) => title,
         (None, None) => first_words(&request),
     }
@@ -180,14 +184,16 @@ fn issue_url_digits(text: &str) -> Option<&str> {
     (parts.next()? == "issues").then(|| parts.next()).flatten()
 }
 
-/// Splits `#N · detail`, or `#N` alone, into the issue and the detail.
+/// Splits `<issue> · detail`, or the issue alone, into the issue and the detail. The issue is
+/// `#N` or an upper-case Linear key.
 fn split_issue(label: &str) -> (Option<&str>, &str) {
     let is_issue = |issue: &str| {
         issue.strip_prefix('#').is_some_and(|number| {
             number.len() <= 20
                 && number.as_bytes().first().is_some_and(u8::is_ascii_digit)
                 && number.parse::<u64>().is_ok_and(|n| n > 0)
-        })
+        }) || (crate::named_issue::linear_key(issue)
+            && !issue.bytes().any(|b| b.is_ascii_lowercase()))
     };
     if is_issue(label) {
         return (Some(label), "");
@@ -377,6 +383,17 @@ mod tests {
                 "#123 · Scoped review reruns",
             ),
             ("Start the export for #123.", Ok(None), "#123"),
+            (
+                "https://linear.app/acme/issue/ABC-12/export-rows",
+                Ok(Some("Export rows")),
+                "ABC-12 · Export rows",
+            ),
+            ("abc-12", Ok(None), "ABC-12"),
+            (
+                "Fix #9, see https://linear.app/acme/issue/ABC-12",
+                Ok(None),
+                "ABC-12",
+            ),
             (
                 "Start the export for #123.",
                 Err(()),

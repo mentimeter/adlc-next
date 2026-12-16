@@ -1743,7 +1743,7 @@ impl Engine {
             finish_turn_reply(dir, st, session, commit)?;
             return Ok(reply);
         }
-        let mut instruction = step.instruction_for(&st.run);
+        let mut instruction = step.instruction_for(&st.run, st.folder());
         if step.id == "plan-approval" {
             instruction = approval_text(repo, st, &instruction);
         }

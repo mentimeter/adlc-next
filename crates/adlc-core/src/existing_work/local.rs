@@ -93,6 +93,12 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     let commits = read(&repo.top, &["rev-list", "--reverse", &range])?;
     let commits: Vec<_> = commits.lines().collect();
     facts.commits_ahead = commits.len();
+    if facts.default_branch.is_some()
+        && let Some(newest) = commits.last()
+    {
+        let subject = read(&repo.top, &["show", "-s", "--format=%s", newest])?;
+        facts.branch_name = crate::worktree::worktree_name(&subject);
+    }
     let digest = adlc_evidence::subject(
         &repo.top,
         &head,
@@ -122,6 +128,10 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
         .any(|p| p.starts_with(".adlc/changes/") && p.ends_with("/ticket.json"));
     if facts.other_ticket {
         facts.stopped_run = restart::carried_run(repo, base, &head)?;
+        facts.stopped_folder = facts
+            .stopped_run
+            .as_deref()
+            .map(|id| crate::state::folder_of(&repo.common_dir, id));
     }
     if let Err(mut refusal) = entry::decide(&facts) {
         if refusal.code == "existing-work-stopped-run"
@@ -212,7 +222,7 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
                 "--",
             ],
         )?;
-        let prefix = format!(".adlc/changes/{}/", st.run);
+        let prefix = format!(".adlc/changes/{}/", st.folder());
         let config_allowed = paths
             .split('\0')
             .chain(merged_paths.split('\0'))

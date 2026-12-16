@@ -378,8 +378,8 @@ fn config_only_holds(ctx: &crate::steps::Ctx, base: &str, commit: &str) -> Resul
         || !config_only(&work.head)?
         || !config_only(commit)?
         || !config_only("HEAD")?
-        || !crate::base_proof::only_run_metadata_between(top, ctx.run, &work.head, commit)?
-        || !crate::base_proof::only_run_metadata_between(top, ctx.run, &work.head, "HEAD")?
+        || !crate::base_proof::only_run_metadata_between(top, ctx.folder, &work.head, commit)?
+        || !crate::base_proof::only_run_metadata_between(top, ctx.folder, &work.head, "HEAD")?
     {
         return Err(error(
             "The config-only base proof no longer matches the committed change.",
@@ -458,8 +458,8 @@ fn git_failed(what: &str, out: &std::process::Output) -> PackError {
     io_error(format!("{what}: git {}.", crate::changes::git_stopped(out)))
 }
 
-fn ticket_path(run: &str) -> String {
-    format!(".adlc/changes/{run}/ticket.json")
+fn ticket_path(folder: &str) -> String {
+    format!(".adlc/changes/{folder}/ticket.json")
 }
 fn ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
     let step = boundary(run_dir);
@@ -472,8 +472,8 @@ fn ticket_changed(top: &Path, run_dir: &Path, path: &str) -> PackError {
 /// Locks the sealed ticket after `test-first`, `base-proof` or a run that needs no failing
 /// test: from then on no planner or core write changes it (contract §6, "The ticket seal").
 /// The ticket must still hold the sealed bytes.
-pub fn lock_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
-    let path = ticket_path(run);
+pub fn lock_ticket(top: &Path, folder: &str, run_dir: &Path) -> Result<(), PackError> {
+    let path = ticket_path(folder);
     let bytes = read(top, &path)?;
     let digest = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
     match load_ticket_seal(run_dir)? {
@@ -490,8 +490,8 @@ pub fn lock_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackErro
 }
 
 /// Every non-planner check requires the latest seal, including before test-first.
-pub fn verify_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
-    let path = ticket_path(run);
+pub fn verify_ticket(top: &Path, folder: &str, run_dir: &Path) -> Result<(), PackError> {
+    let path = ticket_path(folder);
     let locked = ticket_locked(run_dir, &path)?;
     if let Some(seal) = load_ticket_seal(run_dir)? {
         if seal["path"] != path || !hash(top, &path).is_ok_and(|digest| seal["sha256"] == digest) {
@@ -535,8 +535,8 @@ fn ticket_locked(run_dir: &Path, path: &str) -> Result<bool, PackError> {
     Ok(true)
 }
 /// The planner may change the draft only in explicitly selected writing steps.
-pub fn verify_planning_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
-    let path = ticket_path(run);
+pub fn verify_planning_ticket(top: &Path, folder: &str, run_dir: &Path) -> Result<(), PackError> {
+    let path = ticket_path(folder);
     let locked = ticket_locked(run_dir, &path)?;
     // An older run locked the ticket after test-first; the planner writes it no more.
     if locked || load_ticket_seal(run_dir)?.is_some_and(|seal| seal["frozen"] == true) {
@@ -545,9 +545,9 @@ pub fn verify_planning_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(
     Ok(())
 }
 /// Accept a planner draft without making its proposed run fields authoritative.
-pub fn accept_planner_ticket(top: &Path, run: &str, run_dir: &Path) -> Result<(), PackError> {
-    verify_planning_ticket(top, run, run_dir)?;
-    let path = ticket_path(run);
+pub fn accept_planner_ticket(top: &Path, folder: &str, run_dir: &Path) -> Result<(), PackError> {
+    verify_planning_ticket(top, folder, run_dir)?;
+    let path = ticket_path(folder);
     if !top.join(&path).is_file() {
         return Ok(());
     }
@@ -707,11 +707,11 @@ fn save_ticket_seal(
 /// Only planning writes may receive a new seal; a frozen ticket stays immutable.
 pub fn seal_ticket(
     top: &Path,
-    run: &str,
+    folder: &str,
     run_dir: &Path,
     written: &adlc_ticket::ticket::Write,
 ) -> Result<(), PackError> {
-    let path = ticket_path(run);
+    let path = ticket_path(folder);
     let locked = ticket_locked(run_dir, &path)?;
     if !hash(top, &path).is_ok_and(|digest| digest == written.sha256()) {
         return Err(ticket_changed(top, run_dir, &path));

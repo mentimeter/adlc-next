@@ -1484,7 +1484,7 @@ fn one_off_switched(top: &Path) -> Result<PathBuf, PackError> {
 }
 
 fn without_notes(ctx: &Ctx, mut snapshot: Value) -> Value {
-    let notes = format!(".adlc/changes/{}/mutation.json", ctx.run);
+    let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
     snapshot["files"]
         .as_array_mut()
         .expect("snapshot files")
@@ -1493,7 +1493,7 @@ fn without_notes(ctx: &Ctx, mut snapshot: Value) -> Value {
 }
 fn notes_path(ctx: &Ctx) -> PathBuf {
     ctx.top
-        .join(format!(".adlc/changes/{}/mutation.json", ctx.run))
+        .join(format!(".adlc/changes/{}/mutation.json", ctx.folder))
 }
 const NOTES_EXAMPLE: &str = r#"{"schema":"adlc.mutation-notes/1","explanations":[{"mutant":"<survivor id>","reason":"<why no test can kill it>"}]}"#;
 
@@ -1503,7 +1503,7 @@ fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
             message,
             format!(
                 "Fix .adlc/changes/{}/mutation.json to {NOTES_EXAMPLE} with {{mutant, reason}} entries.",
-                ctx.run
+                ctx.folder
             ),
         )
     };
@@ -1619,12 +1619,13 @@ fn save_explained(state: &Path, explained: &[Value]) -> Result<(), PackError> {
     .and_then(|()| fs::rename(state.join("explained.json.tmp"), &file))
     .map_err(|e| error(format!("Cannot save mutation explanations: {e}.")))
 }
-pub fn survivors(top: &Path, run: &str, state: &Path) -> Option<(String, PathBuf)> {
+pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(String, PathBuf)> {
     let file = state.join("mutation/result.json");
     let result = serde_json::from_slice::<Value>(&fs::read(&file).ok()?).ok()?;
     let ctx = Ctx {
         top,
         run,
+        folder,
         run_dir: state,
         deadline: Instant::now(),
         tests_required: false,
@@ -2485,10 +2486,10 @@ fn mutation_check(
     // Test data of the base config may change here as tests may (contract §6).
     let data = crate::steps::test_data_at_run_base(ctx)?;
     let test_or_data = |file: &str| is_test(packs, file) || data.covers(file);
-    test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+    test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     let ticket_path = ctx
         .top
-        .join(format!(".adlc/changes/{}/ticket.json", ctx.run));
+        .join(format!(".adlc/changes/{}/ticket.json", ctx.folder));
     let ticket = adlc_ticket::ticket::load(&ticket_path, ctx.run).map_err(|_| {
         error("Cannot read the sealed ticket. Restore ticket.json before mutation.")
     })?;
@@ -2511,7 +2512,7 @@ fn mutation_check(
         .map_err(|e| error(format!("Cannot remove the mutant worker copies: {e}.")))?;
     let built = changes::load_built(ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
-    let notes = format!(".adlc/changes/{}/mutation.json", ctx.run);
+    let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
     let base = changes::base(ctx.run_dir)?;
     let differences = changes::differ(&built, &before);
     for file in &differences {

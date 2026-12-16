@@ -216,8 +216,12 @@ fn reviewer_prefers_other_family_and_records_fallback_model() {
         let started = engine.handle(&json!({"session":"fixture","op":"start","request":"Synthetic change", "capabilities":{"modelPerDispatch":true}, "harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
         assert_eq!(started["ok"], true, "{started}");
         let run = started["run"].as_str().unwrap();
-        repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-        repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        repo.write(
+            &format!(".adlc/changes/{run_folder}/spec.md"),
+            "Synthetic spec\n",
+        );
+        repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
         let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
         adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
         repo.write("src/a.rs", "changed\n");

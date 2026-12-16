@@ -87,8 +87,9 @@ fn approval_packet(case: &Case) -> Value {
         &json!({"op": "start", "session": "manual", "request": "Synthetic change"}),
     );
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     support::planning::write_plan(&repo, &run);
-    let ticket_path = repo.join(format!(".adlc/changes/{run}/ticket.json"));
+    let ticket_path = repo.join(format!(".adlc/changes/{run_folder}/ticket.json"));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     ticket["scope"] = case.value["planned"].clone();
     std::fs::write(&ticket_path, ticket.to_string()).unwrap();

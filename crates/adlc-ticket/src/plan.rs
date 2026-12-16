@@ -70,8 +70,14 @@ fn io_problem(file: &'static str, error: impl std::fmt::Display) -> Vec<Problem>
     )]
 }
 
-pub fn check_plan(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Vec<Problem>> {
-    draft(top, run, lookup).map_err(|refused| refused.problems)
+/// `folder` names the run's folder under `.adlc/changes/`; older runs use the run id.
+pub fn check_plan(
+    top: &Path,
+    run: &str,
+    folder: &str,
+    lookup: &program::Lookup,
+) -> Result<Plan, Vec<Problem>> {
+    draft(top, run, folder, lookup).map_err(|refused| refused.problems)
 }
 
 /// A plan that failed its checks, with what the readability rule still can read.
@@ -83,8 +89,13 @@ struct Refused {
 }
 
 /// Collects the ticket, structure and spec problems together, so that one refusal shows all of them.
-fn draft(top: &Path, run: &str, lookup: &program::Lookup) -> Result<Plan, Box<Refused>> {
-    let change_dir = top.join(".adlc").join("changes").join(run);
+fn draft(
+    top: &Path,
+    run: &str,
+    folder: &str,
+    lookup: &program::Lookup,
+) -> Result<Plan, Box<Refused>> {
+    let change_dir = top.join(".adlc").join("changes").join(folder);
     let ticket_path = change_dir.join("ticket.json");
     let mut problems = Vec::new();
     let ticket = ticket::load(&ticket_path, run)
@@ -172,10 +183,11 @@ fn baselines(state_dir: &Path) -> Result<Value, Vec<Problem>> {
 pub fn reset_answer_baseline(
     top: &Path,
     run: &str,
+    folder: &str,
     state_dir: &Path,
     id: &str,
 ) -> Result<(), Vec<Problem>> {
-    let plan = check_plan(top, run, &program::Lookup::from_env(top))?;
+    let plan = check_plan(top, run, folder, &program::Lookup::from_env(top))?;
     let mut saved = baselines(state_dir)?;
     saved[id] = Value::Object(
         Section::ALL
@@ -627,6 +639,7 @@ fn stated_section(
 pub fn check_step(
     top: &Path,
     run: &str,
+    folder: &str,
     state_dir: &Path,
     answers: &[(&str, &str)],
     lookup: &program::Lookup,
@@ -636,6 +649,7 @@ pub fn check_step(
     check_step_with_coverage(
         top,
         run,
+        folder,
         state_dir,
         answers,
         lookup,
@@ -648,6 +662,7 @@ pub fn check_step(
 pub fn check_step_with_coverage(
     top: &Path,
     run: &str,
+    folder: &str,
     state_dir: &Path,
     answers: &[(&str, &str)],
     lookup: &program::Lookup,
@@ -657,7 +672,7 @@ pub fn check_step_with_coverage(
     let covers = |spec: &Spec, ticket: &Value| {
         approved_digest == Some(approval::covered_ticket(spec, ticket).hash().as_str())
     };
-    let mut plan = match draft(top, run, lookup) {
+    let mut plan = match draft(top, run, folder, lookup) {
         Ok(plan) => plan,
         Err(mut refused) => {
             // An approval that cannot be matched to a broken plan still keeps its text exempt.
@@ -758,11 +773,12 @@ pub fn check_step_with_coverage(
 pub fn planner_change(
     top: &Path,
     run: &str,
+    folder: &str,
     state_dir: &Path,
     answers: &[(&str, &str)],
     lookup: &program::Lookup,
 ) -> Option<approval::Change> {
-    let plan = check_plan(top, run, lookup).ok()?;
+    let plan = check_plan(top, run, folder, lookup).ok()?;
     if !check_decisions(&plan, state_dir, answers).is_empty() {
         return None;
     }

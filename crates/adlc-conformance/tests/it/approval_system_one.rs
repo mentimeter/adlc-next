@@ -31,7 +31,8 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
         json!({"request":"Export synthetic rows","capabilities":{"approvalPrompt":true}}),
     );
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -185,7 +186,8 @@ fn forwarded_change_keeps_current_approval_nonce() {
         json!({"request":"Export synthetic rows","capabilities":{"approvalPrompt":true}}),
     );
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(

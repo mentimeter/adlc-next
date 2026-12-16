@@ -229,7 +229,7 @@ pub(crate) fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
         ctx.top,
         &[
             "show",
-            &format!("{}:{}", target.commit, super::guide::spec_path(ctx.run)),
+            &format!("{}:{}", target.commit, super::guide::spec_path(ctx.folder)),
         ],
     )
     .and_then(|spec| adlc_ticket::spec::covered_prefix(&spec).map(str::to_owned))
@@ -267,6 +267,7 @@ pub(crate) fn sentence(top: &Path, dir: &Path, run: &str, eval: bool) -> Option<
         eval: None,
         top,
         run,
+        folder: run,
         state_dir: dir,
         answers: &[],
         on_done: false,
@@ -591,13 +592,18 @@ pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String>
     let link = |path: &str, start: u64, end: u64| {
         super::blob_url(top, commit, path).map(|url| format!("{url}#L{start}-L{end}"))
     };
-    Some(render(&graph, commit, link))
+    let handle = dir
+        .file_name()
+        .and_then(|run| run.to_str())
+        .and_then(|run| crate::state::readable_handle_in_dir(dir, run));
+    Some(render(&graph, commit, handle.as_deref(), link))
 }
 
 /// The page of `graph`. `link` gives the web link of a tour stop, when the host has one.
 pub(crate) fn render(
     graph: &Value,
     commit: &str,
+    handle: Option<&str>,
     link: impl Fn(&str, u64, u64) -> Option<String>,
 ) -> String {
     let known = adlc_evidence::known_from_env();
@@ -692,9 +698,13 @@ pub(crate) fn render(
     svg.push_str("</svg>");
 
     let mut out = String::with_capacity(32 * 1024);
+    let title = e(&match handle {
+        Some(handle) => format!("{handle} · Architecture tour"),
+        None => "Architecture tour".to_owned(),
+    });
     let _ = write!(
         out,
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Architecture tour</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next architecture tour</p><h1>Architecture tour</h1><p class=\"meta\">Commit <code>{}</code></p><p class=\"ai\">A model wrote this explanation from the diff. The core checked that every path is in the change, and drew the picture. It did not verify the claims. The run report holds the verified facts.</p></header><section><h2>Summary</h2><p>{}</p></section>",
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{title}</title><style>{STYLE}</style></head><body><main><header><p class=\"kicker\">adlc-next architecture tour</p><h1>{title}</h1><p class=\"meta\">Commit <code>{}</code></p><p class=\"ai\">A model wrote this explanation from the diff. The core checked that every path is in the change, and drew the picture. It did not verify the claims. The run report holds the verified facts.</p></header><section><h2>Summary</h2><p>{}</p></section>",
         e(commit.get(..12).unwrap_or(commit)),
         e(&s(&graph["summary"]))
     );
@@ -874,7 +884,7 @@ mod tests {
     fn the_page_escapes_the_graph_and_marks_it_as_unverified() {
         let mut g = graph();
         g["summary"] = json!("<img src=x onerror=alert(1)>");
-        let html = render(&g, &"a".repeat(40), |path, s, e| {
+        let html = render(&g, &"a".repeat(40), Some("ABC-12"), |path, s, e| {
             Some(format!(
                 "https://github.com/example/project/blob/c/{path}#L{s}-L{e}"
             ))
@@ -882,6 +892,7 @@ mod tests {
         assert!(!html.contains("<img"), "markup leaked");
         assert!(html.contains("Drawer &lt;b&gt;"));
         assert!(html.contains("did not verify"));
+        assert!(html.contains("<title>ABC-12 · Architecture tour</title>"));
         assert!(html.contains("src/drawer.ts#L3-L9"));
         assert_eq!(html.matches("<g class=\"node").count(), 3);
         assert_eq!(html.matches("class=\"flow after\"").count(), 1);
@@ -931,6 +942,7 @@ mod tests {
             eval: None,
             top: &repo,
             run: "T-0000000000000000000000000A",
+            folder: "T-0000000000000000000000000A",
             state_dir: &dir,
             answers: &[],
             on_done: false,

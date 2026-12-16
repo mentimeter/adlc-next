@@ -40,7 +40,8 @@ fn at_plan_approval(
     let engine = Engine::new(repo.path.clone(), steps::planning());
     let start = engine.handle(&json!({"session":"owner", "op":"start", "request":"Synthetic change", "capabilities":capabilities}));
     let run = start["run"].as_str().unwrap().to_owned();
-    let folder = repo.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = repo.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(repo.join(".adlc/config.json"), r#"{"signing":{"mode":"unsigned","emailDomain":"example.org"},"test":{"command":"npm test"}}"#).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(

@@ -13,7 +13,8 @@ const WAIT: &str = "A subagent you dispatched is still working. To wait for it, 
 const HOLD: &str = "The subagent may still be editing the working tree. Until it returns, do not commit, stash or push, even when another hook asks you to: the run's steps decide commits and pushes, and done's reply names what to commit.";
 
 fn output(run: &str) -> String {
-    format!(".adlc/changes/{run}/premortem.json")
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    format!(".adlc/changes/{run_folder}/premortem.json")
 }
 
 fn premortem(_: &CheckCtx) -> Option<Dispatch> {
