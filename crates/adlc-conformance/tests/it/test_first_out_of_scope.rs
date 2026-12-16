@@ -1,7 +1,7 @@
 //! Contract 7.2: test-first names changes it cannot commit.
 use crate::fixture;
 use adlc_conformance::core::{self, Serve};
-use adlc_models::stub::{Response, Stub};
+use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -9,9 +9,9 @@ fn ask(serve: &mut Serve, op: &str, mut input: Value) -> Value {
     input["id"] = json!(op);
     input["session"] = json!("conformance");
     input["op"] = json!(op);
-    serve
-        .ask(&input.to_string(), Duration::from_secs(90))
-        .unwrap()
+    // The signal judge answers through the harness at start: a behavior change, and a clear request.
+    let answer = (op == "start").then(core::behavior_change_verdict);
+    core::HarnessJudge::answering(answer).ask(serve, input, Duration::from_secs(90))
 }
 
 #[test]
@@ -25,18 +25,7 @@ fn test_first_out_of_scope_refusal_contract() {
         ".adlc/config.json",
         r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
     );
-    let verdict = json!({"verdicts":[
-        {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
-        {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
-    ]});
-    let stub = Stub::start(vec![
-        Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        ),
-        // The behavior change runs one premortem call after planning.
-        Response::json(200, adlc_conformance::core::premortem_completion()),
-    ]);
+    let stub = Stub::start(vec![]);
     let key = ["synthetic", "key"].join("-");
     let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = Serve::start_with_env(
@@ -78,8 +67,7 @@ fn test_first_out_of_scope_refusal_contract() {
     fixture::git(&repo.0, &["add", "--", &folder]);
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
     let planned = ask(&mut serve, "done", json!({}));
-    assert_eq!(planned["step"], "premortem", "{planned}");
-    let planned = ask(&mut serve, "done", json!({}));
+    // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");
     std::fs::write(repo.0.join("Cargo.lock"), "generated\n").unwrap();
     let reply = ask(&mut serve, "done", json!({}));

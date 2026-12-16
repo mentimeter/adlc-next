@@ -1,7 +1,7 @@
 use crate::support;
-use adlc_conformance::core::Serve;
+use adlc_conformance::core::{HarnessJudge, Serve};
 use adlc_core::engine::FLAIL_LIMIT;
-use adlc_models::stub::{Response, Stub};
+use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{path::PathBuf, time::Duration};
 
@@ -10,6 +10,8 @@ struct Fixture {
     run: String,
     serve: Serve,
     _stub: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    judge: HarnessJudge,
     // Keep the guard last so its dependents drop first.
     _scratch: adlc_conformance::fixture::Scratch,
 }
@@ -63,14 +65,7 @@ impl Fixture {
             {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
             {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
         ]});
-        let stub = Stub::start(vec![
-            Response::json(
-                200,
-                json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-            ),
-            // The behavior change runs one premortem call after planning.
-            Response::json(200, support::premortem_completion()),
-        ]);
+        let stub = Stub::start(vec![]);
         let key = ["synthetic", "key"].join("-");
         let serve = Serve::start_with_env(
             std::path::Path::new(support::BIN),
@@ -87,6 +82,7 @@ impl Fixture {
             run: String::new(),
             serve,
             _stub: stub,
+            judge: HarnessJudge::answering([verdict]),
             _scratch: scratch,
         };
         let started = f.ask("start", json!({"request":"Export synthetic rows"}));
@@ -111,8 +107,7 @@ impl Fixture {
             support::planning::commit_after_refusal(&f.repo, &first),
             "{first}"
         );
-        let planned = f.ask("done", json!({}));
-        assert_eq!(planned["step"], "premortem", "{planned}");
+        // Without subagents the premortem records "not run" and passes.
         let planned = f.ask("done", json!({}));
         assert_eq!(planned["step"], "test-first", "{planned}");
         f
@@ -121,6 +116,11 @@ impl Fixture {
         extra["id"] = json!(op);
         extra["session"] = json!("synthetic");
         extra["op"] = json!(op);
+        if matches!(op, "start" | "done") {
+            return self
+                .judge
+                .ask(&mut self.serve, extra, Duration::from_secs(90));
+        }
         self.serve
             .ask(&extra.to_string(), Duration::from_secs(90))
             .unwrap()
@@ -466,13 +466,8 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
     ]});
-    let stub = Stub::start(vec![
-        Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        ),
-        Response::json(200, support::premortem_completion()),
-    ]);
+    let stub = Stub::start(vec![]);
+    let mut judge = HarnessJudge::answering([verdict]);
     let key = ["synthetic", "key"].join("-");
     let mut serve = Serve::start_with_env(
         std::path::Path::new(support::BIN),
@@ -488,6 +483,9 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         extra["id"] = json!(op);
         extra["session"] = json!("synthetic");
         extra["op"] = json!(op);
+        if matches!(op, "start" | "done") {
+            return judge.ask(&mut serve, extra, Duration::from_secs(90));
+        }
         serve
             .ask(&extra.to_string(), Duration::from_secs(90))
             .unwrap()
@@ -512,9 +510,8 @@ fn renamed_branch_keeps_ignore_baseline_and_records_test_first() {
         "{first}"
     );
     let planned = ask("done", json!({"run": run}));
-    assert_eq!(planned["step"], "premortem", "{planned}");
-    let premortem = ask("done", json!({"run": run}));
-    assert_eq!(premortem["step"], "test-first", "{premortem}");
+    // Without subagents the premortem records "not run" and passes.
+    assert_eq!(planned["step"], "test-first", "{planned}");
 
     std::fs::create_dir_all(repo.join("tests")).unwrap();
     std::fs::write(

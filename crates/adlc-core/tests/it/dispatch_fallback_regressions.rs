@@ -109,7 +109,7 @@ fn catalogue() -> Response {
 }
 
 #[test]
-fn dispatch_timeout_does_not_poison_longer_discovery() {
+fn dispatch_leaves_the_catalogue_to_longer_discovery() {
     if in_child() {
         let repo = repo("acme/first");
         let engine = engine(&repo);
@@ -119,8 +119,8 @@ fn dispatch_timeout_does_not_poison_longer_discovery() {
         let started = Instant::now();
         let repeat = engine.handle(&json!({"session":"fixture", "op":"next"}));
         assert_eq!(repeat["dispatch"]["model"], "acme/first");
-        // The parent counts the catalogue requests: a repeat that asked again makes three. This
-        // bound only catches a repeat that waits on discovery again.
+        // The parent counts the catalogue requests: dispatch asks none. This bound only catches
+        // a dispatch that waits on discovery.
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "{:?}",
@@ -183,7 +183,7 @@ fn dispatch_timeout_does_not_poison_longer_discovery() {
     };
     let result = std::panic::catch_unwind(|| {
         child(
-            "dispatch_timeout_does_not_poison_longer_discovery",
+            "dispatch_leaves_the_catalogue_to_longer_discovery",
             &url,
             &key(),
         )
@@ -193,7 +193,8 @@ fn dispatch_timeout_does_not_poison_longer_discovery() {
     if let Err(payload) = result {
         std::panic::resume_unwind(payload);
     }
-    assert_eq!(requests.load(Ordering::Relaxed), 2);
+    // Only the explicit catalogue call asks: step dispatch makes no catalogue lookup.
+    assert_eq!(requests.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -201,7 +202,7 @@ fn fallback_log_failure_keeps_original_dispatch() {
     if in_child() {
         let repo = repo("acme/first");
         let engine = engine(&repo);
-        // Start without naming so no fallback is attempted until the isolated packet call.
+        // Start without naming, then build the packet with a log that cannot be written.
         let reply = engine.handle(&json!({"session":"fixture", "op":"start", "request":"Synthetic change", "capabilities":{"modelPerDispatch":true}}));
         assert_eq!(reply["ok"], true, "{reply}");
         let git = adlc_core::git::discover(&repo).unwrap();
@@ -213,7 +214,7 @@ fn fallback_log_failure_keeps_original_dispatch() {
         std::fs::create_dir(&log).unwrap();
         let packet = engine
             .packet(&state, &git)
-            .expect("fallback log failure must not refuse the packet");
+            .expect("an unwritable log must not refuse the packet");
         assert_eq!(packet["dispatch"]["model"], "acme/first");
         assert!(packet["dispatch"]["note"].is_null());
         return;
@@ -224,23 +225,25 @@ fn fallback_log_failure_keeps_original_dispatch() {
         &stub.url(),
         &key(),
     );
-    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }
 
 #[test]
-fn fallback_note_scrubs_provider_key() {
+fn an_unlisted_model_keeps_its_dispatch_without_a_catalogue_note() {
     if in_child() {
-        let secret = key();
-        let repo = repo(&format!("acme/{secret}"));
+        let repo = repo("acme/first");
         let reply = start(&engine(&repo), gateway());
-        assert_eq!(reply["dispatch"]["model"], "other/second", "{reply}");
-        let note = reply["dispatch"]["note"].as_str().unwrap();
-        assert!(!note.contains(&secret), "note leaked key: {note}");
-        assert!(note.contains("<redacted>"), "{note}");
+        assert_eq!(reply["dispatch"]["model"], "acme/first", "{reply}");
+        assert!(reply["dispatch"]["note"].is_null(), "{reply}");
         return;
     }
     let stub = Stub::with_catalogue(vec![], catalogue());
-    child("fallback_note_scrubs_provider_key", &stub.url(), &key());
+    child(
+        "an_unlisted_model_keeps_its_dispatch_without_a_catalogue_note",
+        &stub.url(),
+        &key(),
+    );
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }
 
 #[test]

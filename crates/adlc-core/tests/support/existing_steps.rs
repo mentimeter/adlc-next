@@ -17,6 +17,8 @@ pub struct Run {
     pub base: String,
     pub id: String,
     pub models: Stub,
+    /// The harness judge subagent: `start` and `done` answer its dispatches from this queue.
+    pub judge: std::cell::RefCell<adlc_conformance::core::HarnessJudge>,
     pub tail: bool,
     host: pull_server::Server,
 }
@@ -121,30 +123,10 @@ impl Run {
                 "Document verified answer behavior for callers",
             ],
         );
+        let judge = adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":[
+            {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
+        ]})]);
         let mut responses = Vec::new();
-        if request.is_some() {
-            // Keep the existing signal verdict for the signal judge after the relation question.
-            responses.push(Response::json(
-                200,
-                json!({
-                    "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
-                    "choices":[{"message":{"content":json!({"relation":"unclear"}).to_string()}}]
-                }),
-            ));
-        }
-        responses.push(Response::json(
-            200,
-            json!({
-                "model":"synthetic/judge", "usage":{"prompt_tokens":1,"completion_tokens":1},
-                "choices":[{"message":{"content":json!({"verdicts":[
-                    {"signal":"behavior-change","verdict":if behavior {"add"} else {"none"},"reason":"synthetic diff"}
-                ]}).to_string()}}]
-            }),
-        ));
-        // A behavior change runs one premortem call after approval.
-        if behavior {
-            responses.push(Response::json(200, support::premortem_completion()));
-        }
         responses.extend((0..8).map(|_| {
             Response::json(
                 200,
@@ -161,6 +143,7 @@ impl Run {
             base,
             id: String::new(),
             models,
+            judge: std::cell::RefCell::new(judge),
             host,
             tail: false,
         };
@@ -202,11 +185,9 @@ impl Run {
         assert_eq!(run.call(&["done"])["step"], "plan-approval");
         if approve {
             support::signing::approve_signal_plan(&run.repo.0, &run.id);
-            let mut reply = run.call(&["done"]);
-            if behavior {
-                assert_eq!(reply["step"], "premortem", "{reply}");
-                reply = run.call(&["done"]);
-            }
+            // A behavior change schedules premortem. It makes no model call, so the done that
+            // opens it also runs it, and the run reaches base-proof.
+            let reply = run.call(&["done"]);
             assert_eq!(reply["step"], "base-proof", "{reply}");
         }
         run
@@ -242,9 +223,15 @@ impl Run {
             // A named builder gets the brief without a fallback role preamble.
             packet["harness"] = json!({"modelNaming":"gateway","agents":["builder"]});
         }
-        let mut reply = serve
-            .ask(&packet.to_string(), std::time::Duration::from_secs(30))
-            .unwrap();
+        let mut reply = if matches!(args[0], "start" | "done") {
+            self.judge
+                .borrow_mut()
+                .ask(&mut serve, packet, std::time::Duration::from_secs(30))
+        } else {
+            serve
+                .ask(&packet.to_string(), std::time::Duration::from_secs(30))
+                .unwrap()
+        };
         if args == ["start"]
             && reply["questions"][0]["id"]
                 .as_str()

@@ -28,24 +28,19 @@ fn run(base: &str) -> (Stub, Model, Value) {
 }
 
 #[test]
-fn matching_model_base_falls_back_and_logs() {
+fn matching_model_base_keeps_the_resolved_model_without_get() {
     let (stub, model, reply) = run("match");
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["dispatch"]["model"], "bridge/other/second#high");
-    assert_eq!(reply["dispatch"]["gatewayModel"], "other/second");
-    assert_eq!(
-        reply["dispatch"]["note"],
-        "Fallback: other/second (acme/first not listed by the gateway catalogue)."
-    );
-    let events: Vec<_> = model
+    assert_eq!(reply["dispatch"]["model"], "bridge/acme/first#high");
+    assert_eq!(reply["dispatch"]["gatewayModel"], "acme/first");
+    assert!(reply["dispatch"]["note"].is_null());
+    let events = model
         .log(reply["run"].as_str().unwrap())
         .into_iter()
         .filter(|v| v["event"] == "model-fallback")
-        .collect();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["from"], "acme/first");
-    assert_eq!(events[0]["to"], "other/second");
-    assert_eq!(stub.catalogue_requests().len(), 1);
+        .count();
+    assert_eq!(events, 0);
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }
 
 #[test]
@@ -113,7 +108,7 @@ fn privacy_state_path(model: &Model, run: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn privacy_matching_base_is_not_stored_and_fallback_survives_done() {
+fn privacy_matching_base_is_not_stored_and_survives_done() {
     let (stub, mut model, base, segment) = privacy_fixture();
     let started = model.one(Call::send_with(
         "start",
@@ -123,8 +118,8 @@ fn privacy_matching_base_is_not_stored_and_fallback_survives_done() {
         }),
     ));
     assert_eq!(started["ok"], true);
-    assert_eq!(started["dispatch"]["model"], "bridge/other/second#high");
-    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert_eq!(started["dispatch"]["model"], "bridge/acme/first#high");
+    assert_eq!(stub.catalogue_requests().len(), 0);
     let run = started["run"].as_str().unwrap();
     let path = privacy_state_path(&model, run);
     let state = std::fs::read_to_string(&path).unwrap();
@@ -136,10 +131,10 @@ fn privacy_matching_base_is_not_stored_and_fallback_survives_done() {
     assert!(!log.contains(&base));
     assert!(!log.contains(&segment));
     let next = model.one(Call::send("next"));
-    assert_eq!(next["dispatch"]["model"], "bridge/other/second#high");
+    assert_eq!(next["dispatch"]["model"], "bridge/acme/first#high");
     let _ = model.one(Call::send("done"));
     let after = model.one(Call::send("next"));
-    assert_eq!(after["dispatch"]["model"], "bridge/other/second#high");
+    assert_eq!(after["dispatch"]["model"], "bridge/acme/first#high");
     let state = std::fs::read_to_string(&path).unwrap();
     let log = std::fs::read_to_string(path.with_file_name("log.jsonl")).unwrap();
     assert!(!state.contains(&segment));
@@ -203,8 +198,8 @@ fn privacy_old_state_needs_a_new_report() {
         "next",
         json!({"harness":privacy_harness(Some(&base))}),
     ));
-    assert_eq!(next["dispatch"]["model"], "bridge/other/second#high");
-    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert_eq!(next["dispatch"]["model"], "bridge/acme/first#high");
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }
 
 #[test]
@@ -241,7 +236,7 @@ fn privacy_log_omits_base_on_start_and_next() {
 fn privacy_new_report_replaces_gateway_decision() {
     let (stub, mut model, base, _) = privacy_fixture();
     let started = model.one(Call::send_with("start", json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":privacy_harness(Some(&base))})));
-    assert_eq!(started["dispatch"]["model"], "bridge/other/second#high");
+    assert_eq!(started["dispatch"]["model"], "bridge/acme/first#high");
     let path = privacy_state_path(&model, started["run"].as_str().unwrap());
     let mismatch = format!("{base}/other");
     let next = model.one(Call::send_with(
@@ -253,14 +248,14 @@ fn privacy_new_report_replaces_gateway_decision() {
     assert_eq!(state["harness_base_gateway"], false);
     let next = model.one(Call::send("next"));
     assert_eq!(next["dispatch"]["model"], "bridge/acme/first#high");
-    assert_eq!(stub.catalogue_requests().len(), 1);
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }
 
 #[test]
 fn privacy_later_done_reuses_gateway_decision() {
     let (stub, mut model, base, _) = privacy_fixture();
     let started = model.one(Call::send_with("start", json!({"request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":privacy_harness(Some(&base))})));
-    assert_eq!(started["dispatch"]["model"], "bridge/other/second#high");
+    assert_eq!(started["dispatch"]["model"], "bridge/acme/first#high");
     let path = privacy_state_path(&model, started["run"].as_str().unwrap());
     let mut state: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     // Simulate a later step so done for an already-completed plan returns its packet.
@@ -274,8 +269,8 @@ fn privacy_later_done_reuses_gateway_decision() {
     let done = model.one(Call::send_with("done", json!({"step":"plan"})));
     assert_eq!(done["ok"], true);
     assert_eq!(done["step"], "questions");
-    assert_eq!(done["dispatch"]["model"], "bridge/other/second#high");
-    assert_eq!(stub.catalogue_requests().len(), 2);
+    assert_eq!(done["dispatch"]["model"], "bridge/acme/first#high");
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }
 
 #[test]

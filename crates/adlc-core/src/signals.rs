@@ -1987,7 +1987,8 @@ pub(crate) fn start(
         st.eval,
     )?
     .union(repository_rules(text.as_deref(), st.eval)?);
-    let models = ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
+    // A bad `models` section still refuses, as it does for the other roles.
+    ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
     let branch = if let Some(work) = &st.existing_work {
         signals.merge([Signal {
@@ -2035,22 +2036,9 @@ pub(crate) fn start(
     let judge_diff = branch
         .as_ref()
         .is_some_and(|(_, outcome)| !outcome.undecided.is_empty());
-    let route = if judge_request || judge_diff {
-        Judge::configured(models).map(|judge| {
-            // Two judgments can share one model window. Cap stronger settings at three
-            // minutes so start cannot block queued tool hooks for a full frontier call.
-            let budget = judge.budget().min(START_JUDGE_LIMIT);
-            let judge = judge.with_budget(budget, judge_request && judge_diff);
-            announce(ReplyBudget::Work(
-                budget + std::time::Duration::from_secs(10),
-            ));
-            judge
-        })
-    } else {
-        None
-    };
-    // A provider route wins. Without one, the harness answers when the adapter can dispatch it.
-    let harness = harness.filter(|_| route.is_none());
+    // The signal judge goes only through the harness, also when a gateway key or a judge URL
+    // is set. The core makes no model call for it.
+    let route: Option<Judge> = None;
     let mut outside_facts = None;
     if route.is_none() && harness.is_none() {
         let scope = if request
@@ -2187,7 +2175,7 @@ pub(crate) fn unavailable_judge_notice(signals: &SignalSet) -> String {
         )
     };
     format!(
-        "No signal judge is available: no provider key is set, and this harness does not run judge subagents. {effect} To make the judge available, set AI_GATEWAY_API_KEY, or ADLC_JUDGE_URL with ADLC_JUDGE_API_KEY, where the agent starts, then start a new run. Run adlc-next doctor to check the setup."
+        "No signal judge is available: this harness does not run judge subagents. {effect} To make the judge available, use an adapter that reports judgeDispatch, such as the OpenCode plugin or the adlc_next MCP tool in Claude Code, then start a new run."
     )
 }
 
@@ -2489,7 +2477,7 @@ pub fn after(
     last: bool,
 ) -> Result<(), Refusal> {
     let added = if judges_after(step, last) {
-        after_judgment(repo, st, table, Judge::for_repo(&repo.top), None)?
+        after_judgment(repo, st, table, None, None)?
     } else {
         vec![]
     };

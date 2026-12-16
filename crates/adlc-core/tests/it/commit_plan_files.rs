@@ -1,6 +1,6 @@
 use crate::support;
-use adlc_conformance::core::Serve;
-use adlc_models::stub::{Response, Stub};
+use adlc_conformance::core::{HarnessJudge, Serve};
+use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
@@ -21,13 +21,7 @@ fn start_shape_plan(
         {"signal":"behavior-change","verdict":if behavior { "add" } else { "none" },"reason":"Synthetic {run} {request} {requestFile} {ticketShape} reason\u{2003}words"},
         {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
     ]});
-    let stub = Stub::start(vec![Response::json(
-        200,
-        json!({
-            "model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],
-            "usage":{"prompt_tokens":1,"completion_tokens":1}
-        }),
-    )]);
+    let stub = Stub::start(vec![]);
     let key = ["synthetic", "key"].join("-");
     let mut serve = Serve::start_with_env(
         Path::new(support::BIN),
@@ -39,11 +33,7 @@ fn start_shape_plan(
         ],
     )
     .unwrap();
-    let started = ask(
-        &mut serve,
-        "start",
-        json!({"request":"Record synthetic planning fields"}),
-    );
+    let started = start(&mut serve, verdict, "Record synthetic planning fields");
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
@@ -413,8 +403,7 @@ fn planning_dirty_questions_and_approval_count_repeats() {
     );
     assert_eq!(ask(&mut serve, "status", json!({}))["flail"]["count"], 1);
     support::planning::commit(&repo, &folder);
-    let packet = ask(&mut serve, "done", json!({}));
-    assert_eq!(packet["step"], "premortem", "{packet}");
+    // Without subagents the premortem records "not run" and passes in the same done.
     let packet = ask(&mut serve, "done", json!({}));
     assert_eq!(packet["step"], "test-first", "{packet}");
 }
@@ -667,13 +656,7 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
         {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
         {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
     ]});
-    let stub = Stub::start(vec![Response::json(
-        200,
-        json!({
-            "model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],
-            "usage":{"prompt_tokens":1,"completion_tokens":1}
-        }),
-    )]);
+    let stub = Stub::start(vec![]);
     let key = ["synthetic", "key"].join("-");
     let mut serve = Serve::start_with_env(
         Path::new(support::BIN),
@@ -685,11 +668,7 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
         ],
     )
     .unwrap();
-    let started = ask(
-        &mut serve,
-        "start",
-        json!({"request":"Record synthetic planning fields"}),
-    );
+    let started = start(&mut serve, verdict, "Record synthetic planning fields");
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
     assert_eq!(started["step"], "plan", "{started}");
@@ -705,6 +684,12 @@ fn first_plan_done(name: &str, commit: bool) -> Value {
     let path = repo.join(format!(".git/adlc-next/runs/{run}/log.jsonl"));
     let text = std::fs::read_to_string(path).unwrap();
     serde_json::from_str(text.lines().last().unwrap()).unwrap()
+}
+
+/// Start a run; the signal judge answers `verdict` through the harness.
+fn start(serve: &mut Serve, verdict: Value, request: &str) -> Value {
+    let fields = json!({"id":"start","op":"start","session":"planning-commits","request":request});
+    HarnessJudge::answering([verdict]).ask(serve, fields, Duration::from_secs(120))
 }
 
 fn ask(serve: &mut Serve, op: &str, mut fields: Value) -> Value {
@@ -865,10 +850,7 @@ fn agent_commits_planning_files_before_test_first() {
         {"signal":"behavior-change","verdict":"add","reason":"New behavior"},
         {"signal":"unclear-request","verdict":"add","reason":"Owner checks plan"}
     ]});
-    let stub = Stub::start(vec![Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-    )]);
+    let stub = Stub::start(vec![]);
     let key = ["synthetic", "key"].join("-");
     let mut serve = Serve::start_with_env(
         Path::new(support::BIN),
@@ -880,7 +862,7 @@ fn agent_commits_planning_files_before_test_first() {
         ],
     )
     .unwrap();
-    let started = ask(&mut serve, "start", json!({"request":"Add double helper"}));
+    let started = start(&mut serve, verdict, "Add double helper");
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
@@ -938,8 +920,7 @@ fn agent_commits_planning_files_before_test_first() {
     )
     .unwrap();
     packet = finish_dirty(&mut serve, &repo, run, "plan-approval");
-    assert_eq!(packet["step"], "premortem", "{packet}");
-    packet = ask(&mut serve, "done", json!({}));
+    // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(packet["step"], "test-first", "{packet}");
     assert!(git(&repo, &["status", "--porcelain", "--", &folder]).is_empty());
     assert!(

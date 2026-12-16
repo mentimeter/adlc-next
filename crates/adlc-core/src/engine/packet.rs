@@ -1,10 +1,10 @@
 //! The packet: what the agent does next at the open step.
 
 use super::{
-    DISPATCH_DESCRIPTION, DISPATCH_DISCOVERY_BUDGET, EVAL_ANSWERED, EVAL_APPROVED, Engine,
-    GITHUB_APPROVED, HANDOVER_PREFIX, NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED,
-    POLICY_APPROVED, QUESTION_SURFACE, adapter, approval_prompt, approval_text, now_millis,
-    question_page, question_prompt, team_rules_line,
+    DISPATCH_DESCRIPTION, EVAL_ANSWERED, EVAL_APPROVED, Engine, GITHUB_APPROVED, HANDOVER_PREFIX,
+    NO_OPEN_QUESTIONS, PLANNER_WITHOUT_REPORT, POLICY_ANSWERED, POLICY_APPROVED, QUESTION_SURFACE,
+    adapter, approval_prompt, approval_text, now_millis, question_page, question_prompt,
+    team_rules_line,
 };
 use crate::git::Repo;
 use crate::refusal::Refusal;
@@ -83,7 +83,6 @@ impl Engine {
         repo: &Repo,
         settings: &Settings,
     ) -> Result<Value, Refusal> {
-        let catalogue_deadline = std::time::Instant::now() + DISPATCH_DISCOVERY_BUDGET;
         let (step, mut instruction, mut may_write) = match self.open_step(st,repo) {
             Some(step) => (
                 json!(step.id),
@@ -729,61 +728,7 @@ impl Engine {
                     adlc_models::resolve(&config, &role)
                 };
                 let mut dispatch = resolution.dispatch(&brief, harness.as_ref());
-                let mut note = resolution.note.clone();
-                if resolution.strength.is_some()
-                    && dispatch["model"].is_string()
-                    && dispatch["gatewayModel"].is_string()
-                    && let Ok(provider) = adlc_models::GatewayProvider::from_env()
-                    && harness.as_ref().is_some_and(|h| {
-                        h.model_naming == adlc_models::harness::ModelNaming::Gateway
-                            || (h.model_naming == adlc_models::harness::ModelNaming::ProviderPrefix
-                                && st.harness_base_gateway)
-                    })
-                {
-                    use adlc_models::Provider;
-                    let listed = provider.lists_for_dispatch(&resolution.model, catalogue_deadline);
-                    let non_language = listed == Some(true)
-                        && provider.lists_as_non_language_with_deadline(
-                            &resolution.model,
-                            catalogue_deadline,
-                        );
-                    if (listed == Some(false) || non_language)
-                        && let Some(candidate) = adlc_models::call::fallback_candidates(
-                            &config,
-                            &resolution,
-                            Some(&builder.family),
-                            &[],
-                        )
-                        .into_iter()
-                        .find(|candidate| {
-                            adlc_models::call::listed_candidate(
-                                &provider,
-                                &candidate.model,
-                                Some(catalogue_deadline),
-                            )
-                        })
-                        && adlc_models::call::record_dispatch_fallback(
-                            &provider,
-                            &state_dir.join("log.jsonl"),
-                            step.as_str().expect("dispatch step"),
-                            &resolution,
-                            &candidate,
-                        )
-                        .is_ok()
-                    {
-                        dispatch = candidate.dispatch(&brief, harness.as_ref());
-                        let fallback = provider.scrub(&format!(
-                            "Fallback: {} ({} not listed by the gateway catalogue).",
-                            candidate.model.as_str(),
-                            resolution.model.as_str()
-                        ));
-                        note = Some(match note {
-                            Some(note) => format!("{note} {fallback}"),
-                            None => fallback,
-                        });
-                    }
-                }
-                if let Some(note) = note {
+                if let Some(note) = &resolution.note {
                     dispatch["note"] = json!(note);
                 }
                 Ok(dispatch)

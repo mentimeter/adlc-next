@@ -227,9 +227,6 @@ fn start_git_timeout() -> Refusal {
     )
 }
 
-/// How long a packet waits for the gateway catalogue before it keeps the resolved model.
-pub(crate) const DISPATCH_DISCOVERY_BUDGET: std::time::Duration = std::time::Duration::from_secs(2);
-
 pub(crate) fn check_start_git_deadline(phased: bool) -> Result<(), Refusal> {
     if phased && adlc_evidence::git_deadline_expired() {
         Err(start_git_timeout())
@@ -261,7 +258,6 @@ fn done_reply_budget(
     }
     let check = match step {
         "review" | "second-opinion" if review_available => adlc_models::call::review_step_budget(),
-        "premortem" if review_available => crate::premortem_step::call_budget(),
         "test-first" | "base-proof" | "build" | "static-checks" | "mutation" => commands,
         "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
@@ -2717,6 +2713,18 @@ mod tests {
             assert_eq!(
                 done_reply_budget("review", commands, judge, true, Duration::ZERO, true),
                 Some(review + judge + margin)
+            );
+            // A premortem makes no model call, so it needs no time of its own.
+            assert_eq!(
+                done_reply_budget(
+                    "premortem",
+                    commands,
+                    Duration::ZERO,
+                    true,
+                    Duration::ZERO,
+                    false
+                ),
+                None
             );
         }
     }

@@ -111,16 +111,7 @@ fn mutation_rebuild_contract(
             json!({"strengths":{"cheap":"acme/small","mid":"acme/mid","frontier":"acme/large"}});
     }
     repo.commit(".adlc/config.json", &config.to_string());
-    let verdict = json!({"verdicts":[
-        {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
-        {"signal":"unclear-request","verdict":"none","reason":"The request is clear"}
-    ]});
-    let mut responses = vec![Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-    )];
-    // The behavior change runs one premortem call after planning.
-    responses.push(Response::json(200, core::premortem_completion()));
+    let mut responses = vec![];
     if test_review || not_run_second_opinion {
         responses.extend((0..2).map(|_| Response::json(
             200,
@@ -146,9 +137,9 @@ fn mutation_rebuild_contract(
         request["id"] = json!(op);
         request["session"] = json!("conformance");
         request["op"] = json!(op);
-        serve
-            .ask(&request.to_string(), Duration::from_secs(90))
-            .unwrap()
+        // The signal judge answers through the harness at start.
+        let answer = (op == "start").then(core::behavior_change_verdict);
+        core::HarnessJudge::answering(answer).ask(&mut serve, request, Duration::from_secs(90))
     };
     let started = ask("start", json!({"request":"Make answer return forty-two"}));
     assert_eq!(started["step"], "plan", "{started}");
@@ -172,8 +163,7 @@ fn mutation_rebuild_contract(
         scheduling_repo::git(&repo.0, &["commit", "-qm", "Run fields", "--", &folder]);
         planned = ask("done", json!({}));
     }
-    assert_eq!(planned["step"], "premortem", "{planned}");
-    let planned = ask("done", json!({}));
+    // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");
     repo.commit(
         "tests/expected.rs",

@@ -77,7 +77,7 @@ use crate::run_documents as run_documents_fixture;
 mod named_issue {
     use super::{SPEC, TICKET, run_documents_fixture::Repo, support};
     use adlc_conformance::core::Serve;
-    use adlc_models::stub::{Response, Stub};
+    use adlc_models::stub::Stub;
     use serde_json::{Value, json};
     use std::{fs, path::Path, time::Duration};
 
@@ -216,11 +216,16 @@ esac
         }
 
         fn check_call(&self, repo: &str) {
+            self.check_reads(repo, 1);
+        }
+
+        /// Each `start` that reads the issue makes two calls: the issue, then its comments.
+        fn check_reads(&self, repo: &str, reads: usize) {
             let call = fs::read_to_string(&self.calls).unwrap();
             let lines = call.lines().collect::<Vec<_>>();
             // Each call logs the folder, the prompt flag and its arguments (api, then the path).
             let calls = lines.chunks(4).collect::<Vec<_>>();
-            assert_eq!(calls.len(), 2, "{call}");
+            assert_eq!(calls.len(), 2 * reads, "{call}");
             for args in &calls {
                 assert_eq!(
                     Path::new(args[0]).canonicalize().unwrap(),
@@ -228,11 +233,13 @@ esac
                 );
                 assert_eq!((args[1], args[2]), ("1", "api"));
             }
-            assert_eq!(calls[0][3], format!("repos/{repo}/issues/17"));
-            assert_eq!(
-                calls[1][3],
-                format!("repos/{repo}/issues/17/comments?per_page=50")
-            );
+            for read in calls.chunks(2) {
+                assert_eq!(read[0][3], format!("repos/{repo}/issues/17"));
+                assert_eq!(
+                    read[1][3],
+                    format!("repos/{repo}/issues/17/comments?per_page=50")
+                );
+            }
             assert!(
                 !call
                     .lines()
@@ -537,14 +544,10 @@ esac
                     json!({"signal":"unclear-request","verdict":"none","reason":"Clear outcome"}),
                 );
             }
-            let gateway = Stub::start(vec![Response::json(
-                200,
-                json!({
-                    "model":"synthetic/judge",
-                    "choices":[{"message":{"content":json!({"verdicts":verdicts}).to_string()}}],
-                    "usage":{"prompt_tokens":1,"completion_tokens":1}
-                }),
-            )]);
+            // The gateway gets no call: the harness judge answers.
+            let gateway = Stub::start(vec![]);
+            let mut judge =
+                adlc_conformance::core::HarnessJudge::answering([json!({"verdicts":verdicts})]);
             let mut fx = Fixture::with_env(None, false, "builtin", |env| {
                 env.push((adlc_models::GatewayProvider::BASE_ENV, gateway.url()));
                 env.push((adlc_models::ApiKey::ENV, ["synthetic", "key"].join("-")));
@@ -558,9 +561,15 @@ esac
             } else {
                 guide.into()
             };
-            let reply = fx.ask("start", &request);
+            let reply = judge.ask(
+                &mut fx.serve,
+                json!({"id":"start","session":"named-issue","op":"start","request":request}),
+                Duration::from_secs(30),
+            );
             assert_eq!(reply["step"], "minimal", "{reply}");
             assert!(reply["dispatch"].is_null());
+            assert!(gateway.requests().is_empty());
+            assert_eq!(judge.signal_packets(), 1);
             let dir = fx
                 .repo
                 .0
@@ -579,7 +588,8 @@ esac
                         <= adlc_core::steps::MAX_INSTRUCTION_WORDS
                 );
                 assert_eq!(fx.ask("next", "")["instruction"], instruction);
-                fx.check_call("example/widgets");
+                // The judge dispatch and the repeated start each read the issue.
+                fx.check_reads("example/widgets", 2);
                 let state: Value =
                     serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
                 assert_eq!(state["namedIssue"]["read"], true);

@@ -143,9 +143,14 @@ fn each_line(
     Ok(())
 }
 
+/// The totals of the run and of each step. A line whose model is `harness` counts nowhere, as in
+/// [`by_call`]: the core saw no model call, so its unknown cost does not make a total incomplete.
 pub fn summary(path: &Path) -> io::Result<SpendSummary> {
     let mut result = SpendSummary::default();
-    each_line(path, |_, step, usage| {
+    each_line(path, |entry, step, usage| {
+        if is_harness(entry) {
+            return Ok(());
+        }
         result.run.add(usage)?;
         result.by_step.entry(step.into()).or_default().add(usage)
     })?;
@@ -161,10 +166,10 @@ pub type CallKey = (String, String, String);
 pub fn by_call(path: &Path) -> io::Result<BTreeMap<CallKey, Totals>> {
     let mut result = BTreeMap::<CallKey, Totals>::new();
     each_line(path, |entry, step, usage| {
-        let model = entry["model"].as_str().unwrap_or_default();
-        if model == "harness" {
+        if is_harness(entry) {
             return Ok(());
         }
+        let model = entry["model"].as_str().unwrap_or_default();
         let role = entry["role"].as_str().unwrap_or_default();
         result
             .entry((step.into(), role.into(), model.into()))
@@ -172,6 +177,11 @@ pub fn by_call(path: &Path) -> io::Result<BTreeMap<CallKey, Totals>> {
             .add(usage)
     })?;
     Ok(result)
+}
+
+/// Whether a spend line records a judgment check that a harness subagent answered.
+fn is_harness(entry: &Value) -> bool {
+    entry["model"].as_str() == Some("harness")
 }
 
 fn invalid() -> io::Error {

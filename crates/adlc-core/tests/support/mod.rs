@@ -226,11 +226,87 @@ pub fn file_check(path: &str) -> String {
 }
 pub mod scenario;
 
-/// The gateway completion a stub sends for one `premortem` call: a valid answer with no items.
-pub fn premortem_completion() -> serde_json::Value {
-    serde_json::json!({
-        "model": "synthetic/premortem",
-        "choices": [{"message": {"content": serde_json::json!({"items": []}).to_string()}}],
-        "usage": {"prompt_tokens": 1, "completion_tokens": 1}
-    })
+/// A tool folder for `PATH` with `git`, `curl` and a fake `gh` that returns one synthetic issue,
+/// `example/project#123`. Only these tools are on that `PATH`, so a failed lookup cannot run a
+/// real `gh`.
+#[cfg(unix)]
+pub struct IssueTools {
+    pub dir: adlc_conformance::fixture::Scratch,
+    hold: Option<std::path::PathBuf>,
+}
+
+#[cfg(unix)]
+impl IssueTools {
+    pub fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// The fake `gh` waits until [`IssueTools::release`], for at most 30 s. It first writes
+    /// the file that [`IssueTools::wait_until_held`] waits for. A test uses it to hold a `start`
+    /// while it holds the branch start lock.
+    pub fn holding() -> Self {
+        Self::build(true)
+    }
+
+    fn build(hold: bool) -> Self {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::path::PathBuf;
+
+        let dir = tool_dir("issue-tools");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A holding `gh` also needs `sleep`, because `PATH` holds only these tools.
+        let names: &[&str] = if hold {
+            &["git", "curl", "sleep"]
+        } else {
+            &["git", "curl"]
+        };
+        for name in names {
+            let path = std::iter::once(PathBuf::from("/usr/bin").join(name))
+                .chain(
+                    std::env::split_paths(&std::env::var_os("PATH").unwrap())
+                        .map(|dir| dir.join(name)),
+                )
+                .find(|path| path.is_file())
+                .unwrap();
+            symlink(path.canonicalize().unwrap(), dir.join(name)).unwrap();
+        }
+        let hold = hold.then(|| dir.join("hold"));
+        let wait = hold.as_ref().map_or_else(String::new, |hold| {
+            let hold = hold.display();
+            format!(
+                ": > '{hold}.reached'\ni=0\nwhile [ ! -f '{hold}.released' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n"
+            )
+        });
+        write_executable(
+            &dir.join("gh"),
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\n{wait}case \"$2\" in\n*/comments*) printf '%s\\n' '[]' ;;\n*) printf '%s\\n' '{{\"number\":123,\"title\":\"Synthetic issue\",\"html_url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\"}}' ;;\nesac\n"
+            ),
+            0o755,
+        );
+        Self { dir, hold }
+    }
+
+    /// The `PATH` value that holds only these tools.
+    pub fn path(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// Wait until the fake `gh` holds, for at most 60 s.
+    pub fn wait_until_held(&self) {
+        let reached = self.hold.as_ref().unwrap().with_extension("reached");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !reached.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the fake gh was not called"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Let the fake `gh` answer.
+    pub fn release(&self) {
+        std::fs::write(self.hold.as_ref().unwrap().with_extension("released"), "").unwrap();
+    }
 }

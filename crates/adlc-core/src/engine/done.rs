@@ -431,11 +431,9 @@ impl Engine {
         let judge_diff = self.table.signal_driven()
             && open.id != "pull-request"
             && crate::signals::judges_after(open.id, closing);
-        let judge = judge_diff
-            .then(|| crate::signals::Judge::for_repo(&repo.top))
-            .flatten();
-        // Without a provider, the diff judgment goes through the harness when the adapter can run it.
-        let harness_judge = if judge_diff && judge.is_none() {
+        // The diff judgment goes only through the harness, when the adapter can run it.
+        let judge: Option<crate::signals::Judge> = None;
+        let harness_judge = if judge_diff {
             let replies = crate::signals::harness_judge::replies(
                 obj.get(crate::signals::harness_judge::REPLIES_FIELD),
             )?;
@@ -451,8 +449,7 @@ impl Engine {
         } else {
             None
         };
-        let review_available = (crate::second_opinion_step::review_like(open.id)
-            || open.id == "premortem")
+        let review_available = crate::second_opinion_step::review_like(open.id)
             && adlc_models::GatewayProvider::from_env().is_ok();
         let eval_budget = self
             .eval
@@ -1083,27 +1080,17 @@ impl Engine {
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
-                // A premortem without a model call runs in the done that opened it: it passes
-                // or names its subagent. A model call waits for a done of its own, and the
-                // reply says so (contract 6, "`premortem`").
+                // The premortem check makes no model call, so it runs in the done that opened
+                // it: it passes or names its subagent (contract 6, "`premortem`").
                 let opens_premortem = st.status == RunStatus::Open
                     && st.waiting_for == WaitingFor::Agent
                     && self
                         .open_step(st, repo)
                         .is_some_and(|step| step.id == "premortem");
-                if opens_premortem && crate::premortem_step::runs_inline(&dir) {
+                if opens_premortem {
                     return self.done(st, repo, &Map::new(), announce, false);
                 }
                 let mut reply = packet(st)?;
-                if opens_premortem {
-                    let notice = match reply["notice"].as_str() {
-                        Some(earlier) if !earlier.is_empty() => {
-                            format!("{earlier} {}", crate::premortem_step::OPENED_NOTICE)
-                        }
-                        _ => crate::premortem_step::OPENED_NOTICE.to_string(),
-                    };
-                    reply["notice"] = json!(notice);
-                }
                 if let Some(text) = restored {
                     let notice = match reply["notice"].as_str() {
                         Some(earlier) if !earlier.is_empty() => format!("{earlier} {text}"),

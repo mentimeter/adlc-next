@@ -2,7 +2,7 @@ use crate::fixture as signing_fixture;
 use crate::support;
 
 use adlc_conformance::core::Serve;
-use adlc_models::stub::{Response, Stub};
+use adlc_models::stub::Stub;
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
@@ -56,13 +56,16 @@ fn turn_ended_uses_the_minimal_run_step_and_its_nudge_counter() {
         {"signal":"behavior-change","verdict":"none","reason":"docs"},
         {"signal":"unclear-request","verdict":"none","reason":"clear"}
     ]});
-    let stub = Stub::start(vec![Response::json(
-        200,
-        json!({"model":"synthetic/judge","choices":[{"message":{"content":answer.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-    )]);
+    let stub = Stub::start(vec![]);
     let mut serve = serve(&repo, &stub, &["test", "key"].join("-"));
-    let started = ask(&mut serve, "start", json!({"request":"Edit README.md"}));
-    assert_eq!(started["step"], "minimal");
+    // The harness judge answers; the gateway key is never used.
+    let started = adlc_conformance::core::HarnessJudge::answering([answer]).ask(
+        &mut serve,
+        json!({"id":"start","op":"start","session":"signals-adapter","request":"Edit README.md"}),
+        Duration::from_secs(30),
+    );
+    assert_eq!(started["step"], "minimal", "{started}");
+    assert!(stub.requests().is_empty());
     for _ in 0..3 {
         let reply = ask(&mut serve, "turn-ended", json!({}));
         assert!(reply["nudge"].as_str().unwrap().contains("`minimal`"));
@@ -86,7 +89,7 @@ fn turn_ended_uses_the_minimal_run_step_and_its_nudge_counter() {
     .unwrap();
     assert_eq!(state["nudges"]["minimal"], 3);
     assert!(state["nudges"].get("plan").is_none());
-    assert_eq!(stub.requests().len(), 1);
+    assert!(stub.requests().is_empty());
 }
 
 #[test]

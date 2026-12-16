@@ -2,7 +2,6 @@
 use crate::support;
 
 use adlc_conformance::core::{Serve, is_refusal};
-use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -207,81 +206,68 @@ fn assert_no_relation_question(packet: &Value) {
     );
 }
 
-fn system_one_response(answers: Value) -> Response {
-    Response::json(
-        200,
-        json!({
-            "id": "fixture-id",
-            "model": "acme/endpoint",
-            "provider": "fixture",
-            "answers": answers,
-            "usage": {"input_tokens": 17, "output_tokens": 3}
-        }),
-    )
+/// The packet id of a relation `judge-dispatch` refusal. The packet holds the request, the commit
+/// subjects and the changed paths, as data.
+fn relation_packet(reply: &Value, request: &str) -> String {
+    assert_eq!(reply["refusal"]["code"], "judge-dispatch", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("existing-work relation"),
+        "{reply}"
+    );
+    let dispatch = &reply["refusal"]["dispatch"];
+    assert_eq!(dispatch["role"], "judge", "{reply}");
+    let path = dispatch["brief"]
+        .as_str()
+        .unwrap()
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it."))
+        .map(|(path, _)| PathBuf::from(path))
+        .expect("the brief names the packet file");
+    let text = std::fs::read_to_string(&path).unwrap();
+    for part in [request, "Add invoice export", "invoices.txt", "unrelated"] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    path.file_stem().unwrap().to_str().unwrap().to_owned()
 }
 
-fn start_with_judge(f: &mut Fixture, judge: &Stub, planning_only: bool) {
-    let url = judge.url();
-    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
-    let mut env = vec![
-        ("ADLC_JUDGE_URL", url.as_str()),
-        ("ADLC_JUDGE_API_KEY", key.as_str()),
-    ];
-    // The planning fixture isolates relation judging from later signal judging.
-    if planning_only {
-        env.push(("ADLC_NEXT_STEP_TABLE", "planning"));
+/// A start through the harness relation judge: the first start asks for the dispatch, and the
+/// second passes `reply` under the packet id, or no reply.
+fn judged_start(f: &mut Fixture, request: &str, reply: Option<&str>) -> Value {
+    let fields = json!({"request": request, "capabilities": {"judgeDispatch": true}});
+    let refused = f.ask("start", fields.clone());
+    let id = relation_packet(&refused, request);
+    f.assert_no_run();
+    let mut again = fields;
+    if let Some(reply) = reply {
+        again["judgeReplies"] = json!({id: reply});
     }
-    f.restart(&env);
+    f.ask("start", again)
 }
 
-fn assert_relation_call(judge: &Stub, request: &str) {
-    let calls = judge.requests();
-    let relation_calls: Vec<_> = calls
-        .iter()
-        .filter_map(|call| {
-            let body: Value = serde_json::from_str(&call.body).unwrap();
-            (body["questions"]["related"].is_object() && body["questions"]["unrelated"].is_object())
-                .then_some((call, body))
-        })
-        .collect();
-    assert_eq!(relation_calls.len(), 1, "expected one relation judge call");
-    let (call, body) = &relation_calls[0];
-    assert_eq!(call.path, "/v1/systemone");
-    let state = body["state"].as_str().unwrap();
-    for part in [request, "Add invoice export", "invoices.txt"] {
-        assert!(state.contains(part), "{part}: {state}");
-    }
+fn relation(value: &str) -> String {
+    json!({"relation": value}).to_string()
 }
 
 #[test]
-fn system_one_related_starts_existing_work_after_one_judge_call() {
+fn a_related_harness_reply_starts_existing_work() {
     let request = "Document the invoice export format";
-    let judge = Stub::start(vec![system_one_response(json!({
-        "related": {"type":"noul", "noul":0.95},
-        "unrelated": {"type":"noul", "noul":0.05}
-    }))]);
     let mut f = Fixture::new("relation-judge-related");
-    start_with_judge(&mut f, &judge, true);
-
-    let packet = f.ask("start", json!({"request": request}));
+    // The planning table keeps the signal judge out of this start.
+    f.restart(&[("ADLC_NEXT_STEP_TABLE", "planning")]);
+    let packet = judged_start(&mut f, request, Some(&relation("related")));
     f.assert_existing_run(&packet, request);
     assert_no_relation_question(&packet);
-    assert_eq!(judge.requests().len(), 1);
-    assert_relation_call(&judge, request);
 }
 
 #[test]
-fn system_one_unrelated_refuses_after_one_judge_call_without_git_changes() {
+fn an_unrelated_harness_reply_refuses_without_git_changes() {
     let request = "Add a payment retry";
-    let judge = Stub::start(vec![system_one_response(json!({
-        "related": {"type":"noul", "noul":0.05},
-        "unrelated": {"type":"noul", "noul":0.95}
-    }))]);
     let mut f = Fixture::new("relation-judge-unrelated");
-    start_with_judge(&mut f, &judge, false);
     let before = f.snapshot();
-
-    let packet = f.ask("start", json!({"request": request}));
+    let packet = judged_start(&mut f, request, Some(&relation("unrelated")));
     assert!(is_refusal(&packet), "{packet}");
     assert_eq!(
         packet["refusal"]["code"], "existing-work-unrelated-request",
@@ -290,8 +276,6 @@ fn system_one_unrelated_refuses_after_one_judge_call_without_git_changes() {
     assert!(packet["run"].is_null(), "{packet}");
     f.assert_no_run();
     assert_eq!(f.snapshot(), before);
-    assert_eq!(judge.requests().len(), 1);
-    assert_relation_call(&judge, request);
     // The refused start removes its start lock.
     let locks: Vec<_> = std::fs::read_dir(f.repo.join(".git/adlc-next"))
         .unwrap()
@@ -302,25 +286,34 @@ fn system_one_unrelated_refuses_after_one_judge_call_without_git_changes() {
 }
 
 #[test]
-fn malformed_or_failed_system_one_reply_asks_the_owner() {
-    let malformed = system_one_response(json!({
-        "related": {"type":"noul", "noul":1.4},
-        "unrelated": {"type":"noul", "noul":0.05}
-    }));
-    let failed = Response::text(503, "Synthetic judge unavailable".into());
-    for response in [malformed, failed] {
-        let judge = Stub::start(vec![response]);
+fn an_unclear_invalid_or_missing_harness_reply_asks_the_owner() {
+    let invalid = json!({"relation": "maybe"}).to_string();
+    let extra = json!({"relation": "related", "why": "synthetic"}).to_string();
+    let unclear = relation("unclear");
+    for reply in [
+        Some(unclear.as_str()),
+        Some(invalid.as_str()),
+        Some(extra.as_str()),
+        Some("related"),
+        Some(""),
+        None,
+    ] {
         let mut f = Fixture::new("relation-judge-unclear");
-        start_with_judge(&mut f, &judge, false);
         let before = f.snapshot();
-        let packet = f.start_ambiguous();
+        let packet = judged_start(&mut f, AMBIGUOUS, reply);
+        assert_eq!(packet["ok"], true, "{reply:?}: {packet}");
+        assert!(packet["run"].is_null(), "{packet}");
+        question_id(&packet);
         assert_eq!(f.snapshot(), before);
-        assert_eq!(judge.requests().len(), 1);
-        assert_relation_call(&judge, AMBIGUOUS);
+        // The pending question comes back without another dispatch.
+        let again = f.ask(
+            "start",
+            json!({"request": AMBIGUOUS, "capabilities": {"judgeDispatch": true}}),
+        );
+        assert_eq!(again["questions"], packet["questions"], "{again}");
         let next = f.ask("next", json!({}));
         assert_eq!(next["questions"], packet["questions"], "{next}");
         f.assert_no_run();
-        assert_eq!(judge.requests().len(), 1);
     }
 }
 
@@ -499,36 +492,15 @@ fn a_new_start_replaces_a_stale_question_without_reusing_its_answer() {
 }
 
 #[test]
-fn pending_next_survives_a_serve_restart_without_calling_the_judge_again() {
+fn pending_next_survives_a_serve_restart_without_another_judge_dispatch() {
     let mut f = Fixture::new("relation-pending-restart");
-    let judge = Stub::start(vec![Response::json(
-        200,
-        json!({
-            "id": "fixture-id",
-            "model": "acme/endpoint",
-            "provider": "fixture",
-            "answers": {
-                "related": {"type": "noul", "noul": 0.5},
-                "unrelated": {"type": "noul", "noul": 0.5}
-            },
-            "usage": {"input_tokens": 17, "output_tokens": 3}
-        }),
-    )]);
-    let url = judge.url();
-    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
-    let env = [
-        ("ADLC_JUDGE_URL", url.as_str()),
-        ("ADLC_JUDGE_API_KEY", key.as_str()),
-    ];
-    f.restart(&env);
     let before = f.snapshot();
-    let first = f.start_ambiguous();
+    let first = judged_start(&mut f, AMBIGUOUS, Some(&relation("unclear")));
     let question = question_id(&first);
-    assert_eq!(judge.requests().len(), 1);
 
-    let repeated = f.ask("start", json!({"request": AMBIGUOUS}));
+    let fields = json!({"request": AMBIGUOUS, "capabilities": {"judgeDispatch": true}});
+    let repeated = f.ask("start", fields.clone());
     assert_eq!(repeated["questions"], first["questions"], "{repeated}");
-    assert_eq!(judge.requests().len(), 1);
 
     let next = f.ask("next", json!({}));
     assert_eq!(next["ok"], true, "{next}");
@@ -536,16 +508,16 @@ fn pending_next_survives_a_serve_restart_without_calling_the_judge_again() {
     assert_eq!(next["request"], first["request"], "{next}");
     assert_eq!(next["existingWork"], first["existingWork"], "{next}");
     f.assert_no_run();
-    assert_eq!(judge.requests().len(), 1);
 
-    f.restart(&env);
+    f.restart(&[]);
     let resumed = f.ask("next", json!({}));
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert_eq!(resumed["questions"], first["questions"], "{resumed}");
     assert_eq!(resumed["request"], first["request"], "{resumed}");
     assert_eq!(resumed["existingWork"], first["existingWork"], "{resumed}");
+    let repeated = f.ask("start", fields);
+    assert_eq!(repeated["questions"], first["questions"], "{repeated}");
     f.assert_no_run();
-    assert_eq!(judge.requests().len(), 1);
 
     let declined = f.answer(&question, "New work");
     assert_eq!(
@@ -554,7 +526,6 @@ fn pending_next_survives_a_serve_restart_without_calling_the_judge_again() {
     );
     f.assert_no_run();
     assert_eq!(f.snapshot(), before);
-    assert_eq!(judge.requests().len(), 1);
 }
 
 #[test]
@@ -583,17 +554,18 @@ fn a_dirty_tree_while_the_question_is_pending_never_starts_a_run() {
     }
 }
 
-fn concurrent_starts_wait_for_judge(
+/// A request that names an issue. Its start reads the issue while it holds the start lock.
+#[cfg(unix)]
+const REQUEST_WITH_ISSUE: &str = "Document the invoice export format and fix example/project#123";
+
+/// The first start holds the branch start lock while the fake `gh` reads its named issue.
+#[cfg(unix)]
+fn concurrent_starts_wait_for_the_first(
     label: &str,
     second_session: &'static str,
     second_request: &'static str,
 ) {
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::{Ipv4Addr, TcpListener},
-        sync::mpsc,
-        thread,
-    };
+    use std::{sync::mpsc, thread};
 
     fn assert_no_pending_questions(dir: &Path) {
         if !dir.exists() {
@@ -608,84 +580,32 @@ fn concurrent_starts_wait_for_judge(
         }
     }
 
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (arrived_tx, arrived_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let request_line = line.trim().to_owned();
-        let mut length = None;
-        loop {
-            line.clear();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" || line.is_empty() {
-                break;
-            }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = Some(value.trim().parse::<usize>().unwrap());
-            }
-        }
-        let mut bytes = vec![0; length.expect("Content-Length")];
-        reader.read_exact(&mut bytes).unwrap();
-        let request: Value = serde_json::from_slice(&bytes).unwrap();
-        arrived_tx.send((request_line, request)).unwrap();
-        if release_rx.recv_timeout(Duration::from_secs(90)).is_err() {
-            return;
-        }
-        let body = json!({
-            "id":"fixture-id", "model":"acme/endpoint", "provider":"fixture",
-            "answers": {
-                "related":{"type":"noul","noul":0.95},
-                "unrelated":{"type":"noul","noul":0.05}
-            },
-            "usage":{"input_tokens":17,"output_tokens":3}
-        })
-        .to_string();
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(),
-            body
-        ).unwrap();
-    });
-
+    let tools = support::IssueTools::holding();
     let mut f = Fixture::new(label);
-    // This fixed table avoids a separate signal judge after the relation judge.
+    // This fixed table avoids a signal judge after the relation judge.
     f.restart(&[("ADLC_NEXT_STEP_TABLE", "planning")]);
-    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
+    let path = tools.path().to_str().unwrap().to_owned();
     let mut first = Fixture::serve(
         &f.repo,
-        &[
-            ("ADLC_NEXT_STEP_TABLE", "planning"),
-            ("ADLC_JUDGE_URL", &url),
-            ("ADLC_JUDGE_API_KEY", &key),
-        ],
+        &[("ADLC_NEXT_STEP_TABLE", "planning"), ("PATH", &path)],
     );
-    let request = "Document the invoice export format";
+    let request = REQUEST_WITH_ISSUE;
+    let fields = json!({"id":"first", "session":"first-session", "op":"start", "request":request, "capabilities":{"judgeDispatch":true}});
+    let refused = first
+        .ask(&fields.to_string(), Duration::from_secs(30))
+        .unwrap();
+    let packet = relation_packet(&refused, request);
+    let mut fields = fields;
+    fields["judgeReplies"] = json!({packet: relation("related")});
     let worker = thread::spawn(move || {
         first
-            .ask(
-                &json!({"id":"first", "session":"first-session", "op":"start", "request":request})
-                    .to_string(),
-                Duration::from_secs(120),
-            )
+            .ask(&fields.to_string(), Duration::from_secs(120))
             .unwrap()
     });
 
-    let (line, sent) = arrived_rx.recv_timeout(Duration::from_secs(60)).unwrap();
-    assert_eq!(line, "POST /v1/systemone HTTP/1.1");
-    assert!(sent["questions"]["related"].is_object(), "{sent}");
-    assert!(sent["questions"]["unrelated"].is_object(), "{sent}");
-    f.assert_no_run();
+    // The first start reads its named issue after it opens the run folder, and still holds
+    // the start lock.
+    tools.wait_until_held();
     let mut second_serve = Fixture::serve(&f.repo, &[("ADLC_NEXT_STEP_TABLE", "planning")]);
     let (ready_tx, ready_rx) = mpsc::channel();
     let (second_tx, second_rx) = mpsc::channel();
@@ -700,19 +620,17 @@ fn concurrent_starts_wait_for_judge(
     });
     ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let early = second_rx.recv_timeout(Duration::from_secs(1));
-    f.assert_no_run();
     assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
 
-    release_tx.send(()).unwrap();
-    server.join().unwrap();
+    tools.release();
     let started = worker.join().unwrap();
     let second = match early {
-        Ok(reply) => panic!("competing start finished while the judge was blocked: {reply:?}"),
+        Ok(reply) => panic!("competing start finished while the first start held: {reply:?}"),
         Err(mpsc::RecvTimeoutError::Timeout) => second_rx
             .recv_timeout(Duration::from_secs(30))
-            .expect("competing start did not finish after the judge was released")
+            .expect("competing start did not finish after the first start was released")
             .unwrap(),
-        Err(error) => panic!("competing start failed while the judge was blocked: {error}"),
+        Err(error) => panic!("competing start failed while the first start held: {error}"),
     };
     second_worker.join().unwrap();
 
@@ -771,10 +689,11 @@ fn concurrent_starts_wait_for_judge(
     assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
 }
 
-/// Concurrent starts on one branch wait while the judge is blocked: a second session's,
-/// and a duplicate start of the winning session, which it does not block.
+/// Concurrent starts on one branch wait while the first start holds the start lock: a second
+/// session's, and a duplicate start of the winning session, which it does not block.
+#[cfg(unix)]
 #[test]
-fn concurrent_starts_on_one_branch_wait_while_the_judge_is_blocked() {
+fn concurrent_starts_on_one_branch_wait_while_the_first_start_holds() {
     for (fixture, session, request) in [
         (
             "relation-start-lock",
@@ -784,11 +703,11 @@ fn concurrent_starts_on_one_branch_wait_while_the_judge_is_blocked() {
         (
             "relation-start-lock-same-session",
             "first-session",
-            "Document the invoice export format",
+            REQUEST_WITH_ISSUE,
         ),
     ] {
         eprintln!("second start: {session}");
-        concurrent_starts_wait_for_judge(fixture, session, request);
+        concurrent_starts_wait_for_the_first(fixture, session, request);
     }
 }
 

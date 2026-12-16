@@ -112,8 +112,9 @@ Plan approval needs a person. In a chat, the person approves in the prompt or in
 relays. `adlc-next approve` refuses when its input or output is not a terminal, so a script or an agent cannot run it.
 Without an adapter, a person runs it in a terminal.
 
-Without an AI key, the core cannot ask its judge whether a request is clear. It then adds the `unclear-request` signal,
-which adds a questions step and plan approval. A request with an explicit Done-when list skips this:
+The core asks a judge subagent whether a request is clear. The subagent needs an adapter that reports `judgeDispatch`,
+such as the OpenCode plugin or the `adlc_next` MCP tool in Claude Code. Without it, the core adds the `unclear-request`
+signal, which adds a questions step and plan approval. A request with an explicit Done-when list skips this:
 
 ```text
 Add a --quiet flag to the build command.

@@ -1,11 +1,9 @@
-//! Legacy serve budgets when a related request needs both kinds of judgment.
+//! Legacy serve budgets when a related request goes through the harness relation judge.
 use crate::support;
 
-use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, TcpListener},
     path::Path,
     process::{Child, Command, Stdio},
     sync::mpsc::{self, Receiver},
@@ -14,8 +12,6 @@ use std::{
 };
 
 const REQUEST: &str = "Document the invoice export format";
-// The default judge has a 145 s window. The reply has a further 10 s margin.
-const TWO_JUDGMENTS_MS: u64 = 2 * 145_000 + 10_000;
 
 use support::git;
 
@@ -47,16 +43,6 @@ fn repo(label: &str) -> (adlc_conformance::fixture::Scratch, String, String) {
     (repo, base, head)
 }
 
-fn response(answers: Value) -> Response {
-    Response::json(
-        200,
-        json!({
-            "id": "fixture-id", "model": "acme/endpoint", "provider": "fixture",
-            "answers": answers, "usage": {"input_tokens": 17, "output_tokens": 3}
-        }),
-    )
-}
-
 fn serve_command(repo: &Path) -> Command {
     let personal = repo.join(".git/personal");
     std::fs::create_dir_all(&personal).unwrap();
@@ -86,61 +72,107 @@ fn serve_command(repo: &Path) -> Command {
     command
 }
 
+/// Send one request to a serve process. Returns its frames before the reply, and the reply.
+fn ask(input: &mut impl Write, output: &mut impl BufRead, request: &Value) -> (Vec<Value>, Value) {
+    writeln!(input, "{request}").unwrap();
+    input.flush().unwrap();
+    let mut frames = Vec::new();
+    loop {
+        let mut line = String::new();
+        assert_ne!(
+            output.read_line(&mut line).unwrap(),
+            0,
+            "serve closed its output"
+        );
+        let frame: Value = serde_json::from_str(&line).unwrap();
+        if frame.get("ok").is_some() {
+            return (frames, frame);
+        }
+        frames.push(frame);
+    }
+}
+
+/// The packet id of a relation `judge-dispatch` refusal.
+fn relation_packet(reply: &Value) -> String {
+    assert_eq!(reply["refusal"]["code"], "judge-dispatch", "{reply}");
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("existing-work relation"),
+        "{reply}"
+    );
+    let brief = reply["refusal"]["dispatch"]["brief"].as_str().unwrap();
+    let path = brief
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it."))
+        .map(|(path, _)| std::path::PathBuf::from(path))
+        .expect("the brief names the packet file");
+    path.file_stem().unwrap().to_str().unwrap().to_owned()
+}
+
+/// The start fields through the harness judge, with a related reply for `packet` when given.
+fn judged_start(id: &str, session: &str, request: &str, packet: Option<&str>) -> Value {
+    let mut fields = json!({
+        "id": id, "session": session, "op": "start", "request": request,
+        "replyBudget": true, "capabilities": {"judgeDispatch": true},
+    });
+    if let Some(packet) = packet {
+        fields["judgeReplies"] = json!({packet: json!({"relation": "related"}).to_string()});
+    }
+    fields
+}
+
 fn run(request: &str, named_issue: bool) {
     let (repo, base, head) = repo("legacy-relation-budget");
-    let judge = Stub::start(vec![
-        response(json!({
-            "related": {"type":"noul", "noul":0.95},
-            "unrelated": {"type":"noul", "noul":0.05}
-        })),
-        response(if named_issue {
-            json!({"s0": {"type":"noul", "noul":0.1}})
-        } else {
-            json!({"s0": {"type":"noul", "noul":0.1}, "s1": {"type":"noul", "noul":0.1}})
-        }),
-    ]);
-    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
     let mut command = serve_command(&repo);
-    command
-        .env("ADLC_JUDGE_URL", judge.url())
-        .env("ADLC_JUDGE_API_KEY", key);
+    // The planning table has no signal judgment, so only the relation goes to the judge.
+    command.env("ADLC_NEXT_STEP_TABLE", "planning");
     #[cfg(unix)]
-    let tools = named_issue.then(IssueTools::new);
+    let tools = named_issue.then(support::IssueTools::new);
     #[cfg(unix)]
     if let Some(tools) = &tools {
-        command.env("PATH", &tools.0);
+        command.env("PATH", tools.path());
     }
     let mut child = command.spawn().unwrap();
-    writeln!(
-        child.stdin.take().unwrap(),
-        "{}",
-        json!({"id":"legacy", "session":"budget-test", "op":"start", "request":request, "replyBudget":true})
-    )
-    .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    // The relation judgment goes to a harness subagent, so start waits for no judge.
+    let (frames, refused) = ask(
+        &mut input,
+        &mut output,
+        &judged_start("dispatch", "budget-test", request, None),
     );
-    let frames: Vec<Value> = std::str::from_utf8(&output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(frames.len(), 2, "{frames:?}");
-    let work = &frames[0];
-    assert_eq!(work.as_object().unwrap().len(), 2, "{frames:?}");
-    assert_eq!(work["id"], "legacy");
-    let minimum = TWO_JUDGMENTS_MS + if named_issue { 20_000 } else { 0 };
-    assert!(
-        work["replyTimeoutMs"].as_u64().unwrap() >= minimum,
-        "{frames:?}"
+    assert!(frames.is_empty(), "{frames:?}");
+    let packet = relation_packet(&refused);
+    let (frames, final_reply) = ask(
+        &mut input,
+        &mut output,
+        &judged_start("legacy", "budget-test", request, Some(&packet)),
     );
-    let final_reply = &frames[1];
+    drop(input);
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    if named_issue {
+        // A legacy client gets one work frame, and it covers the issue read.
+        assert_eq!(frames.len(), 1, "{frames:?}");
+        let work = &frames[0];
+        assert_eq!(work.as_object().unwrap().len(), 2, "{frames:?}");
+        assert_eq!(work["id"], "legacy");
+        assert!(
+            work["replyTimeoutMs"].as_u64().unwrap() >= 20_000,
+            "{frames:?}"
+        );
+    } else {
+        assert!(frames.is_empty(), "{frames:?}");
+    }
     assert_eq!(final_reply["id"], "legacy");
-    assert_eq!(final_reply["ok"], true, "{frames:?}");
-    assert_eq!(final_reply["step"], "plan", "{frames:?}");
+    assert_eq!(final_reply["ok"], true, "{final_reply}");
+    assert_eq!(final_reply["step"], "plan", "{final_reply}");
     let run = final_reply["run"].as_str().expect("run id");
     let run_dir = repo.join(".git/adlc-next/runs").join(run);
     let state: Value =
@@ -149,11 +181,6 @@ fn run(request: &str, named_issue: bool) {
     assert_eq!(state["existingWork"]["base"], base);
     assert_eq!(state["existingWork"]["head"], head);
     assert_eq!(state["existingWork"]["intent"]["source"], "request");
-    let saved_signals: Value =
-        serde_json::from_slice(&std::fs::read(run_dir.join("signals.json")).unwrap()).unwrap();
-    let saved_signals = saved_signals["signals"].as_array().unwrap();
-    assert_eq!(saved_signals.len(), 1, "{saved_signals:?}");
-    assert_eq!(saved_signals[0]["id"], "existing-work");
     if named_issue {
         assert!(
             std::fs::read_to_string(run_dir.join("issue.md"))
@@ -161,56 +188,10 @@ fn run(request: &str, named_issue: bool) {
                 .contains("Synthetic issue")
         );
     }
-
-    let calls = judge.requests();
-    assert_eq!(calls.len(), 2);
-    let relation: Value = serde_json::from_str(&calls[0].body).unwrap();
-    let signals: Value = serde_json::from_str(&calls[1].body).unwrap();
-    assert_eq!(calls[0].path, "/v1/systemone");
-    assert!(relation["questions"]["related"].is_object(), "{relation}");
-    assert!(relation["questions"]["unrelated"].is_object(), "{relation}");
-    assert_eq!(calls[1].path, "/v1/systemone");
-    assert!(signals["questions"]["s0"].is_object(), "{signals}");
-    assert_eq!(
-        signals["questions"].as_object().unwrap().len(),
-        if named_issue { 1 } else { 2 },
-        "{signals}"
-    );
-}
-
-#[cfg(unix)]
-struct IssueTools(adlc_conformance::fixture::Scratch);
-
-#[cfg(unix)]
-impl IssueTools {
-    fn new() -> Self {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        use std::path::PathBuf;
-
-        // Only these tools are on PATH, so a failed fixture lookup cannot run a real gh.
-        let dir = adlc_conformance::fixture::Scratch::temp("issue-tools");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        for name in ["git", "curl"] {
-            let path = std::iter::once(PathBuf::from("/usr/bin").join(name))
-                .chain(
-                    std::env::split_paths(&std::env::var_os("PATH").unwrap())
-                        .map(|dir| dir.join(name)),
-                )
-                .find(|path| path.is_file())
-                .unwrap();
-            symlink(path.canonicalize().unwrap(), dir.join(name)).unwrap();
-        }
-        support::write_executable(
-            &dir.join("gh"),
-            "#!/bin/sh\nif [ \"$1\" != api ]; then exit 1; fi\ncase \"$2\" in\n*/comments*) printf '%s\\n' '[]' ;;\n*) printf '%s\\n' '{\"number\":123,\"title\":\"Synthetic issue\",\"html_url\":\"https://github.com/example/project/issues/123\",\"body\":\"A note\"}' ;;\nesac\n",
-            0o755,
-        );
-        Self(dir)
-    }
 }
 
 #[test]
-fn related_legacy_start_covers_relation_and_signal_judgments_in_one_frame() {
+fn related_legacy_start_through_the_harness_judge_waits_for_no_judge() {
     run(REQUEST, false);
 }
 
@@ -325,11 +306,13 @@ fn legacy_answer_resumes_start_with_one_unmarked_frame_and_publishes() {
 
 // Keep each serve process alive while its output is read on a separate thread.
 // Killing it on drop also releases any branch lock after a failed assertion.
+#[cfg_attr(not(unix), allow(dead_code))]
 struct RunningStart {
     child: Child,
     frames: Receiver<Value>,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 impl RunningStart {
     fn spawn(mut command: Command, request: Value) -> Self {
         let mut child = command.spawn().unwrap();
@@ -361,89 +344,39 @@ impl Drop for RunningStart {
     }
 }
 
-fn concurrent_start_frames(phased: bool, first_related: bool) {
+/// The first start holds the branch start lock while the fake `gh` reads its named issue.
+#[cfg(unix)]
+fn concurrent_start_frames(phased: bool) {
     let (repo, _, _) = repo("concurrent-start-budget");
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let url = format!("http://{}/v1", listener.local_addr().unwrap());
-    let (arrived_tx, arrived_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream
-            .set_read_timeout(Some(Duration::from_secs(30)))
-            .unwrap();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut line = String::new();
-        reader.read_line(&mut line).unwrap();
-        let request_line = line.trim().to_owned();
-        let mut length = None;
-        loop {
-            line.clear();
-            reader.read_line(&mut line).unwrap();
-            if line == "\r\n" || line.is_empty() {
-                break;
-            }
-            if let Some((name, value)) = line.split_once(':')
-                && name.eq_ignore_ascii_case("content-length")
-            {
-                length = Some(value.trim().parse::<usize>().unwrap());
-            }
-        }
-        let mut bytes = vec![0; length.expect("Content-Length")];
-        reader.read_exact(&mut bytes).unwrap();
-        let request: Value = serde_json::from_slice(&bytes).unwrap();
-        arrived_tx.send((request_line, request)).unwrap();
-        if release_rx.recv_timeout(Duration::from_secs(30)).is_err() {
-            return;
-        }
-        let probability = if first_related { 0.95 } else { 0.5 };
-        let body = json!({
-            "id":"fixture-id", "model":"acme/endpoint", "provider":"fixture",
-            "answers": {
-                "related":{"type":"noul", "noul":probability},
-                "unrelated":{"type":"noul", "noul":1.0 - probability}
-            },
-            "usage":{"input_tokens":17, "output_tokens":3}
-        })
-        .to_string();
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            body.len(), body
-        )
-        .unwrap();
-    });
-
-    let key = ["synthetic", "judge", &std::process::id().to_string()].join("-");
-    let mut first_command = serve_command(&repo);
-    first_command
-        .env("ADLC_NEXT_STEP_TABLE", "planning")
-        .env("ADLC_JUDGE_URL", &url)
-        .env("ADLC_JUDGE_API_KEY", &key);
-    let first = RunningStart::spawn(
-        first_command,
-        json!({"id":"first", "session":"first-session", "op":"start", "request":REQUEST}),
-    );
-    let (line, request) = arrived_rx.recv_timeout(Duration::from_secs(30)).unwrap();
-    assert_eq!(line, "POST /v1/systemone HTTP/1.1");
-    assert!(request["questions"]["related"].is_object(), "{request}");
-    assert!(request["questions"]["unrelated"].is_object(), "{request}");
-
-    let second_judge = Stub::start(vec![response(json!({
-        "related":{"type":"noul", "noul":0.95},
-        "unrelated":{"type":"noul", "noul":0.05}
-    }))]);
-    let mut second_command = serve_command(&repo);
-    second_command
-        .env("ADLC_NEXT_STEP_TABLE", "planning")
-        .env("ADLC_JUDGE_URL", second_judge.url())
-        .env("ADLC_JUDGE_API_KEY", &key);
-    let second_request = if first_related {
-        "Add a payment retry"
-    } else {
-        REQUEST
+    let tools = support::IssueTools::holding();
+    let request = "Document the invoice export format and fix example/project#123";
+    let first_command = || {
+        let mut command = serve_command(&repo);
+        command
+            .env("ADLC_NEXT_STEP_TABLE", "planning")
+            .env("PATH", tools.path());
+        command
     };
-    let mut request = json!({"id":"second", "session":"second-session", "op":"start", "request":second_request, "replyBudget":true});
+    // The first start asks for the relation judge, then starts with its related reply.
+    let mut ask_once = first_command().spawn().unwrap();
+    let mut input = ask_once.stdin.take().unwrap();
+    let mut output = BufReader::new(ask_once.stdout.take().unwrap());
+    let (_, refused) = ask(
+        &mut input,
+        &mut output,
+        &judged_start("dispatch", "first-session", request, None),
+    );
+    drop(input);
+    ask_once.wait().unwrap();
+    let packet = relation_packet(&refused);
+    let mut first = judged_start("first", "first-session", request, Some(&packet));
+    first.as_object_mut().unwrap().remove("replyBudget");
+    let first = RunningStart::spawn(first_command(), first);
+    tools.wait_until_held();
+
+    let mut second_command = serve_command(&repo);
+    second_command.env("ADLC_NEXT_STEP_TABLE", "planning");
+    let mut request = json!({"id":"second", "session":"second-session", "op":"start", "request":"Add a payment retry", "replyBudget":true});
     if phased {
         request["replyPhases"] = json!(true);
     }
@@ -468,49 +401,26 @@ fn concurrent_start_frames(phased: bool, first_related: bool) {
     } else {
         assert_eq!(wait.as_object().unwrap().len(), 2, "{wait}");
     }
+    let early = second.frames.recv_timeout(Duration::from_millis(300));
     assert!(
-        matches!(
-            second.frames.recv_timeout(Duration::from_millis(300)),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ),
-        "second start must remain blocked until the first judge is released"
+        matches!(early, Err(mpsc::RecvTimeoutError::Timeout)),
+        "second start must remain blocked until the first start releases its lock: {early:?}"
     );
-    release_tx.send(()).unwrap();
-    server.join().unwrap();
+    tools.release();
     let first_reply = first.frame();
     assert_eq!(first_reply["ok"], true, "{first_reply}");
-    if first_related {
-        assert!(first_reply["run"].is_string(), "{first_reply}");
-    } else {
-        assert!(first_reply["run"].is_null(), "{first_reply}");
-        assert!(
-            first_reply["questions"][0]["id"].is_string(),
-            "{first_reply}"
-        );
-    }
+    assert!(first_reply["run"].is_string(), "{first_reply}");
     if phased {
         assert_eq!(
             second.frame(),
             json!({"id":"second", "replyTimeoutMs":20_000, "stage":"git"})
         );
     }
-    // When the first request was unclear, the second must do its own judge call.
     // A legacy client must still get only the work frame sent before the wait.
     let reply = second.frame();
     assert_eq!(reply["id"], "second", "{reply}");
-    if first_related {
-        assert_eq!(reply["ok"], false, "{reply}");
-        assert_eq!(reply["refusal"]["code"], "run-open", "{reply}");
-        assert!(second_judge.requests().is_empty());
-    } else {
-        assert_eq!(reply["ok"], true, "{reply}");
-        assert_eq!(reply["step"], "plan", "{reply}");
-        assert!(reply["run"].is_string(), "{reply}");
-        let calls = second_judge.requests();
-        assert_eq!(calls.len(), 1);
-        let judged: Value = serde_json::from_str(&calls[0].body).unwrap();
-        assert!(judged["questions"]["related"].is_object(), "{judged}");
-    }
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["refusal"]["code"], "run-open", "{reply}");
     assert!(
         matches!(
             second.frames.recv_timeout(Duration::from_secs(30)),
@@ -520,14 +430,16 @@ fn concurrent_start_frames(phased: bool, first_related: bool) {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn legacy_concurrent_start_waits_then_reports_run_open() {
-    concurrent_start_frames(false, true);
+    concurrent_start_frames(false);
 }
 
+#[cfg(unix)]
 #[test]
 fn phased_concurrent_start_resets_git_budget_after_waiting() {
-    concurrent_start_frames(true, true);
+    concurrent_start_frames(true);
 }
 
 #[cfg(unix)]

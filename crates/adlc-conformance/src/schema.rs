@@ -400,7 +400,8 @@ pub const SPECS: &[Spec] = &[
         file: "run-state/spend-line.jsonl",
         id_prefix: "spend-line.",
         fields: &[
-            // The role that answers: `premortem` is a judgment check, `judge` is not.
+            // The role that answers: `premortem` is a judgment check that a harness subagent
+            // answers, `judge` is a provider call that is not a check.
             req("role", Ty::OneOf(&["judge", "premortem"])),
             // The model's answer.
             req("answer", Ty::Obj),
@@ -410,8 +411,11 @@ pub const SPECS: &[Spec] = &[
             check_fields(
                 &v["expect"],
                 &[
-                    // Every key of the spend line, in any order.
+                    // Every key of the spend line, in any order. Empty when the answer writes no
+                    // line, such as an unusable harness answer.
                     req("keys", Ty::StrList),
+                    // The line's `model`, such as `harness` for a harness answer.
+                    opt("model", Ty::NonEmptyStr),
                     opt("check", Ty::NonEmptyStr),
                     // A count, or null for an unusable answer.
                     opt("items", Ty::CountOrNull),
