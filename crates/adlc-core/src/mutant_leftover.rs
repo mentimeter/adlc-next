@@ -19,7 +19,7 @@ enum Found {
 
 /// The working tree of the run's branch, which holds the journaled file.
 fn top(repo: &Repo, st: &RunState) -> Option<PathBuf> {
-    if repo.branch == st.branch {
+    if repo.branch == st.branch || crate::branch_rename::is_run_branch(repo, st) {
         return Some(repo.top.clone());
     }
     in_worktrees(&crate::dashboard::worktrees(&repo.common_dir), st)

@@ -1292,8 +1292,12 @@ pub fn append_log(dir: &Path, entry: &Value) -> io::Result<()> {
 
 /// The run of `branch`: the newest open one, else the newest of any status.
 /// Ids sort by creation time, so the largest id is the newest.
+/// When no open run directly records `branch`, falls back to Git's branch reflog to follow
+/// a renamed branch whose old ref no longer exists.
 pub fn find_run(common_dir: &Path, branch: &str) -> Option<RunState> {
+    let rank = |s: &RunState| (s.status == RunStatus::Open, s.run.clone());
     let mut best: Option<RunState> = None;
+    let mut others = Vec::new();
     for entry in std::fs::read_dir(runs_dir(common_dir)).ok()?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         if !crate::ids::is_ticket_id(&name) {
@@ -1302,11 +1306,29 @@ pub fn find_run(common_dir: &Path, branch: &str) -> Option<RunState> {
         let Ok(state) = load(common_dir, &name) else {
             continue;
         };
-        if state.branch.as_deref() != Some(branch) {
-            continue;
+        if state.branch.as_deref() == Some(branch) {
+            if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
+                best = Some(state);
+            }
+        } else if state.branch.is_some() {
+            others.push(state);
         }
-        let rank = |s: &RunState| (s.status == RunStatus::Open, s.run.clone());
-        if best.as_ref().is_none_or(|b| rank(&state) > rank(b)) {
+    }
+    if best
+        .as_ref()
+        .is_some_and(|run| run.status == RunStatus::Open)
+        || others.is_empty()
+    {
+        return best;
+    }
+    let ancestors = crate::branch_rename::rename_ancestors(common_dir, branch);
+    if ancestors.is_empty() {
+        return best;
+    }
+    for state in others {
+        if crate::branch_rename::matches_renamed(common_dir, branch, &ancestors, &state)
+            && best.as_ref().is_none_or(|b| rank(&state) > rank(b))
+        {
             best = Some(state);
         }
     }

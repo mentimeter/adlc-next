@@ -18154,6 +18154,19 @@ The core reads the default branch from two sources:
 Either source counts. If any of them names the run's branch, the core leaves the branch out of every push. A failed
 query refuses publication before anything is pushed.
 
+**A renamed run branch.** A person or harness can rename an open run's branch with `git branch -m` (for example,
+renaming a worktree's placeholder branch to a task branch). When no open run directly records the current branch, the
+core reads the current branch's Git reflog for `Branch: renamed refs/heads/<old> to refs/heads/<new>` entries (walking
+chained renames newest first).
+
+- A rename matches a run only when `refs/heads/<old>` no longer exists and the rename timestamp is at or after the run's
+  creation time.
+- A locked `next`, `done`, `answer`, `rebase`, `stop` or `move` persists the new name to `state.json`, clears any saved
+  branch push head, updates a matching closing branch record and appends a `branch-renamed` entry to `log.jsonl`.
+- A branch that another open run already owns is never adopted.
+- Renaming an open run's branch to `adlc` or under `adlc/` refuses `publication-refused` for the owner; `stop` still
+  stops the run.
+
 #### Trusted git for publication
 
 Publication's remote queries, config preflight, `ls-remote` and push use trusted git with its filtered PATH. They do not
