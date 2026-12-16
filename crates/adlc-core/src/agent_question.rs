@@ -36,7 +36,7 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if st.eval
         || st.status != RunStatus::Open
-        || st.branch != repo.branch
+        || !crate::branch_rename::is_run_branch(repo, st)
         || !matches!(
             state::step_id(&dir, st.open).as_deref(),
             Some("questions" | "plan-approval")

@@ -96,9 +96,14 @@ fn stop_from(
     crate::mutant_leftover::check_stop(repo, &st, &dir)?;
     let step = state::step_id(&dir, st.open);
     let waiting = serde_json::to_value(st.waiting_for).expect("serializable waitingFor");
+    let branch = if crate::branch_rename::is_run_branch(repo, &st) {
+        repo.branch.as_deref()
+    } else {
+        st.branch.as_deref()
+    };
     let summary = StopSummary {
         run: &st.run,
-        branch: st.branch.as_deref().unwrap_or("(detached)"),
+        branch: branch.unwrap_or("(detached)"),
         request: &st.request,
         step: step.as_deref().unwrap_or("(unknown)"),
         waiting: waiting.as_str().unwrap_or_default(),
@@ -242,6 +247,7 @@ pub(crate) fn stop_confirmed(
             )
         }
     };
+    crate::branch_rename::sync_for_stop(repo, dir, &mut st)?;
     // A stop during mutation can leave a mutant in a source file. Restore it, or refuse.
     let restored = crate::mutant_leftover::recover_for_stop(repo, &st, dir)?;
     let step = state::step_id(dir, st.open);
