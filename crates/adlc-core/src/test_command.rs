@@ -25,7 +25,7 @@ pub(crate) fn question(
     let ticket = adlc_ticket::ticket::load(
         &repo
             .top
-            .join(format!(".adlc/changes/{}/ticket.json", st.run)),
+            .join(format!(".adlc/changes/{}/ticket.json", st.folder())),
         &st.run,
     )
     .map_err(crate::planning::problems)?;

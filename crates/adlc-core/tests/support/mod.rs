@@ -10,7 +10,7 @@ pub mod signing;
 
 pub const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 /// The text that agent text shows for `file` in the run folder of `run`, when the Git common
@@ -132,18 +132,10 @@ pub fn write_executable_in_checkout(path: &std::path::Path, contents: &str, mode
 /// The binary under test.
 pub const BIN: &str = env!("CARGO_BIN_EXE_adlc-next");
 
-/// A binary call with provider settings removed and repository registration
-/// disabled before explicit test overrides.
-pub fn command() -> Command {
-    let mut command = adlc_conformance::core::isolated_command(BIN);
-    command.env("ADLC_NEXT_SETTINGS", held_settings());
-    command
-}
-
-/// A personal settings file that holds the pull request. Existing scenarios stop at
-/// certification. Full lifecycle tests opt in to their own settings and switchable pull-request
-/// host through Serve.
-pub fn held_settings() -> &'static Path {
+/// A settings file that holds pull requests, shared by all test processes. Existing
+/// scenarios stop at certification. Full lifecycle tests opt in to their own settings and
+/// switchable pull-request host through Serve.
+pub fn held_settings() -> &'static std::path::Path {
     static SETTINGS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     SETTINGS.get_or_init(|| {
         // scratch: allow; a static never drops, so all test processes share one small folder.
@@ -163,6 +155,19 @@ pub fn held_settings() -> &'static Path {
         }
         path
     })
+}
+
+/// A binary call with provider settings removed and repository registration
+/// disabled before explicit test overrides. It reads [`held_settings`].
+pub fn command() -> Command {
+    let mut command = adlc_conformance::core::isolated_command(BIN);
+    command.env("ADLC_NEXT_SETTINGS", held_settings());
+    command
+}
+
+/// An in-process engine that reads [`held_settings`], as a binary from [`command`] does.
+pub fn held_engine(cwd: PathBuf, table: adlc_core::steps::StepTable) -> adlc_core::engine::Engine {
+    adlc_core::engine::Engine::new(cwd, table).with_settings(Some(held_settings().to_path_buf()))
 }
 
 pub fn handle(

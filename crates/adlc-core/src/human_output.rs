@@ -40,6 +40,8 @@ pub fn format(verb: &str, reply: &Value, style: Style) -> Option<String> {
     let preferred: &[&str] = match verb {
         "status" => &[
             "run",
+            "handle",
+            "folder",
             "status",
             "step",
             "position",
@@ -187,6 +189,8 @@ fn field(out: &mut String, name: &str, value: &Value, indent: usize, style: Styl
 fn line(out: &mut String, indent: usize, label: &str, value: &str, style: Style) {
     let label = match label {
         "run" => "Run",
+        "folder" => "Run folder",
+        "handle" => "Handle",
         "status" => "Status",
         "step" => "Step",
         "position" => "Position (step, total)",

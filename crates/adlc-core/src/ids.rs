@@ -55,6 +55,19 @@ pub fn is_ticket_id(text: &str) -> bool {
         && body.as_bytes()[0] <= b'7'
 }
 
+/// The ticket id's creation timestamp in whole Unix seconds, from its leading 48-bit millisecond ULID prefix.
+pub fn created_at_secs(text: &str) -> Option<u64> {
+    if !is_ticket_id(text) {
+        return None;
+    }
+    let mut millis = 0u64;
+    for byte in &text.as_bytes()[2..12] {
+        let digit = ALPHABET.iter().position(|ch| ch == byte)? as u64;
+        millis = (millis << 5) | digit;
+    }
+    Some(millis / 1000)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,11 +77,23 @@ mod tests {
 
     #[test]
     fn ticket_id_shape() {
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let id = new_ticket_id();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         let body = id.strip_prefix("T-").expect("starts with T-");
         assert_eq!(body.len(), 26, "{id}");
         assert!(body.chars().all(|c| CROCKFORD.contains(c)), "{id}");
         assert!(is_ticket_id(&id));
+        let created = created_at_secs(&id).expect("valid ticket id has timestamp");
+        assert!((before..=after).contains(&created), "{created}");
+        assert_eq!(created_at_secs("T-00000000000000000000000001"), Some(0));
+        assert_eq!(created_at_secs("T-123"), None);
         assert!(!is_ticket_id("T-123"));
         assert!(!is_ticket_id("../../etc"));
         assert!(!is_ticket_id(&id.to_lowercase()));

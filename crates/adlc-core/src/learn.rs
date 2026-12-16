@@ -782,7 +782,8 @@ fn certified_run(top: &Path, base: &str, ticket: &str) -> Option<Found> {
     {
         return None;
     }
-    let ticket_file = format!("{base}:.adlc/changes/{ticket}/ticket.json");
+    let folder = crate::state::folder_in_tree(top, base, ticket);
+    let ticket_file = format!("{base}:.adlc/changes/{folder}/ticket.json");
     let ticket_json = crate::git::git(top, &["cat-file", "blob", &ticket_file]).ok();
     let subject = &last.subject.first()?.digest.git_commit;
     // The run merged: the default branch holds its ticket file. A certified commit that is an

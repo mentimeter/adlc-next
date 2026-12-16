@@ -32,6 +32,7 @@ fn snapshot(
     let ctx = Ctx {
         top,
         run: "synthetic",
+        folder: "synthetic",
         run_dir: &state,
         deadline: Instant::now() + Duration::from_secs(15),
         tests_required: true,

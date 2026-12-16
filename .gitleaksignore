@@ -2,3 +2,5 @@
 # <commit>:<file>:<rule>:<line>.
 # A fake run token in a test fixture, on a branch whose change was merged as #1061.
 4a4370e63d486aff689ec4adc186a7a66775fd5e:crates/adlc-gate/tests/gate.rs:generic-api-key:4807
+# A test row label next to a synthetic run folder name, not a secret.
+22ad45f837cb32048d0972cf74fa7330b10cb3d8:crates/adlc-evidence/src/run_data.rs:generic-api-key:537

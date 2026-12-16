@@ -491,6 +491,7 @@ impl StoreLookup<'_> {
             eval: None,
             top: &self.repo.top,
             run: &run.run,
+            folder: run.folder(),
             state_dir: &state_dir,
             answers: &run.answers,
             on_done: false,
@@ -513,9 +514,10 @@ impl StoreLookup<'_> {
                     &self.repo.top,
                     &state::run_dir(&self.repo.common_dir, &run.run),
                     &run.run,
+                    run.folder(),
                 )
             } else {
-                step.may_write_for(&run.run)
+                step.may_write_for(&run.run, run.folder())
             },
             protected: Vec::new(),
             harness_owned,

@@ -114,7 +114,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read request verbatim in `{requestFile}` first; not copied.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
+Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -149,7 +149,7 @@ End spec."#
 
 const CHANGE_BRIEF: &str = concat!(
     r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{run}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md.
+Update .adlc/changes/{folder}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md.
 "#,
     request_check_plan!(),
     build_route!(),
@@ -161,7 +161,7 @@ Return the files without committing or calling done; the coordinator commits the
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
     r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{run}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
+Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
     r#"
@@ -174,7 +174,7 @@ Return the files uncommitted; don't call done. The coordinator commits and calls
 #[cfg(test)]
 pub(crate) fn issue_brief(
     dispatch: &Dispatch,
-    run: &str,
+    (run, folder): (&str, &str),
     request: &str,
     state_dir: &std::path::Path,
     ticket_shape: &str,
@@ -186,13 +186,22 @@ pub(crate) fn issue_brief(
         context: "",
         rules,
     };
-    issue_brief_with_links(dispatch, run, request, state_dir, ticket_shape, text)
+    issue_brief_with_links(
+        dispatch,
+        run,
+        folder,
+        request,
+        state_dir,
+        ticket_shape,
+        text,
+    )
 }
 
 /// An issue brief that also carries the link context in `text.context`.
 pub(crate) fn issue_brief_with_links(
     dispatch: &Dispatch,
     run: &str,
+    folder: &str,
     request: &str,
     state_dir: &std::path::Path,
     ticket_shape: &str,
@@ -214,6 +223,7 @@ pub(crate) fn issue_brief_with_links(
     brief_with_issue_context(
         dispatch,
         run,
+        folder,
         request,
         &state_dir.join("request.txt"),
         ticket_shape,
@@ -236,6 +246,7 @@ pub(crate) fn eval_issue_context(label: &str) -> String {
 pub(crate) fn brief_with_issue_context(
     dispatch: &Dispatch,
     run: &str,
+    folder: &str,
     request: &str,
     request_file: &std::path::Path,
     ticket_shape: &str,
@@ -249,6 +260,7 @@ pub(crate) fn brief_with_issue_context(
     let render = |template| {
         dispatch.brief_with_context(
             run,
+            folder,
             request,
             request_file,
             ticket_shape,
@@ -303,8 +315,8 @@ pub(crate) fn plan_commit_command(paths: &[String]) -> String {
 /// folder, so a clean plan needs no second `done`. It commits with the repository's own Git
 /// config, so signing follows the person's settings. It returns whether the folder is now
 /// committed. It commits nothing else, and any Git failure leaves the files as they are.
-pub(crate) fn commit_run_fields(repo: &crate::git::Repo, step: &str, run: &str) -> bool {
-    let prefix = format!(".adlc/changes/{run}");
+pub(crate) fn commit_run_fields(repo: &crate::git::Repo, step: &str, folder: &str) -> bool {
+    let prefix = format!(".adlc/changes/{folder}");
     let ticket = format!("{prefix}/ticket.json");
     let Ok((_, hidden, changed)) = crate::statements::dirty_under(repo, step, &prefix) else {
         return false;
@@ -332,15 +344,15 @@ pub(crate) fn commit_run_fields(repo: &crate::git::Repo, step: &str, run: &str) 
     })
 }
 
-pub(crate) fn commit_next(run: &str) -> String {
-    commit_paths_next(run, &[format!(".adlc/changes/{run}")])
+pub(crate) fn commit_next(folder: &str) -> String {
+    commit_paths_next(folder, &[format!(".adlc/changes/{folder}")])
 }
 
 /// The next action for uncommitted plan files: one command that stages and commits exactly
 /// `paths`. Without paths, it names the run folder.
-pub(crate) fn commit_paths_next(run: &str, paths: &[String]) -> String {
+pub(crate) fn commit_paths_next(folder: &str, paths: &[String]) -> String {
     if paths.is_empty() {
-        return commit_next(run);
+        return commit_next(folder);
     }
     format!(
         "From the repository root, run `{}`. Call done again; the core has updated the run fields. Keep these files committed in this planning step.",
@@ -361,11 +373,11 @@ fn quote_path(path: &str) -> String {
     }
 }
 
-pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> String {
+pub(crate) fn approval_commit_next(folder: &str, state_dir: &std::path::Path) -> String {
     if !state_dir.join("ticket-lock.json").exists() {
-        return commit_next(run);
+        return commit_next(folder);
     }
-    let spec = format!(".adlc/changes/{run}/spec.md");
+    let spec = format!(".adlc/changes/{folder}/spec.md");
     format!(
         "The ticket is locked. Ask the owner to commit spec.md in a terminal: `git add -- {spec}` then `git commit -m \"chore(plan): update plan files\" -- {spec}`. Ask the owner to restore any other listed files, then call done again."
     )
@@ -379,9 +391,9 @@ pub(crate) const QUESTIONS_INSTRUCTION: &str = concat!(
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
-        Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{run}/ticket.json and spec.md, with a runnable check for each Done-when outcome. When the planner returns, commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{run} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{run}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{run}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
-        Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{run}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
-        Step { id: "plan-approval", instruction: concat!("Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{run}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
+        Step { id: "plan", instruction: concat!("Dispatch the planner to write .adlc/changes/{folder}/ticket.json and spec.md, with a runnable check for each Done-when outcome. When the planner returns, commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/{folder} && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/{folder}`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "Check the ticket and the spec before work starts.", check: check_plan, dispatch: Some(planner) },
+        Step { id: "questions", instruction: QUESTIONS_INSTRUCTION, may_write: &[".adlc/changes/{folder}/**"], why: "Owner decisions must be reflected in the plan or explicitly marked no change.", check: check_questions, dispatch: Some(questions_planner) },
+        Step { id: "plan-approval", instruction: concat!("Show the core's approval request once: post the approval question's text from questions as your reply, as written, and add nothing. If the packet asks a planner question or the settle question instead, relay it and submit the owner's answer with answer, as at the questions step. If the packet has openSpec and an openchamber tool exists, call it with action file.open and openSpec.path as parameters.path; otherwise the plugin opens the spec. Then, if the packet has approvalPrompt, call its tool with its args unchanged. Never reword the question, never draw a page for it and never answer it yourself. This overrides any harness advice to draw a page. An approval that the owner typed before this request was shown, such as an early \"Approve\", approves no plan: show the request and ask again. If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again. Never show approval ids, digests or nonces to the owner. If the owner stops a prompt, tell them nothing was signed and show the current request again. Never submit approve with answer. If the owner asks for changes, submit change with answer, ask what to change using the core's follow-up question and submit the answer word for word. Only then dispatch the planner as given in the packet. Commit only the changed ticket.json, spec.md or questions.json paths with `git add -- <paths>` then `git commit -m \"chore(plan): update plan files\" -- <paths>`, and call done for a new approval request. After the owner approves, call done. On uncommitted-changes, follow its commit instructions, then call done again. ", asked_route!()), may_write: &[".adlc/changes/{folder}/**"], why: "The owner approves the part of the spec above the --- line and the decision answers, not the Appendix.", check: check_approval, dispatch: Some(approval_planner) },
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
@@ -422,7 +434,7 @@ pub(crate) fn answers_linked(ctx: &CheckCtx) -> bool {
         .iter()
         .map(|a| (a.question.as_str(), a.text.as_str()))
         .collect();
-    plan::check_plan(ctx.top, ctx.run, &Lookup::from_env(ctx.top)).is_ok_and(|plan| {
+    plan::check_plan(ctx.top, ctx.run, ctx.folder, &Lookup::from_env(ctx.top)).is_ok_and(|plan| {
         let decisions = adlc_ticket::ticket::decisions(&plan.ticket);
         planner_answers
             .iter()
@@ -456,7 +468,7 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
 pub(crate) fn locked_approval_writes(ctx: &CheckCtx) -> Option<Vec<String>> {
     ctx.state_dir.join("ticket-lock.json").exists().then(|| {
         approval_planner(ctx).map_or_else(Vec::new, |_| {
-            vec![format!(".adlc/changes/{}/spec.md", ctx.run)]
+            vec![format!(".adlc/changes/{}/spec.md", ctx.folder)]
         })
     })
 }
@@ -487,7 +499,7 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             ctx.top
                 .join(".adlc")
                 .join("changes")
-                .join(ctx.run)
+                .join(ctx.folder)
                 .join("spec.md"),
         )
         .unwrap_or_default();
@@ -521,14 +533,14 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
                     return Err(std::io::Error::other("The whole ticket is locked. Ask the owner to start a new run to revise planning decisions."));
                 }
                 if editable {
-                    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.folder, ctx.state_dir)
                 } else {
-                    adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+                    adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
                 }
                 .and_then(|()| adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir))
             }
             plan::TicketWrite::After(digest) => {
-                adlc_packs::test_record::seal_ticket(ctx.top, ctx.run, ctx.state_dir, &digest)
+                adlc_packs::test_record::seal_ticket(ctx.top, ctx.folder, ctx.state_dir, &digest)
                     .map(|()| None)
             }
         }
@@ -543,9 +555,9 @@ fn check_with_ticket_write(
     ticket_written: &mut dyn FnMut(plan::TicketWrite) -> std::io::Result<Option<String>>,
 ) -> Outcome {
     let verified = if editable {
-        adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.run, ctx.state_dir)
+        adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
     } else {
-        adlc_packs::test_record::verify_ticket(ctx.top, ctx.run, ctx.state_dir)
+        adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
     };
     if let Err(error) = verified {
         return Outcome::NotReady {
@@ -587,7 +599,7 @@ fn check_with_ticket_write(
     };
     let checked = plan::check_step_with_coverage(
         ctx.top,
-        ctx.run,
+        (ctx.run, ctx.folder),
         ctx.state_dir,
         &answers,
         &Lookup::from_env(ctx.top),
@@ -598,7 +610,7 @@ fn check_with_ticket_write(
     // the very edit the writer refused, or bless an unsuccessful seal transition.
     let checked = match checked {
         Err(plan::CheckError::Write(error)) => {
-            let refusal = ticket_write_error(ctx.top, ctx.run, ctx.state_dir, &error);
+            let refusal = ticket_write_error(ctx.top, ctx.folder, ctx.state_dir, &error);
             return Outcome::NotReady {
                 message: refusal.message,
                 next: refusal.next,
@@ -607,10 +619,12 @@ fn check_with_ticket_write(
         Err(plan::CheckError::Problems(problems)) => Err(problems),
         Ok(progress) => Ok(progress),
     };
-    if let Err(error) = check_answer_sources(ctx.top, ctx.run, ctx.answers).and_then(|()| {
-        let shown = shown_questions(ctx.state_dir, ctx.run)?;
-        check_shown_questions(ctx.top, ctx.run, ctx.answers, &shown)
-    }) {
+    if let Err(error) =
+        check_answer_sources(ctx.top, ctx.run, ctx.folder, ctx.answers).and_then(|()| {
+            let shown = shown_questions(ctx.state_dir, ctx.run)?;
+            check_shown_questions(ctx.top, ctx.run, ctx.folder, ctx.answers, &shown)
+        })
+    {
         return Outcome::NotReady {
             message: error.message,
             next: error.next,
@@ -618,7 +632,7 @@ fn check_with_ticket_write(
     }
     if editable
         && let Err(error) =
-            adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.run, ctx.state_dir)
+            adlc_packs::test_record::accept_planner_ticket(ctx.top, ctx.folder, ctx.state_dir)
     {
         return Outcome::NotReady {
             message: error.message,
@@ -633,7 +647,7 @@ fn check_with_ticket_write(
         };
     }
     // A config that cannot be read is refused where the test command runs; this rule only skips it.
-    let repeated = repeated_test_checks(ctx.top, ctx.run).unwrap_or_default();
+    let repeated = repeated_test_checks(ctx.top, ctx.folder).unwrap_or_default();
     let checked = match checked {
         Ok(Progress::Pass) if !repeated.is_empty() => Err(repeated),
         Err(mut problems) => {
@@ -668,7 +682,7 @@ fn check_with_ticket_write(
             ctx.top
                 .join(".adlc")
                 .join("changes")
-                .join(ctx.run)
+                .join(ctx.folder)
                 .join("spec.md"),
         )
         .unwrap_or_default();
@@ -752,7 +766,7 @@ fn check_with_ticket_write(
         Err(problems) => {
             adlc_packs::trace::cause("plan-rules");
             let (message, mut next) = refusal_text(&problems);
-            if let Some(hint) = owner_word_hint(ctx.top, ctx.run) {
+            if let Some(hint) = owner_word_hint(ctx.top, ctx.folder) {
                 next.push(' ');
                 next.push_str(&hint);
             }
@@ -765,8 +779,8 @@ fn check_with_ticket_write(
 /// spec above `---` and the planner's questions, with the plain phrase for each (contract §4,
 /// "Plain words for the owner"). It rides on a refusal that happens anyway, so it never adds a
 /// round.
-fn owner_word_hint(top: &std::path::Path, run: &str) -> Option<String> {
-    let dir = top.join(".adlc").join("changes").join(run);
+fn owner_word_hint(top: &std::path::Path, folder: &str) -> Option<String> {
+    let dir = top.join(".adlc").join("changes").join(folder);
     let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap_or_default();
     let questions = std::fs::read_to_string(dir.join("questions.json"))
         .ok()
@@ -815,13 +829,13 @@ fn refusal_text(problems: &[adlc_ticket::Problem]) -> (String, String) {
 
 fn repeated_test_checks(
     top: &std::path::Path,
-    run: &str,
+    folder: &str,
 ) -> Result<Vec<adlc_ticket::Problem>, adlc_packs::PackError> {
     let commands = adlc_packs::config::test_commands(top, adlc_packs::config::At::Worktree)?;
     if commands.is_empty() {
         return Ok(Vec::new());
     }
-    let Some(spec) = std::fs::read_to_string(top.join(format!(".adlc/changes/{run}/spec.md")))
+    let Some(spec) = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md")))
         .ok()
         .and_then(|text| adlc_ticket::spec::parse(&text).ok())
     else {
@@ -858,7 +872,7 @@ fn repeated_test_checks(
 
 pub(crate) fn ticket_write_error(
     top: &std::path::Path,
-    run: &str,
+    folder: &str,
     run_dir: &std::path::Path,
     error: &std::io::Error,
 ) -> crate::refusal::Refusal {
@@ -866,7 +880,7 @@ pub(crate) fn ticket_write_error(
         .get_ref()
         .is_some_and(|error| error.is::<adlc_ticket::Changed>())
     {
-        let path = format!(".adlc/changes/{run}/ticket.json");
+        let path = format!(".adlc/changes/{folder}/ticket.json");
         return crate::refusal::Refusal::new(
             "not-ready",
             format!(
@@ -908,9 +922,10 @@ pub(crate) fn problems(problems: Vec<adlc_ticket::Problem>) -> crate::refusal::R
 pub(crate) fn check_answer_sources(
     top: &std::path::Path,
     run: &str,
+    folder: &str,
     answers: &[crate::state::Answer],
 ) -> Result<(), crate::refusal::Refusal> {
-    let path = top.join(format!(".adlc/changes/{run}/ticket.json"));
+    let path = top.join(format!(".adlc/changes/{folder}/ticket.json"));
     // Ordinary schema and missing-file feedback belongs to check_plan.
     let Ok(ticket) = adlc_ticket::ticket::load(&path, run) else {
         return Ok(());
@@ -959,10 +974,11 @@ fn changed_question(id: &str, what: &str, file: &str) -> crate::refusal::Refusal
 pub(crate) fn check_shown_questions(
     top: &std::path::Path,
     run: &str,
+    folder: &str,
     answers: &[crate::state::Answer],
     shown: &std::collections::BTreeMap<String, Question>,
 ) -> Result<(), crate::refusal::Refusal> {
-    let folder = top.join(format!(".adlc/changes/{run}"));
+    let folder = top.join(format!(".adlc/changes/{folder}"));
     let ticket = adlc_ticket::ticket::load(&folder.join("ticket.json"), run).ok();
     // Ordinary schema and missing-file feedback belongs to check_plan.
     let listed: Vec<serde_json::Value> = std::fs::read(folder.join("questions.json"))
@@ -1023,7 +1039,8 @@ pub(crate) fn checked_plan(
     top: &std::path::Path,
     run: &str,
 ) -> Result<plan::Plan, crate::refusal::Refusal> {
-    let plan = plan::check_plan(top, run, &Lookup::from_env(top)).map_err(problems)?;
+    let folder = crate::state::folder_at(top, run);
+    let plan = plan::check_plan(top, run, &folder, &Lookup::from_env(top)).map_err(problems)?;
     if plan
         .spec
         .section(adlc_ticket::spec::Section::OutsideStates)
@@ -1086,7 +1103,9 @@ fn approval_reply_text(ctx: &CheckCtx, body: &str, notices: &str) -> String {
         .map(|title| title.trim().to_string())
         .filter(|title| !title.is_empty())
         .map_or(String::new(), |title| format!("# {title}\n\n"));
-    let spec = ctx.top.join(format!(".adlc/changes/{}/spec.md", ctx.run));
+    let spec = ctx
+        .top
+        .join(format!(".adlc/changes/{}/spec.md", ctx.folder));
     format!(
         "{heading}{body}{notices}\n\n{NO_BUTTONS_LINE}\n\n{}",
         crate::approve::link("See full spec", &spec)
@@ -1136,7 +1155,8 @@ fn brief_globs<'a>(packs: impl IntoIterator<Item = &'a adlc_packs::manifest::Pac
 
 /// The ticket's title, for the chat approval prompt. A plan that does not parse has none.
 pub fn plan_title(top: &std::path::Path, run: &str) -> Option<String> {
-    let plan = plan::check_plan(top, run, &Lookup::from_env(top)).ok()?;
+    let folder = crate::state::folder_at(top, run);
+    let plan = plan::check_plan(top, run, &folder, &Lookup::from_env(top)).ok()?;
     plan.ticket["title"].as_str().map(str::to_string)
 }
 
@@ -1447,7 +1467,7 @@ pub(crate) mod tests {
             .iter()
             .find(|step| step.id == "plan")
             .unwrap()
-            .instruction_for(RUN);
+            .instruction_for(RUN, RUN);
         assert!(plan.contains(&format!("`{command}`")), "{plan}");
         for next in [
             commit_next(RUN),
@@ -1517,14 +1537,15 @@ pub(crate) mod tests {
         };
         let file = std::path::Path::new("request.txt");
         let shape = r#"{"schema":"adlc.ticket/1"}"#;
-        let rendered = dispatch.brief_for_with_ticket_shape(RUN, "", file, shape);
+        let rendered = dispatch.brief_for_with_ticket_shape(RUN, RUN, "", file, shape);
         let words = crate::steps::word_count(&rendered);
         let limit = crate::steps::MAX_INSTRUCTION_WORDS - 7;
         assert!(
             words + min_request_words <= limit,
             "{words} template words leave fewer than {min_request_words} for the request"
         );
-        let long = dispatch.brief_for_with_ticket_shape(RUN, &"word ".repeat(limit), file, shape);
+        let long =
+            dispatch.brief_for_with_ticket_shape(RUN, RUN, &"word ".repeat(limit), file, shape);
         assert!(crate::steps::word_count(&long) <= limit, "{long}");
         for text in [
             "Check requirements against code/tests/docs",
@@ -1557,7 +1578,7 @@ pub(crate) mod tests {
             // The brief holds the placeholder, and the core fills it from the constants
             // that the spec checks use, so the two cannot differ.
             assert!(brief.contains(crate::steps::TEXT_LIMITS), "{brief}");
-            let filled = crate::steps::fill(brief, RUN);
+            let filled = crate::steps::fill(brief, RUN, RUN);
             assert!(filled.contains(TARGETS), "{filled}");
             assert!(
                 filled.contains(&adlc_ticket::spec::text_limits()),
@@ -1588,9 +1609,18 @@ pub(crate) mod tests {
             personal_brief(dispatch.brief, level).into_owned()
         };
         if issue {
-            issue_brief(dispatch, RUN, request, state_dir, shape, &template, "")
+            issue_brief(
+                dispatch,
+                (RUN, RUN),
+                request,
+                state_dir,
+                shape,
+                &template,
+                "",
+            )
         } else {
             dispatch.brief_with_context(
+                RUN,
                 RUN,
                 request,
                 &state_dir.join("request.txt"),
@@ -1772,9 +1802,10 @@ pub(crate) mod tests {
                         rules: "",
                     };
                     let with_issue =
-                        issue_brief_with_links(&dispatch, RUN, "", state_dir, shape, text);
+                        issue_brief_with_links(&dispatch, RUN, RUN, "", state_dir, shape, text);
                     let alone = brief_with_issue_context(
                         &dispatch,
+                        RUN,
                         RUN,
                         "",
                         &state_dir.join("request.txt"),
@@ -1834,7 +1865,15 @@ pub(crate) mod tests {
             brief: "Plan {run} from {request}.",
             input: None,
         };
-        let brief = issue_brief(&dispatch, RUN, "Do #17", &state, "", dispatch.brief, "");
+        let brief = issue_brief(
+            &dispatch,
+            (RUN, RUN),
+            "Do #17",
+            &state,
+            "",
+            dispatch.brief,
+            "",
+        );
         assert!(brief.starts_with(&format!("Read `{}`", state.join("issue.md").display())));
         assert!(brief.contains(&format!("Plan {RUN} from Do #17.")));
     }
@@ -1899,6 +1938,7 @@ pub(crate) mod tests {
             eval: None,
             top: &top,
             run: RUN,
+            folder: RUN,
             state_dir: &state,
             answers: &answers,
             on_done: true,

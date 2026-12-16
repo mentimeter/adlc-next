@@ -74,6 +74,7 @@ pub fn revert(
     top: &Path,
     run_dir: &Path,
     run: &str,
+    folder: &str,
     kind: Kind,
     check: Check,
     at: At,
@@ -113,7 +114,7 @@ pub fn revert(
         }
     };
     let current = crate::snapshot::tree(top)?;
-    let run_data = format!(".adlc/changes/{run}/");
+    let run_data = format!(".adlc/changes/{folder}/");
     // Run data stays as it is. A protected run file still counts: the fix must not change it.
     let paths: Vec<String> = crate::snapshot::paths(top, &reviewed, &current)?
         .into_iter()

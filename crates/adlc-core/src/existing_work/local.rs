@@ -93,6 +93,25 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     let commits = read(&repo.top, &["rev-list", "--reverse", &range])?;
     let commits: Vec<_> = commits.lines().collect();
     facts.commits_ahead = commits.len();
+    if facts.default_branch.is_some()
+        && let Some(newest) = commits.last()
+    {
+        let subject = read(&repo.top, &["show", "-s", "--format=%s", newest])?;
+        let cleaned = strip_commit_prefix(&subject);
+        facts.branch_name = crate::worktree::worktree_name(cleaned).filter(|name| {
+            facts.default_branch.as_deref() != Some(name.as_str())
+                && read(
+                    &repo.top,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        "--quiet",
+                        &format!("refs/heads/{name}"),
+                    ],
+                )
+                .is_err()
+        });
+    }
     let digest = adlc_evidence::subject(
         &repo.top,
         &head,
@@ -122,6 +141,10 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
         .any(|p| p.starts_with(".adlc/changes/") && p.ends_with("/ticket.json"));
     if facts.other_ticket {
         facts.stopped_run = restart::carried_run(repo, base, &head)?;
+        facts.stopped_folder = facts
+            .stopped_run
+            .as_deref()
+            .map(|id| crate::state::folder_of(&repo.common_dir, id));
     }
     if let Err(mut refusal) = entry::decide(&facts) {
         if refusal.code == "existing-work-stopped-run"
@@ -144,6 +167,30 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
     Ok(
         json!({"base":base,"baseRef":BASE_REF,"head":head,"tree":digest.git_tree,"patchId":digest.patch_id,"commitCount":commits.len(),"commits":recorded}),
     )
+}
+
+/// Drops a leading conventional-commit prefix such as `feat(core): ` or `fix!: ` from a commit
+/// subject so the suggested branch name leads with the issue or summary words.
+fn strip_commit_prefix(subject: &str) -> &str {
+    let trimmed = subject.trim_start();
+    let Some((head, rest)) = trimmed.split_once(": ") else {
+        return trimmed;
+    };
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let kind = match head.split_once('(') {
+        Some((kind, scope)) if scope.ends_with(')') && scope.len() > 1 => kind,
+        Some(_) => return trimmed,
+        None => head,
+    };
+    const TYPES: &[&str] = &[
+        "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore", "style",
+        "revert",
+    ];
+    if TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)) {
+        rest.trim_start()
+    } else {
+        trimmed
+    }
 }
 
 pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
@@ -212,7 +259,7 @@ pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
                 "--",
             ],
         )?;
-        let prefix = format!(".adlc/changes/{}/", st.run);
+        let prefix = format!(".adlc/changes/{}/", st.folder());
         let config_allowed = paths
             .split('\0')
             .chain(merged_paths.split('\0'))

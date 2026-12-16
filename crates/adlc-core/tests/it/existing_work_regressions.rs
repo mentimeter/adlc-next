@@ -87,7 +87,10 @@ fn existing_work_build_names_the_premortem_cover_record() {
     assert!(brief.contains("premortem-cover.json"), "{reply}");
     assert!(!brief.contains("{premortemFile}"), "{reply}");
     run.repo.commit(
-        &format!(".adlc/changes/{}/premortem-cover.json", run.id),
+        &format!(
+            ".adlc/changes/{}/premortem-cover.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &serde_json::json!({"schema": "adlc.premortem-cover/1", "items": [
             {"item": 1, "status": "covered", "by": "tests/expected.rs: expected"},
             {"item": 2, "status": "dismissed", "reason": "The change keeps one answer."}
@@ -105,10 +108,10 @@ fn planner_question_with_the_reserved_intent_id_is_refused() {
         return;
     }
     let run = existing_steps::Run::open_config_only(false);
-    let questions = run
-        .repo
-        .0
-        .join(format!(".adlc/changes/{}/questions.json", run.id));
+    let questions = run.repo.0.join(format!(
+        ".adlc/changes/{}/questions.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     let write = |id: &str| {
         let question = serde_json::json!([{
             "id": id, "text": "Which format?", "options": [{"label":"Plain","effect":"Text shows without styles."},{"label":"Rich","effect":"Text keeps its styles."}],

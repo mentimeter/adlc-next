@@ -16,6 +16,7 @@ fn test_first_refuses_an_unformatted_rust_test_then_passes_through_static_checks
     let ctx = Ctx {
         top: &top,
         run: "T-00000000000000000000000000",
+        folder: "T-00000000000000000000000000",
         run_dir: &run_dir,
         deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
         tests_required: true,
@@ -92,6 +93,7 @@ fn static_checks_refuse_unformatted_rust_and_accept_formatted_fixture() {
     let ctx = Ctx {
         top: &top,
         run: "T-00000000000000000000000000",
+        folder: "T-00000000000000000000000000",
         run_dir: &run_dir,
         deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
         tests_required: false,
@@ -157,6 +159,7 @@ fn rust_test_first_with_config(
     let ctx = Ctx {
         top: &top,
         run: "T-00000000000000000000000000",
+        folder: "T-00000000000000000000000000",
         run_dir: &run_dir,
         deadline: std::time::Instant::now() + adlc_packs::steps::STEP_BUDGET,
         tests_required: true,

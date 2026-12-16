@@ -1364,6 +1364,7 @@ pub(crate) fn record(
         let ctx = crate::steps::CheckCtx {
             top: &repo.top,
             run: &st.run,
+            folder: st.folder(),
             state_dir: &dir,
             answers: &st.answers,
             on_done: true,

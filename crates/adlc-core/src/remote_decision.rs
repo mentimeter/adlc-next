@@ -1396,7 +1396,10 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
                     "Ask the agent to start the run from the default branch, then approve again.",
                 )
             })?;
-            let folder = format!(".adlc/changes/{run}");
+            let folder = format!(
+                ".adlc/changes/{}",
+                crate::state::folder_in_tree(top, &tip, run)
+            );
             let show = |file: &str| {
                 crate::git::git(top, &["show", &format!("{tip}:{folder}/{file}")]).map_err(|_| {
                     usage(

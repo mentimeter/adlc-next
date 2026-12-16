@@ -99,8 +99,11 @@ fn complete_reads_the_branch_run_within_the_budget_and_writes_nothing() {
         ["retry", "stop"]
     );
     let runs = lines(&adlc(&repo, &["__complete", "--run", ""]));
-    assert_eq!(runs.len(), 21, "{runs:?}");
+    // 21 run ids, and the folder name of the one run that has state.
+    assert_eq!(runs.len(), 22, "{runs:?}");
     assert!(runs.contains(&run));
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    assert_eq!(runs[..2], [run_folder, run.clone()], "{runs:?}");
     assert_eq!(
         lines(&adlc(
             &repo,

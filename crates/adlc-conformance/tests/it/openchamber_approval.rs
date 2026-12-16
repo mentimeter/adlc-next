@@ -41,7 +41,8 @@ fn approval_packet_with_spec(
         json!({"request":"Export synthetic rows","capabilities":capabilities}),
     );
     let run = started["run"].as_str().unwrap().to_owned();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -136,7 +137,8 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
     assert!(line.contains("Keep exported rows readable."), "{line}");
     assert!(line.contains("Done when:\n- "), "{line}");
     let spec = packet["openSpec"]["path"].as_str().unwrap();
-    assert!(spec.ends_with(&format!("{run}/spec.md")), "{packet}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    assert!(spec.ends_with(&format!("{run_folder}/spec.md")), "{packet}");
     assert!(
         line.contains(&format!("[See full spec]({spec})"))
             || line.contains(&format!("[See full spec](<{spec}>)")),

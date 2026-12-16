@@ -42,7 +42,7 @@ pub(crate) fn build(
     st: &state::RunState,
     covered: &Covered,
 ) -> Result<Request, Refusal> {
-    let spec = approve::spec_path(repo, &st.run);
+    let spec = approve::spec_path(repo, st.folder());
     let earlier = earlier_approvals(st);
     let number = earlier + 1;
     let id = format!("approval-{}-{number}", &covered.hash()[7..19]);

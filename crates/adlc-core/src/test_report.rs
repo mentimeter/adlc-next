@@ -33,6 +33,19 @@ pub(crate) fn report_text(
             "Call done to run the build check. Report a test only when the check fails in a test outside the change.",
         ));
     };
+    if !failure.unclassified.is_empty() {
+        return Err(Refusal::new(
+            "not-ready",
+            format!(
+                "The last build check at HEAD failed, but it recorded no test outside the change. {}",
+                adlc_packs::steps::unclassified_text(&failure.unclassified)
+            ),
+            format!(
+                "Fix the failure so the test command passes, then call done.{}",
+                adlc_packs::steps::UNCLASSIFIED_NEXT
+            ),
+        ));
+    }
     if !failure.only_untouched() {
         let mut names = failure.frozen.clone();
         names.extend(failure.changed.iter().cloned());

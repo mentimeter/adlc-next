@@ -127,7 +127,7 @@ fn approval_request(value: &Value) -> (String, String) {
     .unwrap();
     match plan::check_step(
         &top,
-        run,
+        (run, run),
         &top.join("state"),
         &[],
         &program::Lookup::from_env(&top),

@@ -36,7 +36,7 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
     let dir = state::run_dir(&repo.common_dir, &st.run);
     if st.eval
         || st.status != RunStatus::Open
-        || st.branch != repo.branch
+        || !crate::branch_rename::is_run_branch(repo, st)
         || !matches!(
             state::step_id(&dir, st.open).as_deref(),
             Some("questions" | "plan-approval")
@@ -53,6 +53,7 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
     let plan = adlc_ticket::plan::check_plan(
         &repo.top,
         &st.run,
+        st.folder(),
         &adlc_ticket::program::Lookup::from_env(&repo.top),
     )
     .map_err(crate::planning::problems)?;
@@ -74,7 +75,10 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
 }
 
 fn questions_digest(repo: &Repo, run: &str) -> Result<String, Refusal> {
-    let path = repo.top.join(format!(".adlc/changes/{run}/questions.json"));
+    let folder = crate::state::folder_of(&repo.common_dir, run);
+    let path = repo
+        .top
+        .join(format!(".adlc/changes/{folder}/questions.json"));
     let bytes = std::fs::read(path).map_err(|_| stale())?;
     Ok(adlc_evidence::sha256(&bytes))
 }

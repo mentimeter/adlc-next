@@ -442,7 +442,10 @@ impl Run {
             assert_eq!(packet["step"], "plan", "{packet}");
         }
         support::planning::write_plan(&run.repo.0, &run.id);
-        let folder = run.repo.0.join(format!(".adlc/changes/{}", run.id));
+        let folder = run.repo.0.join(format!(
+            ".adlc/changes/{}",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
         let path = folder.join("ticket.json");
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if !behavior_change {
@@ -1325,14 +1328,22 @@ fn test_first_after_minimal_can_skip_without_reusing_stale_proof() {
     let mut state = adlc_core::state::load(&repo.common_dir, &run.id).unwrap();
     state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(&signals)));
     adlc_core::state::save_atomic(&dir, &state).unwrap();
-    let path = format!(".adlc/changes/{}/ticket.json", run.id);
+    let path = format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     let mut ticket: Value =
         serde_json::from_slice(&std::fs::read(run.repo.0.join(&path)).unwrap()).unwrap();
     ticket["signals"] = json!([]);
     ticket["tests"] = json!({"required":false,"skipReason":"No test required for this step"});
     run.repo.commit(&path, &ticket.to_string());
     std::fs::remove_file(dir.join("ticket-seal.json")).unwrap();
-    adlc_packs::test_record::accept_planner_ticket(&run.repo.0, &run.id, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &run.repo.0,
+        &adlc_evidence::run_folder::name(&run.id, None),
+        &dir,
+    )
+    .unwrap();
     std::fs::write(dir.join("base-proof.json"), "{}").unwrap();
 
     let packet = run.call(&["done"]);
@@ -1422,6 +1433,41 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         let edit = json!({"op":"tool-before","tool":"edit","args":{"filePath":run.repo.0.join("tests/expected.rs")}});
         let allowed = run.serve(edit);
         assert_eq!(allowed["decision"], "allow", "{allowed}");
+    }
+    at_build.restore(&run);
+    {
+        // The change adds a helper under tests/ that is no test target of its own. A build
+        // check fails: the record says it failed, but sorts no test, so the report is
+        // refused with what happened and what to do, and asks no one.
+        let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
+        let helper = "tests/common/mod.rs";
+        std::fs::create_dir_all(run.repo.0.join("tests/common")).unwrap();
+        run.repo.commit(helper, "// Synthetic helper.\n");
+        let unsorted = adlc_packs::steps::unclassified_text(&[helper.to_string()]);
+        let checked = run.call(&["done"]);
+        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+        let message = checked["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains(&unsorted), "{checked}");
+        let spent = tries(&run);
+        let refused = run.call(&["done", "--test-report", report]);
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(refused["questions"].is_null(), "{refused}");
+        let message = refused["refusal"]["message"].as_str().unwrap();
+        for part in [
+            "The last build check at HEAD failed, but it recorded no test outside the change.",
+            unsorted.as_str(),
+        ] {
+            assert!(message.contains(part), "{part}: {refused}");
+        }
+        let next = refused["refusal"]["next"].as_str().unwrap();
+        assert!(
+            next.contains(adlc_packs::steps::UNCLASSIFIED_NEXT),
+            "{refused}"
+        );
+        assert_eq!(tries(&run), spent, "a refused report spends no try");
+        // The record keeps the failure: a retry of the check runs it again.
+        let checked = run.call(&["done"]);
+        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
     }
     at_build.restore(&run);
     let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
@@ -2398,7 +2444,10 @@ fn uncommitted_changes_refuse_done_and_write_no_statement() {
     std::fs::remove_file(run.repo.0.join("untracked.md")).unwrap();
 
     // The list names run notes too, and shows at most four paths.
-    let note = format!(".adlc/changes/{}/notes.md", run.id);
+    let note = format!(
+        ".adlc/changes/{}/notes.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     std::fs::write(run.repo.0.join(&note), "Uncommitted run note\n").unwrap();
     for i in 0..6 {
         std::fs::write(run.repo.0.join(format!("dirty-{i}.md")), "Untracked\n").unwrap();
@@ -2639,10 +2688,10 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
         "src/late.rs",
         "pub fn value() -> u8 { 0 }\npub fn extra() -> u8 { 1 }\n",
     );
-    let ticket = run
-        .repo
-        .0
-        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let ticket = run.repo.0.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     let original = std::fs::read(&ticket).unwrap();
     let planned: Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(planned["tests"]["required"], false);
@@ -2896,10 +2945,10 @@ fn late_signal_reopens_approval_without_dirtying_the_ticket_and_run_passes_verif
             ".github/workflows/README.md",
             "# Synthetic workflow documentation\n",
         );
-        let ticket = run
-            .repo
-            .0
-            .join(format!(".adlc/changes/{}/ticket.json", run.id));
+        let ticket = run.repo.0.join(format!(
+            ".adlc/changes/{}/ticket.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
         let original = std::fs::read(&ticket).unwrap();
         // The adapter of this run shows the approval in the harness prompt.
         let mut state = run.state();
@@ -3069,7 +3118,10 @@ fn committed_record(run: &Run) -> Value {
         &run.repo.0,
         &[
             "show",
-            &format!("HEAD:{}", adlc_core::decision_record::path(&run.id)),
+            &format!(
+                "HEAD:{}",
+                adlc_core::decision_record::path(&adlc_evidence::run_folder::name(&run.id, None))
+            ),
         ],
     ))
     .unwrap()
@@ -3085,7 +3137,7 @@ fn record_parent(run: &Run) -> String {
             &run.repo.0,
             &["diff-tree", "--no-commit-id", "--name-only", "-r", "HEAD"]
         ),
-        adlc_core::decision_record::path(&run.id)
+        adlc_core::decision_record::path(&adlc_evidence::run_folder::name(&run.id, None))
     );
     git(&run.repo.0, &["rev-parse", "HEAD^"])
 }
@@ -3268,10 +3320,10 @@ fn committed_test_first_passes_verify() {
         .code(),
         Some(1)
     );
-    let ticket = run
-        .repo
-        .0
-        .join(format!(".adlc/changes/{}/ticket.json", run.id));
+    let ticket = run.repo.0.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&run.id, None)
+    ));
     let sealed_ticket = std::fs::read(&ticket).unwrap();
     let packet = run.call(&["next"]);
     for text in ["instruction", "dispatch"] {
@@ -3923,7 +3975,10 @@ fn review_rechecks_when_the_mutation_evidence_cannot_be_trusted() {
 
     // Only the run's data changed.
     run.repo.commit(
-        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
     );
     let packet = run.call(&["done"]);
@@ -4093,7 +4148,10 @@ fn mutation_static_checks_run_on_the_new_test_paths_only() {
     // Only the run's data changed.
     at_mutation.restore(&run);
     run.repo.commit(
-        &format!(".adlc/changes/{}/mutation.json", run.id),
+        &format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"schema":"adlc.mutation-notes/1","explanations":[]}).to_string(),
     );
     reaches_review(&run, "run data only");
@@ -4294,7 +4352,10 @@ fn review_verdict(run: &Run, verdict: &str) {
         ));
     }
     run.repo.commit(
-        &format!(".adlc/changes/{}/review-verdicts.json", run.id),
+        &format!(
+            ".adlc/changes/{}/review-verdicts.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ),
         &json!({"verdicts":verdicts}).to_string(),
     );
 }
@@ -4380,7 +4441,7 @@ fn second_opinion_reruns_the_checks_after_a_change() {
         .unwrap();
     let finding = &state.results[0].findings[0];
     run.repo.commit(
-        &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
+        &format!(".adlc/changes/{}/second-opinion-verdicts.json", adlc_evidence::run_folder::name(&run.id, None)),
         &json!({"verdicts":[{"id":finding.id,"verdict":"confirmed","reason":"Checked the documentation","checked":{"paths":[finding.path],"commands":[]}}]}).to_string(),
     );
     let packet = run.call(&["done"]);
@@ -4474,7 +4535,7 @@ fn second_opinion_change_breaking_a_static_check_is_refused() {
         .unwrap()
         .unwrap();
     run.repo.commit(
-        &format!(".adlc/changes/{}/second-opinion-verdicts.json", run.id),
+        &format!(".adlc/changes/{}/second-opinion-verdicts.json", adlc_evidence::run_folder::name(&run.id, None)),
         &json!({"verdicts":[{"id":state.results[0].findings[0].id,"verdict":"confirmed","reason":"Checked the workflow","checked":{"paths":[state.results[0].findings[0].path],"commands":[]}}]}).to_string(),
     );
     assert_eq!(run.call(&["done"])["dispatch"]["role"], "fixer");

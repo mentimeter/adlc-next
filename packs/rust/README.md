@@ -133,7 +133,7 @@ The [lint guide](../../crates/adlc-lint/README.md) gives the syntax and limits. 
 - Test files that were on the base stay unchanged.
 - You cannot add an inline `#[cfg(test)]` module in this step, because implementation files are not writable.
 - Mutation does not mutate the lines of an inline test module.
-- Explain intentional survivors in `.adlc/changes/{run}/mutation.json`.
+- Explain intentional survivors in `.adlc/changes/{folder}/mutation.json`.
 
 ## Mutation data
 
