@@ -1,10 +1,9 @@
 //! The `premortem` step: one packet-only spec check that raises at most three items.
 //!
-//! With a gateway key the core makes one direct call (with the usual model fallback). Without
-//! a key, or after a failed call, a fresh-context harness subagent reads the same packet and
-//! writes the answer file. The step never asks a person, so a missing key never blocks a run.
+//! A fresh-context harness subagent reads the packet and writes the answer file. The core
+//! checks that file itself. The step never asks a person, so a harness without subagents never
+//! blocks a run: the step then records that it did not run.
 use crate::steps::{CheckCtx, Dispatch, DispatchInput, Outcome, Step};
-use adlc_models::{GatewayProvider, Provider, ProviderError};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -30,7 +29,7 @@ const HARNESS_BRIEF: &str = "Start in fresh context. Read only `{packet}`. It ho
 pub fn step() -> Step {
     Step {
         id: "premortem",
-        instruction: "Call done. The core asks a cheap model for at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{run}/premortem.json. Commit that file alone with `git add -- <path>` and then `git commit -m \"Premortem\" -- <path>`, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
+        instruction: "Call done. A cheap subagent names at most three ambiguities or failure causes in the approved spec. If done returns a premortem dispatch, dispatch it exactly as given: a fresh-context subagent that reads only its packet and writes .adlc/changes/{run}/premortem.json. Commit that file alone with `git add -- <path>` and then `git commit -m \"Premortem\" -- <path>`, then call done again. Do not answer the items yourself; the builder reads them at test-first.",
         may_write: &[".adlc/changes/{run}/premortem.json"],
         why: "A cheap check names the few ways the approved spec could still fail, so the first test can cover them.",
         check,
@@ -180,64 +179,12 @@ fn not_ready(message: String) -> Outcome {
     }
 }
 
-fn privacy_enabled() -> bool {
-    std::env::var_os(GatewayProvider::PRIVACY_ENV).is_some_and(|value| !value.is_empty())
-}
-
-fn privacy_not_ready(message: String) -> Outcome {
-    Outcome::NotReady {
-        message,
-        next: "Retry without changing the route. To change a pinned route, ask the owner to re-pin it if offered; otherwise stop the run and start a new one with the corrected settings. Eval runs cannot re-pin.".into(),
-    }
-}
-
-fn queued_handoff_not_ready() -> Outcome {
-    Outcome::NotReady {
-        message: "Gateway privacy is enabled, so the queued premortem harness handoff cannot continue.".into(),
-        next: "Ask the owner to stop this run and start a new run with the required privacy settings. Retrying or re-pinning cannot clear the queued handoff.".into(),
-    }
-}
-
 fn check(ctx: &CheckCtx) -> Outcome {
-    let privacy = privacy_enabled();
-    if privacy
-        && ctx.on_done
-        && !ctx.state_dir.join(ITEMS_FILE).is_file()
-        && ctx.state_dir.join(HARNESS_MARKER).is_file()
-    {
-        return queued_handoff_not_ready();
-    }
-    let provider = GatewayProvider::from_env();
-    if privacy
-        && ctx.on_done
-        && !ctx.state_dir.join(ITEMS_FILE).is_file()
-        && let Err(error) = &provider
-    {
-        let cause = match error {
-            ProviderError::NoKey => "AI_GATEWAY_API_KEY is not set.",
-            ProviderError::Transport { message, .. } => message.as_str(),
-            _ => "The gateway configuration is unusable.",
-        };
-        return privacy_not_ready(format!(
-            "Gateway privacy is enabled, but the premortem cannot use the direct gateway: {cause}"
-        ));
-    }
-    check_with_privacy(
-        ctx,
-        provider.as_ref().ok().map(|p| p as &dyn Provider),
-        subagents(ctx.state_dir),
-        privacy,
-    )
+    check_with(ctx, subagents(ctx.state_dir))
 }
 
-/// The reason a keyless run on a harness without subagents does not run the check.
-pub const NOT_RUN: &str =
-    "premortem not run: no gateway key is set and the harness reports no subagents";
-
-/// The `done` budget of a step with a key: one cheap call and one fallback call.
-pub fn call_budget() -> std::time::Duration {
-    adlc_models::GatewayProvider::call_wall_limit(adlc_models::Strength::Cheap) * 2
-}
+/// The reason a run on a harness without subagents does not run the check.
+pub const NOT_RUN: &str = "premortem not run: the harness reports no subagents";
 
 fn subagents(state_dir: &Path) -> bool {
     std::fs::read(state_dir.join("state.json"))
@@ -246,55 +193,22 @@ fn subagents(state_dir: &Path) -> bool {
         .is_some_and(|state| state["capabilities"]["subagents"] == true)
 }
 
-/// Whether the `done` that opens the step also runs its check, because the check makes no
-/// model call: the step already passed, or the run has no gateway key. Without a key the
-/// check records that it did not run, or names the harness subagent, so the first reply
-/// already holds the pass or the premortem dispatch.
-pub(crate) fn runs_inline(state_dir: &Path) -> bool {
-    state_dir.join(ITEMS_FILE).is_file() || GatewayProvider::from_env().is_err()
-}
-
-/// The notice of the reply that opens the step when its check makes a model call. That
-/// call has its own reply time, so it runs in the next `done`.
-pub const OPENED_NOTICE: &str = "Premortem is open. Its check makes one model call, and that call gets a reply time of its own, so it runs in the next done. Call done now. No other work is needed first.";
-
-/// The step's check with an injected provider; `None` means no gateway key.
-pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
-    check_with(ctx, provider, subagents(ctx.state_dir))
-}
-
-/// The step's check with an injected provider and the harness's `subagents` capability.
-pub fn check_with(ctx: &CheckCtx, provider: Option<&dyn Provider>, subagents: bool) -> Outcome {
-    check_with_privacy(ctx, provider, subagents, false)
-}
-
-/// Keep a restricted direct call from silently falling back to an unverified harness route.
-pub fn check_with_privacy(
-    ctx: &CheckCtx,
-    provider: Option<&dyn Provider>,
-    subagents: bool,
-    privacy: bool,
-) -> Outcome {
+/// The step's check with the harness's `subagents` capability. The check makes no model call:
+/// it records that it did not run, names the harness subagent, or reads that subagent's answer.
+/// So the `done` that opens the step runs it, and the first reply already holds the pass or the
+/// premortem dispatch.
+pub fn check_with(ctx: &CheckCtx, subagents: bool) -> Outcome {
     if ctx.state_dir.join(ITEMS_FILE).is_file() {
         return Outcome::Pass;
     }
     if !ctx.on_done {
         return Outcome::Continue;
     }
-    if privacy && ctx.state_dir.join(HARNESS_MARKER).is_file() {
-        return queued_handoff_not_ready();
-    }
-    if privacy && provider.is_none() {
-        return privacy_not_ready(
-            "Gateway privacy is enabled, but the premortem has no verified direct gateway route."
-                .into(),
-        );
-    }
-    if provider.is_none() && !subagents && !ctx.state_dir.join(HARNESS_MARKER).is_file() {
-        return not_run(ctx.state_dir, NOT_RUN);
-    }
     if ctx.state_dir.join(HARNESS_MARKER).is_file() {
         return harness_answer(ctx);
+    }
+    if !subagents {
+        return not_run(ctx.state_dir, NOT_RUN);
     }
     let packet = match packet(ctx) {
         Ok(packet) => packet,
@@ -305,80 +219,16 @@ pub fn check_with_privacy(
             "Cannot write {PACKET_FILE} ({e}). Make the run folder writable, then call done."
         ));
     }
-    let reason = match provider {
-        None => "No gateway key is set".to_string(),
-        Some(provider) => match direct(ctx, provider, &packet) {
-            Ok(outcome) => return outcome,
-            Err(reason) => reason,
-        },
-    };
-    if privacy {
-        return privacy_not_ready(format!(
-            "{reason}. Gateway privacy is enabled, so the premortem will not fall back to the harness."
-        ));
-    }
-    if !subagents {
-        return not_run(
-            ctx.state_dir,
-            &format!("premortem not run: {reason}, and the harness reports no subagents"),
-        );
-    }
-    let marker = json!({"reason": reason});
-    if let Err(e) = crate::state::save_json_atomic(ctx.state_dir, HARNESS_MARKER, &marker) {
+    if let Err(e) = crate::state::save_json_atomic(ctx.state_dir, HARNESS_MARKER, &json!({})) {
         return not_ready(format!(
             "Cannot write {HARNESS_MARKER} ({e}). Make the run folder writable, then call done."
         ));
     }
     Outcome::Waiting {
         message: format!(
-            "{reason}, so a harness subagent runs the premortem. Dispatch it as given, commit {}, then call done.",
+            "A harness subagent runs the premortem. Dispatch it as given, commit {}, then call done.",
             answer_path(ctx.run)
         ),
-    }
-}
-
-/// One direct call. `Err` names why the harness subagent runs instead.
-fn direct(ctx: &CheckCtx, provider: &dyn Provider, packet: &str) -> Result<Outcome, String> {
-    let config = match crate::models::load(ctx.top) {
-        Ok(config) => config,
-        Err(refusal) => return Ok(Outcome::Refused(refusal)),
-    };
-    let resolution = adlc_models::resolve(&config, &adlc_models::Role::Premortem);
-    let spend = ctx.state_dir.join("spend.jsonl");
-    let log = ctx.state_dir.join("log.jsonl");
-    let answer = adlc_models::call::call_check_with_fallback(
-        provider,
-        &config,
-        &resolution,
-        adlc_models::call::FallbackCall {
-            step: "premortem",
-            packet,
-            schema: schema(),
-            spend: Some(&spend),
-            log: Some(&log),
-            builder_family: None,
-            reviewer_families: &[],
-            deadline: None,
-        },
-        &adlc_models::SpendCheck {
-            id: "premortem",
-            items: &item_count,
-        },
-    );
-    match answer.reply {
-        Ok(reply) => match items(&reply.answer) {
-            Ok(items) => Ok(match save_items(ctx.state_dir, &items, "provider") {
-                Ok(()) => Outcome::Pass,
-                Err(message) => not_ready(message),
-            }),
-            Err(error) => Err(format!("The premortem reply is unusable ({error})")),
-        },
-        // The core stops without another paid call when it cannot save spend.
-        Err(error @ ProviderError::Spend { .. }) => Ok(Outcome::NotReady {
-            message: error.to_string(),
-            next: error.next_action().into(),
-        }),
-        Err(error) => Err(format!("The premortem call failed ({error})")),
     }
 }
 
@@ -678,10 +528,7 @@ pub fn require_cover(
 
 /// The harness handoff while the step waits for a subagent's answer.
 pub fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
-    if privacy_enabled()
-        || !ctx.state_dir.join(HARNESS_MARKER).is_file()
-        || ctx.state_dir.join(ITEMS_FILE).is_file()
-    {
+    if !ctx.state_dir.join(HARNESS_MARKER).is_file() || ctx.state_dir.join(ITEMS_FILE).is_file() {
         return None;
     }
     let file: PathBuf = ctx.state_dir.join(PACKET_FILE);
@@ -713,7 +560,7 @@ mod tests {
             json!({"kind": "ambiguity", "text": "Empty input is not covered. "}),
             json!({"kind": "failure-cause", "text": "A retry could bill twice."}),
         ];
-        save_items(&dir, &items, "provider").unwrap();
+        save_items(&dir, &items, "harness").unwrap();
         assert_eq!(list(&dir), items);
         assert_eq!(
             sentence(&dir, "Premortem:").unwrap(),

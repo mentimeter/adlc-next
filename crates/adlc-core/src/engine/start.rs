@@ -511,7 +511,6 @@ impl Engine {
         // Decide before the ignore-file repair can commit anything. A refusal or
         // owner question must leave the branch and its unchecked work alone.
         let mut screened_work = None;
-        let mut relation_work_frame = false;
         let work = crate::existing_work::local::gather(repo);
         let mut merged_here = false;
         let mut worktree_notice = None;
@@ -592,18 +591,7 @@ impl Engine {
                             repo,
                             text,
                             &work,
-                            &mut |budget| match budget {
-                                ReplyBudget::Work(limit) if !phased => {
-                                    relation_work_frame = true;
-                                    announce(ReplyBudget::Work(
-                                        limit
-                                            + crate::signals::START_JUDGE_LIMIT
-                                            + crate::named_issue::TIMEOUT,
-                                    ));
-                                }
-                                other => announce(other),
-                            },
-                            phased,
+                            harness_judge.as_ref(),
                         )?
                     };
                     if git::discover(&repo.top)?.branch != repo.branch
@@ -906,7 +894,7 @@ impl Engine {
                             crate::named_issue::TIMEOUT + Duration::from_secs(5),
                             "issue",
                         ));
-                    } else if !relation_work_frame {
+                    } else {
                         // Legacy adapters accept one work frame per request.
                         announce(ReplyBudget::Work(
                             crate::named_issue::TIMEOUT
@@ -958,9 +946,7 @@ impl Engine {
                             }
                             other => announce(other),
                         }
-                    } else if !(issue_budget || relation_work_frame)
-                        || !matches!(budget, ReplyBudget::Work(_))
-                    {
+                    } else if !issue_budget || !matches!(budget, ReplyBudget::Work(_)) {
                         announce(budget);
                     }
                 },

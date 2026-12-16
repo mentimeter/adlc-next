@@ -50,151 +50,98 @@ fn catalogue(data: Value) -> Response {
     Response::json(200, json!({"data":data}))
 }
 
+/// Step dispatch never asks the gateway catalogue: the dispatch keeps the resolved model, also
+/// with a gateway key and a catalogue that does not list that model (contract 7.4).
 #[test]
-fn unlisted_model_switches_and_repeated_next_logs_once() {
-    let (stub, mut model, reply) = fixture(
-        catalogue(json!([{"id":"other/second","type":"language"}])),
-        "gateway",
-        true,
-        false,
-        true,
-    );
-    assert_eq!(reply["dispatch"]["model"], "other/second");
-    assert_eq!(reply["dispatch"]["gatewayModel"], "other/second");
-    assert_eq!(reply["dispatch"]["effort"], "high");
-    assert_eq!(
-        reply["dispatch"]["note"],
-        "Fallback: other/second (acme/first not listed by the gateway catalogue)."
-    );
-    let again = model.one(Call::send("next"));
-    assert_eq!(again["dispatch"]["model"], "other/second");
-    let events: Vec<_> = model
-        .log(reply["run"].as_str().unwrap())
-        .into_iter()
-        .filter(|v| v["event"] == "model-fallback")
-        .collect();
-    assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0]["role"], "planner");
-    assert_eq!(events[0]["from"], "acme/first");
-    assert_eq!(events[0]["to"], "other/second");
-    assert_eq!(events[0]["reason"], "not listed");
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn non_language_model_switches() {
-    let (stub, _, reply) = fixture(
-        catalogue(json!([{"id":"acme/first","type":"embedding"},{"id":"other/second"}])),
-        "gateway",
-        true,
-        false,
-        true,
-    );
-    assert_eq!(reply["dispatch"]["model"], "other/second");
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn listed_model_stays() {
-    let (stub, _, reply) = fixture(
-        catalogue(json!([{"id":"acme/first"},{"id":"other/second"}])),
-        "gateway",
-        true,
-        false,
-        true,
-    );
-    assert_eq!(reply["dispatch"]["model"], "acme/first");
-    assert!(reply["dispatch"]["note"].is_null());
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn no_listed_candidate_stays() {
-    let (stub, _, reply) = fixture(catalogue(json!([])), "gateway", true, false, true);
-    assert_eq!(reply["dispatch"]["model"], "acme/first");
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn failed_catalogue_stays_and_is_cached() {
-    let (stub, mut model, reply) = fixture(
-        Response::text(503, "unavailable".into()),
-        "gateway",
-        true,
-        false,
-        true,
-    );
-    assert_eq!(reply["dispatch"]["model"], "acme/first");
-    assert_eq!(
-        model.one(Call::send("next"))["dispatch"]["model"],
-        "acme/first"
-    );
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn stalled_catalogue_fails_open_before_the_stall_ends() {
-    let start = Instant::now();
-    // The catalogue stalls past the 2 s discovery budget and the 10 s catalogue limit. The event
-    // is that dispatch goes on within the budget; the bound leaves room for a loaded host.
-    let (stub, mut model, reply) = fixture(
-        Response::stall(Duration::from_secs(60)),
-        "gateway",
-        true,
-        false,
-        true,
-    );
-    assert!(
-        start.elapsed() < Duration::from_secs(8),
-        "elapsed: {:?}",
-        start.elapsed()
-    );
-    assert_eq!(reply["dispatch"]["model"], "acme/first");
-    assert_eq!(stub.catalogue_requests().len(), 1);
-    let repeat = Instant::now();
-    assert_eq!(
-        model.one(Call::send("next"))["dispatch"]["model"],
-        "acme/first"
-    );
-    assert!(
-        repeat.elapsed() < Duration::from_secs(1),
-        "elapsed: {:?}",
-        repeat.elapsed()
-    );
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn ineligible_dispatches_do_not_fetch_catalogue() {
-    for (naming, per_dispatch, pinned, key) in [
-        ("provider-prefix", true, false, true),
-        ("gateway", true, true, true),
-        ("gateway", true, false, false),
-        ("gateway", false, false, true),
+fn dispatch_keeps_the_resolved_model_without_a_catalogue_lookup() {
+    let unlisted = || catalogue(json!([{"id":"other/second","type":"language"}]));
+    for (name, catalogue, naming, per_dispatch, pinned, key) in [
+        ("unlisted", unlisted(), "gateway", true, false, true),
+        (
+            "non-language",
+            catalogue(json!([{"id":"acme/first","type":"embedding"},{"id":"other/second"}])),
+            "gateway",
+            true,
+            false,
+            true,
+        ),
+        (
+            "listed",
+            catalogue(json!([{"id":"acme/first"},{"id":"other/second"}])),
+            "gateway",
+            true,
+            false,
+            true,
+        ),
+        (
+            "failed",
+            Response::text(503, "unavailable".into()),
+            "gateway",
+            true,
+            false,
+            true,
+        ),
+        (
+            "stalled",
+            Response::stall(Duration::from_secs(60)),
+            "gateway",
+            true,
+            false,
+            true,
+        ),
+        (
+            "provider-prefix",
+            unlisted(),
+            "provider-prefix",
+            true,
+            false,
+            true,
+        ),
+        ("pinned", unlisted(), "gateway", true, true, true),
+        ("no key", unlisted(), "gateway", true, false, false),
+        (
+            "no per-dispatch model",
+            unlisted(),
+            "gateway",
+            false,
+            false,
+            true,
+        ),
     ] {
-        let (stub, _, reply) = fixture(
-            catalogue(json!([{"id":"other/second"}])),
-            naming,
-            per_dispatch,
-            pinned,
-            key,
-        );
+        let start = Instant::now();
+        let (stub, mut model, reply) = fixture(catalogue, naming, per_dispatch, pinned, key);
+        // A stalled catalogue would hold the reply for a minute if the core asked it.
+        assert!(start.elapsed() < Duration::from_secs(30), "{name}");
         assert!(
             reply["dispatch"]["model"] == "acme/first"
                 || reply["dispatch"]["model"] == "bridge/acme/first#high"
                 || reply["dispatch"]["model"].is_null(),
-            "{reply}"
+            "{name}: {reply}"
         );
+        assert!(
+            !reply["dispatch"]["note"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("catalogue"),
+            "{name}: {reply}"
+        );
+        let again = model.one(Call::send("next"));
         assert_eq!(
-            stub.catalogue_requests().len(),
-            0,
-            "{naming} {per_dispatch} {pinned} {key}"
+            again["dispatch"]["model"], reply["dispatch"]["model"],
+            "{name}"
         );
+        let events = model
+            .log(reply["run"].as_str().unwrap())
+            .into_iter()
+            .filter(|v| v["event"] == "model-fallback")
+            .count();
+        assert_eq!(events, 0, "{name}");
+        assert_eq!(stub.catalogue_requests().len(), 0, "{name}");
     }
 }
 
 #[test]
-fn reviewer_prefers_other_family_and_records_fallback_model() {
+fn reviewer_prefers_other_family_and_records_its_model() {
     if std::env::var_os("ADLC_FALLBACK_REVIEW_CHILD").is_some() {
         let repo = review_support::Repo::default();
         repo.write(
@@ -234,24 +181,19 @@ fn reviewer_prefers_other_family_and_records_fallback_model() {
         );
         let reply = engine.handle(&json!({"session":"fixture","op":"done"}));
         assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
-        assert_eq!(reply["dispatch"]["model"], "third/third", "{reply}");
+        assert_eq!(reply["dispatch"]["model"], "other/first", "{reply}");
         assert_eq!(reply["dispatch"]["effort"], "high");
         let note = reply["dispatch"]["note"].as_str().unwrap();
         assert!(
             note.contains("Replaced acme/builder with other/first"),
             "{note}"
         );
-        assert!(
-            note.contains(
-                "Fallback: third/third (other/first not listed by the gateway catalogue)."
-            ),
-            "{note}"
-        );
+        assert!(!note.contains("catalogue"), "{note}");
         let recorded: Value = serde_json::from_slice(
             &std::fs::read(dir.join("review-model-r1-correctness.json")).unwrap(),
         )
         .unwrap();
-        assert_eq!(recorded, "third/third");
+        assert_eq!(recorded, "other/first");
         return;
     }
     let stub = Stub::with_catalogue(
@@ -261,7 +203,7 @@ fn reviewer_prefers_other_family_and_records_fallback_model() {
     let output = adlc_conformance::core::isolated_command(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "dispatch_fallback::reviewer_prefers_other_family_and_records_fallback_model",
+            "dispatch_fallback::reviewer_prefers_other_family_and_records_its_model",
             "--nocapture",
         ])
         .env("ADLC_FALLBACK_REVIEW_CHILD", "1")
@@ -276,40 +218,5 @@ fn reviewer_prefers_other_family_and_records_fallback_model() {
         String::from_utf8_lossy(&output.stderr)
     );
     adlc_conformance::test_env::assert_ran_one_test(&output);
-    assert_eq!(stub.catalogue_requests().len(), 1);
-}
-
-#[test]
-fn fallback_log_scrubs_secrets_and_names_the_step() {
-    let key = ["fixture", "key"].join("-");
-    let first = format!("acme/{key}");
-    let stub = Stub::with_catalogue(vec![], catalogue(json!([{"id":"other/second"}])));
-    let mut model = Model::builtin("scrub-fallback").with_env(vec![
-        ("ADLC_AI_GATEWAY_URL", stub.url()),
-        ("AI_GATEWAY_API_KEY", key.clone()),
-    ]);
-    model.replay(vec![Call::write(
-        ".adlc/config.json",
-        json!({
-            "signing":{"mode":"unsigned"},"test":{"command":"git status --short"},
-            "models":{"strengths":{"mid":[first,"other/second"]},"roles":{"planner":"mid"}}
-        })
-        .to_string(),
-    )]);
-    let reply = model.one(Call::send_with(
-        "start",
-        json!({
-            "request":"Synthetic change", "capabilities":{"modelPerDispatch":true},
-            "harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}
-        }),
-    ));
-    assert_eq!(reply["dispatch"]["model"], "other/second");
-    let events: Vec<_> = model
-        .log(reply["run"].as_str().unwrap())
-        .into_iter()
-        .filter(|v| v["event"] == "model-fallback")
-        .collect();
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["step"], "plan");
-    assert!(!events[0].to_string().contains(&key), "{:?}", events[0]);
+    assert_eq!(stub.catalogue_requests().len(), 0);
 }

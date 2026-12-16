@@ -1,5 +1,5 @@
-//! The signal judge through a harness dispatch, for `start` and `done` without a provider
-//! (contract 5).
+//! The judge through a harness dispatch, for the signal judge at `start` and `done` and for the
+//! existing-work relation at `start` (contract 5).
 //!
 //! The core writes the typed question to a packet file and refuses the call with a `judge`
 //! dispatch. The agent runs the subagent and repeats the call with the reply text. The core
@@ -19,6 +19,16 @@ use std::{
 pub(crate) const REPLIES_FIELD: &str = "judgeReplies";
 /// Packets larger than this skip the harness and add their signals.
 const PACKET_LIMIT: usize = 1024 * 1024;
+
+/// What a harness judge returned for one packet.
+pub(crate) enum Answer {
+    /// The reply text under the packet's id.
+    Reply(String),
+    /// The packet's one try went out, and the agent came back without its reply.
+    Spent,
+    /// The packet is too large for the harness.
+    TooLarge,
+}
 
 pub(crate) struct HarnessJudge {
     replies: BTreeMap<String, String>,
@@ -86,38 +96,57 @@ impl HarnessJudge {
             return Ok(vec![]);
         }
         let text = adlc_signals::judge::harness_packet(undecided, request, diff);
-        if text.len() > PACKET_LIMIT {
-            return Ok(adlc_signals::judge::add_all(
+        let what = if from == Source::Request {
+            "signal judge's request judgment"
+        } else {
+            "signal judge's diff judgment"
+        };
+        match self.reply(&text, what, "adds the signals")? {
+            Answer::Reply(reply) => Ok(adlc_signals::judge::checked(undecided, from, Some(&reply))),
+            Answer::Spent => Ok(adlc_signals::judge::checked(undecided, from, None)),
+            Answer::TooLarge => Ok(adlc_signals::judge::add_all(
                 undecided,
                 from,
                 "judge packet too large; add conservatively",
-            ));
+            )),
         }
-        let id = packet_id(&text);
+    }
+
+    /// The reply for this exact packet text, or a `judge-dispatch` refusal that asks for it.
+    /// `what` names the judgment in the refusal, and `fallback` says what the core does without
+    /// a reply. The caller checks the reply itself. Each packet gets one try, as for signals.
+    pub(crate) fn reply(&self, text: &str, what: &str, fallback: &str) -> Result<Answer, Refusal> {
+        if text.len() > PACKET_LIMIT {
+            return Ok(Answer::TooLarge);
+        }
+        let id = packet_id(text);
         let path = self.path(&id);
         if let Some(reply) = self.replies.get(&id) {
             let _ = std::fs::remove_file(&path);
-            return Ok(adlc_signals::judge::checked(undecided, from, Some(reply)));
+            return Ok(Answer::Reply(reply.clone()));
         }
         // One try per packet: the dispatch for this packet already went out, and the agent
         // came back without its reply.
         if path.is_file() {
             let _ = std::fs::remove_file(&path);
-            return Ok(adlc_signals::judge::checked(undecided, from, None));
+            return Ok(Answer::Spent);
         }
         std::fs::create_dir_all(&self.folder)
-            .and_then(|()| std::fs::write(&path, &text))
+            .and_then(|()| std::fs::write(&path, text))
             .map_err(|error| {
                 Refusal::new(
                     "signals-state",
                     format!("Cannot write the judge packet {}: {error}.", path.display()),
-                    "Make the Git common directory writable, then call start again.",
+                    format!(
+                        "Make the Git common directory writable, then call {} again.",
+                        self.verb
+                    ),
                 )
             })?;
         let stale = if self.replies.is_empty() {
             String::new()
         } else {
-            " The judge replies in this start are for other packets.".into()
+            " The judge replies in this call are for other packets.".into()
         };
         let brief = format!(
             "Read the file {} and follow it. Return only the JSON object that it asks for, with no other text. Do not run commands. Do not change any file.",
@@ -125,12 +154,9 @@ impl HarnessJudge {
         );
         Err(Refusal::new(
             "judge-dispatch",
+            format!("The {what} goes through a harness judge.{stale}"),
             format!(
-                "No provider is set for the signal judge, so the {} judgment goes through the harness.{stale}",
-                if from == Source::Request { "request" } else { "diff" }
-            ),
-            format!(
-                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; the core then adds the signals. The judge gets one try: a repeat without this reply adds the signals.",
+                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again{same} with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; the core then {fallback}. The judge gets one try: a repeat without this reply {fallback}.",
                 verb = self.verb,
                 same = if self.verb == "start" { " with the same request" } else { "" },
             ),

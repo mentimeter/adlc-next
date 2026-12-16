@@ -630,31 +630,22 @@ fn start_records_eval_and_it_never_changes() {
     .unwrap();
     std::fs::write(dir.join("premortem-packet.txt"), "Synthetic packet").unwrap();
 
+    // Gateway privacy does not hold a queued premortem handoff: the harness route is the only
+    // route, so the dispatch comes back.
     let resumed = child("next", true);
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert_eq!(resumed["step"], "premortem", "{resumed}");
-    assert!(resumed["dispatch"].is_null(), "{resumed}");
+    assert_eq!(resumed["dispatch"]["role"], "premortem", "{resumed}");
     let changed = child("next", false);
     assert_eq!(
         changed["refusal"]["code"], "eval-config-changed",
         "{changed}"
     );
     assert!(changed["dispatch"].is_null(), "{changed}");
-    let blocked = child("done", true);
-    assert!(
-        blocked["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("queued premortem"),
-        "{blocked}"
-    );
-    assert!(
-        blocked["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("start a new run"),
-        "{blocked}"
-    );
+    let waiting = child("done", true);
+    assert_eq!(waiting["ok"], true, "{waiting}");
+    assert_eq!(waiting["step"], "premortem", "{waiting}");
+    assert_eq!(waiting["dispatch"]["role"], "premortem", "{waiting}");
     assert!(dir.join("premortem-harness.json").is_file());
 }
 

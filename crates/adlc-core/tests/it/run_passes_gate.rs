@@ -375,10 +375,6 @@ impl Run {
                 ));
             }
         }
-        // A behavior change runs one premortem call before review.
-        if behavior_change {
-            replies.push(Response::json(200, support::premortem_completion()));
-        }
         // Behavior changes run correctness and tests; trust-root changes run second-opinion.
         replies.extend((0..2).map(|_| {
             Response::json(
@@ -2602,16 +2598,11 @@ fn late_behavior_change_requires_and_completes_test_first_without_ticket_edits()
     let original = std::fs::read(&ticket).unwrap();
     let planned: Value = serde_json::from_slice(&original).unwrap();
     assert_eq!(planned["tests"]["required"], false);
-    let mut late = run.call(&["done"]);
-    // The late behavior change also schedules premortem before test-first. The run
-    // started without one, so script its call ahead of the two reviewers.
-    assert_eq!(late["step"], "premortem", "{late}");
-    run.models = Stub::start(vec![
-        Response::json(200, support::premortem_completion()),
-        review_reply(json!([])),
-        review_reply(json!([])),
-    ]);
-    late = run.call(&["done"]);
+    // The late behavior change also schedules premortem before test-first. Premortem makes
+    // no model call, so the done that opens it also runs it: without subagents it records
+    // that it did not run and passes.
+    run.models = Stub::start(vec![review_reply(json!([])), review_reply(json!([]))]);
+    let late = run.call(&["done"]);
     assert_eq!(late["step"], "test-first", "{late}");
     let signals: Value = serde_json::from_slice(
         &std::fs::read(
@@ -3299,8 +3290,8 @@ fn committed_test_first_passes_verify() {
     }
     assert_eq!(
         run.models.requests().len(),
-        4,
-        "one judge, one premortem and both reviewers must run"
+        3,
+        "one judge and both reviewers must call the gateway; the premortem never does"
     );
     for step in ["build", "static-checks", "mutation", "review"] {
         assert!(

@@ -1044,12 +1044,14 @@ General rules:
 
 #### The judge through the harness
 
-A harness judge answers a judgment when no provider route for the judge exists (§7.4) and the adapter reports
-`judgeDispatch` (§8). A provider route always wins. It answers at two points:
+A harness judge answers a judgment when the adapter reports `judgeDispatch` (§8). For the signal judgments, it
+answers only when no provider route for the judge exists (§7.4); a provider route wins. The existing-work relation
+(§7.1, "Existing work: selecting it") always uses the harness judge, also when a gateway key or a judge URL is set.
+It answers at two points:
 
 | Point | Judgments | The call that the agent repeats | Dispatch title |
 |---|---|---|---|
-| `start` | The request judgment, and the diff judgment of existing work | `start`, with the same request | `start · judge` |
+| `start` | The existing-work relation, the request judgment, and the diff judgment of existing work | `start`, with the same request | `start · judge` |
 | `done` | The diff judgment after `build`, after `minimal` or at the last step | `done` | `<step> · judge` |
 
 1. The core writes the judge packet to `adlc-next/judge/<scope>/<id>.txt` under the Git common directory. The packet
@@ -1089,6 +1091,14 @@ Rules for the reply check:
 - Replies for other packet ids are ignored.
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
+
+The existing-work relation uses the same packet file, the same one try and the same `judgeReplies`. Its reply has its
+own check:
+
+- The text, without surrounding whitespace, is one JSON object of at most 64 KiB.
+- It has only `relation`, which is `related`, `unrelated` or `unclear`.
+- A missing, empty or invalid reply gives `unclear`. So does a spent try, a packet over 1 MiB, or a harness without
+  `judgeDispatch`. `unclear` asks the owner (§7.1).
 
 Of the signals that a judgment can decide, the harness can leave out these:
 
@@ -1833,28 +1843,24 @@ The outcome:
   signals, as JSON data. The response schema allows at most 3 items.
 - **Items.** Each item has only `kind` (`ambiguity` or `failure-cause`) and `text` (1 to 500 characters). The role
   orders them by how likely each is to change the spec or need an owner question. An empty list is a valid answer.
-- **With a gateway key.** The core makes one direct call to the `premortem` role, with the model fallback of
-  packet-only roles (§7.4).
-- **Without a key, or after a failed call or an unusable reply.** With gateway privacy off (§7.4), when the harness reported `subagents` (§8), the core
-  writes the packet and names a fresh-context harness subagent. The subagent reads only the packet and writes
-  `.adlc/changes/<run>/premortem.json`. The agent commits that file in a scoped commit form (§8) and calls `done`.
-  An invalid file refuses and names the new dispatch.
+- **Route.** The check always goes through the harness. The core makes no model call for it, also when a gateway
+  key or gateway privacy (§7.4) is set.
+- **Subagent.** When the harness reported `subagents` (§8), the core writes the packet and names a fresh-context
+  harness subagent. The subagent reads only the packet and writes `.adlc/changes/<run>/premortem.json`. The agent
+  commits that file in a scoped commit form (§8) and calls `done`. An invalid file refuses and names the new dispatch.
 - **Uncommitted answer.** While the file is untracked or changed, `done` refuses `uncommitted-changes`. The next
   action names the scoped commit of that file alone.
 - **Harness spend.** An accepted harness answer appends one spend line with `model` and `family` `harness`, zero
   tokens and `cost_usd` `null` (§7.4). An invalid answer appends none.
-- **Not run.** With gateway privacy off and without `subagents`, the step records that it did not run, with the reason, and passes with no items. It writes no statement.
-- **Gateway privacy.** With gateway privacy on (§7.4), a missing or failed direct route stops the step instead of using the harness or recording a pass.
+- **Not run.** Without `subagents`, the step records that it did not run, with the reason, and passes with no items.
+  It writes no statement.
 - **No question.** The step never asks the owner.
-- **No agent work.** When the check makes no model call, the core runs it in the `done` that opened the step. This
-  holds when the step passed before, or when the run has no gateway key.
+- **No agent work.** The core runs the check in the `done` that opened the step.
   - When the step passes at once, the agent sees the next step.
   - When the harness subagent answers, the first reply already holds the premortem dispatch.
-- **Opened with a key.** The model call gets a reply time of its own, so it runs in the next `done`. The reply that
-  opens the step has a `notice` that says so, and that the next `done` needs no other work. The pinning tests are
-  `one_done_after_approval_names_the_premortem_subagent_without_a_key`,
-  `one_done_after_approval_passes_premortem_without_a_key_or_subagents` and
-  `a_keyed_premortem_opening_says_why_done_comes_again` in [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
+  - The pinning tests are `one_done_after_approval_names_the_premortem_subagent` and
+    `one_done_after_approval_passes_premortem_without_subagents` in
+    [`signals.rs`](../crates/adlc-core/tests/it/signals.rs).
 - **Result.** The core keeps the accepted items in `premortem.json` in the run folder. The `test-first` builder brief
   names that file and frames its items as data, not instructions. For each item, the builder does the first of these
   that applies:
@@ -1865,7 +1871,7 @@ The outcome:
   The cover record below says which. An item is never a reason to widen the approved plan.
 - **Owner.** `status` and the finished packet show `premortem`, the list of `{kind, text}` items, next to
   `reviewFindings`. The finished instruction lists each item for the owner. Both are absent when the run has no item.
-- **Spend failure.** When the core cannot save spend, the step refuses and makes no other call.
+- **Spend failure.** When the core cannot save the harness spend line, the step refuses.
 
 ##### The premortem cover record
 
@@ -9041,7 +9047,8 @@ Each reason has a `by` field:
 `status` also gives `usage`. It has a `core` summary, a `harness` summary, and `costUsd` with a known value and a
 `complete` flag.
 
-- `core` gives `run` and `byStep`. Each holds calls, input tokens, output tokens and cost.
+- `core` gives `run` and `byStep`. Each holds calls, input tokens, output tokens and cost. It counts only billed
+  calls: it skips spend lines with `model` `harness` (§7.4, "Spend lines").
 - `harness` gives `run`, `byStep` and `byRole`. Each holds separate input, output, reasoning, cache-read and
   cache-write amounts. Each also holds cost, message count, failure count and completeness.
 
@@ -9158,8 +9165,8 @@ this margin.
 For `start`:
 
 - `start` allows for two signal judgments: one for the request and one for an existing diff. They share one deadline.
-- A request-to-commit relation judgment can run before them. It gets its own window, capped at 180 s. A phased start
-  sends a new Git frame after that judgment.
+- The request-to-commit relation goes through the harness judge (§5, "The judge through the harness"). It makes no
+  call in `start` and needs no window of its own.
 - The deadline allows for one catalogue lookup, a preferred attempt and the resolved fallback. For a pin, it allows
   one call only.
 - `start` caps that deadline at 180 s. This limits how long tool hooks wait behind it. Then `start` adds 10 s for
@@ -9192,7 +9199,6 @@ refusal and cleanup.
 | Issue | Only when `start` fetches a named issue, before `gh` | 25 s | 20 s |
 | Git reads after the issue | Only when `start` fetches a named issue | 20 s | 15 s |
 | Judge | Only when a judge runs | Judge window plus 10 s | Judge window plus 5 s |
-| Git reads after a relation judgment | Only after that judgment | 20 s | 15 s |
 
 - Reads disable optional Git locks. The Git deadline does not interrupt a wait for the branch start lock.
 - A timeout refuses `start-git-timeout`. The refusal names the step and the limit. It asks for `git status` and
@@ -10930,13 +10936,10 @@ and a successful entry decision, the core checks whether the request is about th
 - **Unclear:** Ask the owner once whether the request is for these commits or new work. The answer selects the matching
   path above.
 
-The core recognizes explicit directions about these commits or new, unrelated work. For other requests it asks the
-configured judge using the request, commit subjects and changed paths. It treats those inputs as data. Missing, partial
-or unusable context, a missing judge or an unusable judgment leaves the relation unclear.
-
-A relation judgment records paid usage under `adlc-next/relation-spend/` in the Git common directory. That usage is
-not in a run's usage total. If the core cannot save a billed reply, it refuses and tells the agent not to repeat the
-call before reconciling usage.
+The core recognizes explicit directions about these commits or new, unrelated work. For other requests it asks a
+harness judge in the `start · judge` handoff (§5, "The judge through the harness"). The packet holds the request,
+commit subjects and changed paths, as data. The core makes no model call for the relation. Missing, partial or
+unusable context, a missing harness judge or an unusable reply leaves the relation unclear.
 
 The check happens before a run folder, evidence or an ignore-file repair commit is created. The question is not a run.
 The core binds it to the session, worktree, branch, request and committed work. `next` or a repeated start with the same
@@ -12757,10 +12760,10 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `reviewer.dismissal` | Direct call, only with a key | mid, from a model family other than the builder's, unless its model is pinned | A provider | Upholding or rejecting each dismissal of the verifier (§6, "Review: proof of reviewer answers and verdicts") |
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Direct call | frontier, from a third family where one is available | A provider | A whole-change review, by signal |
-| `premortem` | Direct call with a key; a fresh-context subagent without one | cheap | A provider, or the harness | At most 3 spec ambiguities or failure causes, by signal |
+| `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
 | `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
 | `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
-| `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval |
+| `judge` | Direct call | System One endpoint for signals and chat approval, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider | Typed judgments for signals and chat approval. The existing-work relation uses only a harness judge (§5, "The judge through the harness") |
 | `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -12800,7 +12803,7 @@ The advisor call for an away owner uses the same `owner.away` setting and may an
 
 Set `ADLC_AI_GATEWAY_PRIVACY=1` before starting the harness to request both `zeroDataRetention` and `disallowPromptTraining` on direct AI Gateway chat calls. The setting is off when unset or empty. Any other value refuses the direct gateway route. The setting requires the official Vercel AI Gateway base, not a custom compatible endpoint.
 
-The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. With the setting on, review refuses an unverified reviewer harness route or a queued reviewer handoff; it requires a direct gateway route. A failed direct premortem does not fall back to the harness (§6). If a run already has a queued reviewer or premortem harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
+The setting does not configure harness model calls, the main agent, the System One endpoint, or provider-run tools. It is not a harness privacy gate. With the setting on, review refuses an unverified reviewer harness route or a queued reviewer handoff; it requires a direct gateway route. If a run already has a queued reviewer harness handoff, stop it and start a new run; retrying or re-pinning does not clear that handoff.
 
 OpenCode can add [provider request body fields](https://opencode.ai/docs/providers/#requests). Claude Code can merge [`CLAUDE_CODE_EXTRA_BODY`](https://code.claude.com/docs/en/env-vars) into model requests. Neither route is enforced or verified by the core. OpenCode model or variant settings and later plugins can change requests; Claude Code excludes some non-conversation requests, and older versions may not pass the variable to background sessions. The core can dispatch a fallback model or leave the model to the session (§8).
 
@@ -12853,34 +12856,6 @@ A role setting can change the candidates with `fallback` (§12):
 
 The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event. The event has `ts`, `role`, `from`,
 `to` and a reason of at most 500 bytes. Spend records name each called model.
-
-#### Model check at dispatch
-
-The core checks the resolved model against the gateway catalogue at dispatch when all of these are true:
-
-- `modelPerDispatch` is enabled.
-- The dispatch is unpinned and has a mapped `model` and `gatewayModel`.
-- The harness uses gateway naming, or it uses reported provider-prefix naming with a `modelBaseURL` that matched the
-  core's gateway base when the report arrived.
-- A gateway key is available.
-
-Provider-prefix dispatches without a matching base make no check. Pinned roles make no check.
-
-- If the model is missing or non-language, the core uses the first listed language candidate of the same strength.
-  It keeps the reviewer family order and the role effort.
-- If no candidate is listed, or discovery is unavailable, the core keeps the resolved model.
-- Discovery has a two-second deadline from packet build.
-- The core remembers a dispatch timeout for dispatches only. Other discovery can retry.
-- The core caches discovery failures that happen within the caller's deadline.
-
-When the model changes, the core:
-
-- appends a scrubbed `Fallback: <to> (<from> not listed by the gateway catalogue).` to any existing dispatch note;
-- records a scrubbed `model-fallback` event with the step, role, from, to and reason `not listed`;
-- skips that event when the last such event for the same step and role has the same from and to.
-
-If the core cannot save the event, it keeps the original dispatch. Verifier and fixer models can change at dispatch
-time. The note and the log show the change.
 
 #### The judge
 
@@ -12956,6 +12931,8 @@ A judgment check that a harness subagent answers is not a billed call, and the c
 cost. So that check appends one line for each accepted answer, with `model` and `family` set to `harness`,
 `tokens_in` and `tokens_out` set to 0 and `cost_usd` set to `null`. `stats` then counts the run, and the check's cost
 shows as a lower bound. The [stats vectors](../conformance/vectors/run-state/stats.jsonl) pin how `stats` counts it.
+An unusable harness answer appends no line. The `core` usage summary of `status` and the per-call spend view skip
+harness lines, because they are not billed calls.
 
 ### 7.5 Eval mode
 
@@ -13414,8 +13391,7 @@ The adapter owns these naming facts. The core applies the mapping in one place:
 - The core holds no provider name. It never puts a gateway id in `model` as a fallback.
 - With `provider-prefix` and no provider, the core leaves `model` null. Its next action asks for adapter
   configuration or a session model with a provider.
-- `gateway` dispatches can use the catalogue fallback of §7.4.
-- `provider-prefix` dispatches may fall back only when the reported `modelBaseURL` matches the core's gateway base.
+- The core does not check a dispatch model against the gateway catalogue. A dispatch keeps the resolved model.
 - This mapping does not check the harness's available-model list.
 
 The core compares a base with the gateway base by these rules:

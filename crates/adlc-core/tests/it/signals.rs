@@ -3178,91 +3178,39 @@ fn past_planning(label: &str, keyed: bool, subagents: bool) -> (Run, String, Val
 }
 
 #[test]
-fn one_done_after_approval_names_the_premortem_subagent_without_a_key() {
-    if signing_fixture::isolated(
-        "signals::one_done_after_approval_names_the_premortem_subagent_without_a_key",
-    ) {
+fn one_done_after_approval_names_the_premortem_subagent() {
+    if signing_fixture::isolated("signals::one_done_after_approval_names_the_premortem_subagent") {
         return;
     }
-    let (r, id, opened) = past_planning("premortem-opens-dispatch", false, true);
-    // The done that passes approval also runs premortem: its reply holds the dispatch.
-    assert_eq!(opened["step"], "premortem", "{opened}");
-    assert_eq!(opened["dispatch"]["role"], "premortem", "{opened}");
-    let instruction = opened["instruction"].as_str().unwrap();
-    assert!(
-        instruction.contains("a harness subagent runs the premortem"),
-        "{opened}"
-    );
-    let repo = adlc_core::git::discover(&r.repo).unwrap();
-    let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
-    assert!(dir.join("premortem-packet.txt").is_file());
-    assert!(opened.get("notice").is_none_or(|notice| {
-        !notice
-            .as_str()
-            .unwrap_or_default()
-            .contains(adlc_core::premortem_step::OPENED_NOTICE)
-    }));
-
-    // An already queued marker must not issue a harness handoff under privacy.
-    let call = |op: &str, key: &str| {
-        let output = support::command()
-            .args([op])
-            .current_dir(&r.repo)
-            .env("ADLC_NEXT_SESSION", "signals-test")
-            .env("ADLC_NEXT_STEP_TABLE", r.table)
-            .env("ADLC_AI_GATEWAY_URL", r.stub.url())
-            .env("AI_GATEWAY_API_KEY", key)
-            .env("ADLC_AI_GATEWAY_PRIVACY", "1")
-            .output()
-            .unwrap();
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
-    };
-    let resumed = call("next", "");
-    assert_eq!(resumed["ok"], true, "{resumed}");
-    assert_eq!(resumed["step"], "premortem", "{resumed}");
-    assert!(resumed["dispatch"].is_null(), "{resumed}");
-    let blocked = call("done", "");
-    assert!(
-        blocked["refusal"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("queued premortem"),
-        "{blocked}"
-    );
-    assert!(
-        blocked["refusal"]["next"]
-            .as_str()
-            .unwrap()
-            .contains("start a new run"),
-        "{blocked}"
-    );
-    assert!(dir.join("premortem-harness.json").is_file());
-
-    // Once there is no marker, construction errors retain the route recovery action.
-    std::fs::remove_file(dir.join("premortem-harness.json")).unwrap();
-    let mut state = adlc_core::state::load(&repo.common_dir, &id).unwrap();
-    state.flail.remove("premortem");
-    state.counted_refusal = None;
-    adlc_core::state::save_atomic(&dir, &state).unwrap();
-    for (key, expected) in [
-        ("", "AI_GATEWAY_API_KEY is not set"),
-        ("invalid key", "AI_GATEWAY_API_KEY contains"),
-    ] {
-        let reply = call("done", key);
-        let message = reply["refusal"]["message"].as_str().unwrap_or_default();
-        let next = reply["refusal"]["next"].as_str().unwrap_or_default();
-        assert!(message.contains(expected), "{reply}");
+    // A gateway key does not change the route: the harness subagent runs the premortem.
+    for keyed in [false, true] {
+        let (r, id, opened) =
+            past_planning(&format!("premortem-opens-dispatch-{keyed}"), keyed, true);
+        // The done that passes approval also runs premortem: its reply holds the dispatch.
+        assert_eq!(opened["step"], "premortem", "{opened}");
+        assert_eq!(opened["dispatch"]["role"], "premortem", "{opened}");
+        let instruction = opened["instruction"].as_str().unwrap();
         assert!(
-            next.contains("re-pin") && next.contains("start a new"),
-            "{reply}"
+            instruction.contains("A harness subagent runs the premortem"),
+            "{opened}"
+        );
+        let repo = adlc_core::git::discover(&r.repo).unwrap();
+        let dir = adlc_core::state::run_dir(&repo.common_dir, &id);
+        assert!(dir.join("premortem-packet.txt").is_file());
+        assert!(
+            !r.stub
+                .requests()
+                .iter()
+                .any(|request| request.body.contains("Act as premortem")),
+            "keyed {keyed}: the core made a premortem call"
         );
     }
 }
 
 #[test]
-fn one_done_after_approval_passes_premortem_without_a_key_or_subagents() {
+fn one_done_after_approval_passes_premortem_without_subagents() {
     if signing_fixture::isolated(
-        "signals::one_done_after_approval_passes_premortem_without_a_key_or_subagents",
+        "signals::one_done_after_approval_passes_premortem_without_subagents",
     ) {
         return;
     }
@@ -3291,29 +3239,6 @@ fn test_first_brief_names_the_core_copy_of_the_premortem_items() {
         brief.contains(&format!("If the core's copy `{shown}` exists")),
         "{brief}"
     );
-}
-
-#[test]
-fn a_keyed_premortem_opening_says_why_done_comes_again() {
-    if signing_fixture::isolated("signals::a_keyed_premortem_opening_says_why_done_comes_again") {
-        return;
-    }
-    let (r, _, opened) = past_planning("premortem-keyed-notice", true, false);
-    assert_eq!(opened["step"], "premortem", "{opened}");
-    assert!(
-        opened["notice"]
-            .as_str()
-            .unwrap_or_default()
-            .contains(adlc_core::premortem_step::OPENED_NOTICE),
-        "{opened}"
-    );
-    assert!(
-        adlc_core::premortem_step::OPENED_NOTICE.contains("reply time of its own"),
-        "the notice says why"
-    );
-    // The next done makes the call. The stub has no reply, so the step records not-run.
-    let passed = r.call(&["done"]);
-    assert_eq!(passed["step"], "test-first", "{passed}");
 }
 
 #[test]

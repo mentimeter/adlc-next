@@ -31,14 +31,10 @@ fn done_checks_note_contract() {
         {"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},
         {"signal":"unclear-request","verdict":"none","reason":"Synthetic request is clear"}
     ]});
-    let stub = Stub::start(vec![
-        Response::json(
-            200,
-            json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
-        ),
-        // The behavior change runs one premortem call after planning.
-        Response::json(200, adlc_conformance::core::premortem_completion()),
-    ]);
+    let stub = Stub::start(vec![Response::json(
+        200,
+        json!({"model":"synthetic/judge","choices":[{"message":{"content":verdict.to_string()}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    )]);
     let key = ["synthetic", "key"].join("-");
     let gateway = adlc_conformance::core::loopback_gateway(&repo.0.join(".git"), &stub.url());
     let mut serve = Serve::start_with_env(
@@ -80,8 +76,7 @@ fn done_checks_note_contract() {
     fixture::git(&repo.0, &["add", "--", &folder]);
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
     let planned = ask(&mut serve, "done", json!({}));
-    assert_eq!(planned["step"], "premortem", "{planned}");
-    let planned = ask(&mut serve, "done", json!({}));
+    // Without subagents the premortem records "not run" and passes in the same done.
     assert_eq!(planned["step"], "test-first", "{planned}");
     for text in [&planned["instruction"], &planned["dispatch"]["brief"]] {
         let text = text.as_str().unwrap_or_else(|| panic!("{planned}"));
