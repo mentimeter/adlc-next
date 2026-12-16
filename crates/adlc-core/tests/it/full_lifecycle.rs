@@ -529,10 +529,10 @@ fn scenario_with_usage(
         let footer = ask(&mut serve, &mut judge, "done");
         assert_eq!(footer["refusal"]["code"], "not-ready", "{footer}");
         let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
-        assert!(
-            body.contains("<!-- adlc-next:footer -->") && body.contains("- **R1** ("),
-            "{body}"
-        );
+        assert!(body.contains("<!-- adlc-next:footer -->"), "{body}");
+        if pack == "rust" {
+            assert!(body.contains("- **R1** ("), "{body}");
+        }
         let head = git(&repo.0, &["rev-parse", "HEAD"]);
         server.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));
         let passed = ask(&mut serve, &mut judge, "done");

@@ -108,6 +108,11 @@ impl Server {
         );
         self.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));
     }
+    /// One open pull request at `sha` with this exact description.
+    #[allow(dead_code)]
+    pub fn open_body(&self, sha: &str, body: &str) {
+        self.respond(json!([{"number":7,"html_url":"https://github.com/example/project/pull/7","head":{"ref":"change","sha":sha,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"title":"Synthetic change","body":body}]));
+    }
     pub fn respond(&self, pulls: Value) {
         *self.pulls.lock().unwrap() = pulls;
     }
