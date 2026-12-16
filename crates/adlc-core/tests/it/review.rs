@@ -364,6 +364,9 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         ])
         .env("ADLC_TEST_REVIEW_PRIVACY_CHILD", "1")
         .env("ADLC_AI_GATEWAY_PRIVACY", "1")
+        .env_remove("AI_GATEWAY_API_KEY")
+        .env_remove("ADLC_JUDGE_URL")
+        .env_remove("ADLC_JUDGE_API_KEY")
         .output()
         .unwrap();
     assert!(
