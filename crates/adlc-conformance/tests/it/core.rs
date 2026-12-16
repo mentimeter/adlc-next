@@ -86,7 +86,7 @@ fn mutation_rebuild_contract(
     restore: bool,
     not_run_second_opinion: bool,
 ) {
-    use adlc_models::stub::{Response, Stub};
+    use adlc_models::stub::Stub;
     let Some(bin) = core::bin_or_skip("mutation_rebuild_contract") else {
         return;
     };

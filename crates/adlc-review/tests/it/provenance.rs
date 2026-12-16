@@ -227,7 +227,7 @@ fn a_medium_dismissal_stands_only_when_its_check_upholds_it() {
             assert!(
                 handoff
                     .brief
-                    .contains(".adlc/changes/{run}/review-r1-dismissal.json"),
+                    .contains(".adlc/changes/{folder}/review-r1-dismissal.json"),
                 "{name}"
             );
             let packet = std::fs::read_to_string(&handoff.file).unwrap();

@@ -2723,14 +2723,7 @@ mod tests {
             );
             // A premortem makes no model call, so it needs no time of its own.
             assert_eq!(
-                done_reply_budget(
-                    "premortem",
-                    commands,
-                    Duration::ZERO,
-                    true,
-                    Duration::ZERO,
-                    false
-                ),
+                done_reply_budget("premortem", commands, Duration::ZERO, true, false),
                 None
             );
         }

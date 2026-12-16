@@ -356,6 +356,7 @@ fn without_a_provider_second_opinion_is_a_harness_reviewer_from_a_third_family()
             top: &repo.top,
             run_dir: &repo.dir,
             run: RUN,
+            folder: RUN,
             base: &repo.base,
             reviewers: vec!["correctness".into()],
             may_write: vec!["src/**".into()],

@@ -279,9 +279,9 @@ fn evaluates(state: &State) -> bool {
     state.phase == Phase::Passed || (state.phase == Phase::Owner && state.accepted)
 }
 /// The reviewer dispatches of the open review eval batch (contract §11.2, "Review eval in a
-/// run"). `{run}` in each brief stays for the caller to fill.
+/// run"). `{folder}` in each brief stays for the caller to fill.
 fn eval_handoffs(dir: &Path, kind: Kind) -> Result<Vec<Handoff>> {
-    Ok(crate::eval_harness::dispatches(dir, "{run}", kind)?
+    Ok(crate::eval_harness::dispatches(dir, "{folder}", kind)?
         .into_iter()
         .map(|dispatch| Handoff {
             role: dispatch.role,
@@ -329,14 +329,14 @@ pub fn may_write(dir: &Path, folder: &str) -> Result<Vec<String>> {
 }
 pub fn may_write_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String>> {
     Ok(match state::load_kind(dir, kind)? {
-        Some(state) if evaluates(&state) => crate::eval_harness::may_write(dir, run, kind)?,
+        Some(state) if evaluates(&state) => crate::eval_harness::may_write(dir, folder, kind)?,
         Some(state) if state.phase == Phase::Answering => waiting_reviewers(&state)
             .iter()
             .map(|id| answer_path(folder, state.round, id))
             .collect(),
         Some(state) if state.phase == Phase::Fixing => state.may_write,
         Some(state) if state.phase == Phase::Dismissing => {
-            vec![answer_path(run, state.round, crate::dismissal::ROLE)]
+            vec![answer_path(folder, state.round, crate::dismissal::ROLE)]
         }
         Some(state) if state.phase == Phase::Verifying => {
             vec![format!(
@@ -1607,14 +1607,14 @@ fn start_dismissal(
         ctx.base,
         &state.from,
         &state.to,
-        ctx.run,
+        (ctx.run, ctx.folder),
         state.round,
         &state.documents_from,
     )?;
     let text = crate::dismissal::harness_packet(
         &packet,
         &dismissed,
-        &answer_path(ctx.run, state.round, crate::dismissal::ROLE),
+        &answer_path(ctx.folder, state.round, crate::dismissal::ROLE),
     )?;
     std::fs::write(ctx.run_dir.join(packet_file(crate::dismissal::ROLE)), text).map_err(|_| {
         "Cannot write the dismissal check packet. Make the run folder writable and retry done."
@@ -1630,7 +1630,7 @@ fn start_dismissal(
 /// Take the dismissal check's answer, then settle the verifier's decisions.
 fn dismiss(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let after = crate::snapshot::tree(ctx.top)?;
-    let path = answer_path(ctx.run, state.round, crate::dismissal::ROLE);
+    let path = answer_path(ctx.folder, state.round, crate::dismissal::ROLE);
     let role = format!("reviewer.{}", crate::dismissal::ROLE);
     let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
     let outside = changed
@@ -1925,7 +1925,7 @@ fn review_eval(ctx: &StepContext, state: &mut State) -> Result<Action> {
     let config = crate::eval::cheap_config(base_config.as_deref())?;
     let step = crate::eval_harness::run(&crate::eval_harness::Run {
         top: ctx.top,
-        run: ctx.run,
+        run: ctx.folder,
         base: ctx.base,
         head: &state.to,
         config: &config,
