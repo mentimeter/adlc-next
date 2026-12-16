@@ -2229,23 +2229,31 @@ not count:
 So docs, tests and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
 holds the rule.
 
-What the late `test-first` checks depends on the diff since the run's starting commit:
+When the run reschedules `test-first`, the core records HEAD, the build's commit, as the boundary. Only tests may change
+after it before `test-first` passes, as after `minimal`. What the late `test-first` checks depends on the diff from the
+run's starting commit to HEAD:
 
 | The run changed | `test-first` checks |
 |---|---|
-| Production code | The tests against the starting tree, as after `minimal`: Run A passes and Run B fails. The core records the build's commit as the boundary when `build` passes, and only tests may change after it |
+| Production code | The tests against the starting tree, as after `minimal`: Run A passes and Run B fails |
 | No production code | Nothing to prove. It passes without a test command and without a failing test |
 
 A pass without proof:
 
 - writes `no-test-proof` evidence on the `test-first` statement: `{"schema":"adlc.no-test-proof/1","reason":"…"}`;
 - records no test scope, because no test command ran;
-- needs the ticket to match its seal, and locks it.
+- needs the ticket to match its seal, and locks it. It runs none of the other `test-first` checks, such as outside
+  states, test lint or format: without production code, no state is left to prove, and `static-checks` and review
+  still read the tests.
 
 The packet tells the agent that no failing test is needed, and not to write a test that fails on purpose.
 
-Before `build`, nothing changes: a `test-first` with nothing built yet still needs a failing test. A feedback round
-never queues `test-first` (§6, "`pull-request`: a feedback round"), so an amend needs no failing test either.
+A pass without proof holds only while the run changes no production code. Its evidence names HEAD at the pass. A later
+`build` or `static-checks` refuses when production code changed since that commit: the next action is to restore it,
+or to stop the run and start a new one that proves the change with a failing test. This also holds in a feedback
+round. Review and mutation fixes are checked as in any run.
+
+Before `build`, nothing changes: a `test-first` with nothing built yet still needs a failing test.
 
 #### `test-first`: outside states
 
@@ -5696,12 +5704,19 @@ Someone can commit, and push, after the certificate and outside any run. A round
 refusing them:
 
 - HEAD must continue the certified commit, and the pull request's head must be the certified commit or HEAD.
+- No adopted commit is a merge. A merge, such as an update from the default branch, moves the run onto another base,
+  so the reopen refuses `head-moved`.
 - The round record keeps `base`, the certified commit. It adds `head`, HEAD at the reopen, and `adopted`: up to 50
   `{sha, subject}` entries, oldest first, with scrubbed subjects.
 - The round's `build`, `static-checks`, `mutation` and `review` check the adopted commits with the builder's own
   changes, as one diff since the certificate. Its certificate covers them.
 - Only a reopen from the owner's words in chat or from the terminal adopts. The core's page and a remote decision bind
   the certified head, so they refuse `head-moved` while commits follow it. The next action names the owner's words.
+- The owner sees the commits before deciding. The `feedback` reply lists them under `reopen.adopted`, the terminal
+  prompt lists each one, and the reopen reply names them under `adopted`.
+
+Known limit: the reopen question binds the certified commit and the round, not HEAD. A relay of the owner's words can
+adopt a commit made after the owner read the listing. The round's checks and review still cover that commit.
 
 The round's `build` packet:
 
@@ -5714,8 +5729,10 @@ decision. The checks of the round are the checks of a build after review:
 
 - `build` and `static-checks` run the full `test.command`. The gate status comment names each test of test-first that
   the round changed (§10, "Tests of test-first at the gate").
-- The round never queues `test-first`. A round that adds only docs, or tests for code that exists, needs no failing
-  test.
+- A round never queues `test-first` again when the run passed it. A round that adds only docs, or tests for code that
+  exists, needs no failing test. A run that never had `test-first`, because the planner retracted `behavior-change`,
+  gets it in the round when the round's diff raises the signal. It proves the tests against the run's starting tree,
+  as in "`test-first` after `build`".
 - `mutation` runs on the changed lines, and `review` and `second-opinion` check only the diff since their last pass.
 - After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
 - The `pull-request` instruction starts with a note that the round updated the open pull request.
@@ -9639,7 +9656,8 @@ certificate, and pushes a new certificate to the same pull request. Nobody edits
 - HEAD is the certified commit or continues it.
 
 The message names the run and the pull request. The next action names `adlc-next feedback --run <id>` and the run's
-reopen question, and says to switch to a new branch for separate work. A stacked run on a new branch is not refused.
+reopen question, and says to switch to a new branch for separate work, or when that pull request is merged or closed.
+The core does not read the pull request's state at `start`. A stacked run on a new branch is not refused.
 Anything that the core cannot read leaves `start` alone.
 
 Commits made after the certificate join the round (§6, "Commits made after the certificate").

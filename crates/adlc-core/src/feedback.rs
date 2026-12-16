@@ -426,6 +426,13 @@ pub fn read(cwd: &Path, run_id: Option<&str>) -> Result<Value, Refusal> {
         && let Some(question) = crate::reopen::relay_question(&commit, rounds + 1)
     {
         reply["reopen"] = json!({"question": question, "commit": commit, "round": rounds + 1});
+        // Commits after the certificate join the round. Show them before the owner decides.
+        if let Ok(head) = crate::statements::head(&repo)
+            && head != commit
+            && let Ok(adopted) = crate::reopen::adopted_commits(&repo.top, &commit, &head)
+        {
+            reply["reopen"]["adopted"] = json!(adopted);
+        }
     }
     Ok(reply)
 }

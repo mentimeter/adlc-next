@@ -78,7 +78,7 @@ pub(crate) fn certified_on_branch(repo: &git::Repo, branch: &str) -> Option<Refu
             run.run
         ),
         format!(
-            "To change that pull request, amend the certified run in a feedback round: run `adlc-next feedback --run {run}`, show the owner its items, and when the owner names the items to address, relay their words with the `approve` action, run {run} and question `{question}`. The round does the edits, adopts commits made after the certificate, checks only the new diff, and pushes a new certificate to the same pull request. For separate work, switch to a new branch, then call start again.",
+            "To change that pull request, amend the certified run in a feedback round: run `adlc-next feedback --run {run}`, show the owner its items, and when the owner names the items to address, relay their words with the `approve` action, run {run} and question `{question}`. The round does the edits, adopts commits made after the certificate, checks only the new diff, and pushes a new certificate to the same pull request. For separate work, or when that pull request is merged or closed, switch to a new branch, then call start again.",
             run = run.run
         ),
     ))
@@ -233,7 +233,7 @@ pub(crate) struct Checked {
 const ADOPTED_LIMIT: usize = 50;
 
 /// The commits from `base` (excluded) to `head`, oldest first, each with its scrubbed subject.
-fn adopted_commits(top: &Path, base: &str, head: &str) -> Result<Vec<Value>, Refusal> {
+pub(crate) fn adopted_commits(top: &Path, base: &str, head: &str) -> Result<Vec<Value>, Refusal> {
     let read = crate::existing_work::local::read;
     let list = read(top, &["rev-list", "--reverse", &format!("{base}..{head}")])?;
     let mut adopted = Vec::new();
@@ -255,6 +255,26 @@ fn head_moved() -> Refusal {
         "HEAD or the recorded pull request head is not the certified commit, and HEAD does not continue it.",
         "Check out the run's branch at its certified commit, or at a commit that continues it, then ask for the reopen again: in the chat, on the core's page or with adlc-next reopen.",
     )
+}
+
+/// Whether `source` may adopt `adopted` commits after the certificate, `merges` of them merge
+/// commits (contract §6, "Commits made after the certificate"). A merge brings in other commits,
+/// such as the default branch, so it is a base move, not an amend.
+fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(), Refusal> {
+    if adopted == 0 {
+        return Ok(());
+    }
+    if merges {
+        return Err(for_owner(
+            "head-moved",
+            "A merge commit follows the certified commit. A round adopts only plain commits, and a merge moves the run onto another base.",
+            "Remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
+        ));
+    }
+    if matches!(source, Source::Remote { .. } | Source::Page { .. }) {
+        return Err(adoption_needs_words(adopted));
+    }
+    Ok(())
 }
 
 /// The refusal of a page or remote reopen when commits follow the certificate. Those decisions
@@ -412,6 +432,16 @@ pub fn prompt(st: &RunState, round: &Value) -> String {
             item["group"].as_str().unwrap_or_default(),
             visible(&first),
         ));
+    }
+    if let Some(adopted) = round["adopted"].as_array().filter(|list| !list.is_empty()) {
+        text.push_str("\nCommits made after the certificate, outside the run. The round adopts them, and its checks cover them:\n");
+        for commit in adopted {
+            text.push_str(&format!(
+                "- {} {}\n",
+                commit["sha"].as_str().unwrap_or_default(),
+                visible(commit["subject"].as_str().unwrap_or_default()),
+            ));
+        }
     }
     text.push_str("\nThe run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request. This is signed in your name.");
     text
@@ -756,7 +786,7 @@ pub(crate) fn reopen_from(
         Source::Terminal(_) => {}
     }
     let (picked, queued) = finish(repo, &mut st, table, &mut round, &commit, event, false)?;
-    Ok(json!({
+    let mut reply = json!({
         "ok": true,
         "run": st.run,
         "round": round["round"],
@@ -764,7 +794,11 @@ pub(crate) fn reopen_from(
         "steps": queued,
         "commit": commit,
         "next": "Ask the agent to call next in the run's session. The build step addresses the picked items.",
-    }))
+    });
+    if let Some(adopted) = round.get("adopted") {
+        reply["adopted"] = adopted.clone();
+    }
+    Ok(reply)
 }
 
 /// The local half of a reopen, after its `feedback-round` statement is signed: the
@@ -993,9 +1027,17 @@ pub(crate) fn check(
     } else {
         return Err(head_moved());
     };
-    if !adopted.is_empty() && matches!(source, Source::Remote { .. } | Source::Page { .. }) {
-        return Err(adoption_needs_words(adopted.len()));
-    }
+    let merges = !adopted.is_empty()
+        && !crate::existing_work::local::read(
+            &repo.top,
+            &[
+                "rev-list",
+                "--merges",
+                &format!("{certified_commit}..{head}"),
+            ],
+        )?
+        .is_empty();
+    check_adoption(source, adopted.len(), merges)?;
     require_clean(repo)?;
     let snapshot = snapshot(&repo.top, number)?;
     let findings =
@@ -1068,6 +1110,54 @@ pub(crate) fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_owners_words_or_terminal_adopt_plain_commits() {
+        struct Yes;
+        impl Confirm for Yes {
+            fn confirm(&mut self, _: &str) -> bool {
+                true
+            }
+        }
+        let mut yes = Yes;
+        let mut check = |_: &RunState| Ok(());
+        let terminal = Source::Terminal(&mut yes);
+        let chat = Source::Chat {
+            question: "reopen-0123456789ab-1",
+            session: "s",
+            words: "fix R3",
+        };
+        let remote = Source::Remote {
+            id: "d",
+            commit: "c",
+            round: 1,
+            record: Value::Null,
+            at: "t",
+        };
+        let page = Source::Page {
+            commit: "c",
+            round: 1,
+            number: 7,
+            binding: "b",
+            worktree: Path::new("."),
+            session: "s",
+            check: &mut check,
+        };
+        for (name, source, adopted, merges, refused) in [
+            ("terminal, plain", &terminal, 2, false, false),
+            ("chat, plain", &chat, 1, false, false),
+            ("remote, none", &remote, 0, false, false),
+            ("remote, plain", &remote, 1, false, true),
+            ("page, plain", &page, 1, false, true),
+            ("chat, merge", &chat, 1, true, true),
+        ] {
+            let result = check_adoption(source, adopted, merges);
+            assert_eq!(result.is_err(), refused, "{name}");
+            if let Err(refusal) = result {
+                assert_eq!(refusal.code, "head-moved", "{name}");
+            }
+        }
+    }
 
     #[test]
     fn recovery_trusts_only_a_signed_person_round() {

@@ -4891,18 +4891,28 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
     ) {
         return;
     }
-    for (label, path, body, production) in [
+    // `late`: production code committed after the test-only build, before test-first.
+    for (label, path, body, production, late) in [
         (
             "signals-retract-behavior-test-only",
             "tests/export.rs",
             "#[test]\nfn rows_export() {}\n",
             false,
+            false,
+        ),
+        (
+            "signals-retract-behavior-late-code",
+            "tests/export.rs",
+            "#[test]\nfn rows_export() {}\n",
+            false,
+            true,
         ),
         (
             "signals-retract-behavior-code",
             "src/export.js",
             "export const rows = 1;\n",
             true,
+            false,
         ),
     ] {
         let mut r = Run::new(label);
@@ -4997,6 +5007,24 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
                 ),
                 "{label}: {instruction}"
             );
+            let write_code = || {
+                std::fs::create_dir_all(r.repo.join("src")).unwrap();
+                std::fs::write(r.repo.join("src/export.js"), "export const rows = 1;\n").unwrap();
+                r.commit_all();
+            };
+            if late {
+                // Only tests may follow the build's commit: no pass without proof.
+                write_code();
+                let refused = r.call(&["done"]);
+                assert_eq!(refused["ok"], false, "{label}: {refused}");
+                assert!(
+                    r.chain(&id)
+                        .iter()
+                        .all(|s| s["predicate"]["step"] != "test-first"),
+                    "{label}"
+                );
+                continue;
+            }
             let passed = r.call(&["done"]);
             assert_eq!(passed["ok"], true, "{label}: {passed}");
             assert_eq!(passed["step"], "build", "{label}: {passed}");
@@ -5015,6 +5043,16 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
                 "{label}: {statement}"
             );
             assert!(!state_dir.join("output/test-first/run-b.log").exists());
+            // The pass holds only while no production code changes.
+            write_code();
+            let refused = r.call(&["done"]);
+            assert_eq!(refused["ok"], false, "{label}: {refused}");
+            assert!(
+                refused["refusal"]["message"].as_str().unwrap().starts_with(
+                    "Production code changed after test-first passed without a failing test"
+                ),
+                "{label}: {refused}"
+            );
         }
     }
 }

@@ -285,26 +285,29 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
                 };
             }
         }
+        // After a build that changed no production code, no failing test is needed (contract
+        // §6, "`test-first` after `build`").
+        let no_proof = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+            .and_then(|st| crate::signals::no_test_proof(ctx.top, &st, ctx.state_dir));
+        match no_proof {
+            Ok(Some(reason)) => {
+                return match steps::test_first_without_proof(pack) {
+                    Verdict::Pass => save_no_test_proof(ctx, &reason),
+                    other => other,
+                };
+            }
+            Ok(None) => {}
+            Err(refusal) => {
+                return Verdict::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        }
         let (base, advanced) =
             match crate::signals::minimal_test_base(ctx.top, ctx.run, ctx.state_dir) {
                 Ok(Some(base)) => base,
-                Ok(None) => {
-                    // After a build that changed no production code, no failing test is
-                    // needed (contract §6, "`test-first` after `build`").
-                    let proof = crate::state::load_from_dir(ctx.state_dir, ctx.run)
-                        .and_then(|st| crate::signals::no_test_proof(ctx.top, &st, ctx.state_dir));
-                    return match proof {
-                        Ok(Some(reason)) => match steps::test_first_without_proof(pack) {
-                            Verdict::Pass => save_no_test_proof(ctx, &reason),
-                            other => other,
-                        },
-                        Ok(None) => steps::test_first(pack),
-                        Err(refusal) => Verdict::NotReady {
-                            message: refusal.message,
-                            next: refusal.next,
-                        },
-                    };
-                }
+                Ok(None) => return steps::test_first(pack),
                 Err(refusal) => {
                     return Verdict::NotReady {
                         message: refusal.message,
@@ -338,7 +341,23 @@ pub(crate) const NO_TEST_PROOF_SCHEMA: &str = "adlc.no-test-proof/1";
 pub const NO_TEST_PROOF_INSTRUCTION: &str = "The build changed no production code, so no failing test is needed. Do not dispatch the builder and do not write a test that fails on purpose. Call done: the core checks the diff and records why no test proof is needed.";
 
 fn save_no_test_proof(ctx: &CheckCtx, reason: &str) -> Verdict {
-    let record = serde_json::json!({"schema": NO_TEST_PROOF_SCHEMA, "reason": reason});
+    let head = match crate::signals::head(ctx.top) {
+        Ok(Some(head)) => head,
+        Ok(None) => {
+            return Verdict::NotReady {
+                message: "The repository has no HEAD commit.".into(),
+                next: "Commit the change, then call done.".into(),
+            };
+        }
+        Err(refusal) => {
+            return Verdict::NotReady {
+                message: refusal.message,
+                next: refusal.next,
+            };
+        }
+    };
+    let record =
+        serde_json::json!({"schema": NO_TEST_PROOF_SCHEMA, "reason": reason, "head": head});
     match std::fs::write(ctx.state_dir.join(NO_TEST_PROOF_FILE), record.to_string()) {
         Ok(()) => Verdict::Pass,
         Err(error) => Verdict::NotReady {
@@ -421,9 +440,43 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
     })
 }
 fn build(ctx: &CheckCtx) -> Outcome {
+    if let Some(refused) = no_proof_guard(ctx) {
+        return refused;
+    }
     check_build_mode(ctx, "build", steps::build, steps::build_full)
 }
+
+/// A `test-first` that passed without a failing test claimed that the run changes no production
+/// code. A later `build` or `static-checks` fix that changes production code breaks that claim, so
+/// the step refuses (contract §6, "`test-first` after `build`").
+fn no_proof_guard(ctx: &CheckCtx) -> Option<Outcome> {
+    if !ctx.on_done {
+        return None;
+    }
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ctx.state_dir.join(NO_TEST_PROOF_FILE)).ok()?)
+            .ok()?;
+    let head = record["head"].as_str()?;
+    match crate::signals::production_change(ctx.top, ctx.run, head, "HEAD") {
+        Ok(false) => None,
+        Ok(true) => Some(Outcome::NotReady {
+            message: format!(
+                "Production code changed after test-first passed without a failing test at {head}. That pass holds only while the run changes no production code."
+            ),
+            next: format!(
+                "Restore the production code to {head} and commit the restoration, then call done. For a change to production code, ask the owner to stop this run with the `confirm` action, kind `stop`, and start a new run that proves it with a failing test."
+            ),
+        }),
+        Err(refusal) => Some(Outcome::NotReady {
+            message: refusal.message,
+            next: refusal.next,
+        }),
+    }
+}
 fn static_checks(ctx: &CheckCtx) -> Outcome {
+    if let Some(refused) = no_proof_guard(ctx) {
+        return refused;
+    }
     if ctx.on_done {
         let state = match crate::signals::load(ctx.state_dir) {
             Ok(state) => state,

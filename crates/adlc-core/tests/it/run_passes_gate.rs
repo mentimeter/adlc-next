@@ -5538,6 +5538,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         refused["refusal"]["code"], "certified-run-on-branch",
         "{refused}"
     );
+    // A pull request head that is neither the certified commit nor HEAD is not adopted.
+    let other = reopen(&run, &"e".repeat(40), &["review-comment-61"], true).unwrap_err();
+    assert_eq!(other.code, "head-moved", "{other:?}");
     let reply = reopen(
         &run,
         &adopted,
@@ -5545,6 +5548,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         true,
     )
     .unwrap();
+    assert_eq!(reply["adopted"][0]["sha"], adopted.as_str(), "{reply}");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1);
     assert_eq!(reply["steps"][0], "build", "{reply}");

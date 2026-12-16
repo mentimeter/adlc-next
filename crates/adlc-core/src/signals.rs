@@ -697,7 +697,9 @@ pub(crate) fn production_change(
 
 /// The reason that a `test-first` after a passed `build` needs no failing test, or `None` when it
 /// needs one (contract §6, "`test-first` after `build`"). It needs none only when the run changed no
-/// production code since it started: then the build left no behavior for a test to prove.
+/// production code since it started, up to HEAD: then the build left no behavior for a test to
+/// prove. Production code committed after the build's boundary also counts, so it gets the proof
+/// path, which refuses it.
 /// `st` is the run state of the caller, which may not be saved yet.
 pub(crate) fn no_test_proof(
     top: &Path,
@@ -713,7 +715,8 @@ pub(crate) fn no_test_proof(
         .steps
         .get(..st.open)
         .is_some_and(|done| done.iter().any(|step| step == "build"));
-    if !after_build || st.minimal_head.is_some() {
+    // Only a late `test-first` after a build has the build's commit as its boundary.
+    if !after_build || st.minimal_head.is_none() {
         return Ok(None);
     }
     let Some(start) = frozen_base(top, run, dir)? else {
@@ -3489,9 +3492,9 @@ pub(crate) fn after_with_eval(
         && let Some(head) = head(&repo.top)?
         && start != head
         && is_ancestor(&repo.top, &start, &head)?
-        && production_change(&repo.top, &st.run, &start, &head)?
     {
-        // Only tests may change after this commit before `test-first`.
+        // Only tests may change after this commit before `test-first`, whether or not the
+        // build changed production code. `test-first` decides the proof from it.
         st.minimal_head = Some(head);
         st.minimal_head_advanced = true;
     }
