@@ -581,6 +581,19 @@ impl Engine {
             } else {
                 d.brief.into()
             };
+            // The plan briefs also say how to link files, from the run's origin and base.
+            let template: std::borrow::Cow<'_, str> =
+                if template.contains(crate::steps::TEXT_LIMITS) && d.role == "planner" {
+                    let links = crate::planning::file_link_line(&repo.top, &state_dir);
+                    template
+                        .replace(
+                            crate::steps::TEXT_LIMITS,
+                            format!("{} {links}", adlc_ticket::spec::text_limits()).trim_end(),
+                        )
+                        .into()
+                } else {
+                    template
+                };
             let template = if template.contains("{testFiles}") {
                 template.replace(
                     "{testFiles}",

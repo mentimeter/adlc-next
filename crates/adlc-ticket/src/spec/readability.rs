@@ -177,7 +177,7 @@ pub fn text_limits() -> String {
         APPROVED_WORDS_SMALL,
         APPROVED_WORDS_STANDARD,
         APPROVED_WORDS.0,
-        super::ADDED_BY_PLANNER,
+        super::ADDED_BY_PLANNING_AGENT,
         crate::owner_words::brief_line(),
     )
 }

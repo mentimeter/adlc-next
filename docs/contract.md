@@ -853,8 +853,20 @@ the rule out with the personal setting that asks about every choice, and when ot
 #### Outcomes the planner adds
 
 The planner can add a `## Done when` outcome that the owner's request did not ask for, such as a safeguard. It then
-ends the outcome with `(added by the planner)`. The first approval's question lists those outcomes apart from the
+ends the outcome with `(added by the planning agent)`. The first approval's question lists those outcomes apart from the
 others (§7.2, "Packet field: `approvalPrompt`"), so the owner sees what they did not ask for.
+
+#### File links in the spec
+
+The spec names repository files as links, so the owner opens each one in a click. The planner brief gives the form
+when origin names a host:
+
+- A file is `` [`<path>`](<view URL>#L<a>-L<b>) ``, with the lines that change or matter.
+- The view URL shows the file at the run base on origin's host. A rendered file, such as Markdown, adds `?plain=1`,
+  so its lines show.
+- A new file stays a code span, because the run base does not hold it.
+
+Without an origin host or a run base, the brief says nothing about links.
 
 #### Plain words for the owner
 
@@ -11258,10 +11270,15 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
   2. The whole `Intent` of the spec.
   3. `Done when:` and every check, one bullet each. The question never cuts a part and never leaves a check out,
      because the owner signs this plan.
-  4. `Added by the planner, not in your request:` and each outcome that ends with `(added by the planner)` (§4,
+  4. `Added by the planning agent, not in your request:` and each outcome that ends with `(added by the planning agent)` (§4,
      "Outcomes the planner adds"), without the mark. Only when the plan has one. These outcomes are not in part 3.
-  5. `What changes:` and each entry of the ticket's `scope`, one bullet each, as a code span. The entry `.` reads
-     `the whole repository`. Only when the scope has an entry. The list is never cut.
+  5. `What changes:` and each entry of the ticket's `scope`, one bullet each. Only when the scope has an entry.
+     - An entry that the run base holds is a link to its view on origin's host (§4, "File links in the spec"). A
+       glob or a new file is a code span. The entry `.` reads `the whole repository`.
+     - Tests, stories, snapshots, mocks and fixtures are left out, so the owner sees the change itself. They are the
+       packs' test files and paths with common test or story names. A last bullet counts them:
+       `and <n> test or support file entries, not listed`.
+     - The list is never cut.
   6. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a

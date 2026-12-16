@@ -480,11 +480,11 @@ fn unchanged_entries(line: &str) -> Vec<&str> {
 
 /// The mark that the planner puts on a `## Done when` outcome that the owner's request did
 /// not ask for (contract §4, "Outcomes the planner adds").
-pub const ADDED_BY_PLANNER: &str = "(added by the planner)";
+pub const ADDED_BY_PLANNING_AGENT: &str = "(added by the planning agent)";
 
-/// The outcome without the planner's mark, when `item` holds [`ADDED_BY_PLANNER`].
+/// The outcome without the planner's mark, when `item` holds [`ADDED_BY_PLANNING_AGENT`].
 pub fn added_by_planner(item: &str) -> Option<String> {
-    let (before, after) = item.split_once(ADDED_BY_PLANNER)?;
+    let (before, after) = item.split_once(ADDED_BY_PLANNING_AGENT)?;
     let text = format!("{} {}", before.trim_end(), after.trim_start());
     Some(text.trim().to_string())
 }

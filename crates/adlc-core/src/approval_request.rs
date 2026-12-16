@@ -97,7 +97,17 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
         );
     let mut parts = vec![title];
     parts.extend(plan_summary(&covered.intent, &covered.done_when));
-    if let Some(list) = what_changes(&crate::human_gates::planned_paths(repo, st)) {
+    let base = adlc_packs::changes::base(&state::run_dir(&repo.common_dir, &st.run)).ok();
+    let is_test = crate::signals::test_path_matcher().ok();
+    let listed = what_changes(
+        &crate::human_gates::planned_paths(repo, st),
+        |entry| is_test.as_ref().is_some_and(|is_test| is_test(entry)) || support_file(entry),
+        |entry| {
+            base.as_deref()
+                .and_then(|base| crate::pull_request_step::view_url(&repo.top, base, entry))
+        },
+    );
+    if let Some(list) = listed {
         parts.push(list);
     }
     if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
@@ -126,7 +136,7 @@ fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
     }
     for (heading, lines) in [
         ("Done when:", asked),
-        ("Added by the planner, not in your request:", added),
+        ("Added by the planning agent, not in your request:", added),
     ] {
         if !lines.is_empty() {
             parts.push(format!("{heading}\n{}", lines.join("\n")));
@@ -135,19 +145,54 @@ fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
     parts
 }
 
-/// The plan's change list: each entry of the ticket's `scope`, so the owner sees which parts
-/// of the code the plan changes before they approve. `None` without entries.
-fn what_changes(scope: &[String]) -> Option<String> {
+/// Whether a scope entry names tests, stories, snapshots or fixtures by common naming. The
+/// change list leaves them out, so the owner sees the change itself.
+fn support_file(entry: &str) -> bool {
+    let name = entry
+        .rsplit('/')
+        .next()
+        .unwrap_or(entry)
+        .to_ascii_lowercase();
+    adlc_signals::test_like(entry)
+        || [".stories.", ".story.", ".snap"]
+            .iter()
+            .any(|mark| name.contains(mark))
+        || entry
+            .split('/')
+            .any(|part| matches!(part, "__snapshots__" | "__mocks__" | "stories"))
+}
+
+/// The plan's change list: each entry of the ticket's `scope` that is not a test or support
+/// file, so the owner sees which parts of the code the plan changes before they approve.
+/// An entry that `link` finds becomes a link to its remote view; a glob or a new file stays
+/// a code span. A last line counts the entries left out. `None` without entries.
+fn what_changes(
+    scope: &[String],
+    left_out: impl Fn(&str) -> bool,
+    link: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
     if scope.is_empty() {
         return None;
     }
-    let lines: Vec<String> = scope
+    let (hidden, shown): (Vec<&String>, Vec<&String>) =
+        scope.iter().partition(|entry| left_out(entry));
+    let mut lines: Vec<String> = shown
         .iter()
         .map(|entry| match entry.as_str() {
             "." => "- the whole repository".to_string(),
-            entry => format!("- `{entry}`"),
+            entry => match link(entry) {
+                Some(url) => format!("- [`{entry}`]({url})"),
+                None => format!("- `{entry}`"),
+            },
         })
         .collect();
+    match hidden.len() {
+        0 => {}
+        1 => lines.push("- and 1 test or support file entry, not listed".to_string()),
+        n => lines.push(format!(
+            "- and {n} test or support file entries, not listed"
+        )),
+    }
     Some(format!("What changes:\n{}", lines.join("\n")))
 }
 
@@ -633,17 +678,17 @@ mod tests {
             ),
             (
                 "Keep rows readable.",
-                "Rows are exported.\nOld files still open (added by the planner)\n  on every platform.",
+                "Rows are exported.\nOld files still open (added by the planning agent)\n  on every platform.",
                 vec![
                     "Keep rows readable.".to_string(),
                     "Done when:\n- Rows are exported.".to_string(),
-                    "Added by the planner, not in your request:\n- Old files still open on every platform.".to_string(),
+                    "Added by the planning agent, not in your request:\n- Old files still open on every platform.".to_string(),
                 ],
             ),
             (
                 "",
-                "(added by the planner) Rows are sorted.",
-                vec!["Added by the planner, not in your request:\n- Rows are sorted.".to_string()],
+                "(added by the planning agent) Rows are sorted.",
+                vec!["Added by the planning agent, not in your request:\n- Rows are sorted.".to_string()],
             ),
         ];
         for (intent, done_when, expected) in cases {
@@ -652,27 +697,51 @@ mod tests {
     }
 
     #[test]
-    fn what_changes_lists_every_scope_entry() {
+    fn what_changes_lists_and_links_the_change_itself() {
         let entry = |text: &str| text.to_string();
+        let left_out = |entry: &str| support_file(entry);
+        let link = |entry: &str| {
+            (!entry.contains('*') && entry != "src/new.rs")
+                .then(|| format!("https://example.test/{entry}"))
+        };
         let many: Vec<String> = (0..30).map(|n| format!("src/file{n}.rs")).collect();
         let many_text = std::iter::once("What changes:".to_string())
-            .chain(many.iter().map(|path| format!("- `{path}`")))
+            .chain(
+                many.iter()
+                    .map(|path| format!("- [`{path}`](https://example.test/{path})")),
+            )
             .collect::<Vec<_>>()
             .join("\n");
         let cases = [
             (vec![], None),
             (
-                vec![entry("src/export.rs"), entry("docs/**")],
-                Some("What changes:\n- `src/export.rs`\n- `docs/**`".to_string()),
+                vec![entry("src/export.rs"), entry("docs/**"), entry("src/new.rs")],
+                Some(
+                    "What changes:\n- [`src/export.rs`](https://example.test/src/export.rs)\n- `docs/**`\n- `src/new.rs`"
+                        .to_string(),
+                ),
+            ),
+            (vec![entry(".")], Some("What changes:\n- the whole repository".to_string())),
+            (
+                vec![
+                    entry("src/export.rs"),
+                    entry("src/export.test.ts"),
+                    entry("src/Button.stories.tsx"),
+                    entry("src/__snapshots__/a.snap"),
+                ],
+                Some(
+                    "What changes:\n- [`src/export.rs`](https://example.test/src/export.rs)\n- and 3 test or support file entries, not listed"
+                        .to_string(),
+                ),
             ),
             (
-                vec![entry(".")],
-                Some("What changes:\n- the whole repository".to_string()),
+                vec![entry("tests/rows.rs")],
+                Some("What changes:\n- and 1 test or support file entry, not listed".to_string()),
             ),
             (many, Some(many_text)),
         ];
         for (scope, expected) in cases {
-            assert_eq!(what_changes(&scope), expected, "{scope:?}");
+            assert_eq!(what_changes(&scope, left_out, link), expected, "{scope:?}");
         }
     }
 

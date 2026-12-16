@@ -1080,6 +1080,20 @@ fn approval_reply_text(ctx: &CheckCtx, body: &str, notices: &str) -> String {
     )
 }
 
+/// The planner brief's line on file links (contract §4, "File links in the spec"): each
+/// repository file that the spec names links to its view at the run base, at the lines that
+/// matter. Empty when origin names no host or the run has no base.
+pub(crate) fn file_link_line(top: &std::path::Path, state_dir: &std::path::Path) -> String {
+    adlc_packs::changes::base(state_dir)
+        .ok()
+        .and_then(|base| crate::pull_request_step::blob_url(top, &base, ""))
+        .map_or_else(String::new, |url| {
+            format!(
+                "Link each repo file you name in spec.md: [`<path>`]({url}<path>#L<a>-L<b>) at the lines that change or matter; Markdown adds ?plain=1 before #; a new file stays `<path>`."
+            )
+        })
+}
+
 /// The built-in packs' testFiles globs: the only places where test-first may write new tests.
 pub(crate) fn test_file_globs() -> String {
     adlc_packs::manifest::builtin().map_or_else(
@@ -1340,6 +1354,38 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+
+    #[test]
+    fn the_file_link_line_names_the_run_base_view() {
+        use crate::testutil::git;
+        let repo = crate::testutil::temp_repo("file-link-line");
+        git(
+            &repo,
+            &["commit", "--allow-empty", "--no-gpg-sign", "-m", "Base"],
+        )
+        .unwrap();
+        let state = repo.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        // Without origin, the brief says nothing about links.
+        adlc_packs::changes::record_base(&repo, &state).unwrap();
+        assert_eq!(file_link_line(&repo, &state), "");
+        git(
+            &repo,
+            &["remote", "add", "origin", "git@github.com:acme/app.git"],
+        )
+        .unwrap();
+        let base = adlc_packs::changes::base(&state).unwrap();
+        let line = file_link_line(&repo, &state);
+        assert!(
+            line.contains(&format!(
+                "(https://github.com/acme/app/blob/{base}/<path>#L<a>-L<b>)"
+            )),
+            "{line}"
+        );
+        assert!(line.contains("?plain=1"), "{line}");
+        // A run without a base gets no line.
+        assert_eq!(file_link_line(&repo, &repo.join(".git/none")), "");
+    }
 
     /// The uncommitted-changes refusal of a planning step gives one command for its paths,
     /// and the guard of that step allows it.

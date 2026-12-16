@@ -475,6 +475,14 @@ esac
         assert!(!issue.exists() && !other_issue.exists());
         assert!(!with_origin.calls.exists() && !no_origin.calls.exists());
         assert!(!brief.contains("issue.md"));
+        // Origin adds only the file link line (contract §4, "File links in the spec").
+        let start = brief.find(" Link each repo file").expect("file link line");
+        let end = start + brief[start..].find("stays `<path>`.").unwrap() + "stays `<path>`.".len();
+        let brief = format!("{}{}", &brief[..start], &brief[end..]);
+        assert!(
+            !other_brief.contains("Link each repo file"),
+            "{other_brief}"
+        );
         assert_eq!(
             brief
                 .replace(with_origin.repo.0.to_str().unwrap(), "<repo>")
