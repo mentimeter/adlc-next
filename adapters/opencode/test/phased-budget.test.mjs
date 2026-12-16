@@ -20,12 +20,30 @@ async function exercise(t, mode, scenario) {
   await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
   const budget = Promise.withResolvers();
+  const replied = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, mode, ...args], opts);
     if (mode === "slow-done" && closed.length === 0) {
       const lines = createInterface({ input: child.stdout });
       lines.on("line", line => {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
+      });
+    }
+    if (mode === "slow-turn-ended" && closed.length === 0) {
+      const write = child.stdin.write.bind(child.stdin);
+      let turnId;
+      child.stdin.write = (chunk, ...rest) => {
+        const req = JSON.parse(String(chunk));
+        if (req.op === "turn-ended") {
+          turnId = req.id;
+          budget.resolve();
+        }
+        return write(chunk, ...rest);
+      };
+      const outLines = createInterface({ input: child.stdout });
+      outLines.on("line", line => {
+        const msg = JSON.parse(line);
+        if (turnId !== undefined && msg.id === turnId) replied.resolve(msg);
       });
     }
     closed.push(new Promise(resolve => child.once("close", resolve)));
@@ -36,7 +54,7 @@ async function exercise(t, mode, scenario) {
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
-    if (scenario) return await scenario(fake, budget.promise, () => closed.length);
+    if (scenario) return await scenario(fake, budget.promise, () => closed.length, replied.promise);
     return await fake.drive({ args: { action: "start", request: "Edit README.md" } });
   } finally {
     fake.stop();
@@ -82,5 +100,30 @@ test("a long done does not hold up tool checks or status", async t => {
     assert.ok(performance.now() - started < 2000, "quick calls took more than 2 seconds");
     assert.equal(serveSpawns(), 2);
     assert.equal((await done).result.ok, true);
+  });
+});
+
+test("a slow turn-ended does not hold up tool checks or status", async t => {
+  await exercise(t, "slow-turn-ended", async (fake, inFlight, serveSpawns, replied) => {
+    const status = session => fake.drive({ session, args: { action: "status" } });
+    assert.equal((await status("main")).result.ok, true);
+    assert.equal(serveSpawns(), 1);
+
+    const earlyReply = replied.then(() => assert.fail("turn-ended replied before the quick calls"));
+    const ended = fake.drive({ kind: "turn", session: "sibling" });
+    await Promise.race([inFlight, earlyReply]);
+
+    const started = performance.now();
+    const quick = Promise.all([
+      fake.drive({ session: "main", tool: "write", args: { filePath: "note.md" } }),
+      status("main"),
+    ]);
+    const [write, state] = await Promise.race([quick, earlyReply]);
+    assert.equal(write.decision, "allow");
+    assert.equal(state.result.ok, true);
+    assert.ok(performance.now() - started < 2000, "quick calls took more than 2 seconds");
+    assert.equal(serveSpawns(), 2);
+    assert.equal((await replied).ok, true);
+    await ended;
   });
 });
