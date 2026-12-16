@@ -123,9 +123,9 @@ fn saved(dir: &Path) -> Option<Baseline> {
         .filter(|baseline| baseline.schema == SCHEMA)
 }
 
-/// Drops from `diff` each untracked file that the baseline in the run folder `dir`
-/// exempts, by the rules of [`Baseline::apply`]. The signals then read the same change
-/// as the clean check. A file that is tracked now always stays.
+/// Drops from `diff` each untracked file or nested repository that the baseline in the
+/// run folder `dir` exempts, by the rules of [`Baseline::apply`]. The signals then read
+/// the same change as the clean check. A path that is tracked now always stays.
 pub(crate) fn drop_exempt(
     top: &Path,
     dir: &Path,
@@ -135,8 +135,14 @@ pub(crate) fn drop_exempt(
         return Ok(());
     };
     let exempt = baseline.exempt(top)?;
-    diff.files
-        .retain(|file| file.status != adlc_signals::Status::Added || !exempt.contains(&file.path));
+    let exempt_trimmed: BTreeSet<&str> = exempt
+        .iter()
+        .map(|path| path.trim_end_matches('/'))
+        .collect();
+    diff.files.retain(|file| {
+        file.status != adlc_signals::Status::Added
+            || !exempt_trimmed.contains(file.path.trim_end_matches('/'))
+    });
     Ok(())
 }
 
@@ -181,8 +187,7 @@ fn current_with(repo: &Repo, limits: Limits) -> Result<Baseline, Refusal> {
     let mut accepted = BTreeMap::new();
     let mut refused_local = BTreeMap::new();
     for (path, source) in local_sources(repo, &others, limits)? {
-        // A folder entry is a nested repository; its contents cannot be hashed here.
-        if is_run_file(&path) || path.ends_with('/') {
+        if is_run_file(&path) {
             refused_local.insert(path, source);
         } else {
             accepted.insert(path, source);
@@ -203,7 +208,7 @@ fn current_with(repo: &Repo, limits: Limits) -> Result<Baseline, Refusal> {
     }
     let mut local_ignored = BTreeMap::new();
     for (path, source) in accepted {
-        let hash = digest(&repo.top, &path)?;
+        let hash = local_digest(&repo.top, &path)?;
         local_ignored.insert(path, LocalFile { source, hash });
     }
     Ok(Baseline {
@@ -382,7 +387,7 @@ impl Baseline {
                 }
             } else if let Some(saved) = self.local_ignored.get(path)
                 && !is_run_file(path)
-                && saved.hash == digest(top, path)?
+                && saved.hash == local_digest(top, path)?
             {
                 local.insert(path.clone());
             }
@@ -679,6 +684,98 @@ fn run(
             )
         }
     })
+}
+
+const MAX_GITFILE_BYTES: u64 = 64 * 1024;
+
+/// Hashes a clone-local ignored entry: a nested repository fingerprint for folder entries
+/// (`path/`), or a file/link digest otherwise.
+fn local_digest(top: &Path, path: &str) -> Result<String, Refusal> {
+    if path.ends_with('/') {
+        nested_repo_digest(top, path)
+    } else {
+        digest(top, path)
+    }
+}
+
+/// Fingerprints a nested repository by its kind, `.git` entry (folder or gitfile bytes)
+/// and HEAD commit (`unborn` when HEAD has no commit). Never walks the nested tree.
+fn nested_repo_digest(top: &Path, path: &str) -> Result<String, Refusal> {
+    let trimmed = path.trim_end_matches('/');
+    let dir = top.join(trimmed);
+    let unreadable = |detail: String| {
+        Refusal::new(
+            "uncommitted-changes",
+            format!("Cannot read nested repository {path}: {detail}."),
+            "Move the nested repository out of the checkout, or repair it, then retry.",
+        )
+    };
+    let dir_meta =
+        std::fs::symlink_metadata(&dir).map_err(|error| unreadable(error.to_string()))?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(unreadable("not a regular folder".into()));
+    }
+    let dot_git = dir.join(".git");
+    let dot_git_meta =
+        std::fs::symlink_metadata(&dot_git).map_err(|error| unreadable(error.to_string()))?;
+    let (kind, gitfile_bytes): (&[u8], Vec<u8>) = if dot_git_meta.file_type().is_symlink() {
+        return Err(unreadable(".git is a symlink".into()));
+    } else if dot_git_meta.is_dir() {
+        (b"dir", Vec::new())
+    } else if dot_git_meta.is_file() {
+        let file = std::fs::File::open(&dot_git).map_err(|error| unreadable(error.to_string()))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_GITFILE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| unreadable(error.to_string()))?;
+        if bytes.len() as u64 > MAX_GITFILE_BYTES {
+            return Err(unreadable(format!(
+                ".git file is larger than {MAX_GITFILE_BYTES} bytes"
+            )));
+        }
+        (b"file", bytes)
+    } else {
+        return Err(unreadable(".git is not a regular file or folder".into()));
+    };
+    let head = nested_repo_head(&dir, path)?;
+    let mut hash = Sha256::new();
+    hash.update(b"nested-repo\0");
+    hash.update(kind);
+    hash.update(b"\0");
+    hash.update(&gitfile_bytes);
+    hash.update(b"\0");
+    hash.update(head.as_bytes());
+    Ok(adlc_evidence::lower_hex(&hash.finalize()))
+}
+
+fn nested_repo_head(dir: &Path, path: &str) -> Result<String, Refusal> {
+    let git_io = |error: std::io::Error| {
+        Refusal::new(
+            "evidence",
+            format!("Cannot run git: {error}."),
+            "Fix the cause that the message names, then retry.",
+        )
+    };
+    let mut rev = adlc_evidence::git_read_command(dir).map_err(failure)?;
+    rev.args(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    let output = adlc_evidence::git_output(&mut rev, &[]).map_err(git_io)?;
+    if output.status.success() {
+        let head = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if !head.is_empty() {
+            return Ok(head);
+        }
+    }
+    let mut sym = adlc_evidence::git_read_command(dir).map_err(failure)?;
+    sym.args(["symbolic-ref", "--quiet", "HEAD"]);
+    let sym_out = adlc_evidence::git_output(&mut sym, &[]).map_err(git_io)?;
+    if sym_out.status.success() && !String::from_utf8_lossy(&sym_out.stdout).trim().is_empty() {
+        return Ok("unborn".to_owned());
+    }
+    Err(Refusal::new(
+        "uncommitted-changes",
+        format!("Cannot read HEAD of nested repository {path}."),
+        "Move the nested repository out of the checkout, or repair it, then retry.",
+    ))
 }
 
 /// Hashes a file's kind, execute bit and bytes, or a link's target.
@@ -1114,5 +1211,178 @@ mod tests {
     fn a_run_without_a_saved_baseline_exempts_nothing() {
         let (_tmp, repo) = repo();
         assert_eq!(for_step(&repo, "build").unwrap(), None);
+    }
+
+    #[test]
+    fn locally_excluded_nested_repositories_fingerprint_and_detect_changes() {
+        let init_nested = |dir: &Path, commit: bool| {
+            std::fs::create_dir_all(dir).unwrap();
+            crate::testutil::git(dir, &["init", "--quiet"]).unwrap();
+            crate::testutil::git(dir, &["config", "user.name", "Test"]).unwrap();
+            crate::testutil::git(dir, &["config", "user.email", "test@example.invalid"]).unwrap();
+            if commit {
+                write(dir, "seed.txt", "v1\n");
+                crate::testutil::git(dir, &["add", "seed.txt"]).unwrap();
+                crate::testutil::git(dir, &["commit", "--quiet", "-m", "seed"]).unwrap();
+            }
+        };
+
+        // 1. Standalone .git/ nested repo hidden by .git/info/exclude: accepted even when dirty,
+        // dropped from read_diff (which strips trailing `/`), and flagged if HEAD advances.
+        let (_tmp1, repo1) = repo();
+        std::fs::remove_dir_all(repo1.top.join(".opencode")).unwrap();
+        let stdlib = repo1.top.join("cache/stdlib");
+        init_nested(&stdlib, true);
+        write(&stdlib, "dirty.txt", "untracked inside nested repo\n");
+        write(&repo1.top, ".git/info/exclude", "cache/\n");
+
+        let baseline = current(&repo1).unwrap();
+        assert_eq!(
+            baseline
+                .local_ignored
+                .get("cache/stdlib/")
+                .map(|f| &f.source),
+            Some(&INFO_EXCLUDE.to_owned())
+        );
+        assert_eq!(changes(&repo1, &baseline), Vec::<String>::new());
+        let (all, kept) = diff_paths(&repo1, &baseline);
+        assert_eq!(all, ["cache/stdlib"]);
+        assert_eq!(kept, Vec::<String>::new());
+
+        // Dirty edits inside the nested repo do not change the fingerprint, while advancing HEAD does.
+        write(&stdlib, "dirty.txt", "edited inside nested repo\n");
+        assert_eq!(changes(&repo1, &baseline), Vec::<String>::new());
+
+        write(&stdlib, "seed.txt", "v2\n");
+        crate::testutil::git(&stdlib, &["add", "seed.txt"]).unwrap();
+        crate::testutil::git(&stdlib, &["commit", "--quiet", "-m", "advance"]).unwrap();
+        assert_eq!(changes(&repo1, &baseline), ["cache/stdlib/"]);
+        let (_, kept) = diff_paths(&repo1, &baseline);
+        assert_eq!(kept, ["cache/stdlib"]);
+
+        // Replacing the nested repo with plain files (removing .git) exposes its files as changes.
+        std::fs::remove_dir_all(stdlib.join(".git")).unwrap();
+        assert!(
+            changes(&repo1, &baseline)
+                .iter()
+                .any(|path| path == "cache/stdlib/seed.txt")
+        );
+
+        // 2. Unborn HEAD nested repo is recorded as `unborn` and detected once it gains a commit.
+        let (_tmp2, repo2) = repo();
+        std::fs::remove_dir_all(repo2.top.join(".opencode")).unwrap();
+        let unborn = repo2.top.join("cache/unborn");
+        init_nested(&unborn, false);
+        write(&repo2.top, ".git/info/exclude", "cache/\n");
+        let baseline2 = current(&repo2).unwrap();
+        assert!(baseline2.local_ignored.contains_key("cache/unborn/"));
+        assert_eq!(changes(&repo2, &baseline2), Vec::<String>::new());
+        write(&unborn, "first.txt", "hi\n");
+        crate::testutil::git(&unborn, &["add", "first.txt"]).unwrap();
+        crate::testutil::git(&unborn, &["commit", "--quiet", "-m", "first"]).unwrap();
+        assert_eq!(changes(&repo2, &baseline2), ["cache/unborn/"]);
+
+        // 3. Linked worktree (.git gitfile) hidden by .git/info/exclude: accepted, dropped from
+        // read_diff, and flagged when HEAD advances or its .git gitfile changes.
+        let (_tmp3, repo3) = repo();
+        std::fs::remove_dir_all(repo3.top.join(".opencode")).unwrap();
+        let wt = repo3.top.join(".worktrees/other");
+        crate::testutil::git(
+            &repo3.top,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                wt.to_str().unwrap(),
+                "HEAD",
+            ],
+        )
+        .unwrap();
+        write(&repo3.top, ".git/info/exclude", ".worktrees/\n");
+        let baseline3 = current(&repo3).unwrap();
+        assert_eq!(
+            baseline3
+                .local_ignored
+                .get(".worktrees/other/")
+                .map(|f| &f.source),
+            Some(&INFO_EXCLUDE.to_owned())
+        );
+        assert_eq!(changes(&repo3, &baseline3), Vec::<String>::new());
+        let (all3, kept3) = diff_paths(&repo3, &baseline3);
+        assert_eq!(all3, [".worktrees/other"]);
+        assert_eq!(kept3, Vec::<String>::new());
+
+        let original_gitfile = std::fs::read(wt.join(".git")).unwrap();
+        let mut padded_gitfile = original_gitfile.clone();
+        padded_gitfile.push(b'\n');
+        std::fs::write(wt.join(".git"), &padded_gitfile).unwrap();
+        assert_eq!(changes(&repo3, &baseline3), [".worktrees/other/"]);
+        std::fs::write(wt.join(".git"), &original_gitfile).unwrap();
+        assert_eq!(changes(&repo3, &baseline3), Vec::<String>::new());
+
+        write(&wt, "wt.txt", "worktree commit\n");
+        crate::testutil::git(&wt, &["add", "wt.txt"]).unwrap();
+        crate::testutil::git(&wt, &["commit", "--quiet", "-m", "wt commit"]).unwrap();
+        assert_eq!(changes(&repo3, &baseline3), [".worktrees/other/"]);
+
+        // 4. Nested repo hidden by core.excludesFile is accepted with EXCLUDES_FILE as source,
+        // while a nested repo under .adlc/changes/ stays refused.
+        let (_tmp4, repo4) = repo();
+        std::fs::remove_dir_all(repo4.top.join(".opencode")).unwrap();
+        write(
+            &repo4.top,
+            ".git/local-ignore",
+            "tool-cache/\n.adlc/changes/old/\n",
+        );
+        crate::testutil::git(
+            &repo4.top,
+            &["config", "core.excludesFile", ".git/local-ignore"],
+        )
+        .unwrap();
+        init_nested(&repo4.top.join("tool-cache/pkg"), true);
+        init_nested(&repo4.top.join(".adlc/changes/old/nested"), true);
+        let baseline4 = current(&repo4).unwrap();
+        assert_eq!(
+            baseline4
+                .local_ignored
+                .get("tool-cache/pkg/")
+                .map(|f| &f.source),
+            Some(&EXCLUDES_FILE.to_owned())
+        );
+        assert!(
+            !baseline4
+                .local_ignored
+                .contains_key(".adlc/changes/old/nested/")
+        );
+        assert_eq!(
+            baseline4
+                .refused_local
+                .get(".adlc/changes/old/nested/")
+                .map(String::as_str),
+            Some(EXCLUDES_FILE)
+        );
+
+        // 5. Unexcluded nested repo at start refuses with nested-repo guidance, not `git stash`.
+        let (_tmp5, repo5) = repo();
+        std::fs::remove_dir_all(repo5.top.join(".opencode")).unwrap();
+        init_nested(&repo5.top.join("cache/unexcluded"), true);
+        let err = crate::statements::require_clean_with_baseline(
+            &repo5,
+            "start",
+            (
+                crate::existing_work::entry::DIRTY_NEXT,
+                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+            ),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "uncommitted-changes");
+        assert!(err.message.contains("cache/unexcluded/"), "{err:?}");
+        assert!(err.next.contains(".git/info/exclude"), "{err:?}");
+        assert!(
+            err.next
+                .contains("`git stash` does not save nested repositories."),
+            "{err:?}"
+        );
     }
 }

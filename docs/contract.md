@@ -17716,12 +17716,14 @@ Files can exist before a run that git hides but the clean check counts. Two kind
 So `start` saves a baseline in the run folder, as `ignore-baseline.json`. It holds:
 
 - each untracked ignore file at the top level, and each untracked file that those files hide;
-- each untracked file that only a clone-local source hides, with the name of that source. The core asks git with the
-  owner's own settings, as the run-documents check does.
+- each untracked file or nested repository that only a clone-local source hides, with the name of that source. The core
+  asks git with the owner's own settings, as the run-documents check does.
 
 Rules:
 
-- For each file, the baseline holds a hash of the file's kind, execute bit and bytes.
+- For each file, the baseline holds a hash of the file's kind, execute bit and bytes. For each nested repository, it
+  holds a hash of its kind, its `.git` entry (folder or gitfile bytes) and its HEAD commit (`unborn` when HEAD has no
+  commit).
 - `start` accepts what it saves. The start reply's `notice` names the accepted files that only a clone-local source
   hides.
 - A later check of the run's branch exempts a saved file only while its hash is unchanged.
@@ -17732,7 +17734,11 @@ Rules:
 - A new or changed untracked ignore file counts as a change.
 - After `start`, the core does not read clone-local sources again. A file that is new after `start` counts, even when a
   clone-local rule hides it.
-- Files under `.adlc/changes/` are never saved. An untracked folder that holds its own repository is not saved either.
+- Files and nested repositories under `.adlc/changes/` are never saved.
+- A nested repository that only a clone-local source hides is saved, with a hash of its kind, its `.git` entry and its
+  HEAD commit.
+- A nested repository that nothing hides is still a change. At `start`, its refusal tells the owner to move it out of
+  the checkout or add its folder to `.git/info/exclude`, because `git stash` does not save nested repositories.
 - A refusal names the clone-local source next to a listed path that only that source hides, for example
   `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule

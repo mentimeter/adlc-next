@@ -1003,6 +1003,10 @@ pub const SPECS: &[Spec] = &[
                     "local-new",
                     "local-changed",
                     "local-run-file",
+                    "local-nested-accept",
+                    "local-nested-changed",
+                    "local-nested-run-file",
+                    "local-nested-unexcluded",
                 ]),
             ),
             req("initial", Ty::Str),
@@ -1019,9 +1023,18 @@ pub const SPECS: &[Spec] = &[
             Some("local-new" | "local-changed") if v["after"].is_null() => {
                 Err("local-new and local-changed vectors need after".into())
             }
-            Some("local-accept") => check_fields(
+            Some("local-accept" | "local-nested-accept") => check_fields(
                 &v["expect"],
                 &[req("noticeIncludes", Ty::NonEmptyStr)],
+                "expect",
+            ),
+            Some("local-nested-unexcluded") => check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    req("messageIncludes", Ty::NonEmptyStr),
+                    req("nextIncludes", Ty::NonEmptyStr),
+                ],
                 "expect",
             ),
             Some("repair") => check_fields(
