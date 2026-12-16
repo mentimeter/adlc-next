@@ -330,6 +330,20 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         assert_eq!(reply["refusal"]["code"], "review-privacy", "{reply}");
         let next = ask(&engine, "next");
         assert_eq!(next["refusal"]["code"], "review-privacy", "{next}");
+
+        // Exercise the production review step, not only the injected provider path above.
+        let repo = Repo::default();
+        let engine = Engine::new(
+            repo.top.clone(),
+            StepTable::new(vec![adlc_core::review_step::step()]).unwrap(),
+        );
+        let run = start(&repo, &engine);
+        repo.write("src/a.rs", "changed\n");
+        commit(&repo);
+        let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
+        assert_eq!(reply["refusal"]["code"], "review-privacy", "{reply}");
+        let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+        assert!(adlc_review::state::load(&dir).unwrap().is_none());
         return;
     }
     assert_eq!(reply["dispatch"]["role"], "reviewer.correctness", "{reply}");
