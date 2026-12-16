@@ -43,8 +43,22 @@ fn completion() -> Response {
 }
 
 fn run(stub: &Stub, cfg: &ModelsConfig, repo: &Repo) -> adlc_review::run::ReviewResult {
+    run_with_privacy(stub, cfg, repo, false)
+}
+
+fn run_with_privacy(
+    stub: &Stub,
+    cfg: &ModelsConfig,
+    repo: &Repo,
+    privacy: bool,
+) -> adlc_review::run::ReviewResult {
     let key = ["synthetic", "value"].join("-");
     let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url()).unwrap();
+    let provider = if privacy {
+        provider.with_privacy().unwrap()
+    } else {
+        provider
+    };
     run_reviewers(
         &provider,
         cfg,
@@ -230,7 +244,13 @@ fn models(stub: &Stub) -> Vec<String> {
 
 #[test]
 fn reviewer_uses_next_other_family_model_and_records_fallback() {
-    for status in [404, 500] {
+    for (status, privacy, pinned) in [
+        (400, true, false),
+        (404, false, false),
+        (404, true, false),
+        (500, false, false),
+        (400, true, true),
+    ] {
         let repo = Repo::default();
         let stub = Stub::with_catalogue(
             vec![Response::text(status, "unavailable".into()), completion()],
@@ -239,10 +259,35 @@ fn reviewer_uses_next_other_family_model_and_records_fallback() {
                 json!({"data":[{"id":"globex/one"},{"id":"acme/second"},{"id":"globex/two"}]}),
             ),
         );
-        let result = run(&stub, &config(false), &repo);
+        let cfg = if pinned {
+            ModelsConfig::from_config_json(Some(
+                &json!({"models": {
+                    "strengths": {"mid": ["acme/builder", "globex/one", "globex/two"]},
+                    "roles": {"reviewer.correctness": {"model": "globex/one", "fallback": "globex/two"}}
+                }}).to_string(),
+            ))
+            .unwrap()
+        } else {
+            config(false)
+        };
+        let result = run_with_privacy(&stub, &cfg, &repo, privacy);
         assert!(matches!(result.status, Status::Passed));
         assert_eq!(models(&stub), ["globex/one", "globex/two"]);
         assert_eq!(result.model, "globex/two");
+        for request in stub.requests() {
+            let body: Value = serde_json::from_str(&request.body).unwrap();
+            if privacy {
+                assert_eq!(
+                    body["providerOptions"]["gateway"],
+                    json!({
+                        "zeroDataRetention": true,
+                        "disallowPromptTraining": true
+                    })
+                );
+            } else {
+                assert!(body.get("providerOptions").is_none());
+            }
+        }
         let events = std::fs::read_to_string(repo.dir.join("log.jsonl")).unwrap();
         let event: Value = serde_json::from_str(
             events

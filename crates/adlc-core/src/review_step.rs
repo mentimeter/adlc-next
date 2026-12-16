@@ -68,9 +68,45 @@ fn check(ctx: &CheckCtx) -> Outcome {
         Ok(route) => route,
         Err(refusal) => return Outcome::Refused(refusal),
     };
-    check_with_provider(ctx, route.provider.as_ref().map(|p| p as &dyn Provider))
+    check_with_privacy(
+        ctx,
+        route.provider.as_ref().map(|p| p as &dyn Provider),
+        privacy_requested(),
+    )
 }
+
+pub(crate) fn privacy_requested() -> bool {
+    std::env::var_os(adlc_models::GatewayProvider::PRIVACY_ENV)
+        .is_some_and(|value| !value.is_empty())
+}
+
+pub(crate) fn privacy_refusal() -> crate::refusal::Refusal {
+    crate::refusal::Refusal::new(
+        "review-privacy",
+        "Gateway privacy is requested, but reviewer harness calls are not verified.",
+        "Ask the owner to stop this run and start a new one with a protected direct gateway route. A queued harness review cannot be resumed safely.",
+    )
+}
+
 pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> Outcome {
+    check_with_privacy(ctx, provider, false)
+}
+
+/// A privacy request cannot use or accept a reviewer harness handoff.
+pub fn check_with_privacy(
+    ctx: &CheckCtx,
+    provider: Option<&dyn Provider>,
+    privacy: bool,
+) -> Outcome {
+    if privacy && ctx.on_done {
+        let queued = adlc_review::state::load(ctx.state_dir)
+            .ok()
+            .flatten()
+            .is_some_and(|state| state.phase == adlc_review::state::Phase::Answering);
+        if provider.is_none() || queued {
+            return Outcome::Refused(privacy_refusal());
+        }
+    }
     let result = || -> Result<Action, String> {
         if !ctx.on_done {
             return Ok(
