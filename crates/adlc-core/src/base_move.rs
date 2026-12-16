@@ -477,6 +477,11 @@ pub(crate) fn prepare(
         .branch
         .clone()
         .filter(|b| repo.branch.as_deref() == Some(b))
+        .or_else(|| {
+            crate::branch_rename::is_run_branch(repo, st)
+                .then(|| repo.branch.clone())
+                .flatten()
+        })
     else {
         return Err(refuse(
             "move-branch",
@@ -1184,7 +1189,8 @@ pub(crate) fn run_checked(
         .for_owner());
     }
     let _lock = state::lock(&dir)?;
-    let st = state::load(&repo.common_dir, &st.run)?;
+    let mut st = state::load(&repo.common_dir, &st.run)?;
+    crate::branch_rename::sync(&repo, &dir, &mut st).map_err(Refusal::for_owner)?;
     // Under the lock, the facts that the owner confirmed must still hold.
     if prepare(&repo, &dir, &st, false).map_err(Refusal::for_owner)? != plan {
         return Err(refuse(
