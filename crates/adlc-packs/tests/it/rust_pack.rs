@@ -332,17 +332,16 @@ fn test_first_refuses_a_rust_type_error_alongside_a_missing_function() {
         "#[test]\nfn fee() {\n    let _: u32 = \"wrong\";\n    assert_eq!(shipping::missing_fee(), 0);\n}\n",
         "",
         |ctx, verdict| {
-            let log = test_first_log(ctx, "test");
-            assert!(
-                log.contains("error[E0308]") && log.contains("error[E0425]"),
-                "{log}"
-            );
             let message = assert_clippy_refusal(ctx, verdict, "error[E0308]");
             assert!(!message.contains("error[E0425]"), "{message}");
             let log = test_first_log(ctx, "rust-clippy");
             assert!(
                 log.contains("error[E0308]") && log.contains("error[E0425]"),
                 "{log}"
+            );
+            assert!(
+                !ctx.run_dir.join("output/test-first/test.log").exists(),
+                "clippy failure should refuse before running the test command"
             );
         },
     );
@@ -373,7 +372,10 @@ fn test_first_refuses_a_missing_rust_crate() {
         "use missing_package::fee;\n\n#[test]\nfn check_fee() {\n    assert_eq!(fee(), absent_package::fee());\n}\n",
         "",
         |ctx, verdict| {
-            let log = test_first_log(ctx, "test");
+            let message = assert_clippy_refusal(ctx, verdict, "error[E0432]");
+            assert!(message.contains("unlinked crate"), "{message}");
+            assert!(message.contains("error[E0433]"), "{message}");
+            let log = test_first_log(ctx, "rust-clippy");
             assert!(
                 log.contains("error[E0432]") && log.contains("unlinked crate `missing_package`"),
                 "{log}"
@@ -382,9 +384,10 @@ fn test_first_refuses_a_missing_rust_crate() {
                 log.contains("error[E0433]") && log.contains("unlinked crate `absent_package`"),
                 "{log}"
             );
-            let message = assert_clippy_refusal(ctx, verdict, "error[E0432]");
-            assert!(message.contains("unlinked crate"), "{message}");
-            assert!(message.contains("error[E0433]"), "{message}");
+            assert!(
+                !ctx.run_dir.join("output/test-first/test.log").exists(),
+                "clippy failure should refuse before running the test command"
+            );
         },
     );
 }

@@ -737,7 +737,7 @@ asks what the code must do in each state.
   - `- <dependency> — <state>: <behavior>. Cannot happen: <reason>`
 - A hyphen can replace the dash between the dependency and the state.
 - Omit the section when the changed code reaches no outside dependency, even if the signal was raised.
-- At `plan`, each `Test:` path must match a language pack's `testFiles` globs and use `/` separators.
+- At `plan`, each `Test:` path must match a language pack's `testFiles` or `test.dataFiles` globs and use `/` separators.
 - A present section requires plan approval. A spec without it keeps its approval digest.
 
 #### New test files
@@ -2378,7 +2378,7 @@ that holds the reason.
 
 Before `test-first` can pass, each state in `## Outside states` must do one of these:
 
-- name a test file changed in the committed diff, which matches a pack's `testFiles` globs,
+- name a test file changed in the committed diff, which matches a pack's `testFiles` or `test.dataFiles` globs,
 - give a reason it cannot happen.
 
 The refusal lists the uncovered states. The next action: write the tests, or give a reason in the plan and get it
@@ -2387,8 +2387,9 @@ approved. This check matches files only. The `tests` reviewer checks the tests a
 #### `test-first`: format checks
 
 Before it passes, `test-first` runs each `"kind": "format"` static check of each pack whose `testFiles` match a changed
-test file. It selects each command by the pack's static check resolution rule (§11.1). `{files}` expands to that pack's
-changed test files that still exist.
+test file. Format checks and `testFirst` static checks run before the test command so formatting, type, and lint errors
+fail fast instead of after a slow test run. It selects each command by the pack's static check resolution rule (§11.1).
+`{files}` expands to that pack's changed test files that still exist.
 
 The core refuses the step when a check fails and its output names a changed test file. The next
 action names the command. It asks the builder to format the tests, commit and call done.
@@ -11392,7 +11393,8 @@ When the session that asks is the run's builder, the packet has `dispatch: null`
 - `mutation`.
 
 At any other step, with open questions, or while the run waits for the owner, the builder's packet has
-`dispatch: null`. It tells the builder to return to the agent.
+`dispatch: null`. It tells the builder to return to the agent. A refusal of the builder's `done` that opens a handover
+or finds the run waiting for the owner, CI, or an engineer also tells the builder to return to the main agent.
 
 #### Packet field: `questions`
 
@@ -20253,7 +20255,10 @@ module, such as `cargo test --offline -p demo --test it -- worktree:: merged_bra
 any filter. When one covered file is a whole target, the command gets no filter. A filter that matches no failing test
 cannot pass the step: Cargo exits with 0, and `test-first` refuses because no test failed.
 
-A changed test data file has no target, so the command runs as configured.
+A changed test data file has no target of its own. At `test-first`, when changed pack tests or test modules allow
+narrowing the command, the core runs the narrowed command first and falls back to the configured command only if the
+narrowed command passes. When only test data changed, or at `build` with `broadTests: ci`, the command runs as
+configured.
 
 Otherwise the command runs as configured. A missing target would make Cargo exit with an error, and that error must
 never count as the failing test. The base proof, `build` and mutation always run the selected command as configured.

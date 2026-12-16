@@ -273,6 +273,131 @@ fn test_first_limits_cargo_to_the_changed_test_module() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn test_first_narrows_cargo_targets_with_test_data_and_falls_back_when_narrowed_passes() {
+    for (name, body, expected_runs) in [
+        (
+            "narrowed code test fails without running the full suite",
+            "echo 'test foo::missing ... FAILED'; exit 101",
+            vec!["test --test it -- foo::"],
+        ),
+        (
+            "narrowed code test passes so data file falls back to full suite",
+            "if [ \"$*\" = 'test --test it -- foo::' ]; then exit 0; fi\necho 'test data::case ... FAILED'; exit 101",
+            vec!["test --test it -- foo::", "test"],
+        ),
+    ] {
+        let s = Scenario::new(
+            &format!("data-narrow-{}", name.replace(' ', "-")),
+            true,
+            "./cargo test",
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "./cargo test", "dataFiles": ["testdata/*.jsonl"]},
+                "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        std::fs::write(s.top.join("tests/it/main.rs"), "mod foo;\n").unwrap();
+        std::fs::create_dir_all(s.top.join("testdata")).unwrap();
+        std::fs::write(s.top.join("testdata/cases.jsonl"), "{\"id\":\"base\"}\n").unwrap();
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/cargo-args\n{body}\n"),
+            0o755,
+        );
+        std::fs::write(
+            s.top.join("tests/it/foo.rs"),
+            "#[test]\nfn missing() {\n    panic!(\"missing behaviour\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            s.top.join("testdata/cases.jsonl"),
+            "{\"id\":\"base\"}\n{\"id\":\"new\"}\n",
+        )
+        .unwrap();
+        let verdict = steps::test_first(&s.ctx());
+        assert_eq!(verdict, Verdict::Pass, "{name}");
+        let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
+        let runs: Vec<&str> = args.lines().collect();
+        assert_eq!(runs, expected_runs, "{name}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_first_runs_format_and_lint_before_the_test_command() {
+    // Format check failure skips the test command.
+    {
+        let s = Scenario::new("format-before-test", true, "./run-test");
+        s.script("printf 'tests/new.rs\\n'\nexit 1");
+        evidence_repo::write_executable(
+            &s.top.join("run-test"),
+            "#!/bin/sh\ntouch .git/test-ran\nexit 1\n",
+            0o755,
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "./run-test"},
+                "staticChecks": {"rust/format": "./check", "rust/clippy": "true"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        support::commit_config(&s.top);
+        std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn missing() {}\n").unwrap();
+        refusal(steps::test_first(&s.ctx()), "Unformatted test files");
+        assert!(
+            !s.top.join(".git/test-ran").exists(),
+            "format failure should refuse before running the test command"
+        );
+    }
+    // In-process adlc-lint failure skips both clippy and the test command.
+    {
+        let s = Scenario::new("lint-before-test", true, "./run-test");
+        evidence_repo::write_executable(
+            &s.top.join("run-test"),
+            "#!/bin/sh\ntouch .git/test-ran\nexit 1\n",
+            0o755,
+        );
+        evidence_repo::write_executable(
+            &s.top.join("run-clippy"),
+            "#!/bin/sh\ntouch .git/clippy-ran\nexit 0\n",
+            0o755,
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({
+                "test": {"command": "./run-test"},
+                "staticChecks": {"rust/format": "true", "rust/clippy": "./run-clippy"}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        support::commit_config(&s.top);
+        // adlc-lint-ignore run-data-reference -- Synthetic fixture text to verify adlc-lint runs before tests in test-first.
+        let bad_test = "#[test]\nfn bad() {\n    let _ = \".adlc/changes/T-1/spec.md\";\n}\n";
+        std::fs::write(s.top.join("tests/new.rs"), bad_test).unwrap();
+        refusal(steps::test_first(&s.ctx()), "run-data-reference");
+        assert!(
+            !s.top.join(".git/clippy-ran").exists(),
+            "in-process adlc-lint failure should refuse before spawning clippy"
+        );
+        assert!(
+            !s.top.join(".git/test-ran").exists(),
+            "adlc-lint failure should refuse before running the test command"
+        );
+    }
+}
+
 /// With `test.broadTests` set to `ci`, `build` limits a Cargo test command to the targets
 /// of the changed tests, as `test-first` does. CI runs the broad tests (contract §11,
 /// "Broad tests in CI"). Without the setting, `build` runs the command as configured.
@@ -1140,12 +1265,26 @@ fn test_first_refuses_a_step_level_timeout() {
     if !support::isolate_cargo("steps::test_first_refuses_a_step_level_timeout") {
         return;
     }
-    let s = Scenario::new("step-timeout", true, "sleep 2");
-    std::fs::write(s.top.join("tests/new.rs"), "synthetic changed test").unwrap();
+    let s = Scenario::new("step-timeout", true, "sleep 5");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command": "sleep 5"},
+            "staticChecks": {
+                "rust/format": "true",
+                "rust/clippy": "true",
+                "rust/security-lint": "true"
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    support::commit_config(&s.top);
+    std::fs::write(s.top.join("tests/new.rs"), "#[test]\nfn synthetic() {}\n").unwrap();
     refusal(
-        // Leave room for Git/setup under parallel scenario load. The command
-        // must still start and time out, not be skipped for an expired budget.
-        steps::test_first(&s.budget(Duration::from_secs(1))),
+        // Leave room for Git/setup and test-file checks under parallel scenario load.
+        // The command must still start and time out, not be skipped for an expired budget.
+        steps::test_first(&s.budget(Duration::from_secs(3))),
         "TimedOut",
     );
     assert!(s.state.join("output/test-first/test.log").exists());

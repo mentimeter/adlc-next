@@ -162,10 +162,15 @@ impl Engine {
                     WaitingFor::Ci => ("waiting-for-ci", "CI"),
                     _ => ("waiting-for-engineer", "an engineer"),
                 };
+                let next = if Self::is_builder_session(st) {
+                    crate::build_steps::HAND_BACK
+                } else {
+                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>."
+                };
                 return Err(Refusal::new(
                     code,
                     format!("The run is waiting for {who}, so done is not accepted."),
-                    "Call next to see the open question, ask it, and submit the reply with answer <question id> <text>.",
+                    next,
                 ));
             }
         }

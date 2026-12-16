@@ -593,8 +593,8 @@ impl Spec {
                 let path = outside::state(line)?.test?;
                 (!is_test(path)).then(|| problem(
                     Some(self.starts[&section] + offset),
-                    format!("## Outside states test file `{path}` does not match any pack's testFiles globs."),
-                    "Name a test file that matches a pack's testFiles globs, then call done.".into(),
+                    format!("## Outside states test file `{path}` matches no pack's testFiles glob and no test.dataFiles glob."),
+                    "Name a test file that matches a pack's testFiles globs or test.dataFiles globs, then call done.".into(),
                 ))
             })
             .collect()

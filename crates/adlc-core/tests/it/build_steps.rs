@@ -119,6 +119,53 @@ fn main_packet_does_not_wait_for_a_nonjoined_test_first_builder_at_build() {
 }
 
 #[test]
+fn builder_handover_refusal_tells_the_builder_to_return_to_the_main_agent() {
+    let s = Scenario::new("builder-handover", true, "Synthetic behaviour change");
+    let engine = adlc_core::engine::Engine::new(s.top.clone(), adlc_core::steps::build_steps());
+    register_builder_child(&s, &engine);
+    let child = builder_request(&engine, "child-builder", "next");
+    assert_eq!(child["step"], "test-first", "{child}");
+    // Tries 1 and 2 refuse without opening a handover; the builder keeps working.
+    for attempt in 1..=2 {
+        let refused = builder_request(&engine, "child-builder", "done");
+        assert_eq!(refused["ok"], false, "try {attempt}: {refused}");
+        assert!(
+            !refused["refusal"]["next"]
+                .as_str()
+                .unwrap()
+                .starts_with("Return to the main agent now"),
+            "try {attempt} should not hand back early: {refused}"
+        );
+    }
+    // Try 3 opens handover-test-first and immediately tells the builder to return.
+    let third = builder_request(&engine, "child-builder", "done");
+    assert_eq!(third["ok"], false, "{third}");
+    let third_next = third["refusal"]["next"].as_str().unwrap();
+    assert!(
+        third_next.starts_with("Return to the main agent now"),
+        "try 3 must hand back to the main agent: {third}"
+    );
+    assert!(
+        !third_next.contains("answer handover-test-first"),
+        "builder must not be told to answer handover questions: {third}"
+    );
+    // A follow-up done from the builder while waiting for the owner also hands back.
+    let fourth = builder_request(&engine, "child-builder", "done");
+    assert_eq!(fourth["refusal"]["code"], "waiting-for-owner", "{fourth}");
+    assert!(
+        fourth["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Return to the main agent now"),
+        "waiting-for-owner must hand back to the main agent: {fourth}"
+    );
+    // The main agent sees the open handover question as usual.
+    let main = builder_request(&engine, "builder-scenario", "next");
+    assert_eq!(main["waitingFor"], "owner", "{main}");
+    assert_eq!(main["questions"][0]["id"], "handover-test-first", "{main}");
+}
+
+#[test]
 fn builder_wait_packet_follows_same_step_and_continuation_rules() {
     let s = Scenario::new(
         "builder-running-steps",

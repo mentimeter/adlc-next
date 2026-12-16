@@ -1024,18 +1024,12 @@ pub(crate) fn checked_plan(
     run: &str,
 ) -> Result<plan::Plan, crate::refusal::Refusal> {
     let plan = plan::check_plan(top, run, &Lookup::from_env(top)).map_err(problems)?;
-    if plan
+    let has_outside = plan
         .spec
         .section(adlc_ticket::spec::Section::OutsideStates)
-        .is_some()
-    {
-        let is_test = crate::signals::test_path_matcher()?;
-        let errors = plan.spec.check_outside_test_paths(is_test);
-        if !errors.is_empty() {
-            return Err(problems(errors));
-        }
-    }
-    if !plan.spec.test_plan_paths().is_empty() {
+        .is_some();
+    let has_test_plan = !plan.spec.test_plan_paths().is_empty();
+    if has_outside || has_test_plan {
         let is_test = crate::signals::test_path_matcher()?;
         // Test-first writes test data with its test (contract §6, "Test data files").
         let data = crate::git::discover(top).map_or_else(
@@ -1047,15 +1041,25 @@ pub(crate) fn checked_plan(
                 )
             },
         );
-        let mut globs = test_file_globs();
-        for glob in data.globs() {
-            globs.push_str(&format!(", `{glob}`"));
+        if has_outside {
+            let errors = plan
+                .spec
+                .check_outside_test_paths(|path| is_test(path) || data.covers(path));
+            if !errors.is_empty() {
+                return Err(problems(errors));
+            }
         }
-        let errors = plan
-            .spec
-            .check_test_plan_paths(|path| is_test(path) || data.covers(path), &globs);
-        if !errors.is_empty() {
-            return Err(problems(errors));
+        if has_test_plan {
+            let mut globs = test_file_globs();
+            for glob in data.globs() {
+                globs.push_str(&format!(", `{glob}`"));
+            }
+            let errors = plan
+                .spec
+                .check_test_plan_paths(|path| is_test(path) || data.covers(path), &globs);
+            if !errors.is_empty() {
+                return Err(problems(errors));
+            }
         }
     }
     Ok(plan)
