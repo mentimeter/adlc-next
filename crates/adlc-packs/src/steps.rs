@@ -155,7 +155,7 @@ impl From<PackError> for Verdict {
 fn verdict(result: Result<(), PackError>) -> Verdict {
     result.map_or_else(Verdict::from, |()| Verdict::Pass)
 }
-fn change_dir(ctx: &Ctx) -> PathBuf {
+pub(crate) fn change_dir(ctx: &Ctx) -> PathBuf {
     ctx.top.join(".adlc/changes").join(ctx.folder)
 }
 fn changed(ctx: &Ctx) -> Result<Vec<String>, PackError> {

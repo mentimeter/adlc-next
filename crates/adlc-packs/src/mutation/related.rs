@@ -763,6 +763,14 @@ pub(crate) fn verified_kill(result: &Value, mutant: &Value) -> bool {
     if mutant["tests"] == "covering" && mutant["outcome"] == "killed" && mutant["carried"] != true {
         return super::coverage::verified(result, mutant);
     }
+    // A kill by a check of the run's own spec needs that check under this key and the line
+    // of the failed test that it stopped at.
+    if mutant["tests"] == "checks" && mutant["outcome"] == "killed" && mutant["carried"] != true {
+        return mutant["stoppedAt"].is_string()
+            && result["checksFirst"]
+                .as_array()
+                .is_some_and(|checks| checks.contains(&mutant["command"]));
+    }
     // An outcome of the switched build needs that build under this key.
     if (mutant["path"] == "switch" || mutant["path"] == "switch-whole") && mutant["carried"] != true
     {

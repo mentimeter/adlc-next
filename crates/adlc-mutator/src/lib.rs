@@ -253,6 +253,8 @@ pub enum TestSelection {
     Recheck,
     /// The units that cover the mutant's line killed the mutant.
     Covering,
+    /// A check of the run's own spec, which runs the same test runner, killed the mutant.
+    Checks,
 }
 pub trait Runner {
     fn run(&mut self, timeout: Duration) -> Result<RunResult, MutatorError>;

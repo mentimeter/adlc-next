@@ -428,10 +428,21 @@ fn scenario_with_usage(
                 .unwrap();
         let mutants = report["mutants"].as_array().unwrap();
         assert!(!mutants.is_empty());
+        // No related command: the selected command decides, or a check of the run's spec
+        // kills first with the line of its failed test (contract, "Mutation: the run's checks
+        // first").
+        let checks = report["checksFirst"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         assert!(
-            mutants
-                .iter()
-                .all(|m| m["tests"] == "selected" && m["command"] == command),
+            mutants.iter().all(|m| {
+                (m["tests"] == "selected" && m["command"] == command)
+                    || (m["tests"] == "checks"
+                        && m["outcome"] == "killed"
+                        && m["stoppedAt"].is_string()
+                        && checks.contains(&m["command"]))
+            }),
             "cargo test --test must fall back: {report}"
         );
     }

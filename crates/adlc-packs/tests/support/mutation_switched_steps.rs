@@ -505,7 +505,7 @@ fn a_classic_outcome_without_the_classic_baseline_is_not_reused() {
         }
     }
     // A recheck or a covering kill is a classic kill too, whatever its own records say.
-    for tests in ["recheck", "covering", "related"] {
+    for tests in ["recheck", "covering", "related", "checks"] {
         let mut kill = mutant("killed", Value::Null, false);
         kill["tests"] = json!(tests);
         assert!(!verified_kill(&result(Value::Null), &kill), "{tests}");

@@ -491,7 +491,7 @@ impl Runner for CommandRunner<'_> {
             return self.classify(&mutant.file, command, timeout);
         }
         let Some(recheck) = self.rechecks.by_id.get(&mutant.id).cloned() else {
-            return self.classify(&mutant.file, command, timeout);
+            return self.checks_first(&mutant.file, command, timeout);
         };
         if let Some(killed) = self.recheck(&recheck, timeout)? {
             return Ok(killed);
@@ -501,6 +501,34 @@ impl Runner for CommandRunner<'_> {
     }
 }
 impl CommandRunner<'_> {
+    /// Runs the run's own checks that run the same test runner before the full command
+    /// (contract, "Mutation: the run's checks first"). A check kills only as the covering
+    /// tests do: it stops at the failed-test line of a test that passed in the full
+    /// command's baseline, that test passes alone without the mutant and fails alone with it.
+    /// Without such a kill, the full command decides, with its full limit.
+    fn checks_first(
+        &mut self,
+        file: &str,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<RunResult, MutatorError> {
+        if self.rechecks.checks_first.is_empty() {
+            return self.classify(file, command, timeout);
+        }
+        let started = Instant::now();
+        for check in self.rechecks.checks_first.clone() {
+            let left = timeout.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            if self.covering(file, command, &check, left)? {
+                self.decided_by = Some((check, TestSelection::Checks));
+                return Ok(RunResult::Failed);
+            }
+        }
+        self.full(file, command)
+    }
+
     /// Runs the full command after a first phase, with `min(per-mutant limit, time left)`.
     /// A run that gets less than the limit and times out, or gets no time, is cut.
     fn full(&mut self, file: &str, command: &str) -> Result<RunResult, MutatorError> {
@@ -3033,6 +3061,8 @@ fn mutation_check(
             && cached
                 .as_ref()
                 .is_some_and(|saved| saved["classicNeeded"] == true);
+        // The checks of the run's own spec that run first on the classic path.
+        let checks_first = checks_first(ctx, &command);
         // The wall time that the runaway pause allows this key, from an earlier call.
         let runaway_allowed = cached
             .as_ref()
@@ -3047,7 +3077,7 @@ fn mutation_check(
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
-            "runawayAllowedMs":runaway_allowed
+            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
@@ -3323,6 +3353,7 @@ fn mutation_check(
                 limit,
                 deadline: Some(ctx.deadline),
                 subsets,
+                checks_first: checks_first.clone(),
                 ..Default::default()
             },
             decided_by: None,
@@ -3484,7 +3515,8 @@ fn mutation_check(
                 String::new()
             } else {
                 format!(" Ignored explanations: {}.", ignored.join(", "))
-            } + &coverage::summary(&result)
+            } + &checks_summary(&result)
+                + &coverage::summary(&result)
                 + &switched::summary(&result)
                 + &related::summary(&result)
         ),
@@ -3507,6 +3539,78 @@ fn mutation_check(
 const NO_MUTANT_LINES_SHOWN: usize = 20;
 /// The most paths that a `code-changed` refusal of `mutation` names.
 const CODE_CHANGED_SHOWN: usize = 20;
+
+/// The part of the step summary about the run's checks first. Empty when no check ran first.
+fn checks_summary(result: &Value) -> String {
+    let Some(checks) = result["checksFirst"]
+        .as_array()
+        .filter(|checks| !checks.is_empty())
+    else {
+        return String::new();
+    };
+    let killed = result["mutants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|mutant| mutant["tests"] == "checks" && mutant["outcome"] == "killed")
+        .count();
+    format!(
+        " Checks first: {killed} killed by {} of the run's own checks before the full command.",
+        checks.len()
+    )
+}
+
+/// The most checks of the run's own spec that run first for one mutant.
+const CHECKS_FIRST: usize = 8;
+
+/// The words of a command that runs one program with plain words: no quotes, operators,
+/// expansions or redirects, and no `--`. `None` for any other command.
+fn plain_words(command: &str) -> Option<Vec<String>> {
+    if command.contains(|c: char| "|&;<>()$`\\\"'*?[]{}~!#\n\r".contains(c)) {
+        return None;
+    }
+    let words = command::words(command);
+    (!words.iter().any(|word| word == "--")).then_some(words)
+}
+
+/// The test runner of a command: its first two words after any `NAME=value` words, such as
+/// `./runner test`.
+fn runner_of(words: &[String]) -> Option<&[String]> {
+    let start = words.iter().position(|word| !word.contains('='))?;
+    words.get(start..start + 2)
+}
+
+/// The `### Checks` commands of the run's spec that run first for a mutant on the classic
+/// path: each runs the same test runner as `command`, with plain words only (contract,
+/// "Mutation: the run's checks first"). Build ran each of them green. Empty when the spec
+/// cannot be read.
+fn checks_first(ctx: &Ctx, command: &str) -> Vec<String> {
+    fs::read_to_string(crate::steps::change_dir(ctx).join("spec.md"))
+        .map(|spec| checks_of_spec(&spec, command))
+        .unwrap_or_default()
+}
+
+/// The checks of the spec text `spec` that run first, as [`checks_first`] chooses them.
+fn checks_of_spec(spec: &str, command: &str) -> Vec<String> {
+    let Some(selected) = plain_words(command) else {
+        return Vec::new();
+    };
+    let Some(selected) = runner_of(&selected) else {
+        return Vec::new();
+    };
+    let Ok(spec) = adlc_ticket::spec::parse(spec) else {
+        return Vec::new();
+    };
+    let mut checks = Vec::new();
+    for check in spec.checks() {
+        let check = check.command.trim().to_owned();
+        let same = plain_words(&check).is_some_and(|words| runner_of(&words) == Some(selected));
+        if same && check != command && !checks.contains(&check) && checks.len() < CHECKS_FIRST {
+            checks.push(check);
+        }
+    }
+    checks
+}
 
 /// The not-run reason when changed executable code produced no mutant at all.
 /// Comment, blank, attribute, import and declaration-only changes hold no code, so they give no reason.

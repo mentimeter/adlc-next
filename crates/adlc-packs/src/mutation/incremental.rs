@@ -104,6 +104,9 @@ pub(crate) struct Rechecks {
     pub to_prove: BTreeMap<String, String>,
     /// The time that those proofs took. It is also a part of the time of each mutant.
     pub proof_time: Duration,
+    /// The checks of the run's own spec that run first for a mutant on the classic path. A
+    /// kill by one of them needs the proof of the covering tests.
+    pub checks_first: Vec<String>,
 }
 
 /// The recheck baselines of one call may use at most this share of the time left.

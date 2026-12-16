@@ -3760,7 +3760,7 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
+Each attempted mutant records `tests` (`related`, `selected`, `recheck`, `covering` or `checks`) and the command that decided
 its outcome.
 
 When no file of the call has a related command, `result.json` saves why under `relatedUnavailable`. The step summary
@@ -4276,6 +4276,40 @@ The checks are:
   checks.
 - `coverage_contract_matches_the_rust_pack` and `coverage_contract_names_its_checks` in
   [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
+
+#### Mutation: the run's checks first
+
+A mutant on the classic path can first run the run's own checks. These are the `### Checks` commands of the run's
+`spec.md`. Build ran each of them green, and a test-first test is often one of them. A check that kills the mutant
+saves the run of the full command.
+
+A check runs first only when all of these are true:
+
+- It runs the same test runner as the selected command. The runner is the first two words after any `NAME=value` words,
+  such as `cargo test`.
+- It and the selected command have plain words only: no quotes, operators, expansions, redirects or `--`.
+- It is not the selected command itself.
+- At most 8 checks run first, in spec order, without duplicates.
+
+The eligible checks of a call are saved in `result.json` under `checksFirst`. A mutant that has covering tests or a
+recheck does not run them.
+
+A check only kills. It kills under the same rules as the covering tests in "Mutation: covering tests". The run stops at
+the failed-test line of a test that passed in the full command's baseline. That test passes alone on the unmutated tree
+and fails alone with the mutant. The kill records `tests: "checks"`, the check as its command and `stoppedAt`. Without
+such a kill, the full command runs with `min(per-mutant limit, time left)` and decides the outcome. The checks share
+one per-mutant limit.
+
+A kill by a check counts as verified only when `checksFirst` of the same key names its command and the kill names a
+failed test. The step summary then adds `Checks first: <n> killed by <m> of the run's own checks before the full
+command.`
+
+These tests pin this behaviour:
+
+- `the_checks_that_run_first_run_the_selected_test_runner_with_plain_words` in
+  [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
+- `a_check_of_the_run_kills_a_mutant_before_the_full_command_with_the_proof_of_the_covering_tests` in
+  [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs).
 
 #### Mutation: carry-over
 
