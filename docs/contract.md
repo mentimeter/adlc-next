@@ -12739,6 +12739,8 @@ then send one work frame after preflight, before its final reply. A work frame i
 
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
+- `done` sends its work frame as soon as it knows the open step and the step budget. This is before the clean-tree
+  check and before the check of existing tests.
 
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.

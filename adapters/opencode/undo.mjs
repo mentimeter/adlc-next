@@ -150,14 +150,16 @@ export function plugin(ctx, url, shared = {}) {
 // never answers; when it runs out, the waiting request has missed its limit.
 const FIRST_ANSWER = 60000;
 
-// Keep usage, turn ends, and other workflow calls on the main process. Only quick checks
-// can pass a request that announced an extended limit.
+// Keep usage, turn ends, and other workflow calls on the main process. A quick check goes to a second process
+// while the main process holds any request that is not a quick check, so a long done cannot hold up the tool
+// checks of parallel subagents, even before done announces its limit.
+const quickCheck = (op, args = {}) => op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
 function coreRouter(bin, opts, wakes, notices, signal) {
   const main = coreConnection(bin, opts, notices, signal, wakes);
   let quick, serial = 0;
   const connection = (op, args = {}) => {
-    const check = op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
-    if (check && (main.pending.values().next().value?.budgetPhase > 0 || quick?.pending.size)) {
+    const busy = [...main.pending.values()].some(p => !p.check);
+    if (quickCheck(op, args) && (busy || quick?.pending.size)) {
       quick ??= coreConnection(bin, opts, notices, signal);
       return quick.connection();
     }
@@ -171,7 +173,7 @@ function coreRouter(bin, opts, wakes, notices, signal) {
       const id = ++serial, { pending } = c;
       return await new Promise((resolve, reject) => {
         pending.set(id, {
-          op, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000,
+          op, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000, check: quickCheck(op, args),
           canPublish: /^(start|done)$/.test(op),
         });
         if (pending.size === 1) c.arm();

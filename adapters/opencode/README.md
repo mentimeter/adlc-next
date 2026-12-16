@@ -50,12 +50,13 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 
 ### When the core is not available
 
-The plugin starts a second `serve` process on demand when a request on the first process announces an extended time
-limit. The second process handles tool checks, status calls and undo checks during that wait. Usage reports, turn ends
-and undo events stay on the first process.
+The plugin starts a second `serve` process on demand while the first process holds a request that is not a quick
+check. A quick check is a tool check, a status call or an undo check. The second process handles quick checks during
+that wait, also before the request announces its time limit. Usage reports, turn ends and undo events stay on the first
+process.
 
-The second process stays open until the plugin closes. When the extended request ends and the second process has
-answered its pending calls, new requests go to the first process again.
+The second process stays open until the plugin closes. When the first process holds only quick checks and the second
+process has answered its pending calls, new requests go to the first process again.
 
 If the core cannot start, stops, or sends an invalid reply:
 

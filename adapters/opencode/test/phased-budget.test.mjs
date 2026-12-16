@@ -19,7 +19,7 @@ async function exercise(t, mode, scenario) {
   await copyFile(new URL("../undo.mjs", import.meta.url), join(dir, "undo.mjs"));
   await copyFile(new URL("../lifecycle.mjs", import.meta.url), join(dir, "lifecycle.mjs"));
   const closed = [];
-  const budget = Promise.withResolvers();
+  const budget = Promise.withResolvers(), sentDone = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, mode, ...args], opts);
     if (mode === "slow-done" && closed.length === 0) {
@@ -27,6 +27,15 @@ async function exercise(t, mode, scenario) {
       lines.on("line", line => {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
       });
+    }
+    // The core reads its input in order, so a request written after done waits for done on this process.
+    if (mode === "slow-done-unbudgeted" && closed.length === 0) {
+      const write = child.stdin.write.bind(child.stdin);
+      child.stdin.write = (line, ...rest) => {
+        const ok = write(line, ...rest);
+        if (JSON.parse(line).op === "done") sentDone.resolve();
+        return ok;
+      };
     }
     closed.push(new Promise(resolve => child.once("close", resolve)));
     return child;
@@ -36,7 +45,8 @@ async function exercise(t, mode, scenario) {
   let cleanup;
   try {
     cleanup = await (await import(pathToFileURL(entry).href)).default.setup(fake.ctx);
-    if (scenario) return await scenario(fake, budget.promise, () => closed.length);
+    const signal = mode === "slow-done-unbudgeted" ? sentDone.promise : budget.promise;
+    if (scenario) return await scenario(fake, signal, () => closed.length);
     return await fake.drive({ args: { action: "start", request: "Edit README.md" } });
   } finally {
     fake.stop();
@@ -61,8 +71,9 @@ for (const mode of ["stage-after-publication", "stage-and-phase", "unknown-stage
   });
 }
 
-test("a long done does not hold up tool checks or status", async t => {
-  await exercise(t, "slow-done", async (fake, budget, serveSpawns) => {
+// `slow-done` announces its limit before it waits; `slow-done-unbudgeted` waits before any frame.
+for (const mode of ["slow-done", "slow-done-unbudgeted"]) test(`${mode}: a long done does not hold up tool checks or status`, async t => {
+  await exercise(t, mode, async (fake, budget, serveSpawns) => {
     const status = session => fake.drive({ session, args: { action: "status" } });
     assert.equal((await status("main")).result.ok, true);
     assert.equal(serveSpawns(), 1);
@@ -84,3 +95,4 @@ test("a long done does not hold up tool checks or status", async t => {
     assert.equal((await done).result.ok, true);
   });
 });
+

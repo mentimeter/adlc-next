@@ -95,7 +95,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       await new Promise(resolve => setTimeout(resolve, 200));
       sendBudget(r.id, mode === "late-budget" ? 600000 : 0);
       if (mode === "late-budget") await new Promise(resolve => setTimeout(resolve, 800));
-    } else if (mode !== "late-done") sendBudget(r.id, 600000);
+    } else if (mode !== "late-done" && mode !== "slow-done-unbudgeted") sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
   }
   if (mode === "late-approve" && r.op === "approve") await new Promise(resolve => setTimeout(resolve, 250));
