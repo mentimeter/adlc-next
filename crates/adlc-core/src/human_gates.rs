@@ -721,9 +721,11 @@ pub(crate) fn notice(repo: &Repo, st: &RunState) -> Option<String> {
 struct PolicySettler<'a> {
     engine: &'a Engine,
     policy: &'a Policy,
-    /// The end of the model approver's time. Only `done` asks the model approver.
-    deadline: Option<std::time::Instant>,
-    provider: Option<&'a dyn adlc_models::Provider>,
+    /// The harness route of the model approver. Only `done` asks the model approver.
+    done: Option<&'a crate::signals::harness_judge::AfterDone>,
+    /// The `judge-dispatch` refusal of the first approver packet that this settlement wrote.
+    /// The reply carries it, and the question waits for the subagent's reply.
+    dispatch: Option<Refusal>,
     /// The approver of the decision that `choose` returned.
     approver: adlc_evidence::Approver,
     /// The questions that wait for the model approver in a later `done`.
@@ -763,22 +765,29 @@ impl PolicySettler<'_> {
         if crate::approver::escalated(repo, st, &q.id) {
             return Choice::Leave;
         }
-        let Some(deadline) = self.deadline else {
+        // One approver dispatch for each reply: a later question waits for the next `done`.
+        let Some(done) = self.done.filter(|_| self.dispatch.is_none()) else {
             self.pending.push(q.id.clone());
             return Choice::Leave;
         };
-        match crate::approver::decide(repo, st, self.provider, deadline, &packet()) {
-            crate::approver::Verdict::Approve => {
+        match crate::approver::decide(repo, st, done, &q.id, &packet()) {
+            Ok(crate::approver::Verdict::Approve) => {
                 self.approver = adlc_evidence::Approver::Model;
                 choice
             }
-            crate::approver::Verdict::Later => {
-                self.pending.push(q.id.clone());
-                Choice::Leave
-            }
-            crate::approver::Verdict::Escalate(cause) => {
+            Ok(crate::approver::Verdict::Escalate(cause)) => {
                 if let Err(refusal) = crate::approver::log_escalation(repo, st, &q.id, gates, cause)
                 {
+                    self.unrecorded.get_or_insert(refusal);
+                }
+                Choice::Leave
+            }
+            // The question waits for the approver's reply in the next `done`.
+            Err(refusal) => {
+                self.pending.push(q.id.clone());
+                if refusal.code == "judge-dispatch" {
+                    self.dispatch = Some(refusal);
+                } else {
                     self.unrecorded.get_or_insert(refusal);
                 }
                 Choice::Leave
@@ -1143,14 +1152,15 @@ impl Engine {
     }
 
     /// Settles the open questions that the human gate policy decides. Returns whether
-    /// the state changed. Real runs only. `deadline` is set only in `done`: only then
-    /// does the model approver decide what a grant opens. An escalation that the run log
-    /// cannot record is an error, after the rest of the settlement.
+    /// the state changed. Real runs only. `done` is set only in `done`: only then does the
+    /// model approver decide what a grant opens. An escalation that the run log cannot
+    /// record is an error, after the rest of the settlement. So is the `judge-dispatch`
+    /// refusal of a new approver packet, which the reply carries without undoing the step.
     pub(crate) fn settle_policy(
         &self,
         repo: &Repo,
         st: &mut RunState,
-        deadline: Option<std::time::Instant>,
+        done: Option<&crate::signals::harness_judge::AfterDone>,
     ) -> Result<bool, Refusal> {
         if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
             return Ok(false);
@@ -1166,19 +1176,15 @@ impl Engine {
         let before = st.answers.len();
         let mut pending = Vec::new();
         let mut unrecorded = None;
+        let mut dispatch = None;
         if st.questions.iter().any(|q| {
             q.id.starts_with("approval-") || q.id.starts_with("not-run-") || gate(&q.id).is_some()
         }) {
-            let provider = deadline.and_then(|deadline| {
-                adlc_models::GatewayProvider::from_env()
-                    .ok()
-                    .map(|provider| provider.with_deadline(deadline))
-            });
             let mut settler = PolicySettler {
                 engine: self,
                 policy: &policy,
-                deadline,
-                provider: provider.as_ref().map(|p| p as &dyn adlc_models::Provider),
+                done,
+                dispatch: None,
                 approver: adlc_evidence::Approver::Rules,
                 pending: Vec::new(),
                 unrecorded: None,
@@ -1189,13 +1195,15 @@ impl Engine {
             self.settle(repo, st, &mut settler);
             pending = settler.pending;
             unrecorded = settler.unrecorded;
+            dispatch = settler.dispatch;
         }
         let changed = st.answers.len() != before;
         if changed && st.status == RunStatus::Open && st.questions.is_empty() {
             st.waiting_for = state::WaitingFor::Agent;
         }
         // `onPersonNeeded: stop`: a run that needs a person stops instead of waiting.
-        // A question that waits for the model approver in `done` does not need a person yet.
+        // A question that waits for the model approver, in this `done` or the next, does not
+        // need a person yet.
         if policy.table.on_person_needed == adlc_signals::gates::OnPersonNeeded::Stop
             && st.status == RunStatus::Open
             && let Some(q) = st.questions.first().cloned()
@@ -1205,7 +1213,10 @@ impl Engine {
             stop_for_person(repo, st, &q, &gates);
             return unrecorded.map_or(Ok(true), Err);
         }
-        unrecorded.map_or(Ok(changed), Err)
+        match unrecorded.or(dispatch) {
+            Some(refusal) => Err(refusal),
+            None => Ok(changed),
+        }
     }
 }
 
@@ -1386,8 +1397,8 @@ mod tests {
         let mut settler = PolicySettler {
             engine: &engine,
             policy: &policy,
-            deadline: None,
-            provider: None,
+            done: None,
+            dispatch: None,
             approver: adlc_evidence::Approver::Rules,
             pending: Vec::new(),
             unrecorded: None,
@@ -1434,8 +1445,8 @@ mod tests {
         let mut settler = PolicySettler {
             engine: &engine,
             policy: &policy,
-            deadline: None,
-            provider: None,
+            done: None,
+            dispatch: None,
             approver: adlc_evidence::Approver::Rules,
             pending: Vec::new(),
             unrecorded: None,
@@ -1612,8 +1623,8 @@ mod tests {
             inner: PolicySettler {
                 engine: &engine,
                 policy: &policy,
-                deadline: None,
-                provider: None,
+                done: None,
+                dispatch: None,
                 approver: adlc_evidence::Approver::Rules,
                 pending: Vec::new(),
                 unrecorded: None,

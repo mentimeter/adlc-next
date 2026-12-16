@@ -49,8 +49,16 @@ impl Engine {
                 ));
             }
         };
-        let eval_deadline =
-            (op == "done").then(|| std::time::Instant::now() + crate::eval::OWNER_SETTLE_LIMIT);
+        // The harness replies of the packet-only roles that settle after `done` (contract §7.2,
+        // "The model approver", and §7.5). Read before any state changes, so a bad shape
+        // refuses with nothing to undo.
+        let done_replies = (op == "done")
+            .then(|| {
+                crate::signals::harness_judge::replies(
+                    obj.get(crate::signals::harness_judge::REPLIES_FIELD),
+                )
+            })
+            .transpose()?;
         if let Some(reply) = self.adapter_handle(op, obj, &session, announce) {
             return reply;
         }
@@ -737,9 +745,6 @@ impl Engine {
                     .as_ref()
                     .is_some_and(|mode| mode.owner_model_pending(&st)) =>
             {
-                announce(ReplyBudget::Work(
-                    crate::eval::OWNER_SETTLE_LIMIT + Duration::from_secs(10),
-                ));
                 self.packet(&st, &repo)
             }
             "done" if refresh_approval && !st.questions.is_empty() => {
@@ -794,9 +799,19 @@ impl Engine {
         let hygiene_refusal = result.as_ref().is_err_and(|refusal| {
             matches!(refusal.code, "plan-extra-files" | "plan-folder-unreadable")
         });
+        let after_done = done_replies.map(|replies| {
+            crate::signals::harness_judge::AfterDone::new(
+                &st.session,
+                &repo.common_dir,
+                self.open_step(&st, &repo).map_or("done", |step| step.id),
+                &st.capabilities,
+                adapter::parse_harness(st.harness.as_ref()).unwrap_or(None),
+                replies,
+            )
+        });
         let (settled, settle_error) = match &self.eval {
             _ if judge_timeout || hygiene_refusal => (false, None),
-            Some(mode) => self.settle_eval_reporting(&repo, &mut st, mode, eval_deadline),
+            Some(mode) => self.settle_eval_reporting(&repo, &mut st, mode, after_done.as_ref()),
             None => (false, None),
         };
         // The human gate policy settles its gates in a real run (contract §12).
@@ -810,9 +825,11 @@ impl Engine {
             && !(judge_timeout || hygiene_refusal)
             && (result.is_ok() || waiting_done)
         {
-            match self.settle_policy(&repo, &mut st, eval_deadline) {
+            match self.settle_policy(&repo, &mut st, after_done.as_ref()) {
                 Ok(settled) => (settled, None),
-                // The model approver escalated, but the log cannot make it final.
+                // The model approver escalated, but the log cannot make it final. Or its
+                // packet waits for a harness dispatch: the reply carries that refusal, and
+                // the step that passed stays passed.
                 Err(refusal) => (true, Some(refusal)),
             }
         } else {
@@ -827,6 +844,8 @@ impl Engine {
         // packet request, as if the packet itself had refused.
         let result = match (result, settle_error) {
             (Ok(_), Some(refusal)) if matches!(op, "next" | "done" | "answer") => Err(refusal),
+            // An eval-owner packet waits for its dispatch, whatever the step replied.
+            (_, Some(refusal)) if refusal.code == "judge-dispatch" => Err(refusal),
             (result, _) => result,
         };
         if st.open != original.open {

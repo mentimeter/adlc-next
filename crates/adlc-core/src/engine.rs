@@ -250,7 +250,6 @@ fn done_reply_budget(
     commands: Duration,
     judge: Duration,
     review_available: bool,
-    owner: Duration,
     closes_run: bool,
 ) -> Option<Duration> {
     if step == "pull-request" {
@@ -262,9 +261,8 @@ fn done_reply_budget(
         "advisory-check" => crate::advisory_step::BUDGET,
         _ => Duration::ZERO,
     };
-    // A passing step may then judge the diff. The eval owner deadline starts at
-    // request entry, so it overlaps this work.
-    let budget = (check + judge).max(owner);
+    // A passing step may then judge the diff.
+    let budget = check + judge;
     (!budget.is_zero() || closes_run).then(|| budget + DONE_REPLY_MARGIN)
 }
 
@@ -2712,22 +2710,15 @@ mod tests {
             Duration::from_secs(3600),
         ] {
             assert_eq!(
-                done_reply_budget(
-                    "static-checks",
-                    commands,
-                    Duration::ZERO,
-                    false,
-                    Duration::ZERO,
-                    false
-                ),
+                done_reply_budget("static-checks", commands, Duration::ZERO, false, false),
                 Some(commands + margin)
             );
             assert_eq!(
-                done_reply_budget("build", commands, judge, true, Duration::ZERO, false),
+                done_reply_budget("build", commands, judge, true, false),
                 Some(commands + judge + margin)
             );
             assert_eq!(
-                done_reply_budget("review", commands, judge, true, Duration::ZERO, true),
+                done_reply_budget("review", commands, judge, true, true),
                 Some(review + judge + margin)
             );
             // A premortem makes no model call, so it needs no time of its own.

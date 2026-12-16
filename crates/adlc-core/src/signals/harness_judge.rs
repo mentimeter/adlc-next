@@ -167,6 +167,127 @@ impl HarnessJudge {
     fn path(&self, id: &str) -> PathBuf {
         self.folder.join(format!("{id}.txt"))
     }
+
+    /// Ask another packet-only role through the harness, with the same one try per packet as
+    /// the judge: the reply for this exact packet, a spent try, or a `judge-dispatch` refusal
+    /// once the packet file is written. `what` names the question for the refusal, and
+    /// `otherwise` says what the core does without a reply.
+    pub(crate) fn ask(&self, text: &str, what: &str, otherwise: &str) -> Result<Asked, Refusal> {
+        let id = packet_id(text);
+        let path = self.path(&id);
+        if let Some(reply) = self.replies.get(&id) {
+            let _ = std::fs::remove_file(&path);
+            return Ok(if reply.trim().is_empty() {
+                Asked::Missing
+            } else {
+                Asked::Reply(reply.clone())
+            });
+        }
+        if path.is_file() {
+            let _ = std::fs::remove_file(&path);
+            return Ok(Asked::Missing);
+        }
+        std::fs::create_dir_all(&self.folder)
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|error| {
+                Refusal::new(
+                    "signals-state",
+                    format!("Cannot write the packet {}: {error}.", path.display()),
+                    format!(
+                        "Make the Git common directory writable, then call {} again.",
+                        self.verb
+                    ),
+                )
+            })?;
+        let brief = format!(
+            "Read the file {} and follow it. Return only the JSON object that it asks for, with no other text. Do not run commands. Do not change any file.",
+            path.display()
+        );
+        Err(Refusal::new(
+            "judge-dispatch",
+            format!("{what} goes through the harness."),
+            format!(
+                "Dispatch refusal.dispatch to a subagent once. Then call {verb} again with `{REPLIES_FIELD}` set to {{\"{id}\": \"<the subagent's reply text>\"}}. Keep each earlier judge reply of this {verb} in the same object. If the subagent fails, times out or refuses, pass empty text for {id}; {otherwise} The subagent gets one try: a repeat without this reply counts as a failure.",
+                verb = self.verb,
+            ),
+        )
+        .with_dispatch((self.dispatch)(&brief)))
+    }
+}
+
+/// What [`HarnessJudge::ask`] found for one packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Asked {
+    /// The subagent's reply text. The core checks it itself.
+    Reply(String),
+    /// The try is spent: the reply is empty, or a repeat came without it.
+    Missing,
+}
+
+/// The harness route of the packet-only roles that settle after `done` (contract 7.2, "The
+/// model approver", and 7.5, "Owner-model answers"). One exists for each `done`.
+pub(crate) struct AfterDone {
+    /// Whether the adapter reports `judgeDispatch`. Without it, no role here gets an answer.
+    pub(crate) dispatch: bool,
+    replies: BTreeMap<String, String>,
+    session: String,
+    common_dir: PathBuf,
+    /// The open step when the settlement runs, for the dispatch title.
+    step: String,
+    harness: Option<adlc_models::Harness>,
+    model_per_dispatch: bool,
+}
+
+impl AfterDone {
+    pub(crate) fn new(
+        session: &str,
+        common_dir: &Path,
+        step: &str,
+        capabilities: &BTreeMap<String, bool>,
+        harness: Option<adlc_models::Harness>,
+        replies: BTreeMap<String, String>,
+    ) -> Self {
+        Self {
+            dispatch: capabilities.get("judgeDispatch") == Some(&true),
+            replies,
+            session: session.to_string(),
+            common_dir: common_dir.to_path_buf(),
+            step: step.to_string(),
+            harness,
+            model_per_dispatch: capabilities.get("modelPerDispatch") == Some(&true),
+        }
+    }
+
+    /// The harness judge of `role`. With `modelPerDispatch`, its dispatch names `model`;
+    /// otherwise the harness runs it on a model that it chooses (contract 8).
+    pub(crate) fn judge(
+        &self,
+        role: &'static str,
+        model: Option<adlc_models::Resolution>,
+    ) -> HarnessJudge {
+        let harness = self.harness.clone();
+        let model = model.filter(|_| self.model_per_dispatch);
+        let step = self.step.clone();
+        let dispatch = move |brief: &str| {
+            let mut dispatch = match &model {
+                Some(model) => model.dispatch(brief, harness.as_ref()),
+                None => adlc_models::harness_dispatch(harness.as_ref(), role, None, None, brief),
+            };
+            dispatch["title"] = serde_json::json!(crate::session_title::dispatch_title(
+                &step,
+                role,
+                crate::session_title::Marks::default()
+            ));
+            dispatch
+        };
+        HarnessJudge::new(
+            &self.common_dir,
+            &self.session,
+            "done",
+            self.replies.clone(),
+            Box::new(dispatch),
+        )
+    }
 }
 
 /// Where a harness judge answers: the `start` judgments, or the diff judgment at `done` after

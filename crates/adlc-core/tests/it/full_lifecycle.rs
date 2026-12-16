@@ -39,6 +39,16 @@ fn ask(serve: &mut Serve, judge: &mut HarnessJudge, op: &str) -> Value {
         .ask(&request.to_string(), Duration::from_secs(180))
         .unwrap()
 }
+fn ask_with(serve: &mut Serve, op: &str, extra: Value) -> Value {
+    let mut request =
+        json!({"id":op,"session":"lifecycle","op":op,"request":"Charge freight at weight 30"});
+    for (key, value) in extra.as_object().unwrap() {
+        request[key] = value.clone();
+    }
+    serve
+        .ask(&request.to_string(), Duration::from_secs(180))
+        .unwrap()
+}
 /// `done`, with the review subagents answering each review dispatch from the gateway stub.
 fn done_reviewed(serve: &mut Serve, judge: &mut HarnessJudge, top: &Path, gateway: &str) -> Value {
     loop {
@@ -151,15 +161,12 @@ fn scenario_with_usage(
     let mut judge = HarnessJudge::answering([
         json!({"verdicts":[{"signal":"behavior-change","verdict":"add","reason":"Synthetic behavior change"},{"signal":"unclear-request","verdict":if unclear { "add" } else { "none" },"reason":"Synthetic boundary choice"}]}),
     ]);
-    let mut replies = vec![
+    let replies = vec![
         reply(
             json!({"findings":if pack == "rust" { json!([{"severity":"medium","path":source,"line":13,"text":"Check synthetic boundary"}]) } else { json!([]) }}),
         ),
         reply(json!({"findings":[]})),
     ];
-    if owner_model {
-        replies.insert(0, reply(json!({"answer":"Yes"})));
-    }
     let models = Stub::start(replies);
     let settings = repo.0.join(".git/settings.json");
     std::fs::write(&settings, json!({"pullRequest":{"hold":held}}).to_string()).unwrap();
@@ -243,7 +250,30 @@ fn scenario_with_usage(
             support::planning::commit_after_refusal(&repo.0, &first),
             "{first}"
         );
-        let questioned = ask(&mut serve, &mut judge, "done");
+        let questioned = if owner_model {
+            // Play the eval owner's subagent, then repeat done with its reply.
+            let dispatched = ask_with(&mut serve, "done", json!({}));
+            assert_eq!(
+                dispatched["refusal"]["code"], "judge-dispatch",
+                "{dispatched}"
+            );
+            let brief = dispatched["refusal"]["dispatch"]["brief"].as_str().unwrap();
+            let file = brief
+                .split_once("Read the file ")
+                .and_then(|(_, rest)| rest.split_once(" and follow it."))
+                .map(|(path, _)| std::path::PathBuf::from(path))
+                .unwrap();
+            let text = std::fs::read_to_string(&file).unwrap();
+            assert!(text.contains("Preserve the requested freight boundary."));
+            let id = file.file_stem().unwrap().to_str().unwrap().to_owned();
+            ask_with(
+                &mut serve,
+                "done",
+                json!({"judgeReplies":{id: json!({"answer":"Yes"}).to_string()}}),
+            )
+        } else {
+            ask(&mut serve, &mut judge, "done")
+        };
         assert_eq!(questioned["step"], "questions", "{questioned}");
         assert_eq!(questioned["waitingFor"], "agent", "{questioned}");
         assert!(questioned["questions"].is_null(), "{questioned}");

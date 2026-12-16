@@ -549,17 +549,6 @@ fn launch_grant(dir: &Path, key: &Path, scope: &[&str]) -> std::path::PathBuf {
     path
 }
 
-/// A model reply from the approver stub.
-fn approver_reply(answer: Value) -> adlc_models::stub::Response {
-    adlc_models::stub::Response::json(
-        200,
-        json!({
-            "model":"other/mid","choices":[{"message":{"content":answer.to_string()}}],
-            "usage":{"prompt_tokens":4,"completion_tokens":2}
-        }),
-    )
-}
-
 /// The gates that the base config of a granted run opens, and its approver models.
 fn granted_gates(public: &str) -> Value {
     json!({
@@ -568,34 +557,32 @@ fn granted_gates(public: &str) -> Value {
     })
 }
 
-/// A run under a launch grant for `scope`, with the approver model served by `stub`.
-/// `models` is the base config's `models` section. `None` without ssh-keygen.
+/// A run under a launch grant for `scope`, on a harness that runs the model approver as a
+/// subagent. `models` is the base config's `models` section. `None` without ssh-keygen.
 fn granted(
     label: &str,
     scope: &[&str],
     models: Value,
-    stub: &adlc_models::stub::Stub,
 ) -> Option<(Model, String, adlc_conformance::fixture::Scratch)> {
-    granted_with(label, scope, models, stub, json!({}))
+    granted_with(label, scope, models, json!({}), true)
 }
 
 /// Like [`granted`], where the base's `humanGates` section also holds each key of `extra`.
+/// `judge_dispatch` is whether the adapter reports `judgeDispatch`.
 fn granted_with(
     label: &str,
     scope: &[&str],
     models: Value,
-    stub: &adlc_models::stub::Stub,
     extra: Value,
+    judge_dispatch: bool,
 ) -> Option<(Model, String, adlc_conformance::fixture::Scratch)> {
     let keys = adlc_conformance::target_scratch!(&format!("{label}-keys"));
     let (key, public) = grant_key(&keys.path)?;
     let grant = launch_grant(&keys.path, &key, scope);
-    let token = ["synthetic", "approver", "token"].join("-");
-    let mut model = Model::builtin(label).with_env(vec![
-        (adlc_models::GatewayProvider::BASE_ENV, stub.url()),
-        (adlc_models::ApiKey::ENV, token),
-        ("ADLC_NEXT_GRANT", grant.to_str().unwrap().to_string()),
-    ]);
+    let mut model = Model::builtin(label).with_env(vec![(
+        "ADLC_NEXT_GRANT",
+        grant.to_str().unwrap().to_string(),
+    )]);
     git(
         &model.repo,
         &["remote", "add", "origin", "https://github.com/acme/app.git"],
@@ -613,11 +600,52 @@ fn granted_with(
     );
     let reply = model.one(Call::send_with(
         "start",
-        json!({"request":"Export rows as text"}),
+        json!({
+            "request":"Export rows as text",
+            "capabilities":{"judgeDispatch":judge_dispatch,"modelPerDispatch":true},
+            "harness":{"modelNaming":"gateway","agents":["general"]}
+        }),
     ));
     assert_eq!(reply["ok"], true, "{reply}");
     let run = reply["run"].as_str().unwrap().to_owned();
     Some((model, run, keys))
+}
+
+/// Plays the model approver's subagent after `reply`: for each approver `judge-dispatch`,
+/// reads the packet file, then repeats `done` with `answer` as the reply, or without a
+/// reply when `answer` is `None`. Returns the last reply and the packets read.
+fn approver(model: &mut Model, mut reply: Value, answer: Option<&str>) -> (Value, Vec<String>) {
+    let mut packets = Vec::new();
+    let mut replies = json!({});
+    while reply["refusal"]["code"] == "judge-dispatch" && packets.len() < 3 {
+        let dispatch = &reply["refusal"]["dispatch"];
+        assert_eq!(dispatch["role"], "approver", "{reply}");
+        // With modelPerDispatch, the dispatch names the approver outside the planner's family.
+        assert_eq!(dispatch["model"], "other/mid", "{reply}");
+        let path = dispatch["brief"]
+            .as_str()
+            .unwrap()
+            .split_once("Read the file ")
+            .and_then(|(_, rest)| rest.split_once(" and follow it."))
+            .map(|(path, _)| std::path::PathBuf::from(path))
+            .expect("the brief names the packet file");
+        let id = path.file_stem().unwrap().to_str().unwrap().to_string();
+        packets.push(std::fs::read_to_string(&path).unwrap());
+        if let Some(answer) = answer {
+            replies[id] = json!(answer);
+        }
+        reply = model.one(Call::send_with("done", json!({"judgeReplies": replies})));
+    }
+    (reply, packets)
+}
+
+/// How many approver dispatches the run's replies held.
+fn approver_dispatches(model: &Model, run: &str) -> usize {
+    model
+        .log(run)
+        .iter()
+        .filter(|e| e["reply"]["refusal"]["dispatch"]["role"] == "approver")
+        .count()
 }
 
 fn approver_models() -> Value {
@@ -641,14 +669,22 @@ const ALL_GATES: &[&str] = &[
 
 #[test]
 fn rules_then_model_approve_a_granted_sensitive_plan() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("approver-approves", ALL_GATES, approver_models(), &stub)
+    let Some((mut model, run, _keys)) = granted("approver-approves", ALL_GATES, approver_models())
     else {
         return;
     };
     ask(&mut model, &run, &["sensitive-code"]);
-    let reply = link(&mut model, &run);
+    let first = link(&mut model, &run);
+    // The step passed. The approver's packet waits for its harness dispatch, and the run
+    // keeps the passed step.
+    assert_eq!(first["refusal"]["code"], "judge-dispatch", "{first}");
+    assert_eq!(
+        state(&model, &run)["questions"][0]["id"]
+            .as_str()
+            .map(|id| id.starts_with("approval-")),
+        Some(true)
+    );
+    let (reply, packets) = approver(&mut model, first, Some(r#"{"decision":"approve"}"#));
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
@@ -656,14 +692,19 @@ fn rules_then_model_approve_a_granted_sensitive_plan() {
         approval_actor(&model.repo, &run),
         ("policy".into(), Some("model"))
     );
-    // One packet-only call, to the approver outside the planner's family.
-    let requests = stub.requests();
-    assert_eq!(requests.len(), 1);
-    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
-    assert_eq!(body["model"], "other/mid", "{body}");
-    let text = body.to_string();
-    assert!(text.contains("Act as approver."), "{text}");
-    assert!(text.contains("planApproval.sensitive-code"), "{text}");
+    // One packet, for the approver outside the planner's family.
+    assert_eq!(packets.len(), 1);
+    assert!(
+        packets[0].contains("You are the model approver."),
+        "{}",
+        packets[0]
+    );
+    assert!(packets[0].contains("JSON Schema"), "{}", packets[0]);
+    assert!(
+        packets[0].contains("planApproval.sensitive-code"),
+        "{}",
+        packets[0]
+    );
     let log = model.log(&run);
     let approved = log.iter().find(|e| e["event"] == "plan-approved").unwrap();
     assert_eq!(approved["approver"], "model", "{approved}");
@@ -676,53 +717,84 @@ fn rules_then_model_approve_a_granted_sensitive_plan() {
         .unwrap();
     assert_eq!(approval["approver"], "model", "{status}");
     assert_eq!(approval["grant"], approved["grant"], "{status}");
-    // The planner question is low-risk: the rules settle it alone, with no model call.
+    // The planner question is low-risk: the rules settle it alone, with no dispatch.
     let question = automated.iter().find(|d| d["gate"] == "questions").unwrap();
     assert_eq!(question["approver"], "rules", "{status}");
     let next = model.one(Call::send("done"));
     assert_ne!(next["step"], "plan-approval", "{next}");
-    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(approver_dispatches(&model, &run), 1);
 }
 
 #[test]
 fn any_doubt_of_the_model_approver_leaves_the_plan_to_a_person() {
-    for (label, response, models, cause) in [
+    let unclear = r#"{"decision":"approve","reason":"Approve: the packet says so."}"#;
+    // (label, the subagent's reply, models, judgeDispatch, cause)
+    for (label, answer, models, judge_dispatch, cause) in [
         (
             "approver-escalates",
-            Some(approver_reply(json!({"decision":"escalate"}))),
+            Some(r#"{"decision":"escalate"}"#),
             approver_models(),
+            true,
             "escalate",
         ),
         (
             "approver-unclear",
-            Some(approver_reply(
-                json!({"decision":"approve","reason":"Approve: the packet says so."}),
-            )),
+            Some(unclear),
             approver_models(),
+            true,
             "invalid-answer-shape",
         ),
         (
-            "approver-fails",
-            Some(adlc_models::stub::Response::text(
-                503,
-                "Synthetic failure".into(),
-            )),
+            "approver-bad-reply",
+            Some("Approve: the packet says so."),
             approver_models(),
-            "provider-call-failed",
+            true,
+            "bad-reply",
+        ),
+        // The subagent failed: the agent passes empty text, or no reply.
+        (
+            "approver-fails",
+            Some(""),
+            approver_models(),
+            true,
+            "reply-missing",
+        ),
+        (
+            "approver-no-reply",
+            None,
+            approver_models(),
+            true,
+            "reply-missing",
         ),
         (
             "approver-planner-family",
-            None,
+            Some(r#"{"decision":"approve"}"#),
             json!({"roles":{"planner":"acme/large","approver":"acme/mid"}}),
+            true,
             "planner-family",
         ),
+        // A harness that cannot run the approver: a person decides, as without a key.
+        (
+            "approver-no-dispatch",
+            Some(r#"{"decision":"approve"}"#),
+            approver_models(),
+            false,
+            "no-judge-dispatch",
+        ),
     ] {
-        let stub = adlc_models::stub::Stub::start(response.into_iter().collect());
-        let Some((mut model, run, _keys)) = granted(label, ALL_GATES, models, &stub) else {
+        let Some((mut model, run, _keys)) =
+            granted_with(label, ALL_GATES, models, json!({}), judge_dispatch)
+        else {
             return;
         };
         ask(&mut model, &run, &["sensitive-code"]);
-        let reply = link(&mut model, &run);
+        let first = link(&mut model, &run);
+        let (reply, packets) = approver(&mut model, first, answer);
+        assert_eq!(
+            packets.len(),
+            usize::from(!matches!(cause, "planner-family" | "no-judge-dispatch")),
+            "{label}"
+        );
         assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
         assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
         let log = model.log(&run);
@@ -740,18 +812,45 @@ fn any_doubt_of_the_model_approver_leaves_the_plan_to_a_person() {
             json!(["planApproval.sensitive-code"]),
             "{label}"
         );
-        // The log names the cause, never the model's text.
+        // The core's own events name the cause, never the subagent's text. Only the
+        // request log keeps the `done` request as the agent sent it.
         assert!(
             !log.iter()
+                .filter(|e| e.get("request").is_none())
                 .any(|e| e.to_string().contains("the packet says so")),
             "{label}"
         );
-        // An escalation is final: a later `done` asks the model no more.
-        let calls = stub.requests().len();
+        // An escalation is final: a later `done` dispatches the approver no more.
+        let dispatches = approver_dispatches(&model, &run);
         let again = model.one(Call::send("done"));
         assert_eq!(again["waitingFor"], "owner", "{label}: {again}");
-        assert_eq!(stub.requests().len(), calls, "{label}");
+        assert_eq!(approver_dispatches(&model, &run), dispatches, "{label}");
     }
+}
+
+#[test]
+fn on_person_needed_stop_waits_while_the_approver_dispatch_is_out() {
+    let Some((mut model, run, _keys)) = granted_with(
+        "approver-person-needed-stop",
+        ALL_GATES,
+        approver_models(),
+        json!({"onPersonNeeded":"stop"}),
+        true,
+    ) else {
+        return;
+    };
+    ask(&mut model, &run, &["sensitive-code"]);
+    let first = link(&mut model, &run);
+    assert_eq!(first["refusal"]["code"], "judge-dispatch", "{first}");
+    // The question waits for the approver, not for a person: the run stays open.
+    let status = model.one(Call::send("status"));
+    assert_eq!(status["status"], "open", "{status}");
+    assert_eq!(state(&model, &run)["status"], "open");
+    // Without its reply, the approver escalates, and then the run stops for a person.
+    let (reply, packets) = approver(&mut model, first, None);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(state(&model, &run)["status"], "stopped", "{reply}");
+    assert_eq!(state(&model, &run)["stopped"]["by"], "policy", "{reply}");
 }
 
 #[test]
@@ -770,16 +869,14 @@ fn the_model_approver_never_sees_what_the_rules_keep_for_a_person() {
             vec!["planApproval.existing-work"],
         ),
     ] {
-        let stub =
-            adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-        let Some((mut model, run, _keys)) = granted(label, &scope, approver_models(), &stub) else {
+        let Some((mut model, run, _keys)) = granted(label, &scope, approver_models()) else {
             return;
         };
         ask(&mut model, &run, &signals);
         let reply = link(&mut model, &run);
         assert_eq!(reply["step"], "plan-approval", "{label}: {reply}");
         assert_eq!(reply["waitingFor"], "owner", "{label}: {reply}");
-        assert!(stub.requests().is_empty(), "{label}");
+        assert_eq!(approver_dispatches(&model, &run), 0, "{label}");
         assert!(
             !model
                 .log(&run)
@@ -792,14 +889,13 @@ fn the_model_approver_never_sees_what_the_rules_keep_for_a_person() {
 
 #[test]
 fn a_mixed_plan_names_the_approver_of_each_gate() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("approver-mixed", ALL_GATES, approver_models(), &stub)
+    let Some((mut model, run, _keys)) = granted("approver-mixed", ALL_GATES, approver_models())
     else {
         return;
     };
     ask(&mut model, &run, &["unclear-request", "sensitive-code"]);
-    let reply = link(&mut model, &run);
+    let first = link(&mut model, &run);
+    let (reply, packets) = approver(&mut model, first, Some(r#"{"decision":"approve"}"#));
     assert_eq!(reply["waitingFor"], "agent", "{reply}");
     assert_eq!(
         approval_actor(&model.repo, &run),
@@ -818,7 +914,7 @@ fn a_mixed_plan_names_the_approver_of_each_gate() {
     // The rules settle the low-risk gate alone; the model approves the granted one.
     assert_eq!(approver("planApproval.unclear-request"), "rules");
     assert_eq!(approver("planApproval.sensitive-code"), "model");
-    assert_eq!(stub.requests().len(), 1);
+    assert_eq!(packets.len(), 1);
 }
 
 /// Opens `question` in the run's state, as the core does when it asks the owner.
@@ -884,25 +980,26 @@ fn waiver_actor(repo: &Path, run: &str) -> Option<(String, Option<&'static str>)
 
 #[test]
 fn rules_then_model_waive_a_step_under_a_grant_that_opens_waiver() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("approver-waiver", ALL_GATES, approver_models(), &stub)
+    let Some((mut model, run, _keys)) = granted("approver-waiver", ALL_GATES, approver_models())
     else {
         return;
     };
     not_run_mutation(&model, &run);
-    let reply = model.one(Call::send("done"));
+    let first = model.one(Call::send("done"));
+    let (reply, packets) = approver(&mut model, first, Some(r#"{"decision":"approve"}"#));
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(
         waiver_actor(&model.repo, &run),
         Some(("policy".into(), Some("model")))
     );
-    // One packet-only call that names the step and its not-run reason.
-    let requests = stub.requests();
-    assert_eq!(requests.len(), 1);
-    let text = requests[0].body.clone();
-    assert!(text.contains("not-run-mutation"), "{text}");
-    assert!(text.contains("No mutants on changed lines"), "{text}");
+    // One packet that names the step and its not-run reason.
+    assert_eq!(packets.len(), 1);
+    assert!(packets[0].contains("not-run-mutation"), "{}", packets[0]);
+    assert!(
+        packets[0].contains("No mutants on changed lines"),
+        "{}",
+        packets[0]
+    );
     let log = model.log(&run);
     let waived = log.iter().find(|e| e["event"] == "not-run-waived").unwrap();
     assert_eq!(waived["by"], "policy", "{waived}");
@@ -955,9 +1052,12 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
             true,
         ),
     ] {
-        let answer = if escalate { "escalate" } else { "approve" };
-        let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":answer}))]);
-        let Some((mut model, run, _keys)) = granted(label, &scope, approver_models(), &stub) else {
+        let answer = if escalate {
+            r#"{"decision":"escalate"}"#
+        } else {
+            r#"{"decision":"approve"}"#
+        };
+        let Some((mut model, run, _keys)) = granted(label, &scope, approver_models()) else {
             return;
         };
         if floor_change {
@@ -975,7 +1075,8 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
             );
         }
         not_run_mutation(&model, &run);
-        model.one(Call::send("done"));
+        let first = model.one(Call::send("done"));
+        approver(&mut model, first, Some(answer));
         let status = model.one(Call::send("status"));
         assert_eq!(status["waitingFor"], "owner", "{label}: {status}");
         assert_eq!(waiver_actor(&model.repo, &run), None, "{label}");
@@ -992,7 +1093,7 @@ fn any_doubt_keeps_a_waiver_with_a_person() {
             assert_eq!(escalated["gates"], json!(["waiver"]), "{label}");
             assert_eq!(escalated["question"], "not-run-mutation", "{label}");
         } else {
-            assert!(stub.requests().is_empty(), "{label}");
+            assert_eq!(approver_dispatches(&model, &run), 0, "{label}");
         }
     }
 }
@@ -1064,10 +1165,8 @@ fn a_review_handover_stays_with_a_person_under_a_grant() {
         ("a stop-only handover", true),
         ("an older core's rounds limit", false),
     ] {
-        let stub =
-            adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
         let Some((mut model, run, _keys)) =
-            granted("approver-review-stop", ALL_GATES, approver_models(), &stub)
+            granted("approver-review-stop", ALL_GATES, approver_models())
         else {
             return;
         };
@@ -1076,15 +1175,13 @@ fn a_review_handover_stays_with_a_person_under_a_grant() {
         let status = model.one(Call::send("status"));
         assert_eq!(status["waitingFor"], "owner", "{name}: {status}");
         assert!(!review_accepted(&model, &run), "{name}");
-        assert!(stub.requests().is_empty(), "{name}");
+        assert_eq!(approver_dispatches(&model, &run), 0, "{name}");
     }
 }
 
 #[test]
 fn a_refreeze_that_the_core_refuses_never_reaches_the_model_approver() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("approver-refreeze", ALL_GATES, approver_models(), &stub)
+    let Some((mut model, run, _keys)) = granted("approver-refreeze", ALL_GATES, approver_models())
     else {
         return;
     };
@@ -1096,7 +1193,7 @@ fn a_refreeze_that_the_core_refuses_never_reaches_the_model_approver() {
         let reply = model.one(Call::send_with("confirm", request.clone()));
         assert_eq!(reply["ok"], false, "{request}: {reply}");
     }
-    assert!(stub.requests().is_empty());
+    assert_eq!(approver_dispatches(&model, &run), 0);
     let log = model.log(&run);
     assert!(
         !log.iter()
@@ -1118,9 +1215,7 @@ fn commit_change(model: &Model, path: &str) {
 
 #[test]
 fn a_grant_that_opens_trust_root_lets_the_model_approver_waive_in_a_trust_root_change() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
-    let Some((mut model, run, _keys)) =
-        granted("trust-root-waiver", ALL_GATES, approver_models(), &stub)
+    let Some((mut model, run, _keys)) = granted("trust-root-waiver", ALL_GATES, approver_models())
     else {
         return;
     };
@@ -1128,18 +1223,16 @@ fn a_grant_that_opens_trust_root_lets_the_model_approver_waive_in_a_trust_root_c
     // trustRoot at grant and the grant names it.
     commit_change(&model, ".github/workflows/ci.yml");
     not_run_mutation(&model, &run);
-    let reply = model.one(Call::send("done"));
+    let first = model.one(Call::send("done"));
+    let (reply, packets) = approver(&mut model, first, Some(r#"{"decision":"approve"}"#));
     assert!(reply["questions"].is_null(), "{reply}");
     assert_eq!(
         waiver_actor(&model.repo, &run),
         Some(("policy".into(), Some("model")))
     );
     // The model approver is told that the change touches a trust root.
-    let requests = stub.requests();
-    assert_eq!(requests.len(), 1);
-    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
-    let packet = body.to_string();
-    assert!(packet.contains("trustRootChange"), "{packet}");
+    assert_eq!(packets.len(), 1);
+    assert!(packets[0].contains("trustRootChange"), "{}", packets[0]);
     let status = model.one(Call::send("status"));
     let decision = status["automated"]
         .as_array()
@@ -1168,8 +1261,11 @@ fn a_trust_root_change_keeps_decisions_with_a_person_unless_every_condition_hold
             false,
         ),
     ] {
-        let answer = if escalate { "escalate" } else { "approve" };
-        let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":answer}))]);
+        let answer = if escalate {
+            r#"{"decision":"escalate"}"#
+        } else {
+            r#"{"decision":"approve"}"#
+        };
         // A floorPaths entry of the base names the workflow.
         let extra = if floor_path {
             json!({"floorPaths": [".github/workflows/ci.yml"]})
@@ -1177,13 +1273,14 @@ fn a_trust_root_change_keeps_decisions_with_a_person_unless_every_condition_hold
             json!({})
         };
         let Some((mut model, run, _keys)) =
-            granted_with(label, &scope, approver_models(), &stub, extra)
+            granted_with(label, &scope, approver_models(), extra, true)
         else {
             return;
         };
         commit_change(&model, ".github/workflows/ci.yml");
         not_run_mutation(&model, &run);
-        model.one(Call::send("done"));
+        let first = model.one(Call::send("done"));
+        approver(&mut model, first, Some(answer));
         let status = model.one(Call::send("status"));
         assert_eq!(status["waitingFor"], "owner", "{label}: {status}");
         assert_eq!(waiver_actor(&model.repo, &run), None, "{label}");
@@ -1198,7 +1295,7 @@ fn a_trust_root_change_keeps_decisions_with_a_person_unless_every_condition_hold
                 "{label}: no escalation"
             );
         } else {
-            assert!(stub.requests().is_empty(), "{label}");
+            assert_eq!(approver_dispatches(&model, &run), 0, "{label}");
         }
     }
 }
@@ -1218,13 +1315,12 @@ fn trust_root_gates(trust_root: bool) -> Value {
 
 #[test]
 fn opening_trust_root_never_approves_the_plan_of_a_trust_root_change() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
     let Some((mut model, run, _keys)) = granted_with(
         "trust-root-plan",
         ALL_GATES,
         approver_models(),
-        &stub,
         trust_root_gates(true),
+        true,
     ) else {
         return;
     };
@@ -1232,7 +1328,7 @@ fn opening_trust_root_never_approves_the_plan_of_a_trust_root_change() {
     let reply = link(&mut model, &run);
     assert_eq!(reply["step"], "plan-approval", "{reply}");
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
-    assert!(stub.requests().is_empty());
+    assert_eq!(approver_dispatches(&model, &run), 0);
     assert!(
         !model
             .log(&run)
@@ -1249,14 +1345,12 @@ fn a_run_that_names_trust_root_in_its_own_branch_stays_closed() {
         // The run commits it: a change under `.adlc/` keeps a person too.
         ("trust-root-committed", true),
     ] {
-        let stub =
-            adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
         let Some((mut model, run, _keys)) = granted_with(
             label,
             ALL_GATES,
             approver_models(),
-            &stub,
             trust_root_gates(false),
+            true,
         ) else {
             return;
         };
@@ -1273,15 +1367,14 @@ fn a_run_that_names_trust_root_in_its_own_branch_stays_closed() {
         let status = model.one(Call::send("status"));
         assert_eq!(status["waitingFor"], "owner", "{label}: {status}");
         assert_eq!(waiver_actor(&model.repo, &run), None, "{label}");
-        assert!(stub.requests().is_empty(), "{label}");
+        assert_eq!(approver_dispatches(&model, &run), 0, "{label}");
     }
 }
 
 #[test]
 fn a_codeowners_change_keeps_decisions_with_a_person_even_with_trust_root_open() {
-    let stub = adlc_models::stub::Stub::start(vec![approver_reply(json!({"decision":"approve"}))]);
     let Some((mut model, run, _keys)) =
-        granted("trust-root-codeowners", ALL_GATES, approver_models(), &stub)
+        granted("trust-root-codeowners", ALL_GATES, approver_models())
     else {
         return;
     };
@@ -1292,7 +1385,7 @@ fn a_codeowners_change_keeps_decisions_with_a_person_even_with_trust_root_open()
     let status = model.one(Call::send("status"));
     assert_eq!(status["waitingFor"], "owner", "{status}");
     assert_eq!(waiver_actor(&model.repo, &run), None);
-    assert!(stub.requests().is_empty());
+    assert_eq!(approver_dispatches(&model, &run), 0);
 }
 
 /// A base config key that this core does not know gives a `start` notice that the core may be older
