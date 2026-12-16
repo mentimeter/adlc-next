@@ -58,6 +58,19 @@ pub fn resolve_reviewer(cfg: &ModelsConfig, role: &Role, builder: &Resolution) -
     if !matches!(role, Role::Reviewer(_)) || reviewer.family != builder.family {
         return reviewer;
     }
+    if reviewer.strength.is_none()
+        && let crate::config::RoleFallback::Model(model) = &reviewer.fallback
+        && cfg.family(model) != builder.family
+    {
+        reviewer.note = Some(format!(
+            "Replaced {} with {} to review from another model family.",
+            reviewer.model.as_str(),
+            model.as_str()
+        ));
+        reviewer.family = cfg.family(model);
+        reviewer.model = model.clone();
+        return reviewer;
+    }
     if reviewer.strength.is_none() && cfg.families().len() > 1 {
         reviewer.same_family = true;
         reviewer.note = Some(format!(
@@ -193,6 +206,14 @@ pub fn resolve_second_opinion(
 ) -> Result<Resolution, String> {
     let preferred = resolve(cfg, &Role::SecondOpinion);
     let mut candidates = vec![preferred.clone()];
+    if preferred.strength.is_none()
+        && let crate::config::RoleFallback::Model(model) = &preferred.fallback
+    {
+        let mut candidate = preferred.clone();
+        candidate.model = model.clone();
+        candidate.family = cfg.family(model);
+        candidates.push(candidate);
+    }
     for strength in [Strength::Frontier, Strength::Mid, Strength::Cheap] {
         for model in &cfg.strengths[&strength] {
             let mut candidate = preferred.clone();

@@ -350,17 +350,17 @@ pub fn fallback_candidates(
     builder_family: Option<&str>,
     reviewer_families: &[String],
 ) -> Vec<Resolution> {
-    let Some(strength) = resolution.strength else {
-        return vec![];
-    };
     match &resolution.fallback {
         crate::config::RoleFallback::Off => return vec![],
         crate::config::RoleFallback::Model(model) => {
             let mut candidate = resolution.clone();
             candidate.model = model.clone();
             candidate.family = cfg.family(model);
-            let builder_family_kept = matches!(resolution.role, crate::Role::SecondOpinion)
-                && Some(candidate.family.as_str()) == builder_family;
+            let builder_family_kept = Some(candidate.family.as_str()) == builder_family
+                && (matches!(resolution.role, crate::Role::SecondOpinion)
+                    || matches!(resolution.role, crate::Role::Reviewer(_))
+                        && resolution.strength.is_none()
+                        && Some(resolution.family.as_str()) != builder_family);
             if model == &resolution.model || builder_family_kept {
                 return vec![];
             }
@@ -368,6 +368,9 @@ pub fn fallback_candidates(
         }
         crate::config::RoleFallback::Strength => {}
     }
+    let Some(strength) = resolution.strength else {
+        return vec![];
+    };
     let models = &cfg.strengths[&strength];
     let Some(start) = models.iter().position(|model| model == &resolution.model) else {
         return vec![];
@@ -611,7 +614,7 @@ fn fallback_call(
     let mut candidates =
         fallback_candidates(cfg, resolution, call.builder_family, call.reviewer_families);
     let mut selected = resolution.clone();
-    if resolution.strength.is_some()
+    if !candidates.is_empty()
         && !usable_candidate(provider, &selected.model, deadline)
         && let Some(index) = candidates
             .iter()

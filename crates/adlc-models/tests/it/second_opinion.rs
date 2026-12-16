@@ -8,6 +8,15 @@ fn second_opinion_uses_original_family_selection_with_a_pin() {
         let second = resolve_second_opinion(&cfg, &builder, &["globex".into()]).unwrap();
         assert_eq!(second.model.as_str(), "third/model");
     }
+    for (model, fallback, expected) in [
+        ("acme/primary", "other/backup", "other/backup"),
+        ("other/primary", "acme/backup", "other/primary"),
+    ] {
+        let cfg = ModelsConfig::from_config_json(Some(&serde_json::json!({"models":{"strengths":{"cheap":"acme/c","mid":"acme/builder","frontier":"acme/f"},"roles":{"second-opinion":{"model":model,"fallback":fallback}}}}).to_string())).unwrap();
+        let builder = resolve(&cfg, &Role::Builder);
+        let second = resolve_second_opinion(&cfg, &builder, &[]).unwrap();
+        assert_eq!(second.model.as_str(), expected);
+    }
 }
 
 #[test]

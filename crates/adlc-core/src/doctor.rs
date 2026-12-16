@@ -2305,7 +2305,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             out,
             "{}",
             scrub(&format!(
-                "models: note: models.virtualFamilies lists {prefix}, but no strength or pinned role uses a {prefix}/ model. Fix: remove it, or add a model under it."
+                "models: note: models.virtualFamilies lists {prefix}, but no configured model uses a {prefix}/ model. Fix: remove it, or add a model under it."
             ))
         )?;
     }
@@ -2315,6 +2315,8 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         ("verifier".into(), Role::Verifier),
         ("fixer".into(), Role::Fixer),
         ("second-opinion".into(), Role::SecondOpinion),
+        ("premortem".into(), Role::Premortem),
+        ("approver".into(), Role::Approver),
         ("judge".into(), Role::Judge),
         ("tour".into(), Role::Tour),
         ("reviewer".into(), Role::Reviewer(String::new())),
@@ -2327,13 +2329,20 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     for (name, role) in roles {
         let resolution = if matches!(role, Role::Reviewer(_)) {
             resolve_reviewer(&config, &role, &builder)
+        } else if role == Role::Approver {
+            let planner = resolve(&config, &Role::Planner);
+            adlc_models::resolve_approver(&config, &planner).unwrap_or_else(|error| {
+                let mut resolution = resolve(&config, &role);
+                resolution.note = Some(error);
+                resolution
+            })
         } else {
             resolve(&config, &role)
         };
         let fallback = provider
             .as_ref()
             .and_then(|provider| {
-                if role.reads_repo() || resolution.strength.is_none() {
+                if role.reads_repo() || role == Role::Approver {
                     return None;
                 }
                 let candidates = adlc_models::call::fallback_candidates(

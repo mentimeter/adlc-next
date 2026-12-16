@@ -835,17 +835,18 @@ fn outside_repo_and_extra_arguments() {
 }
 
 #[test]
-fn defaults_equal_repository_models_and_parse() {
+fn repository_model_settings_keep_their_strengths() {
     let source =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.adlc/config.json"))
             .unwrap();
     let source: Value = serde_json::from_str(&source).unwrap();
-    let defaults: Value = serde_json::from_str(adlc_core::init::DEFAULT_MODELS).unwrap();
-    assert_eq!(defaults, source["models"]);
-    adlc_models::ModelsConfig::from_config_json(Some(
-        &serde_json::json!({"models": defaults}).to_string(),
-    ))
-    .unwrap();
+    let config = adlc_models::ModelsConfig::from_config_json(Some(&source.to_string())).unwrap();
+    let builder = adlc_models::resolve(&config, &adlc_models::Role::Builder);
+    assert_eq!(
+        builder.model.as_str(),
+        source["models"]["strengths"]["mid"][0].as_str().unwrap()
+    );
+    assert_eq!(builder.strength, Some(adlc_models::Strength::Mid));
 }
 
 #[test]

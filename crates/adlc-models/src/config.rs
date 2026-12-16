@@ -57,27 +57,26 @@ pub struct ModelsConfig {
 
 impl ModelsConfig {
     pub fn builtin() -> Self {
+        Self::from_config_json(None).expect("valid built-in models")
+    }
+
+    pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
         let defaults: Value =
             serde_json::from_str(crate::DEFAULT_MODELS).expect("built-in models are JSON");
-        Self {
+        let mut config = Self {
             strengths: strengths(&defaults["strengths"]).expect("valid built-in strengths"),
             roles: BTreeMap::new(),
             effort: BTreeMap::new(),
             virtual_families: BTreeSet::new(),
-        }
-    }
-
-    pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
-        let mut config = Self::builtin();
-        let Some(text) = text else {
-            return Ok(config);
         };
-        let root: Value = serde_json::from_str(text).map_err(|_| error("$", "use valid JSON."))?;
+        let root: Value = match text {
+            Some(text) => serde_json::from_str(text).map_err(|_| error("$", "use valid JSON."))?,
+            None => serde_json::json!({}),
+        };
         let root = object(&root, "$")?;
-        let Some(models) = root.get("models") else {
-            return Ok(config);
-        };
-        let models = object(models, "models")?;
+        // An existing models section owns its roles and strengths. Do not add new pins
+        // behind a team's existing configuration.
+        let models = object(root.get("models").unwrap_or(&defaults), "models")?;
         keys(
             models,
             "models",
@@ -187,7 +186,7 @@ impl ModelsConfig {
             .is_some_and(|(prefix, _)| self.virtual_families.contains(prefix))
     }
 
-    /// Virtual prefixes that no strength or pinned role uses.
+    /// Virtual prefixes that no configured model uses.
     pub fn unused_virtual_families(&self) -> Vec<&str> {
         self.virtual_families
             .iter()
@@ -202,6 +201,10 @@ impl ModelsConfig {
             .flatten()
             .chain(self.roles.values().filter_map(|r| match &r.choice {
                 Choice::Model(m) => Some(m),
+                _ => None,
+            }))
+            .chain(self.roles.values().filter_map(|r| match &r.fallback {
+                RoleFallback::Model(m) => Some(m),
                 _ => None,
             }))
     }
@@ -323,10 +326,10 @@ fn role_fallback(
             "remove fallback; only reviewer, reviewer.<id> and second-opinion take a fallback setting.",
         ));
     }
-    if matches!(choice, Choice::Model(_)) {
+    if matches!(choice, Choice::Model(_)) && !value.is_string() {
         return Err(error(
             &path,
-            "remove fallback from a pinned role, or give the role a strength; a pinned role never falls back.",
+            "give a pinned role a model id as fallback, or remove fallback.",
         ));
     }
     match value {

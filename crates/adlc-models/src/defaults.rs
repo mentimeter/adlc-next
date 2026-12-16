@@ -6,6 +6,19 @@ pub const DEFAULT_MODELS: &str = r#"{
     "mid": ["anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"],
     "frontier": "anthropic/claude-opus-5.5"
   },
+  "roles": {
+    "planner": "anthropic/claude-opus-5.5",
+    "builder": "anthropic/claude-sonnet-5.5",
+    "reviewer.security": {"model": "anthropic/claude-sonnet-5.5", "fallback": "openai/gpt-6.2-sol"},
+    "reviewer.tests": {"model": "google/gemini-4-argon", "fallback": "openai/gpt-6.2-sol"},
+    "reviewer.dismissal": {"model": "openai/gpt-6.2-sol", "fallback": "google/gemini-4-argon"},
+    "verifier": "openai/gpt-6.2-sol",
+    "fixer": "anthropic/claude-sonnet-5.5",
+    "second-opinion": {"model": "google/gemini-4-argon", "fallback": "openai/gpt-6.2-sol"},
+    "premortem": "openai/gpt-6.1-terra",
+    "approver": "openai/gpt-6.2-sol",
+    "tour": "anthropic/claude-sonnet-5.5"
+  },
   "virtualFamilies": []
 }"#;
 

@@ -48,8 +48,15 @@ fn builtin_equals_default_models() {
         Role::Verifier,
         Role::Fixer,
         Role::Judge,
+        Role::Premortem,
+        Role::Approver,
+        Role::Tour,
         Role::SecondOpinion,
+        Role::Reviewer("correctness".into()),
+        Role::Reviewer("contract".into()),
+        Role::Reviewer("security".into()),
         Role::Reviewer("tests".into()),
+        Role::Reviewer("dismissal".into()),
     ] {
         let actual = resolve(&builtin, &role);
         let expected = resolve(&initialized, &role);
@@ -63,6 +70,49 @@ fn builtin_equals_default_models() {
     let expected = resolve_reviewer(&initialized, &role, &resolve(&initialized, &Role::Builder));
     assert_eq!(actual.model, expected.model);
     assert_eq!(builtin.families(), initialized.families());
+    for (role, expected) in [
+        (Role::Planner, "anthropic/claude-opus-5.5"),
+        (Role::Builder, "anthropic/claude-sonnet-5.5"),
+        (
+            Role::Reviewer("security".into()),
+            "anthropic/claude-sonnet-5.5",
+        ),
+        (Role::Reviewer("tests".into()), "google/gemini-4-argon"),
+        (Role::Reviewer("dismissal".into()), "openai/gpt-6.2-sol"),
+        (Role::Verifier, "openai/gpt-6.2-sol"),
+        (Role::Fixer, "anthropic/claude-sonnet-5.5"),
+        (Role::SecondOpinion, "google/gemini-4-argon"),
+        (Role::Premortem, "openai/gpt-6.1-terra"),
+        (Role::Approver, "openai/gpt-6.2-sol"),
+        (Role::Tour, "anthropic/claude-sonnet-5.5"),
+    ] {
+        assert_eq!(
+            resolve(&builtin, &role).model.as_str(),
+            expected,
+            "{role:?}"
+        );
+    }
+    for id in ["correctness", "contract"] {
+        let role = Role::Reviewer(id.into());
+        assert_ne!(resolve(&builtin, &role).family, "deepseek");
+    }
+    let security = resolve_reviewer(
+        &builtin,
+        &Role::Reviewer("security".into()),
+        &resolve(&builtin, &Role::Builder),
+    );
+    assert_eq!(security.model.as_str(), "openai/gpt-6.2-sol");
+    let legacy = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"mid":"acme/team"},"roles":{"reviewer":"globex/team"}}}"#,
+    ))
+    .unwrap();
+    assert_eq!(resolve(&legacy, &Role::Builder).model.as_str(), "acme/team");
+    assert_eq!(
+        resolve(&legacy, &Role::Reviewer("tests".into()))
+            .model
+            .as_str(),
+        "globex/team"
+    );
 }
 
 #[test]

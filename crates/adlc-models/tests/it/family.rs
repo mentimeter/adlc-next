@@ -213,6 +213,22 @@ fn single_family_keeps_model_and_says_so() {
     assert_eq!(r.model.as_str(), "acme/m");
     assert!(r.same_family);
     assert!(r.note.unwrap().contains("one family"));
+    for (primary, fallback, expected) in [
+        ("acme/primary", "globex/backup", "globex/backup"),
+        ("globex/primary", "acme/backup", "globex/primary"),
+        ("globex/primary", "initech/backup", "globex/primary"),
+    ] {
+        let cfg = ModelsConfig::from_config_json(Some(&serde_json::json!({"models":{"roles":{"builder":"acme/builder","reviewer.tests":{"model":primary,"fallback":fallback}}}}).to_string())).unwrap();
+        let builder = resolve(&cfg, &Role::Builder);
+        let review = resolve_reviewer(&cfg, &Role::Reviewer("tests".into()), &builder);
+        assert_eq!(review.model.as_str(), expected);
+        let candidates = call::fallback_candidates(&cfg, &review, Some(&builder.family), &[]);
+        assert!(
+            candidates
+                .iter()
+                .all(|candidate| candidate.family != builder.family)
+        );
+    }
 }
 
 #[test]
@@ -305,6 +321,9 @@ fn without_virtual_families_aliases_share_one_family() {
 fn unused_virtual_prefixes_are_listed() {
     let cfg = virtual_config(serde_json::json!({"virtualFamilies":["virt","spare"]}));
     assert_eq!(cfg.unused_virtual_families(), ["spare"]);
+    let fallback = ModelsConfig::from_config_json(Some(r#"{"models":{"virtualFamilies":["spare"],"roles":{"reviewer.tests":{"model":"acme/a","fallback":"spare/b"}}}}"#)).unwrap();
+    assert!(fallback.unused_virtual_families().is_empty());
+    assert!(fallback.families().contains("spare/b"));
     assert!(
         virtual_config(serde_json::json!({}))
             .unused_virtual_families()

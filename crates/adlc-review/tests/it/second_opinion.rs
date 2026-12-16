@@ -139,7 +139,11 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
         finding: true,
         ..Default::default()
     };
-    let config = ModelsConfig::builtin();
+    // This case exercises the two-family fallback, independent of the built-in defaults.
+    let config = ModelsConfig::from_config_json(Some(
+        r#"{"models":{"strengths":{"cheap":"acme/cheap","mid":["acme/builder","globex/reviewer"],"frontier":"globex/frontier"}}}"#,
+    ))
+    .unwrap();
     let context = Context {
         top: &repo.top,
         run_dir: &repo.dir,
@@ -161,7 +165,18 @@ fn round_one_includes_reviews_confirmed_findings_and_fallback_is_reported() {
     let review_ref = format!("refs/adlc/review-snapshots/{RUN}");
     let retained = support::git(&repo.top, &["rev-parse", &review_ref]);
     let clean = StandIn::default();
-    assert_eq!(advance(&repo, &clean), Action::Pass);
+    assert_eq!(
+        step::advance_kind(
+            &Context {
+                provider: Some(&clean),
+                signals: vec!["sensitive-code".into()],
+                ..context
+            },
+            Kind::SecondOpinion,
+        )
+        .unwrap(),
+        Action::Pass
+    );
     assert_eq!(
         support::git(&repo.top, &["rev-parse", &review_ref]),
         retained
