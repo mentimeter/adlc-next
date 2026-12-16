@@ -2773,7 +2773,7 @@ fn a_chat_approval_is_refused_while_a_planner_question_has_no_answer() {
     let (engine, repo, run, packet) = setup();
     std::fs::write(
         repo.join(format!(".adlc/changes/{run}/questions.json")),
-        r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+        r#"[{"id":"D1","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,
     )
     .unwrap();
     let request = json!({"question":packet["questions"][0]["id"], "reply":"Looks good"});

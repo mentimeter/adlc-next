@@ -30,7 +30,7 @@ pub fn waiting_away(label: &str, setting: &str) -> (super::model::Model, String,
     let run = started["run"].as_str().unwrap().to_string();
     write_plan(&model.repo, &run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")),
-        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
+        json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
     let reply = model.one(Call::send("done"));
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     (model, run, reply)

@@ -218,6 +218,7 @@ pub(crate) fn first_done(
             options: vec![],
             recommended: None,
             reason: None,
+            ..Default::default()
         });
         st.waiting_for = WaitingFor::Owner;
     }

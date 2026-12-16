@@ -1905,7 +1905,7 @@ mod express_tests {
         let folder = repo.top.join(".adlc/changes").join(&st.run);
         fs::write(
             folder.join("questions.json"),
-            r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+            r#"[{"id":"D1","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,
         )
         .unwrap();
         let refusal = check_plan_and_answers(&repo, &st).err().unwrap();
@@ -1939,7 +1939,7 @@ mod express_tests {
         let folder = repo.top.join(".adlc/changes").join(&st.run);
         fs::write(
             folder.join("questions.json"),
-            r#"[{"id":"D1","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+            r#"[{"id":"D1","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,
         )
         .unwrap();
         let refusal = check_plan_and_answers(&repo, &st).err().unwrap();

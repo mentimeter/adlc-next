@@ -23,6 +23,8 @@ Then follow each packet. Where a packet or reply says to call adlc_next with act
 Relay owner questions and refusals to the owner word for word. Plan approval needs the owner: where the run base
 allows a relayed chat approval, they approve in their own words in the chat, and you relay them with action approve.
 The packet names the other routes. `adlc-next approve` in their own terminal is the last route.
+When you end a turn that waits on the owner, end it with one concrete next step that they can answer in a word, such
+as "Should I update the pull request description?".
 
 Request:
 

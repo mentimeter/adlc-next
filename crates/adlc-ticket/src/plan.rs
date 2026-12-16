@@ -22,8 +22,14 @@ pub struct Question {
     pub id: String,
     pub text: String,
     pub options: Vec<String>,
+    /// What each option does for the user, in option order. Empty for a question without
+    /// options and for a core question.
+    pub effects: Vec<String>,
     pub recommended: Option<String>,
     pub reason: Option<String>,
+    /// The planner recommends the option only because it has the smallest scope, not for its
+    /// effect on users.
+    pub smallest_scope: bool,
 }
 pub enum Progress {
     Pass,
@@ -345,7 +351,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let invalid = || {
         io_problem(
             "questions.json",
-            "Use an array of unique {id: D1, text, options: [], recommended, reason} questions",
+            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, smallestScope?} questions",
         )
     };
     let entries = value.as_array().ok_or_else(invalid)?;
@@ -354,10 +360,17 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let mut questions = Vec::new();
     for entry in entries {
         let obj = entry.as_object().ok_or_else(invalid)?;
-        if obj
-            .keys()
-            .any(|key| !["id", "text", "options", "recommended", "reason"].contains(&key.as_str()))
-        {
+        if obj.keys().any(|key| {
+            ![
+                "id",
+                "text",
+                "options",
+                "recommended",
+                "reason",
+                "smallestScope",
+            ]
+            .contains(&key.as_str())
+        }) {
             return Err(invalid());
         }
         let id = entry["id"]
@@ -371,17 +384,58 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             .as_str()
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(invalid)?;
-        let options: Vec<String> = entry["options"]
-            .as_array()
-            .ok_or_else(invalid)?
+        let shape_problem = |message: &str| {
+            vec![problem(
+                "questions.json",
+                format!("Question {id}: {message}"),
+                format!(
+                    "For {id}, write each option as {{label, effect}}: effect says in plain words what that answer does for users. Offer at least two options with different effects, or use options: [] for a free-text answer. If only one answer lets the run go on, remove the question and state the fact in the spec. Call done again."
+                ),
+            )]
+        };
+        let raw = entry["options"].as_array().ok_or_else(invalid)?;
+        let mut options = Vec::new();
+        let mut effects = Vec::new();
+        for option in raw {
+            let label = option["label"].as_str().filter(|s| !s.trim().is_empty());
+            let effect = option["effect"].as_str().filter(|s| !s.trim().is_empty());
+            let keys_ok = option
+                .as_object()
+                .is_some_and(|o| o.keys().all(|k| k == "label" || k == "effect"));
+            match (label, effect, keys_ok) {
+                (Some(label), Some(effect), true) => {
+                    options.push(label.to_string());
+                    effects.push(effect.trim().to_string());
+                }
+                _ => {
+                    return Err(shape_problem(
+                        "each option needs a non-empty label and effect.",
+                    ));
+                }
+            }
+        }
+        if options.len() == 1 {
+            return Err(shape_problem("one option is not a choice."));
+        }
+        if effects.iter().collect::<BTreeSet<_>>().len() != effects.len() {
+            return Err(shape_problem("two options have the same effect."));
+        }
+        if options
             .iter()
-            .map(|o| {
-                o.as_str()
-                    .filter(|s| !s.trim().is_empty())
-                    .map(String::from)
-                    .ok_or_else(invalid)
-            })
-            .collect::<Result<_, _>>()?;
+            .zip(&effects)
+            .any(|(label, effect)| label.trim().eq_ignore_ascii_case(effect))
+        {
+            return Err(shape_problem("an effect only repeats its label."));
+        }
+        let smallest_scope = match entry.get("smallestScope") {
+            None => false,
+            Some(Value::Bool(flag)) if !options.is_empty() || !flag => *flag,
+            Some(_) => {
+                return Err(shape_problem(
+                    "smallestScope must be true or false, and only a question with options can set it.",
+                ));
+            }
+        };
         let recommendation_problem = |message: &str| {
             vec![problem(
                 "questions.json",
@@ -418,8 +472,10 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             id: id.into(),
             text: text.into(),
             options,
+            effects,
             recommended: Some(recommended.into()),
             reason: Some(reason.into()),
+            smallest_scope,
         });
     }
     Ok(questions)
@@ -630,8 +686,10 @@ pub fn check_step_with_coverage(
                 id,
                 text,
                 options: vec!["approve".into(), "change".into()],
+                effects: vec![],
                 recommended: None,
                 reason: None,
+                smallest_scope: false,
             }])),
             approval::State::ChangeAsked => {
                 let id = approval::change_id(&covered);
@@ -640,8 +698,10 @@ pub fn check_step_with_coverage(
                         id,
                         text: "What should change in the plan?".into(),
                         options: vec![],
+                        effects: vec![],
                         recommended: None,
                         reason: None,
+                        smallest_scope: false,
                     }]));
                 };
                 approval::record_change(state_dir, &covered, text)

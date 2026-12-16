@@ -57,6 +57,7 @@ fn question(id: &str) -> Question {
         options: vec![EXISTING.into(), NEW.into()],
         recommended: None,
         reason: None,
+        ..Default::default()
     }
 }
 

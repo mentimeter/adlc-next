@@ -1241,6 +1241,7 @@ mod tests {
             options: vec!["CSV".into(), "TSV".into()],
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
+            ..Default::default()
         };
         (scratch, mode, q, path.with_file_name("spend.jsonl"))
     }

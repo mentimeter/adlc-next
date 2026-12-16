@@ -40,7 +40,7 @@ fn plan_with_a_question(label: &str, eval: bool) -> Value {
     std::fs::write(
         repo.join(format!(".adlc/changes/{run}/questions.json")),
         json!([{
-            "id":"D1","text":"Which format?","options":["CSV","TSV"],
+            "id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],
             "recommended":"CSV","reason":"Portable."
         }])
         .to_string(),

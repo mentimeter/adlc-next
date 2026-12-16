@@ -896,6 +896,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                     options: vec!["stop".into()],
                     recommended: None,
                     reason: None,
+                    ..Default::default()
                 }],
             });
         }
@@ -927,6 +928,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                                     "The run's description links the approved spec and names its checks."
                                         .into(),
                                 ),
+                                ..Default::default()
                             }],
                         });
                     }

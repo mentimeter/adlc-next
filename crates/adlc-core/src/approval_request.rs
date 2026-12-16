@@ -97,6 +97,9 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
         );
     let mut parts = vec![title];
     parts.extend(plan_summary(&covered.intent, &covered.done_when));
+    if let Some(list) = what_changes(&crate::human_gates::planned_paths(repo, st)) {
+        parts.push(list);
+    }
     if let Some(line) = planned_signals_line(&crate::signals::planned_approval_signals(repo, st)) {
         parts.push(line);
     }
@@ -105,20 +108,47 @@ fn first_question(repo: &Repo, st: &state::RunState, covered: &Covered, spec: &P
 }
 
 /// The whole intent and every done-when check. The owner signs this plan, so the prompt
-/// never cuts the text and never leaves a check out.
+/// never cuts the text and never leaves a check out. The outcomes that the planner added
+/// beyond the request come in their own list, so the owner sees what they did not ask for.
 fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
     let mut parts = Vec::new();
     let intent = intent.trim();
     if !intent.is_empty() {
         parts.push(intent.to_string());
     }
-    let checks = adlc_ticket::spec::items(done_when);
-    if !checks.is_empty() {
-        let mut lines = vec!["Done when:".to_string()];
-        lines.extend(checks.iter().map(|(_, text)| format!("- {text}")));
-        parts.push(lines.join("\n"));
+    let mut asked = Vec::new();
+    let mut added = Vec::new();
+    for (_, text) in adlc_ticket::spec::items(done_when) {
+        match adlc_ticket::spec::added_by_planner(&text) {
+            Some(text) => added.push(format!("- {text}")),
+            None => asked.push(format!("- {text}")),
+        }
+    }
+    for (heading, lines) in [
+        ("Done when:", asked),
+        ("Added by the planner, not in your request:", added),
+    ] {
+        if !lines.is_empty() {
+            parts.push(format!("{heading}\n{}", lines.join("\n")));
+        }
     }
     parts
+}
+
+/// The plan's change list: each entry of the ticket's `scope`, so the owner sees which parts
+/// of the code the plan changes before they approve. `None` without entries.
+fn what_changes(scope: &[String]) -> Option<String> {
+    if scope.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = scope
+        .iter()
+        .map(|entry| match entry.as_str() {
+            "." => "- the whole repository".to_string(),
+            entry => format!("- `{entry}`"),
+        })
+        .collect();
+    Some(format!("What changes:\n{}", lines.join("\n")))
 }
 
 /// The most paths that one signal lists in the planned-signals line.
@@ -601,9 +631,48 @@ mod tests {
                         .join("\n"),
                 ],
             ),
+            (
+                "Keep rows readable.",
+                "Rows are exported.\nOld files still open (added by the planner)\n  on every platform.",
+                vec![
+                    "Keep rows readable.".to_string(),
+                    "Done when:\n- Rows are exported.".to_string(),
+                    "Added by the planner, not in your request:\n- Old files still open on every platform.".to_string(),
+                ],
+            ),
+            (
+                "",
+                "(added by the planner) Rows are sorted.",
+                vec!["Added by the planner, not in your request:\n- Rows are sorted.".to_string()],
+            ),
         ];
         for (intent, done_when, expected) in cases {
             assert_eq!(plan_summary(intent, done_when), expected, "{intent:?}");
+        }
+    }
+
+    #[test]
+    fn what_changes_lists_every_scope_entry() {
+        let entry = |text: &str| text.to_string();
+        let many: Vec<String> = (0..30).map(|n| format!("src/file{n}.rs")).collect();
+        let many_text = std::iter::once("What changes:".to_string())
+            .chain(many.iter().map(|path| format!("- `{path}`")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let cases = [
+            (vec![], None),
+            (
+                vec![entry("src/export.rs"), entry("docs/**")],
+                Some("What changes:\n- `src/export.rs`\n- `docs/**`".to_string()),
+            ),
+            (
+                vec![entry(".")],
+                Some("What changes:\n- the whole repository".to_string()),
+            ),
+            (many, Some(many_text)),
+        ];
+        for (scope, expected) in cases {
+            assert_eq!(what_changes(&scope), expected, "{scope:?}");
         }
     }
 

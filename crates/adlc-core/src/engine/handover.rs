@@ -176,6 +176,7 @@ mod tests {
             options: vec!["retry".into(), "stop".into()],
             recommended: None,
             reason: None,
+            ..Default::default()
         };
         let current = owner_text("Intro.", missing, "Add a command.", "try again.");
         let earlier = format!("Intro. The last problem: {missing}\nTo fix it: x");

@@ -42,7 +42,7 @@ fn decision_link_vectors() {
         std::fs::write(change.join("spec.md"), spec(v["before"].as_str().unwrap())).unwrap();
         std::fs::write(
             change.join("questions.json"),
-            json!([{"id":"D1","text":"Which format?","options":v["options"],"recommended":answer,"reason":"Common format."}])
+            json!([{"id":"D1","text":"Which format?","options":options(&v["options"]),"recommended":answer,"reason":"Common format."}])
                 .to_string(),
         )
         .unwrap();
@@ -97,4 +97,14 @@ fn the_three_links_have_distinct_outcomes() {
         outcome(json!({"specSection":null,"confirms":true,"noChange":true})),
         Outcome::Unlinked
     );
+}
+
+/// The vector's option labels as questions.json options, each with an effect.
+fn options(labels: &Value) -> Value {
+    labels
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|label| json!({"label": label, "effect": format!("Exports {}.", label.as_str().unwrap())}))
+        .collect()
 }

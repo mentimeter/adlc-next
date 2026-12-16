@@ -672,7 +672,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id,text,options,recommended,reason}",
+        "{id,text,options:[{label,effect}],recommended,reason,smallestScope?}",
         "Recommend one option verbatim",
         "one-line reason",
         "quotes allowed",
@@ -714,8 +714,8 @@ fn option_questions(model: &mut Model, run: &str, questions: Value) {
 
 fn two_formats() -> Value {
     json!([
-        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},
-        {"id":"D2","text":"Add a header row?","options":["Add a header row","No header row"],"recommended":"Add a header row","reason":"Names each column."}
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D2","text":"Add a header row?","options":[{"label":"Add a header row","effect":"Each column gets a name."},{"label":"No header row","effect":"Rows start with data."}],"recommended":"Add a header row","reason":"Names each column."}
     ])
 }
 
@@ -765,8 +765,8 @@ fn questions_come_as_a_harness_form_when_the_adapter_has_one() {
     assert_eq!(
         asked[0]["options"],
         json!([
-            {"label":"CSV","description":"Option 1, recommended: Keeps rows portable."},
-            {"label":"TSV","description":"Option 2"}
+            {"label":"CSV","description":"Option 1, recommended: Rows open in any spreadsheet. Why: Keeps rows portable."},
+            {"label":"TSV","description":"Option 2: Rows keep commas inside cells."}
         ])
     );
     assert_eq!(asked[1]["header"], "D2");
@@ -1080,10 +1080,10 @@ fn questions_come_as_the_core_page_when_the_adapter_has_one() {
     assert!(ui.starts_with("root = Stack([q1, q2, send])\n"), "{ui}");
     // One field per open question, in packet order, named by the question id.
     let first = ui
-        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Keeps rows portable."}, {label: "TSV", description: "Option 2"}]"#)
+        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Rows open in any spreadsheet. Why: Keeps rows portable."}, {label: "TSV", description: "Option 2: Rows keep commas inside cells."}]"#)
         .unwrap_or_else(|| panic!("{ui}"));
     let second = ui
-        .find(r#"Choice("D2", [{label: "Add a header row", description: "Option 1, recommended: Names each column."}, {label: "No header row", description: "Option 2"}]"#)
+        .find(r#"Choice("D2", [{label: "Add a header row", description: "Option 1, recommended: Each column gets a name. Why: Names each column."}, {label: "No header row", description: "Option 2: Rows start with data."}]"#)
         .unwrap_or_else(|| panic!("{ui}"));
     assert!(first < second, "{ui}");
     assert!(
@@ -1343,6 +1343,36 @@ fn a_number_never_answers_a_handover_or_an_approval() {
 }
 
 #[test]
+fn internal_words_get_a_soft_hint_only_on_a_refusal() {
+    let long = "word ".repeat(40);
+    let cases = [
+        // (intent, refused, hint in the next action)
+        (format!("Keep the panel dry. {long}."), true, true),
+        (format!("Keep exported rows readable. {long}."), true, false),
+        ("Keep the panel dry.".to_string(), false, false),
+        (format!("Keep `panel` readable. {long}."), true, false),
+    ];
+    for (i, (intent, refused, hinted)) in cases.into_iter().enumerate() {
+        let (mut model, run) = start(&format!("owner-word-hint-{i}"));
+        valid_files(&mut model, &run);
+        write(
+            &mut model,
+            &run,
+            "spec.md",
+            &SPEC.replace("Keep exported rows readable.", &intent),
+        );
+        let reply = model.one(Call::send("done"));
+        assert_eq!(reply["ok"] == false, refused, "{intent}: {reply}");
+        let next = reply["refusal"]["next"].as_str().unwrap_or_default();
+        assert_eq!(
+            next.contains("for `panel` say review round; for `dry` say found no new problems"),
+            hinted,
+            "{intent}: {reply}"
+        );
+    }
+}
+
+#[test]
 fn done_refuses_a_question_without_a_recommendation_with_the_reason() {
     let (mut model, run) = start("missing-recommendation-core");
     valid_files(&mut model, &run);
@@ -1350,7 +1380,7 @@ fn done_refuses_a_question_without_a_recommendation_with_the_reason() {
         &mut model,
         &run,
         "questions.json",
-        r#"[{"id":"D1","text":"Which format?","options":["CSV"]}]"#,
+        r#"[{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}]}]"#,
     );
     assert_eq!(model.one(Call::send("done"))["step"], "questions");
     let reply = model.one(Call::send("done"));
@@ -1382,7 +1412,7 @@ fn a_late_numbered_answer_counts_in_the_original_options() {
         &mut model,
         run,
         "questions.json",
-        r#"[{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+        r#"[{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
     );
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
     age_question(&model, run);
@@ -1395,7 +1425,7 @@ fn a_late_numbered_answer_counts_in_the_original_options() {
         &mut model,
         run,
         "questions.json",
-        r#"[{"id":"D1","text":"Which format?","options":["JSON","CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
+        r#"[{"id":"D1","text":"Which format?","options":[{"label":"JSON","effect":"Rows keep nested fields."},{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]"#,
     );
     assert_refusal(&answer(&mut model, "D1", "3"), "not-an-answer");
     assert_refusal(&answer(&mut model, "D1", ""), "not-an-answer");
@@ -4281,7 +4311,10 @@ fn a_proxy_answer_is_recorded_as_proxy_and_the_run_shows_it() {
 fn a_proxy_answer_cannot_approve_reopen_stop_grant_waive_or_delegate() {
     // Stop: a proxy never picks stop, by its text or by its number.
     let mut questions = two_formats();
-    questions[0]["options"] = json!(["Keep going", "Stop"]);
+    questions[0]["options"] = json!([
+        {"label": "Keep going", "effect": "The run goes on."},
+        {"label": "Stop", "effect": "The run stops."}
+    ]);
     questions[0]["recommended"] = json!("Keep going");
     let (mut model, run) = proxy_model(
         "proxy-limits",
@@ -4408,7 +4441,7 @@ fn a_proxy_answer_rewritten_to_another_author_in_the_ticket_is_refused_at_done()
     assert_eq!(reply["step"], "plan-approval", "{reply}");
 }
 
-const SHOWN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Which separator?","options":["Comma","Tab"],"recommended":"Comma","reason":"Matches the format."}]"#;
+const SHOWN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Which separator?","options":[{"label":"Comma","effect":"Cells split at commas."},{"label":"Tab","effect":"Cells split at tabs."}],"recommended":"Comma","reason":"Matches the format."}]"#;
 
 /// Asks D1 and D2 with options, answers both and links the answers. The next `done` opens plan approval.
 fn answered_shown_questions(label: &str) -> (Model, String) {
@@ -4530,8 +4563,8 @@ fn a_question_edited_at_plan_approval_is_refused_and_cannot_be_approved() {
     }
 }
 
-const REPLAN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]"#;
-const ADDED_QUESTION: &str = r#"{"id":"D2","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}"#;
+const REPLAN_QUESTIONS: &str = r#"[{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]"#;
+const ADDED_QUESTION: &str = r#"{"id":"D2","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}"#;
 
 fn with_added_question() -> String {
     let mut value: Value = serde_json::from_str(REPLAN_QUESTIONS).unwrap();

@@ -33,15 +33,26 @@ pub enum WaitingFor {
 }
 
 /// An open question for the owner.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub id: String,
     pub text: String,
     pub options: Vec<String>,
+    /// What each option does for the user, in option order (contract §7.2, "Packet field:
+    /// `questions`"). Only planner questions have them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub effects: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// The recommendation is only the option with the smallest scope.
+    #[serde(
+        default,
+        rename = "smallestScope",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub smallest_scope: bool,
 }
 
 /// An answer, kept word for word.
@@ -1479,6 +1490,7 @@ mod tests {
                 options: vec!["a".into(), "b".into()],
                 recommended: None,
                 reason: None,
+                ..Default::default()
             }],
             answers: vec![Answer {
                 reply: None,

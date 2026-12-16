@@ -214,7 +214,7 @@ fn scenario_with_usage(
             changes.join("questions.json"),
             json!([{
                 "id":"D1","text":"Keep the freight boundary at weight 30?",
-                "options":["Yes","No"],"recommended":"Yes","reason":"Matches the request."
+                "options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Matches the request."
             }])
             .to_string(),
         )

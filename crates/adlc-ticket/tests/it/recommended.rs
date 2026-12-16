@@ -30,7 +30,16 @@ fn check(question: Value) -> Result<plan::Progress, plan::CheckError> {
 }
 
 fn question() -> Value {
-    json!({"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."})
+    json!({"id":"D1","text":"Which format?","options":options(&["CSV", "TSV"]),"recommended":"CSV","reason":"Keeps rows portable."})
+}
+
+/// Options with labels and distinct effects.
+fn options(labels: &[&str]) -> Value {
+    labels
+        .iter()
+        .enumerate()
+        .map(|(i, label)| json!({"label": label, "effect": format!("Effect {i} for users.")}))
+        .collect()
 }
 
 fn refused(value: Value, expected: &str) {
@@ -61,16 +70,16 @@ fn question_without_recommended_is_refused() {
 fn recommended_must_match_exactly_one_option() {
     for (options, recommended, reason) in [
         (
-            json!(["CSV", "TSV"]),
+            options(&["CSV", "TSV"]),
             "csv",
             "recommended must match exactly one option, byte for byte.",
         ),
         (
-            json!(["CSV", "CSV"]),
+            options(&["CSV", "CSV"]),
             "CSV",
             "recommended must match exactly one option, byte for byte.",
         ),
-        (json!(["CSV", "TSV", "TSV"]), "CSV", "options repeat."),
+        (options(&["CSV", "TSV", "TSV"]), "CSV", "options repeat."),
     ] {
         let mut q = question();
         q["options"] = options;
@@ -96,4 +105,78 @@ fn reason_is_one_non_empty_line() {
         q["reason"] = json!(reason);
         refused(q, "reason");
     }
+}
+
+#[test]
+fn each_option_says_what_it_does_for_users() {
+    let effect = |label: &str, effect: &str| json!({"label": label, "effect": effect});
+    let cases = [
+        (
+            json!(["CSV", "TSV"]),
+            "each option needs a non-empty label and effect.",
+        ),
+        (
+            json!([effect("CSV", ""), effect("TSV", "Tabs.")]),
+            "each option needs a non-empty label and effect.",
+        ),
+        (
+            json!([{"label": "CSV"}, effect("TSV", "Tabs.")]),
+            "each option needs a non-empty label and effect.",
+        ),
+        (
+            json!([{"label": "CSV", "effect": "Commas.", "note": "x"}, effect("TSV", "Tabs.")]),
+            "each option needs a non-empty label and effect.",
+        ),
+        (
+            json!([effect("CSV", "Commas.")]),
+            "one option is not a choice.",
+        ),
+        (
+            json!([effect("CSV", "Same."), effect("TSV", "Same.")]),
+            "two options have the same effect.",
+        ),
+        (
+            json!([effect("CSV", "csv"), effect("TSV", "Tabs.")]),
+            "an effect only repeats its label.",
+        ),
+    ];
+    for (options, expected) in cases {
+        let mut q = question();
+        q["options"] = options;
+        let Err(plan::CheckError::Problems(problems)) = check(q) else {
+            panic!("expected a refusal: {expected}");
+        };
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.message == format!("Question D1: {expected}")
+                    && p.next.contains("{label, effect}")),
+            "{expected}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn a_question_keeps_its_effects_and_scope_flag() {
+    let mut q = question();
+    q["smallestScope"] = json!(true);
+    let Ok(plan::Progress::Ask(asked)) = check(q.clone()) else {
+        panic!("expected the question");
+    };
+    assert_eq!(
+        asked[0].effects,
+        ["Effect 0 for users.", "Effect 1 for users."]
+    );
+    assert!(asked[0].smallest_scope);
+    for flag in [json!("yes"), json!(1)] {
+        q["smallestScope"] = flag;
+        assert!(matches!(
+            check(q.clone()),
+            Err(plan::CheckError::Problems(_))
+        ));
+    }
+    let mut free = question();
+    free["options"] = json!([]);
+    free["smallestScope"] = json!(true);
+    assert!(matches!(check(free), Err(plan::CheckError::Problems(_))));
 }

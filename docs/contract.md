@@ -833,12 +833,40 @@ The planner checks the code, tests and docs that the request touches. It asks a 
 The question names the file and behavior in plain words. It offers 2 or 3 concrete alternatives. Examples: keep the
 existing behavior, follow the request as written, or make a smaller change.
 
+Each option says what it does, so that the owner can decide from the question alone:
+
+- An option in `questions.json` is `{label, effect}`. `effect` says in plain words what that answer does for users.
+- The core refuses a question with an option that has no label or no effect, with one option only, with two options
+  that have the same effect, or with an effect that only repeats its label. A free-text question has `options: []`.
+- When only one answer lets the run go on, the planner asks no question. It states the fact in the spec.
+- `smallestScope: true` says that the planner recommends the option only because it has the smallest scope. The
+  prompt then names the recommendation `smallest scope` instead of `recommended`. Only a question with options sets
+  it.
+
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
 unsafe request as written. Eval mode takes the recommended option as usual.
 
 When the request already picks an option and the code agrees, the planner follows that option and asks no question
 about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
 the rule out with the personal setting that asks about every choice, and when other rules need its words.
+
+#### Outcomes the planner adds
+
+The planner can add a `## Done when` outcome that the owner's request did not ask for, such as a safeguard. It then
+ends the outcome with `(added by the planner)`. The first approval's question lists those outcomes apart from the
+others (§7.2, "Packet field: `approvalPrompt`"), so the owner sees what they did not ask for.
+
+#### Plain words for the owner
+
+Some words are shared: owners and maintainers use them to talk about a run. [The glossary](glossary.md) lists them.
+Other words name internal parts, such as `panel`, `lens` or `handover`. Text that the owner reads uses a plain phrase
+for each of them.
+
+- [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) holds the internal words and the plain phrase for each.
+- The planner brief names the words to avoid.
+- The check is soft. It never refuses a plan and never adds a round. When a plan refusal happens for another reason,
+  its next action ends with a hint. The hint names each internal word in the spec above `---` and in
+  `questions.json`, outside code, with its plain phrase.
 
 #### The spec of a run for existing work
 
@@ -1679,7 +1707,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 |---|---|---|---|
 | `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
-| `questions` | Relays the core's questions, recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
+| `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
@@ -11032,19 +11060,24 @@ At any other step, with open questions, or while the run waits for the owner, th
 
 #### Packet field: `questions`
 
-`questions`, when present, is a list of `{ id, text, options, recommended?, reason?, dispatch? }`.
+`questions`, when present, is a list of
+`{ id, text, options, effects?, recommended?, reason?, smallestScope?, dispatch? }`.
 
+- `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
+  questions have it. `smallestScope` is present and `true` when the planner recommends the option only for its scope
+  (§4, "Concerns about the request").
+- Planner entries in `questions.json` write each option as `{label, effect}`.
 - Planner entries in `questions.json` require `recommended`, one non-empty string.
 - Planner entries also require `reason`, one non-empty line.
-- With options, the recommendation must match exactly one option, byte for byte. Options cannot repeat.
+- With options, the recommendation must match exactly one label, byte for byte. Labels cannot repeat.
 - With `options: []`, the recommendation is a suggested free-text answer.
 - The core refuses invalid recommendations to the planner. The refusal names the question and the fix.
 - Core-owned intent, approval, handover and `not-run-*` questions have no recommendation.
 - Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
   plan text, diagnostics, paths and commands stay intact.
 
-The agent shows each recommendation and reason. It submits answers with `answer`, except for plan approval, which it
-relays with `approve` (§7.1).
+The agent shows each option's effect, each recommendation and reason. It submits answers with `answer`, except for plan
+approval, which it relays with `approve` (§7.1).
 
 When the agent relays a single question through a child session, it passes that question's `dispatch.title` as the
 description. The title is the open step's phase, `· Ask: ` and about six scrubbed words of the question, without
@@ -11068,7 +11101,10 @@ Its shape is
 - It has one entry per open question, in packet order.
 - The header is the question id, never `Plan approval`.
 - Each option's label is the option text, byte for byte.
-- Each option's description is `Option <n>`. The recommended one adds `, recommended: <reason>`.
+- Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
+- The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
+  `Option <n>, recommended: <reason>` without an effect. With `smallestScope`, `smallest scope` replaces
+  `recommended`.
 - A free-text question offers its recommendation as the one option. The harness adds a typed answer.
 
 The instruction tells the agent to:
@@ -11099,7 +11135,7 @@ An open handover or approval question leaves it out. When the guard refuses the 
 It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
 
 - It has one card per open question, in packet order. The card shows the question, the recommended answer and the
-  reason.
+  reason. With `smallestScope`, the card names the recommendation `Smallest scope` instead of `Recommended`.
 - A question with options has one `Choice` field. A free-text question has one `Input` field, with the
   recommendation as its placeholder.
 - The field name is the question id.
@@ -11222,11 +11258,15 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
   2. The whole `Intent` of the spec.
   3. `Done when:` and every check, one bullet each. The question never cuts a part and never leaves a check out,
      because the owner signs this plan.
-  4. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
+  4. `Added by the planner, not in your request:` and each outcome that ends with `(added by the planner)` (§4,
+     "Outcomes the planner adds"), without the mark. Only when the plan has one. These outcomes are not in part 3.
+  5. `What changes:` and each entry of the ticket's `scope`, one bullet each, as a code span. The entry `.` reads
+     `the whole repository`. Only when the scope has an entry. The list is never cut.
+  6. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
      signal, then counts the rest.
-  5. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+  7. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
 - The question of a repeat approval has a plain paragraph, bullets and links. It starts with
   `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
   plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as

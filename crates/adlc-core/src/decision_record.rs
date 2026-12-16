@@ -1038,6 +1038,7 @@ mod tests {
                     options: options.into_iter().map(String::from).collect(),
                     recommended: None,
                     reason: None,
+                    ..Default::default()
                 },
             );
             st.asked.insert(id.into(), 10);
