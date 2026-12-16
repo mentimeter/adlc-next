@@ -60,6 +60,7 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
             && p.options == q.options
             && p.effects == q.effects
             && p.recommended == q.recommended
+            && p.earlier_answer == q.earlier_answer
             && p.reason == q.reason
             && p.asked_by_agent
     }) {
@@ -101,8 +102,22 @@ fn script_string(text: &str) -> String {
 
 /// The page owns its choices, other answer and conditions. A click sends their values.
 pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
-    let earlier = q.recommended.as_deref().unwrap_or_default();
+    let earlier = q
+        .earlier_answer
+        .as_deref()
+        .or(q.recommended.as_deref())
+        .unwrap_or_default();
+    let earlier_is_option = q.options.iter().any(|option| option == earlier);
     let shown = |text: &str| html_escape(&crate::remote_run::one_line(text));
+    let reason = shown(q.reason.as_deref().unwrap_or_default());
+    let rationale = if q.earlier_answer.is_some() && q.recommended.as_deref() != Some(earlier) {
+        format!(
+            "Planner recommendation: {}\nWhy: {reason}",
+            shown(q.recommended.as_deref().unwrap_or_default())
+        )
+    } else {
+        format!("Why: {reason}")
+    };
     let controls = if q.options.is_empty() {
         "<label>Your answer <textarea id=\"answer\" aria-label=\"Your answer\" rows=\"4\"></textarea></label>".to_string()
     } else {
@@ -110,10 +125,10 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
             let effect = q.effects.get(i).map_or("", String::as_str);
             format!("<label><input type=\"radio\" name=\"answer\" value=\"{i}\"{} aria-label=\"{}\"> {} <span>{}</span></label>", if option == earlier { " checked" } else { "" }, shown(option), shown(option), shown(effect))
         }).collect::<Vec<_>>().join("");
-        controls.push_str("<label><input type=\"radio\" name=\"answer\" value=\"other\" aria-label=\"Other answer\"> Other answer</label><label>Other answer <textarea id=\"answer\" aria-label=\"Other answer\" rows=\"3\"></textarea></label>");
+        controls.push_str(&format!("<label><input type=\"radio\" name=\"answer\" value=\"other\"{} aria-label=\"Other answer\"> Other answer</label><label>Other answer <textarea id=\"answer\" aria-label=\"Other answer\" rows=\"3\"></textarea></label>", if earlier_is_option { "" } else { " checked" }));
         controls
     };
-    let initial = script_string(if q.options.is_empty() { earlier } else { "" });
+    let initial = script_string(if earlier_is_option { "" } else { earlier });
     let html = format!(
         r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}label{{display:block;margin:.6rem 0}}textarea{{display:block;max-width:100%;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>Confirmation C-{}
 
@@ -122,7 +137,7 @@ Run: {}
 Question {}: {}
 
 Your earlier choice: {}
-Why: {}
+{}
 Only the answer and conditions you confirm here are recorded.</pre>{}<label>Conditions or notes <textarea id="condition" aria-label="Conditions or notes" rows="3"></textarea></label><button id="confirm">{}</button><button id="cancel">{}</button><script>const initial={};const input=document.getElementById('answer');input.value=initial;const other=document.querySelector('input[name=answer][value=other]');let edited=false;input.addEventListener('input',()=>{{edited=true;if(other)other.checked=true}});for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{let data={{button:button.textContent}};if(button.id==='confirm'){{const selected=document.querySelector('input[name=answer]:checked');data.condition=document.getElementById('condition').value;if(selected&&selected.value!=='other'){{data.choice='option';data.index=selected.value}}else{{data.choice='text';data.answer=edited?input.value:initial}}}}await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
         html_escape(nonce),
         MARKER,
@@ -130,7 +145,7 @@ Only the answer and conditions you confirm here are recorded.</pre>{}<label>Cond
         shown(&q.id),
         shown(&q.text),
         shown(earlier),
-        shown(q.reason.as_deref().unwrap_or_default()),
+        rationale,
         controls,
         YES,
         NO,

@@ -31,7 +31,7 @@ macro_rules! settled_choice {
 /// §4, "Questions the agent asked"). The owner confirms the choice on the core's question.
 macro_rules! asked_route {
     () => {
-        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision: add the question to questions.json in the run folder, with its options, the owner's choice as recommended and askedByAgent: true, and commit it with the plan files. The core then asks the owner to confirm it, and only that answer counts."
+        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options and askedByAgent: true. If their exact choice matches an option, or the question is free text, put it in recommended. Otherwise keep a valid recommended option and put their exact choice in earlierAnswer. Commit it with the plan files. The core asks the owner to confirm it, and only that answer counts."
     };
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read request verbatim in `{requestFile}` first; not copied.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -744,6 +744,7 @@ fn check_with_ticket_write(
                     reason: q.reason,
                     scope_only: q.scope_only,
                     asked_by_agent: q.asked_by_agent,
+                    earlier_answer: q.earlier_answer,
                 })
                 .chain(link_questions)
                 .collect(),

@@ -680,7 +680,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}",
+        "{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}",
         "Recommend one option verbatim",
         "one-line reason",
         "quotes allowed",
@@ -1205,16 +1205,21 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         "number",
         "legacy-number",
         "other",
+        "custom-earlier",
+        "custom-change",
+        "custom-away",
+        "custom-native",
+        "explicit-option",
         "condition",
         "external-note",
         "envelope-note",
         "legacy",
         "native",
     ] {
-        let away = case == "away";
-        let page_available = case != "no-page" && case != "native";
+        let away = matches!(case, "away" | "custom-away");
+        let native = matches!(case, "native" | "custom-native");
+        let page_available = case != "no-page" && !native;
         let free = matches!(case, "free" | "multiline" | "script-value");
-        let native = case == "native";
         let mut model =
             Model::builtin(&format!("questions-asked-by-agent-{case}")).with_personal_settings();
         if away {
@@ -1234,7 +1239,20 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             questions[0] = json!({"id":"D1","text":"Which format?","options":[{"label":"#2 ","effect":"Uses the first format."},{"label":"Second","effect":"Uses the second format."}],"recommended":"#2 ","reason":"Keeps the earlier choice."});
         }
         questions[0]["askedByAgent"] = json!(true);
-        let earlier = questions[0]["recommended"].as_str().unwrap().to_owned();
+        if matches!(
+            case,
+            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            questions[0]["recommended"] = json!("CSV");
+            questions[0]["earlierAnswer"] = json!("CSV, with a header\nOnly for new rows.");
+        } else if case == "explicit-option" {
+            questions[0]["earlierAnswer"] = json!("CSV");
+        }
+        let earlier = questions[0]["earlierAnswer"]
+            .as_str()
+            .or_else(|| questions[0]["recommended"].as_str())
+            .unwrap()
+            .to_owned();
         let (data, selected) = match case {
             "away" => (
                 json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
@@ -1261,6 +1279,18 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 json!({"button":"Confirm answer","choice":"text","answer":"Use a different format","condition":"Only on Tuesdays."}),
                 "Use a different format\n\nOnly on Tuesdays.",
             ),
+            "custom-earlier" | "custom-away" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"CSV, with a header\nOnly for new rows.","condition":""}),
+                "CSV, with a header\nOnly for new rows.",
+            ),
+            "custom-change" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "TSV",
+            ),
+            "explicit-option" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "CSV",
+            ),
             "condition" => (
                 json!({"button":"Confirm answer","choice":"option","index":"1","condition":"Only when it is safe."}),
                 "TSV\n\nOnly when it is safe.",
@@ -1285,6 +1315,18 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         let packet = model.one(Call::send("next"));
         assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
+        if matches!(
+            case,
+            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            assert_eq!(packet["questions"][0]["earlierAnswer"], earlier, "{packet}");
+            assert_eq!(
+                packet["questions"][0]["options"],
+                json!(["CSV", "TSV"]),
+                "{packet}"
+            );
+            assert_eq!(packet["questions"][0]["recommended"], "CSV", "{packet}");
+        }
         assert!(
             packet["instruction"].as_str().unwrap().contains(if native {
                 "native-question harness"
@@ -1368,8 +1410,13 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 r#"const initial="first\u003c/script\u003e\u003cb\u003elast\u003c/b\u003e""#
             } else if free {
                 r#"const initial="rows.csv""#
-            } else if matches!(case, "number" | "legacy-number") {
+            } else if matches!(case, "number" | "legacy-number" | "explicit-option") {
                 "value=\"0\" checked"
+            } else if matches!(
+                case,
+                "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+            ) {
+                "value=\"other\" checked"
             } else {
                 "value=\"1\" checked"
             }),
@@ -1378,6 +1425,22 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         assert!(html.contains("Conditions or notes"), "{html}");
         if !free {
             assert!(html.contains("Other answer"), "{html}");
+        }
+        if matches!(
+            case,
+            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            assert!(
+                html.contains(r#"const initial="CSV, with a header\nOnly for new rows.""#),
+                "{html}"
+            );
+            assert!(
+                html.contains("CSV, with a header\\nOnly for new rows."),
+                "{html}"
+            );
+            assert!(html.contains("Planner recommendation: CSV\nWhy:"), "{html}");
+            assert!(html.contains("value=\"0\" aria-label=\"CSV\""), "{html}");
+            assert!(html.contains("value=\"1\" aria-label=\"TSV\""), "{html}");
         }
         if case == "script-value" {
             assert_eq!(html.matches("</script>").count(), 1, "{html}");
@@ -1452,8 +1515,18 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .repo
             .join(format!(".adlc/changes/{run}/questions.json"));
         let saved_questions = std::fs::read(&question_file).unwrap();
-        let mut changed_questions = saved_questions.clone();
-        changed_questions.push(b' ');
+        let changed_questions = if matches!(
+            case,
+            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            let mut changed: Value = serde_json::from_slice(&saved_questions).unwrap();
+            changed[0]["earlierAnswer"] = json!("A different earlier answer");
+            changed.to_string().into_bytes()
+        } else {
+            let mut changed = saved_questions.clone();
+            changed.push(b' ');
+            changed
+        };
         std::fs::write(&question_file, &changed_questions).unwrap();
         let changed = click(
             &model,
@@ -1468,6 +1541,38 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         std::fs::write(&question_file, saved_questions).unwrap();
         let mut current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
+        if matches!(
+            case,
+            "custom-earlier" | "custom-change" | "custom-away" | "custom-native"
+        ) {
+            let state_file = model
+                .repo
+                .join(format!(".git/adlc-next/runs/{run}/state.json"));
+            let saved_state = std::fs::read(&state_file).unwrap();
+            let mut changed: Value = serde_json::from_slice(&saved_state).unwrap();
+            changed["questions"][0]["earlierAnswer"] = json!("A different earlier answer");
+            std::fs::write(&state_file, changed.to_string()).unwrap();
+            let refused = click(
+                &model,
+                &current["confirmPage"],
+                json!(model.nonces()),
+                &data,
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-stale",
+                "{refused}"
+            );
+            std::fs::write(&state_file, saved_state).unwrap();
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            current = ask(&mut model);
+            assert_eq!(current["ok"], true, "{current}");
+        }
         if case == "number" {
             let mut invalid = data.clone();
             invalid["index"] = json!("9");

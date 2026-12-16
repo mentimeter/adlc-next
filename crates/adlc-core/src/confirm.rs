@@ -753,7 +753,13 @@ pub(crate) fn request(
                 "{}\n{}\nYour earlier choice: {}",
                 crate::agent_question::MARKER,
                 one_line(&question.text),
-                one_line(question.recommended.as_deref().unwrap_or_default())
+                one_line(
+                    question
+                        .earlier_answer
+                        .as_deref()
+                        .or(question.recommended.as_deref())
+                        .unwrap_or_default()
+                )
             );
             agent_question = Some(question);
             binding = Some(digest);

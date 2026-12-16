@@ -844,7 +844,7 @@ Each option says what it does, so that the owner can decide from the question al
   it.
 
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
-unsafe request as written. Eval mode takes the recommended option as usual.
+unsafe request as written. Eval mode takes the recommended option for eligible unmarked questions.
 
 When the request already picks an option and the code agrees, the planner follows that option and asks no question
 about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
@@ -857,7 +857,9 @@ does not trust that answer: a decision in `ticket.json` needs an answer that the
 decision for that question. The agent hands the question to the core instead:
 
 - It adds the question to `questions.json` as a planner question, with its options, and sets `askedByAgent: true`.
-- `recommended` holds the owner's choice from the agent's own question. `reason` says why the plan follows it.
+- If the choice matches an option, `recommended` holds it. For free text, `recommended` holds the owner's words.
+- If the choice is not an option, `earlierAnswer` holds the owner's exact words. Keep `recommended` as one valid
+  original option, and give its `reason`. The earlier answer is a suggestion until the owner confirms it.
 - It commits the file with the plan files and calls `done`.
 
 For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
@@ -872,9 +874,11 @@ answer it. Eval does not answer it or confirm it.
 - A clicked option records its exact label, not a number interpreted as another option. The page can also send an
   `Other answer`. The core appends confirmed conditions and page notes to the answer. A note without a confirmation
   click records nothing.
-- `askedByAgent` is `true` or `false`. Any other value refuses the question. A free-text question can set it, with
-  the owner's words as `recommended`, including multiple lines. The page escapes line breaks and hidden characters
-  in the displayed question and options.
+- `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer`, when present, must be a
+  non-empty string on a question with `askedByAgent: true`. It takes precedence over `recommended` for the page.
+  When it does not match an option, the page selects `Other answer` and fills it with those exact words. When it
+  differs from `recommended`, the page names the planner's recommendation separately with its reason. A free-text
+  answer may have multiple lines. The page escapes line breaks and hidden characters in displayed question text.
 - A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
   that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
 - The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
@@ -11379,12 +11383,12 @@ At any other step, with open questions, or while the run waits for the owner, th
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, askedByAgent?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, askedByAgent?, earlierAnswer?, dispatch? }`.
 
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
   questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
-  (§4, "Concerns about the request"). `askedByAgent` is present and `true` when `recommended` holds the owner's choice
-  on a question that the agent asked outside the core (§4, "Questions the agent asked").
+  (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
+  the core. `earlierAnswer`, when present, holds the owner's earlier words (§4, "Questions the agent asked").
 - Planner entries in `questions.json` write each option as `{label, effect}`.
 - Planner entries in `questions.json` require `recommended`, one non-empty string.
 - Planner entries also require `reason`, one non-empty line.
@@ -11395,8 +11399,9 @@ At any other step, with open questions, or while the run waits for the owner, th
 - Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
   plan text, diagnostics, paths and commands stay intact.
 
-The agent shows each option's effect, each recommendation and reason. It submits answers with `answer`, except for plan
-approval, which it relays with `approve` (§7.1).
+For unmarked questions, the agent shows each option's effect, recommendation and reason. It submits answers with
+`answer`, except for plan approval, which it relays with `approve` (§7.1). Marked agent-asked questions use the
+confirmation page instead (§4, "Questions the agent asked").
 
 When the agent relays a single question through a child session, it passes that question's `dispatch.title` as the
 description. The title is the open step's phase, `· Ask: ` and about six scrubbed words of the question, without

@@ -2544,6 +2544,7 @@ mod tests {
             reason: Some("Portable.".into()),
             scope_only,
             asked_by_agent: false,
+            earlier_answer: None,
         };
         let earlier = Question {
             asked_by_agent: true,

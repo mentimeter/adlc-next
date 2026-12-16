@@ -212,4 +212,53 @@ fn a_question_keeps_its_effects_and_scope_flag() {
             _ => panic!("{name}: unexpected result"),
         }
     }
+    // A separate earlier answer belongs only to an explicitly marked question.
+    for (name, flag, earlier, valid) in [
+        (
+            "custom answer",
+            Some(true),
+            json!("CSV, with a header\nOnly for new rows."),
+            true,
+        ),
+        ("same as option", Some(true), json!("CSV"), true),
+        ("unmarked", None, json!("CSV, with a header"), false),
+        (
+            "false flag",
+            Some(false),
+            json!("CSV, with a header"),
+            false,
+        ),
+        ("empty", Some(true), json!(" \n "), false),
+        ("null", Some(true), Value::Null, false),
+        ("wrong type", Some(true), json!(["CSV"]), false),
+    ] {
+        let mut q = question();
+        if let Some(flag) = flag {
+            q["askedByAgent"] = json!(flag);
+        }
+        q["earlierAnswer"] = earlier.clone();
+        match check(q) {
+            Ok(plan::Progress::Ask(asked)) if valid => {
+                assert_eq!(
+                    asked[0].earlier_answer.as_deref(),
+                    earlier.as_str(),
+                    "{name}"
+                );
+                assert_eq!(asked[0].options, ["CSV", "TSV"], "{name}");
+                assert_eq!(asked[0].recommended.as_deref(), Some("CSV"), "{name}");
+            }
+            Err(plan::CheckError::Problems(problems)) if !valid => assert!(
+                problems
+                    .iter()
+                    .any(|p| p.message.contains("earlierAnswer") && p.next.contains("D1")),
+                "{name}: {problems:?}"
+            ),
+            _ => panic!("{name}: unexpected result"),
+        }
+    }
+    let mut q = question();
+    q["askedByAgent"] = json!(true);
+    q["earlierAnswer"] = json!("CSV, with a header");
+    q["recommended"] = json!("not an option");
+    refused(q, "recommended must match exactly one option");
 }

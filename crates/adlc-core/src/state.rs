@@ -53,14 +53,21 @@ pub struct Question {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub scope_only: bool,
-    /// The agent asked the owner this planner question outside the core, and `recommended`
-    /// holds the owner's choice there. Only the owner's answer to the core counts.
+    /// The agent asked the owner this planner question outside the core. Only the owner's
+    /// answer to the core counts.
     #[serde(
         default,
         rename = "askedByAgent",
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub asked_by_agent: bool,
+    /// The owner's earlier words when they differ from the planner's recommendation.
+    #[serde(
+        default,
+        rename = "earlierAnswer",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub earlier_answer: Option<String>,
 }
 
 /// An answer, kept word for word.
