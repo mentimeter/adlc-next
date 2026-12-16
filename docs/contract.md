@@ -16212,7 +16212,9 @@ reads. A proven line is a read in every step. The proof accepts only these forms
   `/dev/tcp/…`, or a process substitution. A target with an expansion is refused, such as `cat < $f`: its value can
   name a network device. A here-string opens no file, so its value may hold an expansion, such as `grep x <<< "$v"`.
 
-The same rules apply to the commands inside each substitution and loop body. The proof also has these limits:
+The same rules apply to the commands inside each substitution and loop body. For example, `echo "$(git status --short)"`
+passes at `mutation`. An unknown command or a file-writing redirect inside the substitution is refused. The proof also
+has these limits:
 
 - An assigned name, and a loop name, must use only lower-case letters, digits and `_`. Names that zsh ties to
   program lookup, folders or its own tables are refused, such as `path`, `cdpath`, `fpath` and `commands`.
