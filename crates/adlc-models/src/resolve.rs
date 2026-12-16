@@ -206,6 +206,12 @@ pub fn resolve_second_opinion(
 ) -> Result<Resolution, String> {
     let preferred = resolve(cfg, &Role::SecondOpinion);
     let mut candidates = vec![preferred.clone()];
+    if let crate::config::RoleFallback::Model(model) = &preferred.fallback {
+        let mut candidate = preferred.clone();
+        candidate.model = model.clone();
+        candidate.family = cfg.family(model);
+        candidates.push(candidate);
+    }
     for strength in [Strength::Frontier, Strength::Mid, Strength::Cheap] {
         for model in &cfg.strengths[&strength] {
             let mut candidate = preferred.clone();

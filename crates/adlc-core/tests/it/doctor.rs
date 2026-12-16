@@ -242,13 +242,15 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
         .lines()
         .filter(|line| line.starts_with("model "))
         .collect();
-    assert_eq!(lines.len(), 10, "{text}");
+    assert_eq!(lines.len(), 12, "{text}");
     for role in [
         "planner",
         "builder",
         "verifier",
         "fixer",
         "second-opinion",
+        "premortem",
+        "approver",
         "judge",
         "tour",
         "reviewer",
@@ -300,6 +302,20 @@ fn doctor_lists_all_roles_and_unknown_jev_without_a_key() {
     assert!(!judge.contains("Jev"), "{judge}");
     assert!(stub.requests().is_empty());
     assert!(stub.catalogue_requests().is_empty());
+    let root = scratch_repo("doctor-default-model-roles");
+    let output = model_doctor(&root, &stub, false);
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in [
+        "model planner: anthropic/claude-opus-5.5",
+        "model builder: anthropic/claude-sonnet-5.5",
+        "model reviewer.security: openai/gpt-6.2-sol",
+        "model reviewer.tests: google/gemini-4-argon",
+        "model reviewer.dismissal: openai/gpt-6.2-sol",
+        "model premortem: openai/gpt-6.1-terra",
+        "model approver: openai/gpt-6.2-sol",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
 }
 
 #[test]

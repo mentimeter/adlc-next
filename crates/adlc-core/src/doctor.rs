@@ -2329,6 +2329,13 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
     for (name, role) in roles {
         let resolution = if matches!(role, Role::Reviewer(_)) {
             resolve_reviewer(&config, &role, &builder)
+        } else if role == Role::Approver {
+            let planner = resolve(&config, &Role::Planner);
+            adlc_models::resolve_approver(&config, &planner).unwrap_or_else(|error| {
+                let mut resolution = resolve(&config, &role);
+                resolution.note = Some(error);
+                resolution
+            })
         } else {
             resolve(&config, &role)
         };
