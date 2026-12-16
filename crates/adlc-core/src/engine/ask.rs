@@ -29,7 +29,7 @@ impl Engine {
             return None;
         }
         let repo = crate::git::discover(self.cwd()).ok()?;
-        crate::prompt_approval::record_allowed(&repo, session, call, questions)
+        self.scoped(|| crate::prompt_approval::record_allowed(&repo, session, call, questions))
     }
 
     /// Records the person's answers from one completed native question prompt of
@@ -38,6 +38,10 @@ impl Engine {
     /// question text. Returns the text for the agent, or `None` when no open run with
     /// the capability belongs to the session.
     pub fn native_answers(&self, session: &str, completed: &Value) -> Option<ask::HookText> {
+        self.scoped(|| self.native_answers_inner(session, completed))
+    }
+
+    fn native_answers_inner(&self, session: &str, completed: &Value) -> Option<ask::HookText> {
         let repo = crate::git::discover(self.cwd()).ok()?;
         if let Some(fields) = completed.as_object() {
             ask::note_attended(&repo.common_dir, session, fields);

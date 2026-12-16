@@ -94,28 +94,9 @@ fn passes_open_pr_at_certified_head() {
 fn personal_draft_and_title_rule_change_publication_instructions() {
     use adlc_core::{engine::Engine, git::discover, state, steps};
     use serde_json::json;
-    const CHILD: &str = "TEST_PUBLICATION_SETTINGS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let repo = Repo::new();
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "pull_request_step::personal_draft_and_title_rule_change_publication_instructions",
-                "--nocapture",
-            ])
-            .env(CHILD, &repo.0)
-            .env("ADLC_NEXT_SETTINGS", repo.0.join(".git/settings.json"))
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        adlc_conformance::test_env::assert_ran_one_test(&output);
-        return;
-    }
-    let top = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+    // The engine reads the settings file that the test gives it, not the test process's.
+    let fixture = Repo::new();
+    let top = fixture.0.clone();
     let path = top.join(".git/settings.json");
     let repo = discover(&top).unwrap();
     let pull = adlc_core::pull_request_step::step();
@@ -128,7 +109,7 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
         .unwrap();
     let minimal = steps::Step { ..*minimal };
     let table = steps::StepTable::new(vec![pull, minimal]).unwrap();
-    let engine = Engine::new(top, table);
+    let engine = Engine::new(top, table).with_settings(Some(path.clone()));
     let start =
         engine.handle(&json!({"session":"publication","op":"start","request":"Export rows"}));
     assert_eq!(start["ok"], true, "{start}");
