@@ -618,12 +618,21 @@ impl Run {
         if let Some(reply) = reply.as_object_mut() {
             reply.remove("id");
         }
+        if args.first() == Some(&"start")
+            && let Some(run) = reply["run"].as_str()
+        {
+            // The scenario's harness has subagents, as the shipped adapters report.
+            support::review_harness::report_subagents(
+                &self.repo.0.join(".git/adlc-next/runs").join(run),
+            );
+        }
         let extra: Vec<(&str, &std::ffi::OsStr)> = extra
             .iter()
             .map(|(name, value)| (*name, std::ffi::OsStr::new(value.as_str())))
             .collect();
         if args.first() == Some(&"done")
-            && support::planning::commit_after_refusal(&self.repo.0, &reply)
+            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
+                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
         {
             return self.judged(args, &extra);
         }

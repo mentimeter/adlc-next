@@ -153,7 +153,12 @@ impl Run {
             env.push(("PATH", path.as_str()));
         }
         env.extend(self.env.iter().map(|(name, value)| (*name, value.as_str())));
-        let settings = support::held_settings();
+        let settings = self.repo.join(".git/signals-settings.json");
+        std::fs::write(
+            &settings,
+            r#"{"pullRequest":{"hold":true},"worktree":{"mode":"off"}}"#,
+        )
+        .unwrap();
         let settings = settings.to_str().unwrap();
         env.push(("ADLC_NEXT_SETTINGS", settings));
         let mut serve = Serve::start_with_env(Path::new(support::BIN), &self.repo, &env).unwrap();
