@@ -572,6 +572,7 @@ fn check_with_ticket_write(
         .collect();
     let current;
     let is_approval = matches!(stage, Stage::Approval);
+    let is_questions = matches!(stage, Stage::Questions);
     let covered = covered_plan(ctx.top, ctx.run).and_then(|covered| {
         let digest = covered.hash();
         has_approval_for_digest(ctx.top, ctx.run, ctx.eval, &digest).map(|valid| (digest, valid))
@@ -677,7 +678,7 @@ fn check_with_ticket_write(
         return Outcome::Refused(error);
     }
     // The planner reports each listed link; the owner decides about each unreadable one.
-    let link_questions = if checked.is_ok() && !is_approval {
+    let mut link_questions = if checked.is_ok() && !is_approval {
         let spec = std::fs::read_to_string(
             ctx.top
                 .join(".adlc")
@@ -693,6 +694,20 @@ fn check_with_ticket_write(
     } else {
         Vec::new()
     };
+    // Whether to keep the description of the branch's earlier pull request is asked with the
+    // planner questions, never at the `pull-request` step (contract §6, "`pull-request`: an
+    // earlier description"). The personal `pullRequest.description` answers it.
+    if checked.is_ok() && is_questions {
+        let setting = crate::settings::Settings::load_for_run(ctx.eval.is_some())
+            .ok()
+            .and_then(|settings| settings.pull_request_description);
+        link_questions.extend(crate::pull_request_step::description_question(
+            ctx.state_dir,
+            ctx.answers,
+            setting,
+            ctx.eval.is_some(),
+        ));
+    }
     // A reopened approval names the signals raised after the last one, and an
     // ownership-only run says why a person decides (contract §5).
     let late = if is_approval {

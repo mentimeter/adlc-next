@@ -222,13 +222,10 @@ fn permalink(top: &Path, commit: &str, path: &str, line: Option<u32>) -> Option<
     })
 }
 
-/// One entry: `- **R1** (low) [path:line](permalink): text`.
+/// One entry: `- **R1** (🟡 low) [path:line](permalink): text`.
 fn entry_line(top: &Path, certified: Option<&str>, group: Group, entry: &Unfixed) -> String {
     let finding = &entry.finding;
-    let severity = serde_json::to_value(finding.severity)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default();
+    let severity = crate::review_findings::severity_label(finding.severity);
     let shown = one_line(&finding.path, MAX_PATH_CHARS);
     let place = certified.map(|commit| locate(top, commit, entry));
     let target = |line: Option<u32>| {
@@ -307,13 +304,93 @@ pub(crate) fn instruction(dir: &Path) -> Option<String> {
     })
 }
 
-/// `text` with the core's `sections` after it, set apart by one horizontal rule before the first
-/// section. A blank line before the rule keeps it from underlining the last line of `text`.
-pub(crate) fn append(text: &str, sections: &str) -> String {
-    if sections.is_empty() {
-        return text.to_owned();
+/// The hidden line that opens the core's footer block.
+pub(crate) const FOOTER_START: &str = "<!-- adlc-next:footer -->";
+/// The hidden line that closes the core's footer block.
+pub(crate) const FOOTER_END: &str = "<!-- /adlc-next:footer -->";
+
+/// `body` with Unix line ends.
+fn unix(body: &str) -> String {
+    body.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// The byte range of the core's footer block in `body`: from its start marker to the end of its
+/// end marker. A missing end marker runs the block to the end of the body.
+fn footer_range(body: &str) -> Option<(usize, usize)> {
+    let start = body.find(FOOTER_START)?;
+    let end = body[start..]
+        .find(FOOTER_END)
+        .map_or(body.len(), |at| start + at + FOOTER_END.len());
+    Some((start, end))
+}
+
+/// Where the core's sections start in a body that the core wrote before it marked its block:
+/// a `---` line whose next text line is one of its section headings or its run stats block.
+fn unmarked_core_start(body: &str) -> Option<usize> {
+    let lines: Vec<&str> = body.split_inclusive('\n').collect();
+    let mut offset = 0;
+    let mut found = None;
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim() == "---"
+            && let Some(next) = lines[index + 1..].iter().find(|l| !l.trim().is_empty())
+        {
+            let next = next.trim();
+            let section = super::body::heading(next).is_some_and(|(_, title)| is_title(title));
+            if section || super::body::forges_stats_block(next) {
+                found.get_or_insert(offset);
+            }
+        }
+        offset += line.len();
     }
-    format!("{}\n\n---\n\n{sections}", text.trim_end())
+    found
+}
+
+/// `body` without the core's footer block: the author's text before it and after it.
+pub(crate) fn strip(body: &str) -> String {
+    let body = unix(body);
+    let (before, after) = match footer_range(&body) {
+        Some((start, end)) => (&body[..start], &body[end..]),
+        None => match unmarked_core_start(&body) {
+            Some(start) => (&body[..start], ""),
+            None => return body,
+        },
+    };
+    let (before, after) = (before.trim_end(), after.trim());
+    match (before.is_empty(), after.is_empty()) {
+        (_, true) => format!("{before}\n"),
+        (true, false) => format!("{after}\n"),
+        (false, false) => format!("{before}\n\n{after}\n"),
+    }
+}
+
+/// `body` with the core's footer block set to `footer`. The block goes after the author's text,
+/// or in place of an earlier block. The author's text does not change. An empty `footer` leaves
+/// no block. The markers keep an author's own `---` from being taken for the block.
+pub(crate) fn apply(body: &str, footer: &str) -> String {
+    let unix_body = unix(body);
+    let author = if footer_range(&unix_body).is_some() || unmarked_core_start(&unix_body).is_some()
+    {
+        strip(&unix_body)
+    } else {
+        unix_body
+    };
+    let footer = footer.trim();
+    if footer.is_empty() {
+        return author;
+    }
+    // A blank line before the rule keeps it from underlining the last line of the text.
+    let block = format!("{FOOTER_START}\n\n---\n\n{footer}\n\n{FOOTER_END}\n");
+    let text = author.trim_end();
+    if text.is_empty() {
+        block
+    } else {
+        format!("{text}\n\n{block}")
+    }
+}
+
+/// Whether two descriptions are the same, apart from line ends and white space at the end.
+pub(crate) fn same_body(a: &str, b: &str) -> bool {
+    unix(a).trim_end() == unix(b).trim_end()
 }
 
 #[cfg(test)]
@@ -487,7 +564,7 @@ mod tests {
             format!("<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>")
         };
         let want = format!(
-            "## ADLC: not fixed\n\n- **R3** (medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
+            "## ADLC: not fixed\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (🟡 low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (🟡 low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (🟡 low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
             hint("R3"),
             hint("R2"),
             hint("R1"),
@@ -496,9 +573,9 @@ mod tests {
 
         // The sections pass the description check and add nothing to its word budgets.
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
-        let full = append(text, &sections(top, &dir, Some(&certified)));
+        let full = apply(text, &sections(top, &dir, Some(&certified)));
         assert!(full.starts_with(
-            "A reader asked for retries.\n\n- Retry three times.\n\n---\n\n## ADLC: not fixed\n"
+            "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## ADLC: not fixed\n"
         ));
         assert_eq!(full.matches("\n---\n").count(), 1, "{full}");
         let rules = super::super::body::Rules {
@@ -513,11 +590,11 @@ mod tests {
             (vec![], vec![]),
             "{full}"
         );
-        assert_eq!(append(text, ""), text);
+        assert_eq!(apply(text, ""), text);
         // Without a certified commit, an entry is plain text.
         let plain_text = sections(top, &dir, None);
         assert!(
-            plain_text.contains("- **R1** (low) src/a.rs:8: Name the \\*limit\\*.\n"),
+            plain_text.contains("- **R1** (🟡 low) src/a.rs:8: Name the \\*limit\\*.\n"),
             "{plain_text}"
         );
         assert!(!plain_text.contains("https://"), "{plain_text}");
@@ -533,5 +610,98 @@ mod tests {
             line,
             "Fix 'x'. # Heading &lt;details&gt; \\[a\\](b) \\*bold\\* &lt;!-- c --&gt; &amp; more"
         );
+    }
+
+    #[test]
+    fn the_footer_block_is_appended_or_replaced_and_the_author_text_stays() {
+        let footer = "## ADLC follow-ups\n\n- **R1** (🟡 low) src/a.rs:3: Name the limit.\n";
+        let block =
+            |text: &str| format!("{FOOTER_START}\n\n---\n\n{}\n\n{FOOTER_END}\n", text.trim());
+        let new_block = block(footer);
+        let old_block = block("## ADLC follow-ups\n\n- **R1** (low) src/a.rs:3: Old text.");
+        let legacy =
+            "Why it changes.\n\n---\n\n## ADLC follow-ups\n\n- **R1** (low) src/a.rs:3: Old.\n";
+        // Each case: a name, the open body, the footer, the body that the core wants.
+        let cases: Vec<(&str, String, &str, String)> = vec![
+            (
+                "no block",
+                "Why it changes.\n".into(),
+                footer,
+                format!("Why it changes.\n\n{new_block}"),
+            ),
+            (
+                "a block from an earlier run or a feedback round",
+                format!("Why it changes.\n\n{old_block}"),
+                footer,
+                format!("Why it changes.\n\n{new_block}"),
+            ),
+            (
+                "the author's own rule stays",
+                "Why it changes.\n\n---\n\nMore from the author.\n".into(),
+                footer,
+                format!("Why it changes.\n\n---\n\nMore from the author.\n\n{new_block}"),
+            ),
+            (
+                "text after the block stays after it",
+                format!("Why it changes.\n\n{old_block}\nA late note.\n"),
+                footer,
+                format!("Why it changes.\n\nA late note.\n\n{new_block}"),
+            ),
+            (
+                "unmarked sections from before the markers",
+                legacy.into(),
+                footer,
+                format!("Why it changes.\n\n{new_block}"),
+            ),
+            (
+                "an empty footer removes the block",
+                format!("Why it changes.\n\n{old_block}"),
+                "",
+                "Why it changes.\n".into(),
+            ),
+            (
+                "an empty footer leaves a plain body as it is",
+                "Why it changes.\n\n---\n\nMore.\n".into(),
+                "",
+                "Why it changes.\n\n---\n\nMore.\n".into(),
+            ),
+            (
+                "Windows line ends",
+                format!("Why it changes.\r\n\r\n{}", old_block.replace('\n', "\r\n")),
+                footer,
+                format!("Why it changes.\n\n{new_block}"),
+            ),
+        ];
+        for (name, body, footer, want) in cases {
+            let got = apply(&body, footer);
+            assert_eq!(got, want, "{name}");
+            // A second pass changes nothing, and the check sees the body as current.
+            assert_eq!(apply(&got, footer), got, "{name}: second pass");
+            let windows = format!("{}\r\n", got.trim_end().replace('\n', "\r\n"));
+            assert!(same_body(&got, &windows), "{name}");
+        }
+        // The kept body of an earlier pull request gets the block, and its own text stays.
+        let kept = "Authors wrote this.\n\n---\n\nSigned off.\n";
+        let got = apply(kept, footer);
+        assert!(got.starts_with(kept.trim_end()), "{got}");
+        assert_eq!(strip(&got), kept);
+    }
+
+    #[test]
+    fn each_severity_has_its_label_and_an_unknown_one_is_plain() {
+        for (severity, label) in [
+            ("critical", "🔴 critical"),
+            ("high", "🔴 high"),
+            ("medium", "🟠 medium"),
+            ("low", "🟡 low"),
+            ("nitpick", "⚪ nitpick"),
+            ("unusual", "unusual"),
+        ] {
+            assert_eq!(
+                crate::review_findings::severity_label(severity),
+                label,
+                "{severity}"
+            );
+        }
     }
 }
