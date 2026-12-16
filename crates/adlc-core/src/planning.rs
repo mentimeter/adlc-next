@@ -105,7 +105,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 }
 
 const BRIEF: &str = concat!(
-    r#"Read `{requestFile}` verbatim before planning; brief omits it.
+    r#"Read request verbatim in `{requestFile}` before planning; not copied.
 Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).

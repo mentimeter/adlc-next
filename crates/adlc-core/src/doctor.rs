@@ -2342,7 +2342,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
         let fallback = provider
             .as_ref()
             .and_then(|provider| {
-                if role.reads_repo() {
+                if role.reads_repo() || role == Role::Approver {
                     return None;
                 }
                 let candidates = adlc_models::call::fallback_candidates(
