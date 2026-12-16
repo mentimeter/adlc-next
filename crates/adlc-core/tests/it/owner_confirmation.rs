@@ -773,7 +773,7 @@ fn page_and_form_mismatches_never_stop_the_run() {
     let run = started["run"].as_str().unwrap().to_owned();
     let prompt = model.one(Call::send_with(
         "confirm",
-        json!({"kind":"stop","params":{"run":run},"reason":"Restart"}),
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart Agent-asked planner question"}),
     ));
     let page = &prompt["confirmPage"];
     let form = &prompt["confirmPrompt"]["args"];

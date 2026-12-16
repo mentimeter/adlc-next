@@ -551,7 +551,11 @@ impl Engine {
             return Err(logged(Refusal::new(
                 "confirmation-required",
                 "An agent relay cannot answer a question marked as previously asked by the agent.",
-                "Request confirm with kind agent-question and this question id in params.question. Show confirmPage unchanged. If no page is available, wait for the owner.",
+                if no_approve_action(&st) {
+                    crate::agent_question::NATIVE_UNAVAILABLE
+                } else {
+                    "Request confirm with kind agent-question and this question id in params.question. Show confirmPage unchanged. If no page is available, wait for the owner."
+                },
             )));
         }
         if op == "answer" && st.eval {

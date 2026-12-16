@@ -861,16 +861,22 @@ decision for that question. The agent hands the question to the core instead:
 - It commits the file with the plan files and calls `done`.
 
 For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
-The earlier choice is selected on the page. The owner may change it before confirming. A bare `answer`, a relayed
-confirmation, away answers and policy answers cannot answer it. Eval does not answer it or confirm it.
+The earlier choice is selected on the page. The owner may choose another option or write another answer. They can add
+conditions or notes before confirming. A bare `answer`, a relayed confirmation, away answers and policy answers cannot
+answer it. Eval does not answer it or confirm it.
 
 - Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Show `confirmPage`
   unchanged. The core records the answer when the owner confirms it; the agent does not relay it with `answer`.
 - The page binds the open question, run state and `questions.json`. A stale page or a result without the page's
   forwarded proof records nothing. If the page tool is unavailable, or the owner does not confirm, the run waits.
+- A clicked option records its exact label, not a number interpreted as another option. The page can also send an
+  `Other answer`. The core appends confirmed conditions and page notes to the answer. A note without a confirmation
+  click records nothing.
 - `askedByAgent` is `true` or `false`. Any other value refuses the question. A free-text question can set it, with
-  the owner's words as `recommended`. Its earlier choice must be one line without hidden or direction characters.
-  The page escapes line breaks and hidden characters in the displayed question and options.
+  the owner's words as `recommended`, including multiple lines. The page escapes line breaks and hidden characters
+  in the displayed question and options.
+- A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
+  that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
 - The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
   unmarked questions keep their usual answer routes.
 - The step instructions of `plan`, `questions` and `plan-approval` name this route.

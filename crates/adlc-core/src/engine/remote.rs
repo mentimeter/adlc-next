@@ -26,6 +26,34 @@ impl Engine {
         recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
         request: &Value,
     ) -> Result<Value, Refusal> {
+        self.remote_answer_inner(repo, run, question, text, recheck, request, false)
+    }
+
+    /// Records text from the authenticated agent-question page without interpreting it as a
+    /// numbered relay. The caller validates the exact selection under the run lock.
+    pub(crate) fn agent_page_answer(
+        &self,
+        repo: &Repo,
+        run: &str,
+        question: &str,
+        text: &str,
+        recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+        request: &Value,
+    ) -> Result<Value, Refusal> {
+        self.remote_answer_inner(repo, run, question, text, recheck, request, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remote_answer_inner(
+        &self,
+        repo: &Repo,
+        run: &str,
+        question: &str,
+        text: &str,
+        recheck: &mut dyn FnMut(&RunState) -> Result<(), Refusal>,
+        request: &Value,
+        exact_page: bool,
+    ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, run);
         let _lock = state::lock(&dir)?;
         let mut st = state::load(&repo.common_dir, run)?;
@@ -50,7 +78,36 @@ impl Engine {
         let mut obj = Map::new();
         obj.insert("question".into(), json!(question));
         obj.insert("text".into(), json!(text));
-        let result = self.answer(&mut st, repo, &obj);
+        let result = if exact_page {
+            let index = st
+                .questions
+                .iter()
+                .position(|q| q.id == question && crate::agent_question::marked(&st, q));
+            match index {
+                Some(index) if !text.trim().is_empty() => {
+                    let before = st.clone();
+                    let result = self.record_answer(
+                        &mut st,
+                        repo,
+                        index,
+                        text,
+                        None,
+                        state::AnswerBy::Owner,
+                    );
+                    if result.is_err() {
+                        Self::restore_after_failed_answer(&mut st, repo, before);
+                    }
+                    result
+                }
+                _ => Err(Refusal::new(
+                    "confirmation-stale",
+                    "The marked question is no longer open.",
+                    "Call next and request a new confirmation page.",
+                )),
+            }
+        } else {
+            self.answer(&mut st, repo, &obj)
+        };
         let policy_settled = result.is_ok() && self.settle_policy(repo, &mut st, None)?;
         if st.open != original.open {
             st.counted_refusal = None;

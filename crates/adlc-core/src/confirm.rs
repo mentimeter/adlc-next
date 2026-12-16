@@ -731,6 +731,13 @@ pub(crate) fn request(
                     "Ask in the session that holds the run.",
                 ));
             }
+            if crate::engine::no_approve_action(&st) {
+                return Err(refused(
+                    "confirmation-unavailable",
+                    "This run has no trusted page-confirmation route.",
+                    crate::agent_question::NATIVE_UNAVAILABLE,
+                ));
+            }
             let id = params["question"]
                 .as_str()
                 .filter(|id| !id.is_empty())
@@ -1361,6 +1368,13 @@ pub(crate) fn relay(
     )
 }
 
+fn has_page_note(data: Option<&Value>, answer_note: Option<&Value>) -> bool {
+    !data
+        .and_then(|data| data.get("note"))
+        .is_none_or(|note| note.is_null() || note.as_str() == Some(""))
+        || !answer_note.is_none_or(|note| note.is_null() || note.as_str() == Some(""))
+}
+
 fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     let input = &request["input"];
     let question = input["questions"]
@@ -1415,10 +1429,10 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             RETRY,
         )
     })?;
-    if !data
-        .and_then(|data| data.get("note"))
-        .is_none_or(|note| note.is_null() || note.as_str() == Some(""))
-        || !answer_note.is_none_or(|note| note.is_null() || note.as_str() == Some(""))
+    if !input["parameters"]["html"]
+        .as_str()
+        .is_some_and(|html| html.contains(crate::agent_question::MARKER))
+        && has_page_note(data, answer_note)
     {
         return Err(refused(
             "confirmation-note",
@@ -1642,6 +1656,16 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         request, choice, ..
     } = &answer
     {
+        if pending["kind"] != crate::agent_question::KIND
+            && crate::approve::page_answer(request)
+                .is_ok_and(|(data, note)| has_page_note(data, note))
+        {
+            return Err(refused(
+                "confirmation-note",
+                "A page note does not confirm an action.",
+                "Request the confirmation again without a note.",
+            ));
+        }
         if choice.is_some_and(|choice| choice != pending["yes"] && choice != pending["no"]) {
             return Err(refused(
                 "confirmation-invalid",
@@ -1675,9 +1699,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         match &answer {
             Answer::Page { request, .. } => crate::approve::page_answer(request)
                 .ok()
-                .and_then(|(data, _)| data.and_then(|data| data["answer"].as_str()))
-                .filter(|text| !text.trim().is_empty())
-                .map(str::to_owned),
+                .and_then(|(data, note)| data.map(|data| (data.clone(), note.cloned()))),
             Answer::Relay { .. } => None,
         }
     } else {
@@ -1689,14 +1711,14 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     };
     let result = match pending["kind"].as_str() {
         Some(crate::agent_question::KIND) => {
-            let text = page_answer.as_deref().ok_or_else(|| {
+            let (data, note) = page_answer.as_ref().ok_or_else(|| {
                 refused(
                     "confirmation-invalid",
                     "The page has no answer.",
                     "Request the page again and confirm an answer.",
                 )
             })?;
-            return crate::agent_question::confirmed(repo, &pending, answerer, text);
+            return crate::agent_question::confirmed(repo, &pending, answerer, data, note.as_ref());
         }
         Some("stop") => {
             let run = pending_run(&pending)?.ok_or_else(|| io_error("missing run"))?;

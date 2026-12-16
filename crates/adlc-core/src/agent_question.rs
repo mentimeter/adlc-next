@@ -11,6 +11,7 @@ pub(crate) const KIND: &str = "agent-question";
 pub(crate) const YES: &str = "Confirm answer";
 pub(crate) const NO: &str = "Keep waiting";
 pub(crate) const MARKER: &str = "Agent-asked planner question";
+pub(crate) const NATIVE_UNAVAILABLE: &str = "This run uses a native-question harness that cannot forward proof of a confirmation page. Do not relay an answer or use a question form. Wait, or ask the owner to stop this run and start a new one in OpenCode with OpenChamber; a different chat cannot confirm this run.";
 
 pub(crate) fn marked(st: &RunState, q: &Question) -> bool {
     q.asked_by_agent
@@ -53,17 +54,6 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
     )
     .map_err(crate::planning::problems)?;
     let planned = adlc_ticket::plan::questions(&plan).map_err(crate::planning::problems)?;
-    if q.options.is_empty()
-        && q.recommended
-            .as_deref()
-            .is_some_and(|text| crate::remote_run::one_line(text) != text)
-    {
-        return Err(Refusal::new(
-            "confirmation-content",
-            "The earlier free-text choice contains hidden or line-break characters.",
-            "Use a plain one-line choice in questions.json, then request the page again.",
-        ));
-    }
     if !planned.iter().any(|p| {
         p.id == q.id
             && p.text == q.text
@@ -91,23 +81,41 @@ pub(crate) fn prepare(repo: &Repo, st: &RunState, id: &str) -> Result<(Question,
     ))
 }
 
-/// The page owns the control and the submit button. The browser submits its current value.
+/// A JavaScript string literal that cannot end its enclosing script element.
+fn script_string(text: &str) -> String {
+    let json = serde_json::to_string(text).expect("text serializes");
+    let mut safe = String::new();
+    for c in json.chars() {
+        if c == '<' || c == '>' || c == '&' || !c.is_ascii() {
+            let mut units = [0u16; 2];
+            for unit in c.encode_utf16(&mut units) {
+                use std::fmt::Write;
+                write!(safe, "\\u{unit:04x}").expect("writing to a string succeeds");
+            }
+        } else {
+            safe.push(c);
+        }
+    }
+    safe
+}
+
+/// The page owns its choices, other answer and conditions. A click sends their values.
 pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
     let earlier = q.recommended.as_deref().unwrap_or_default();
     let shown = |text: &str| html_escape(&crate::remote_run::one_line(text));
     let controls = if q.options.is_empty() {
-        format!(
-            "<label>Your answer <input id=\"answer\" value=\"{}\"></label>",
-            html_escape(earlier)
-        )
+        "<label>Your answer <textarea id=\"answer\" aria-label=\"Your answer\" rows=\"4\"></textarea></label>".to_string()
     } else {
-        q.options.iter().enumerate().map(|(i, option)| {
+        let mut controls = q.options.iter().enumerate().map(|(i, option)| {
             let effect = q.effects.get(i).map_or("", String::as_str);
-            format!("<label><input type=\"radio\" name=\"answer\" value=\"{}\"{}> {} <span>{}</span></label>", html_escape(option), if option == earlier { " checked" } else { "" }, shown(option), shown(effect))
-        }).collect::<Vec<_>>().join("")
+            format!("<label><input type=\"radio\" name=\"answer\" value=\"{i}\"{} aria-label=\"{}\"> {} <span>{}</span></label>", if option == earlier { " checked" } else { "" }, shown(option), shown(option), shown(effect))
+        }).collect::<Vec<_>>().join("");
+        controls.push_str("<label><input type=\"radio\" name=\"answer\" value=\"other\" aria-label=\"Other answer\"> Other answer</label><label>Other answer <textarea id=\"answer\" aria-label=\"Other answer\" rows=\"3\"></textarea></label>");
+        controls
     };
+    let initial = script_string(if q.options.is_empty() { earlier } else { "" });
     let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}label{{display:block;margin:.6rem 0}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>Confirmation C-{}
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}label{{display:block;margin:.6rem 0}}textarea{{display:block;max-width:100%;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>Confirmation C-{}
 
 {}
 Run: {}
@@ -115,7 +123,7 @@ Question {}: {}
 
 Your earlier choice: {}
 Why: {}
-Only the answer you confirm here is recorded.</pre>{}<button id="confirm">{}</button><button id="cancel">{}</button><script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{const input=document.querySelector('input[name=answer]:checked')||document.getElementById('answer');const data=button.id==='confirm'?{{button:button.textContent,answer:input?input.value:''}}:{{button:button.textContent}};await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
+Only the answer and conditions you confirm here are recorded.</pre>{}<label>Conditions or notes <textarea id="condition" aria-label="Conditions or notes" rows="3"></textarea></label><button id="confirm">{}</button><button id="cancel">{}</button><script>const initial={};const input=document.getElementById('answer');input.value=initial;const other=document.querySelector('input[name=answer][value=other]');let edited=false;input.addEventListener('input',()=>{{edited=true;if(other)other.checked=true}});for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{let data={{button:button.textContent}};if(button.id==='confirm'){{const selected=document.querySelector('input[name=answer]:checked');data.condition=document.getElementById('condition').value;if(selected&&selected.value!=='other'){{data.choice='option';data.index=selected.value}}else{{data.choice='text';data.answer=edited?input.value:initial}}}}await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
         html_escape(nonce),
         MARKER,
         shown(run),
@@ -125,41 +133,114 @@ Only the answer you confirm here is recorded.</pre>{}<button id="confirm">{}</bu
         shown(q.reason.as_deref().unwrap_or_default()),
         controls,
         YES,
-        NO
+        NO,
+        initial
     );
     json!({"action":"render.page","parameters":{"html":html,"title":"Owner confirmation","awaitAnswer":true}})
+}
+
+fn invalid_answer() -> Refusal {
+    Refusal::new(
+        "confirmation-invalid",
+        "The confirmation page has no valid answer.",
+        "Request the page again, choose an answer and confirm it.",
+    )
+}
+
+fn read_note(value: Option<&Value>) -> Result<Option<&str>, Refusal> {
+    match value {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str())),
+        _ => Err(invalid_answer()),
+    }
+}
+
+/// Read only fields sent by the page. Option numbers are control ids, never answer prose.
+fn submission(
+    data: &Value,
+    envelope_note: Option<&Value>,
+    q: &Question,
+) -> Result<String, Refusal> {
+    let fields = data.as_object().ok_or_else(invalid_answer)?;
+    if fields.keys().any(|key| {
+        !["button", "choice", "index", "answer", "condition", "note"].contains(&key.as_str())
+    }) {
+        return Err(invalid_answer());
+    }
+    let answer = match data.get("choice") {
+        Some(Value::String(choice)) if choice == "option" && data.get("answer").is_none() => {
+            let raw = data["index"].as_str().ok_or_else(invalid_answer)?;
+            let index = raw.parse::<usize>().map_err(|_| invalid_answer())?;
+            if index.to_string() != raw {
+                return Err(invalid_answer());
+            }
+            q.options.get(index).ok_or_else(invalid_answer)?.as_str()
+        }
+        Some(Value::String(choice)) if choice == "text" && data.get("index").is_none() => {
+            data["answer"].as_str().ok_or_else(invalid_answer)?
+        }
+        // A page already open before the update sent an exact label, not an index.
+        None if data.get("index").is_none() => {
+            let text = data["answer"].as_str().ok_or_else(invalid_answer)?;
+            if !q.options.is_empty() && !q.options.iter().any(|option| option == text) {
+                return Err(invalid_answer());
+            }
+            text
+        }
+        _ => return Err(invalid_answer()),
+    };
+    if answer.trim().is_empty() {
+        return Err(invalid_answer());
+    }
+    let condition = match data.get("condition") {
+        None | Some(Value::Null) => "",
+        Some(Value::String(text)) => text.as_str(),
+        _ => return Err(invalid_answer()),
+    };
+    let data_note = read_note(data.get("note"))?;
+    let envelope_note = read_note(envelope_note)?;
+    if data_note.is_some() && envelope_note.is_some() && data_note != envelope_note {
+        return Err(invalid_answer());
+    }
+    let mut result = answer.to_owned();
+    for extra in [
+        Some(condition).filter(|s| !s.is_empty()),
+        data_note.or(envelope_note),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        result.push_str("\n\n");
+        result.push_str(extra);
+    }
+    Ok(result)
 }
 
 pub(crate) fn confirmed(
     repo: &Repo,
     pending: &Value,
     answerer: &str,
-    answer: &str,
+    data: &Value,
+    note: Option<&Value>,
 ) -> Result<Value, Refusal> {
     let run = pending["run"].as_str().ok_or_else(stale)?;
     let id = pending["params"]["question"].as_str().ok_or_else(stale)?;
+    let initial = state::load(&repo.common_dir, run)?;
+    let answer = submission(data, note, question(repo, &initial, id)?)?;
     let engine = crate::cli::engine_for(repo.top.clone())?;
     let mut check = |st: &RunState| {
         if !confirm::allowed_session(repo, pending, answerer)
             || pending["snapshot"].as_str() != Some(confirm::state_digest(st).as_str())
             || pending["binding"].as_str() != Some(questions_digest(repo, run)?.as_str())
+            || submission(data, note, question(repo, st, id)?)? != answer
         {
             return Err(stale());
-        }
-        let q = question(repo, st, id)?;
-        if answer.trim().is_empty()
-            || (!q.options.is_empty() && !q.options.iter().any(|o| o == answer))
-        {
-            return Err(Refusal::new(
-                "confirmation-invalid",
-                "The page answer is not an offered option.",
-                "Request the page again and choose an answer.",
-            ));
         }
         confirm::check_generation(repo, pending)
     };
     let request = json!({"op":"answer","session":answerer,"run":run,"question":id,"source":"confirmation-page"});
-    let mut result = engine.remote_answer(repo, run, id, answer, &mut check, &request)?;
+    let mut result = engine.agent_page_answer(repo, run, id, &answer, &mut check, &request)?;
     result["text"] =
         json!("The owner's answer was recorded from the confirmation page. Call next.");
     Ok(result)

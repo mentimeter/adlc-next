@@ -1195,37 +1195,89 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
     use std::io::Write;
     use std::process::Stdio;
 
-    for (away, page_available, free) in [
-        (false, true, false),
-        (true, true, false),
-        (false, false, false),
-        (false, true, true),
+    for case in [
+        "option",
+        "away",
+        "no-page",
+        "free",
+        "multiline",
+        "script-value",
+        "number",
+        "legacy-number",
+        "other",
+        "condition",
+        "external-note",
+        "envelope-note",
+        "legacy",
+        "native",
     ] {
-        let mut model = Model::builtin(&format!(
-            "questions-asked-by-agent-{away}-{page_available}-{free}"
-        ))
-        .with_personal_settings();
+        let away = case == "away";
+        let page_available = case != "no-page" && case != "native";
+        let free = matches!(case, "free" | "multiline" | "script-value");
+        let native = case == "native";
+        let mut model =
+            Model::builtin(&format!("questions-asked-by-agent-{case}")).with_personal_settings();
         if away {
             model.replay(vec![Call::write(
                 ".git/personal/settings.json",
                 json!({"owner":{"away":"5m"}}).to_string(),
             )]);
         }
-        let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available}})));
+        let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available,"nativeQuestion":native}})));
         let run = started["run"].as_str().unwrap().to_owned();
         let mut questions = two_formats();
         questions[0]["recommended"] = json!("TSV");
         if free {
-            questions[0] = json!({"id":"D1","text":"Which file name? \u{202e}<b>text</b>","options":[],"recommended":"rows.csv","reason":"Matches the export."});
+            questions[0] = json!({"id":"D1","text":"Which file name? \u{202e}<b>text</b>","options":[],"recommended":match case { "multiline" => "rows\r\nlast.csv", "script-value" => "first</script><b>last</b>", _ => "rows.csv" },"reason":"Matches the export."});
+        }
+        if matches!(case, "number" | "legacy-number") {
+            questions[0] = json!({"id":"D1","text":"Which format?","options":[{"label":"#2 ","effect":"Uses the first format."},{"label":"Second","effect":"Uses the second format."}],"recommended":"#2 ","reason":"Keeps the earlier choice."});
         }
         questions[0]["askedByAgent"] = json!(true);
-        let earlier = if free { "rows.csv" } else { "TSV" };
-        let selected = if free {
-            "archive.csv"
-        } else if away {
-            "CSV"
-        } else {
-            "TSV"
+        let earlier = questions[0]["recommended"].as_str().unwrap().to_owned();
+        let (data, selected) = match case {
+            "away" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "CSV",
+            ),
+            "number" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "#2 ",
+            ),
+            "legacy-number" => (json!({"button":"Confirm answer","answer":"#2 "}), "#2 "),
+            "free" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"archive.csv","condition":""}),
+                "archive.csv",
+            ),
+            "multiline" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"rows\r\nlast.csv","condition":""}),
+                "rows\r\nlast.csv",
+            ),
+            "script-value" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"first</script><b>last</b>","condition":""}),
+                "first</script><b>last</b>",
+            ),
+            "other" => (
+                json!({"button":"Confirm answer","choice":"text","answer":"Use a different format","condition":"Only on Tuesdays."}),
+                "Use a different format\n\nOnly on Tuesdays.",
+            ),
+            "condition" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"Only when it is safe."}),
+                "TSV\n\nOnly when it is safe.",
+            ),
+            "external-note" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"","note":"Keep the header."}),
+                "TSV\n\nKeep the header.",
+            ),
+            "envelope-note" => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "TSV\n\nKeep the header.",
+            ),
+            "legacy" => (json!({"button":"Confirm answer","answer":"TSV"}), "TSV"),
+            _ => (
+                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
+                "TSV",
+            ),
         };
         option_questions(&mut model, &run, questions);
         if away {
@@ -1234,10 +1286,11 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let packet = model.one(Call::send("next"));
         assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
         assert!(
-            packet["instruction"]
-                .as_str()
-                .unwrap()
-                .contains("If confirmPage or the page tool is unavailable"),
+            packet["instruction"].as_str().unwrap().contains(if native {
+                "native-question harness"
+            } else {
+                "If confirmPage or the page tool is unavailable"
+            }),
             "{packet}"
         );
         if !away && page_available {
@@ -1252,8 +1305,29 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             );
             assert!(ui.contains("Add a header row?"), "{ui}");
         }
-        let relay = answer(&mut model, "D1", earlier);
+        let relay = answer(&mut model, "D1", &earlier);
         assert_eq!(relay["refusal"]["code"], "confirmation-required", "{relay}");
+        if native {
+            assert!(
+                relay["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("OpenCode with OpenChamber"),
+                "{relay}"
+            );
+            let unavailable = model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the answer"})));
+            assert_eq!(
+                unavailable["refusal"]["code"], "confirmation-unavailable",
+                "{unavailable}"
+            );
+            assert!(unavailable.get("forward").is_none(), "{unavailable}");
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
+            );
+            continue;
+        }
         let forged = model.one(Call::send_with(
             "confirm",
             json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reply":"yes"}),
@@ -1288,13 +1362,26 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .as_str()
             .unwrap();
         assert!(
-            html.contains(if free {
-                "value=\"rows.csv\""
+            html.contains(if case == "multiline" {
+                r#"const initial="rows\r\nlast.csv""#
+            } else if case == "script-value" {
+                r#"const initial="first\u003c/script\u003e\u003cb\u003elast\u003c/b\u003e""#
+            } else if free {
+                r#"const initial="rows.csv""#
+            } else if matches!(case, "number" | "legacy-number") {
+                "value=\"0\" checked"
             } else {
-                "value=\"TSV\" checked"
+                "value=\"1\" checked"
             }),
             "{html}"
         );
+        assert!(html.contains("Conditions or notes"), "{html}");
+        if !free {
+            assert!(html.contains("Other answer"), "{html}");
+        }
+        if case == "script-value" {
+            assert_eq!(html.matches("</script>").count(), 1, "{html}");
+        }
         if free {
             assert!(html.contains("\\u{202E}&lt;b&gt;text&lt;/b&gt;"), "{html}");
             assert!(!html.contains('\u{202e}'), "{html}");
@@ -1304,8 +1391,13 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             json!({"tool":"openchamber_render","args":current["confirmPage"]}),
         ));
         assert_eq!(guard["decision"], "allow", "{guard}");
-        let click = |model: &Model, page: &Value, nonces: Value| {
-            let request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":{"button":"Confirm answer","answer":selected},"nonces":nonces});
+        let click = |model: &Model, page: &Value, nonces: Value, data: &Value| {
+            let mut request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":data,"nonces":nonces});
+            if matches!(case, "external-note" | "envelope-note")
+                && data["button"] == "Confirm answer"
+            {
+                request["metadata"] = json!({"openchamber":{"schemaVersion":1,"action":"render.page","ok":true,"answer":{"answered":true,"data":data,"note":"Keep the header."}}});
+            }
             let mut child = support::command()
                 .current_dir(&model.repo)
                 .env("ADLC_NEXT_STEP_TABLE", "planning")
@@ -1327,7 +1419,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             let output = child.wait_with_output().unwrap();
             serde_json::from_slice::<Value>(&output.stdout).unwrap()
         };
-        let wrong_nonce = click(&model, &current["confirmPage"], json!([]));
+        let wrong_nonce = click(&model, &current["confirmPage"], json!([]), &data);
         assert!(
             wrong_nonce["text"]
                 .as_str()
@@ -1335,11 +1427,21 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 .contains("Nothing was signed or confirmed"),
             "{wrong_nonce}"
         );
-        let stale = click(&model, &old["confirmPage"], json!(model.nonces()));
+        let note_only = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &json!({"note":"Not a confirmation"}),
+        );
+        assert_eq!(
+            note_only["refusal"]["code"], "confirmation-invalid",
+            "{note_only}"
+        );
+        let stale = click(&model, &old["confirmPage"], json!(model.nonces()), &data);
         assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
         let mut wrong_page = current["confirmPage"].clone();
         wrong_page["parameters"]["html"] = json!(format!("{html} "));
-        let wrong = click(&model, &wrong_page, json!(model.nonces()));
+        let wrong = click(&model, &wrong_page, json!(model.nonces()), &data);
         assert_eq!(wrong["refusal"]["code"], "confirmation-stale", "{wrong}");
         assert!(
             run_state(&model, &run)["answers"]
@@ -1353,17 +1455,78 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let mut changed_questions = saved_questions.clone();
         changed_questions.push(b' ');
         std::fs::write(&question_file, &changed_questions).unwrap();
-        let changed = click(&model, &current["confirmPage"], json!(model.nonces()));
+        let changed = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &data,
+        );
         assert_eq!(
             changed["refusal"]["code"], "confirmation-stale",
             "{changed}"
         );
         std::fs::write(&question_file, saved_questions).unwrap();
-        let current = ask(&mut model);
+        let mut current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
-        let confirmed = click(&model, &current["confirmPage"], json!(model.nonces()));
+        if case == "number" {
+            let mut invalid = data.clone();
+            invalid["index"] = json!("9");
+            let refused = click(
+                &model,
+                &current["confirmPage"],
+                json!(model.nonces()),
+                &invalid,
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-invalid",
+                "{refused}"
+            );
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            current = ask(&mut model);
+            assert_eq!(current["ok"], true, "{current}");
+        }
+        if case == "external-note" {
+            let mut conflicting = data.clone();
+            conflicting["note"] = json!("Different note");
+            let refused = click(
+                &model,
+                &current["confirmPage"],
+                json!(model.nonces()),
+                &conflicting,
+            );
+            assert_eq!(
+                refused["refusal"]["code"], "confirmation-invalid",
+                "{refused}"
+            );
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            current = ask(&mut model);
+            assert_eq!(current["ok"], true, "{current}");
+        }
+        let confirmed = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &data,
+        );
         assert_eq!(confirmed["ok"], true, "{confirmed}");
-        let replay = click(&model, &current["confirmPage"], json!(model.nonces()));
+        let replay = click(
+            &model,
+            &current["confirmPage"],
+            json!(model.nonces()),
+            &data,
+        );
         assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
         let state = run_state(&model, &run);
         let recorded = state["answers"]
@@ -1374,6 +1537,14 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .unwrap();
         assert_eq!(recorded["text"], selected, "{state}");
         assert_eq!(recorded["by"], "owner", "{state}");
+        let ticket = ticket(&model, &run);
+        let decision = ticket["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["id"] == "D1")
+            .unwrap();
+        assert_eq!(decision["answer"], selected, "{ticket}");
     }
     // Even a policy that settles ordinary planner questions leaves the marked one open.
     let mut questions = two_formats();
