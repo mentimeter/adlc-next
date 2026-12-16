@@ -73,7 +73,10 @@ fn second_opinion_retries_the_next_candidate() {
         ),
     );
     let key = ["synthetic", "value"].join("-");
-    let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url()).unwrap();
+    let provider = GatewayProvider::new(ApiKey::new(key).unwrap(), &stub.url())
+        .unwrap()
+        .with_privacy()
+        .unwrap();
     let result = adlc_review::run::run_second_opinion(
         &provider,
         &cfg,
@@ -86,6 +89,16 @@ fn second_opinion_retries_the_next_candidate() {
     assert!(matches!(result.status, Status::Passed));
     assert_eq!(models(&stub), ["globex/one", "globex/two"]);
     assert_eq!(result.model, "globex/two");
+    for request in stub.requests() {
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(
+            body["providerOptions"]["gateway"],
+            json!({
+                "zeroDataRetention": true,
+                "disallowPromptTraining": true
+            })
+        );
+    }
 }
 
 #[test]
