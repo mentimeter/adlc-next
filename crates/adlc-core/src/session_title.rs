@@ -27,10 +27,13 @@ const PHASES: &[(&str, u8, &str)] = &[
 /// A reviewer dispatch names its reviewer instead.
 const ACTIONS: &[(&str, &str, &str)] = &[
     ("plan", "planner", "Write the plan"),
+    ("questions", "planner", "Update the plan"),
+    ("plan-approval", "planner", "Revise the plan"),
     ("premortem", "premortem", "List risks"),
     ("test-first", "builder", "Write failing tests"),
     ("base-proof", "builder", "Repair tests for existing work"),
     ("build", "builder", "Write the code"),
+    ("static-checks", "builder", "Fix static checks"),
     ("mutation", "builder", "Strengthen tests"),
     ("mutation", "fixer", "Strengthen tests"),
     ("review", "verifier", "Check findings"),
@@ -42,6 +45,7 @@ const ACTIONS: &[(&str, &str, &str)] = &[
     ),
     ("second-opinion", "fixer", "Fix second-opinion findings"),
     ("*", "judge", "Decide which checks apply"),
+    ("*", "tour", "Map the change"),
 ];
 
 /// The phase label of a step, such as `P3 Test`.
@@ -656,6 +660,21 @@ mod tests {
                 both,
                 "P4 Build · Write the code (round 2, try 3)",
             ),
+            ("questions", "planner", none, "P1 Plan · Update the plan"),
+            (
+                "plan-approval",
+                "planner",
+                none,
+                "P1 Plan · Revise the plan",
+            ),
+            (
+                "static-checks",
+                "builder",
+                none,
+                "P4 Build · Fix static checks",
+            ),
+            ("pull-request", "tour", none, "P5 Review · Map the change"),
+            ("static-checks", "tour", none, "P4 Build · Map the change"),
             ("mutation", "builder", none, "P4 Build · Strengthen tests"),
             ("mutation", "fixer", none, "P4 Build · Strengthen tests"),
             (

@@ -552,26 +552,6 @@ impl Engine {
             })
             .flatten();
         let dispatch = if in_flight.is_some() { None } else { dispatch };
-        // After build, the tour of the built change runs next to the static checks (contract
-        // §6, "`pull-request`: architecture tour"). The step's own table has no dispatch: the
-        // tour is an artifact, not part of the check.
-        let dispatch = match dispatch {
-            None if step == "static-checks"
-                && st.questions.is_empty()
-                && st.builder.as_deref() != Some(st.session.as_str()) =>
-            {
-                crate::pull_request_step::tour::after_build(&ctx)
-            }
-            dispatch => dispatch,
-        };
-        if step == "static-checks"
-            && dispatch.as_ref().is_some_and(|d| d.role == "tour")
-            && let Some(tour) = crate::pull_request_step::tour::after_build_sentence(
-                &repo.top, &state_dir, &st.run, st.eval,
-            )
-        {
-            instruction.push_str(&tour);
-        }
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)

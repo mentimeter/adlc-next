@@ -5688,22 +5688,16 @@ The run wants a tour when it has `behavior-change` or `wide-change`, or changes 
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. The core keeps an
 accepted tour by the tree of that commit.
 
-The core asks for a tour twice at most, each time only while it keeps none for the current tree:
+The core asks for a tour only at `pull-request`, before the description, and only while it keeps none for the
+certified tree. The main agent writes the tour itself. It already reads the certified diff for the description, so the
+run starts no subagent for the tour.
 
-| When | Packet | Commit |
-|---|---|---|
-| After build | `static-checks`, next to the checks, when no other dispatch is open | `HEAD` |
-| Before the description | `pull-request` | The certified commit |
-
-So a review or a mutation step that keeps the tree reuses the tour from after build. One that changes the tree gets a
-new tour at `pull-request`.
-
-1. The packet carries a `tour` dispatch. The `tour` role is a fresh-context harness subagent at `mid` strength. It
-   reads a packet in the run folder, the diff from the run base to the commit and the code around it. It writes no
+1. The `pull-request` instruction names a packet in the run folder, `artifacts/tour-packet.md`. The packet holds the
+   task, the response schema, the run base, the commit to explain and the approved spec as data.
+2. The main agent reads the packet, the diff from the run base to the commit and the code around it. It writes no
    file.
-2. The instruction asks the agent to run it, and to call `done` with `text` set to its answer.
-3. At `static-checks` and `pull-request`, a `done` whose `text` is a JSON object with
-   `"schema": "adlc.architecture-tour/1"` is that answer. The core checks it and runs no other check for that call.
+3. The main agent calls `done` with `text` set to one JSON object with `"schema": "adlc.architecture-tour/1"`. At
+   `pull-request`, such a `done` is the tour. The core checks it and runs no other check for that call.
 
 The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The core refuses it with
 `architecture-tour` and lists each problem when:
@@ -12870,7 +12864,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
-| `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
+| `tour` | Not dispatched. The main agent writes the tour at `pull-request` | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, existing-work relation, and chat approval |
 | `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
@@ -22499,10 +22493,13 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Step | Role | Action |
 |---|---|---|
 | `plan` | `planner` | `Write the plan` |
+| `questions` | `planner` | `Update the plan` |
+| `plan-approval` | `planner` | `Revise the plan` |
 | `premortem` | `premortem` | `List risks` |
 | `test-first` | `builder` | `Write failing tests` |
 | `base-proof` | `builder` | `Repair tests for existing work` |
 | `build` | `builder` | `Write the code` |
+| `static-checks` | `builder` | `Fix static checks` |
 | `mutation` | `builder`, `fixer` | `Strengthen tests` |
 | `review` | `verifier` | `Check findings` |
 | `review` | `fixer` | `Fix findings` |
@@ -22510,6 +22507,7 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | `second-opinion` | `verifier` | `Check second-opinion findings` |
 | `second-opinion` | `fixer` | `Fix second-opinion findings` |
 | Any step | `judge` | `Decide which checks apply`. The judge at `start` takes the phase of `plan`. |
+| Any step | `tour` | `Map the change` |
 
 #### Task names
 

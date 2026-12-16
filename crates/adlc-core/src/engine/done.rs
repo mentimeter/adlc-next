@@ -254,10 +254,9 @@ impl Engine {
             packet["notice"] = json!(notice);
             return Ok(packet);
         }
-        // A JSON object whose `schema` names the architecture tour is the tour subagent's
-        // answer, after build or at the pull request (contract §6, "`pull-request`:
-        // architecture tour").
-        if matches!(open.id, "pull-request" | "static-checks")
+        // A JSON object whose `schema` names the architecture tour is the main agent's tour
+        // at the pull request (contract §6, "`pull-request`: architecture tour").
+        if open.id == "pull-request"
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(graph) = obj
                 .get("text")

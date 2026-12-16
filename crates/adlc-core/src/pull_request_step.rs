@@ -654,7 +654,7 @@ pub fn step() -> Step {
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
-        dispatch: Some(tour::dispatch),
+        dispatch: None,
     }
 }
 fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
