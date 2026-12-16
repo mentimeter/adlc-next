@@ -7,7 +7,8 @@
 //! gets a `running` reply and goes on in the background, so the client never gives up on it.
 
 use crate::claude_code::{
-    MCP_FIELDS, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions, owner_relay, takes_reply,
+    MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL, mcp_actions,
+    mcp_field_list, owner_relay, takes_reply,
 };
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
@@ -31,7 +32,7 @@ pub fn tool() -> Value {
         "name": MCP_TOOL,
         "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. End a turn that waits on the owner with one concrete next step they can answer in a word. When the owner says in their own chat message that they want to stop the run, use the action chat-stop. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
     });
-    let schema = json!({
+    let mut schema = json!({
         "type": "object",
         "properties": {
             "session": text("The Claude Code session id of the caller."),
@@ -49,6 +50,11 @@ pub fn tool() -> Value {
         "required": ["session", "action"],
         "additionalProperties": false,
     });
+    schema["properties"][MCP_JUDGE_REPLIES] = json!({
+        "type": "object",
+        "additionalProperties": {"type": "string"},
+        "description": "Only for start and done, after a judge-dispatch refusal: each judge subagent's reply text under its packet id, as the refusal's next names. Keep the earlier replies of the same call.",
+    });
     tool[INPUT_SCHEMA] = schema;
     tool
 }
@@ -60,18 +66,20 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     let Some(object) = arguments.as_object() else {
         return Err(refuse(
             "The adlc_next arguments are not a JSON object.".into(),
-            format!("Call adlc_next with the fields {}.", MCP_FIELDS.join(", ")),
+            format!("Call adlc_next with the fields {}.", mcp_field_list()),
         ));
     };
     let mut request = Map::new();
     for (key, value) in object {
+        if key == MCP_JUDGE_REPLIES {
+            // Checked below, once the action is known.
+            request.insert(key.clone(), value.clone());
+            continue;
+        }
         if !MCP_FIELDS.contains(&key.as_str()) {
             return Err(refuse(
                 format!("The adlc_next tool has no field `{key}`."),
-                format!(
-                    "Call adlc_next with only the fields {}.",
-                    MCP_FIELDS.join(", ")
-                ),
+                format!("Call adlc_next with only the fields {}.", mcp_field_list()),
             ));
         }
         if !value.is_string() {
@@ -113,6 +121,9 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
         let (message, next) = crate::claude_code::mcp_reply_denial(verb);
         return Err(refuse(message, next));
     }
+    if let Some((message, next)) = crate::claude_code::mcp_judge_replies_denial(verb, object) {
+        return Err(refuse(message, next));
+    }
     if owner_relay(verb)
         && let Some((message, next)) = crate::claude_code::mcp_approve_denial(object)
     {
@@ -140,7 +151,7 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     }
     let mut request = Value::Object(request);
     if verb == "start" {
-        request["capabilities"] = crate::claude_code::capabilities();
+        request["capabilities"] = crate::claude_code::tool_capabilities();
     }
     if matches!(verb, "start" | "next") {
         // The server does not see the hook's model. The server's call adds the model of the
@@ -643,7 +654,21 @@ mod tests {
     fn start_and_next_report_the_claude_code_harness() {
         let (_, sent) = call_tool(json!({"session":"s-1","action":"start","request":"Add a note"}));
         assert_eq!(sent[0]["request"], "Add a note");
-        assert_eq!(sent[0]["capabilities"], crate::claude_code::capabilities());
+        assert_eq!(
+            sent[0]["capabilities"],
+            crate::claude_code::tool_capabilities()
+        );
+        assert_eq!(sent[0]["capabilities"]["judgeDispatch"], true);
+        // The judge's replies reach the core unchanged, for start and for done.
+        for action in ["start", "done"] {
+            let (_, sent) = call_tool(json!({"session":"s-1","action":action,
+                "judgeReplies":{"0123456789abcdef":"{\"verdicts\":[]}","fedcba9876543210":""}}));
+            assert_eq!(
+                sent[0]["judgeReplies"],
+                json!({"0123456789abcdef":"{\"verdicts\":[]}","fedcba9876543210":""}),
+                "{action}"
+            );
+        }
         assert_eq!(sent[0]["harness"]["defaultAgent"], "general-purpose");
         let (_, sent) = call_tool(json!({"session":"s-1","action":"next","run":"T-1"}));
         assert_eq!(sent[0]["run"], "T-1");
@@ -761,6 +786,12 @@ mod tests {
             json!({"session":"s-1","action":"next","reply":"yes"}),
             json!({"session":"s-1","action":"start","grant":"g-1"}),
             json!({"session":"s-1","action":"next","params":{}}),
+            json!({"session":"s-1","action":"next","judgeReplies":{"0123456789abcdef":"{}"}}),
+            json!({"session":"s-1","action":"answer","question":"D1","text":"CSV","judgeReplies":{}}),
+            json!({"session":"s-1","action":"approve","question":"P1","reply":"yes","judgeReplies":{}}),
+            json!({"session":"s-1","action":"start","request":"Add a note","judgeReplies":"{}"}),
+            json!({"session":"s-1","action":"start","request":"Add a note","judgeReplies":{"0123456789abcdef":{}}}),
+            json!({"session":"s-1","action":"done","judgeReplies":["reply"]}),
             json!({"session":"s-1","action":["next"]}),
             json!({"action":"next"}),
             json!({"session":" ","action":"next"}),

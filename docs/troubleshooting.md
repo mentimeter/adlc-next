@@ -134,8 +134,9 @@ child processes. Without it:
 
 - Reviewers run as OpenCode subagents instead of direct model calls.
 - `second-opinion` does not run. A run that needs it asks you to continue without it.
-- Without a judge endpoint too, the judge cannot decide unclear signals. The core adds them, so the run asks more
-  questions and needs plan approval.
+- Without a judge endpoint too, the judge runs as a subagent in OpenCode and through the Claude Code `adlc_next`
+  tool. Where no subagent can run it, the core adds unclear signals, so the run asks more questions and needs plan
+  approval.
 
 ## GitHub access fails
 

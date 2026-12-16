@@ -591,21 +591,53 @@ pub(crate) fn test_settings(path: &Path) -> TestSettingsGuard {
     }
 }
 
+thread_local! {
+    /// The personal settings file of the engine call on this thread, when one runs: `Some(None)`
+    /// means that the engine reads no personal file. See [`with_file`].
+    static ENGINE_FILE: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `file` as the personal settings file of this thread. `None` means no personal
+/// file, so every setting has its default. The engine sets it for each call, from
+/// [`Engine::with_settings`](crate::engine::Engine::with_settings). A call nested in another
+/// restores the outer file when it returns.
+pub(crate) fn with_file<R>(file: Option<&Path>, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<Option<PathBuf>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ENGINE_FILE.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = ENGINE_FILE.with(|slot| slot.replace(Some(file.map(Path::to_owned))));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// The person's settings file, from `ADLC_NEXT_SETTINGS` or the home folder. Only the process
+/// that a person starts reads it; it gives the path to the engine.
+pub(crate) fn personal_file() -> Option<PathBuf> {
+    personal_path(
+        std::env::var_os("ADLC_NEXT_SETTINGS"),
+        std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
+    )
+}
+
 pub(crate) fn configured_path() -> Option<PathBuf> {
+    let engine = ENGINE_FILE.with(|slot| slot.borrow().clone());
     #[cfg(test)]
     {
+        // A file that the unit test chose wins. An engine without a file reads the thread's own
+        // folder, which a unit test can fill.
         Some(TEST_PATH.with(|slot| {
             slot.borrow()
                 .clone()
+                .or(engine.flatten())
                 .unwrap_or_else(|| TEST_DEFAULT_DIR.with(|dir| dir.join("settings.json")))
         }))
     }
     #[cfg(not(test))]
     {
-        personal_path(
-            std::env::var_os("ADLC_NEXT_SETTINGS"),
-            std::env::var_os(if cfg!(unix) { "HOME" } else { "USERPROFILE" }),
-        )
+        engine.unwrap_or_else(personal_file)
     }
 }
 

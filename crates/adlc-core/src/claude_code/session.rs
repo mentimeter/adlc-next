@@ -27,6 +27,16 @@ pub fn capabilities() -> Value {
     })
 }
 
+/// The capabilities that the `adlc_next` MCP tool reports at `start`. The tool carries
+/// `judgeReplies`, so the agent can run a `judge-dispatch` refusal's subagent and pass its reply
+/// back (contract §5, "The judge through the harness"). A shell command has no field for the
+/// replies, so the command line reports [`capabilities`] without `judgeDispatch`.
+pub fn tool_capabilities() -> Value {
+    let mut capabilities = capabilities();
+    capabilities["judgeDispatch"] = json!(true);
+    capabilities
+}
+
 /// The `harness` report of Claude Code. `model` is the session model, if known.
 pub fn harness_report(model: Option<&str>) -> Value {
     let mut report = json!({

@@ -1391,6 +1391,41 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         assert_eq!(allowed["decision"], "allow", "{allowed}");
     }
     at_build.restore(&run);
+    {
+        // The change adds a helper under tests/ that is no test target of its own. A build
+        // check fails: the record says it failed, but sorts no test, so the report is
+        // refused with what happened and what to do, and asks no one.
+        let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
+        let helper = "tests/common/mod.rs";
+        std::fs::create_dir_all(run.repo.0.join("tests/common")).unwrap();
+        run.repo.commit(helper, "// Synthetic helper.\n");
+        let unsorted = adlc_packs::steps::unclassified_text(&[helper.to_string()]);
+        let checked = run.call(&["done"]);
+        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+        let message = checked["refusal"]["message"].as_str().unwrap();
+        assert!(message.contains(&unsorted), "{checked}");
+        let spent = tries(&run);
+        let refused = run.call(&["done", "--test-report", report]);
+        assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+        assert!(refused["questions"].is_null(), "{refused}");
+        let message = refused["refusal"]["message"].as_str().unwrap();
+        for part in [
+            "The last build check at HEAD failed, but it recorded no test outside the change.",
+            unsorted.as_str(),
+        ] {
+            assert!(message.contains(part), "{part}: {refused}");
+        }
+        let next = refused["refusal"]["next"].as_str().unwrap();
+        assert!(
+            next.contains(adlc_packs::steps::UNCLASSIFIED_NEXT),
+            "{refused}"
+        );
+        assert_eq!(tries(&run), spent, "a refused report spends no try");
+        // The record keeps the failure: a retry of the check runs it again.
+        let checked = run.call(&["done"]);
+        assert_eq!(checked["refusal"]["code"], "not-ready", "{checked}");
+    }
+    at_build.restore(&run);
     let tries = |run: &Run| run.call(&["status"])["flail"]["count"].as_u64().unwrap();
     // The run folder's copy of the base test run, as `start` saves it from doctor's record.
     let base_tests = run.dir().join("base-tests.json");

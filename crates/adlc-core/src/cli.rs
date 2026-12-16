@@ -1845,7 +1845,9 @@ fn engine() -> Result<Engine, Usage> {
 fn engine_at(cwd: std::path::PathBuf) -> Result<Engine, Usage> {
     let name = std::env::var_os("ADLC_NEXT_STEP_TABLE");
     let table = select_table(name.as_deref(), cfg!(feature = "fixture-tables"))?;
-    Ok(Engine::new(cwd, table).with_repo_list(crate::dashboard::repos::configured_path()))
+    Ok(Engine::new(cwd, table)
+        .with_repo_list(crate::dashboard::repos::configured_path())
+        .with_settings(crate::settings::personal_file()))
 }
 
 /// The engine for a confirmed action in another worktree, with this process's step table.

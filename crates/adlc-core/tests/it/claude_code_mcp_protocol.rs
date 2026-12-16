@@ -100,9 +100,20 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
     for required in schema["required"].as_array().unwrap() {
         assert!(properties.contains_key(required.as_str().unwrap()));
     }
+    // Each field is text, except the judge's replies: an object of text.
     for (field, property) in properties {
-        assert_eq!(property["type"], "string", "{field}");
+        if field == "judgeReplies" {
+            assert_eq!(property["type"], "object", "{field}");
+            assert_eq!(
+                property["additionalProperties"],
+                json!({"type": "string"}),
+                "{field}"
+            );
+        } else {
+            assert_eq!(property["type"], "string", "{field}");
+        }
     }
+    assert!(properties.contains_key("judgeReplies"), "{schema}");
     assert!(replies[1]["result"].get("nextCursor").is_none());
 
     // The session has no session-start record, so the core refuses; the reply is still a

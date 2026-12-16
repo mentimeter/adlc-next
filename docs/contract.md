@@ -2625,10 +2625,22 @@ The core records which test targets failed. The record is `build-test-failure.js
   does. A
   record without `tests` names no test. A name that is not letters, digits, `_` and `::` voids the record.
 - A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own, such as a
-  shared helper module, can be used by any target. The core then calls no failed target untouched.
+  shared helper module, can be used by any target. The core then calls no failed target untouched. A failed test
+  command then writes the record with `unclassified`, the list of those files, and no failed target or test. A
+  record without `unclassified` sorted its tests. A path in it that is not a relative path under a `tests/` folder
+  ending in `.rs`, or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the
+  record.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
+
+When the record has `unclassified`, the refusal of the failed test command says that the core cannot tell which
+failed tests are outside the change, names the files and says that the core reruns no failed test and calls none of
+them outside the change. Its next action says that a report cannot reach the owner while the core cannot tell. It
+tells the builder to read each failure, and to give a test that reads state of this machine, such as personal
+settings, the home folder or an environment variable, its own fixture. It says not to ask the owner to change their
+settings or machine so that tests pass. The text is `unclassified_text` and `UNCLASSIFIED_NEXT` in
+[`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
 When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that they
 are tests that this run did not write or change. The next action tells the builder to check first that the change does
@@ -2641,6 +2653,11 @@ with `done`:
   ([`test_report.rs`](../crates/adlc-core/src/test_report.rs)).
 - With no record of a failure at the tree at HEAD, such as on the first try, `done` refuses `not-ready`: "The last
   build check at HEAD recorded no failed test."
+- When the record has `unclassified`, `done` refuses `not-ready`: "The last build check at HEAD failed, but it
+  recorded no test outside the change.", then the refusal's words above. The next action is "Fix the failure so the
+  test command passes, then call done.", then the refusal's next action above. The core asks no one. When the
+  builder still cannot go on, the turn-end handover shows the owner the counted refusal with these words ("Rules
+  for `done`: turn end with spent nudges").
 - When a test of test-first or a changed test failed, `done` refuses `not-ready`: "The last build check at HEAD failed
   in tests that this run wrote or changed: …". The next action is "Fix the change or those tests so they pass, then
   call done. A test that this run wrote at test-first may change when it is wrong."
@@ -6166,12 +6183,6 @@ compares `git config user.email` with the domain, as the gate does. A mismatch o
   run's other statements stay evidence-only. It has no `Fix:`.
 - Doctor prints no line when signing is `unsigned`, when no domain is set, or when the config cannot be read.
 - The line does not fail doctor. `git-signing: ok` keeps its meaning: git has a signing key.
-
-**Judge in a cloud session.** In a Claude Code cloud session (§8, "The `adlc_next` MCP tool"), the harness runs no
-judge subagent. When `AI_GATEWAY_API_KEY` is not set, and `ADLC_JUDGE_URL` with `ADLC_JUDGE_API_KEY` is not set, doctor
-prints a `judge: missing:` line after the `gateway` line. It says that `start` then adds the judged signals without a
-judgment (§5, "No judge at `start`"). Its fix adds `AI_GATEWAY_API_KEY` to the cloud environment. Outside a cloud
-session, doctor prints no `judge` line. The line does not fail doctor.
 
 **Signing problems.** Doctor prints a `git-signing: missing:` line in place of `git-signing: ok` for each signing
 problem that it finds. When git has no supported key, the lines come after the `git-signing: missing:` line of the key.
@@ -13407,7 +13418,8 @@ Some capabilities need more detail:
   questions" below.
 - `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` or `done`
   (§5). The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
-  `judgeReplies`.
+  `judgeReplies`. The Claude Code adapter reports it at a `start` through the `adlc_next` MCP tool, which forwards
+  `judgeReplies` (see "The `adlc_next` MCP tool").
 
 #### The `harness` report
 
@@ -14245,7 +14257,9 @@ later shell commands of the session.
 - Any other value of `ADLC_NEXT_HARNESS` is a usage error.
 - Without `CLAUDE_ENV_FILE`, the context tells the agent to pass `--session` with its session id.
 
-The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `nativeQuestion`. All others are `false`:
+The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `nativeQuestion`. A `start` through the
+`adlc_next` MCP tool also reports `judgeDispatch`. A shell `start` does not, because a shell command has no field for
+the judge's replies. All others are `false`:
 
 - `modelPerDispatch`: Claude Code picks a model family per subagent, not an exact gateway model.
 - `approvalPrompt`, `approvalPage`, `confirmPrompt`: a hook cannot replace a tool result, and a hook cannot keep a
@@ -14259,7 +14273,7 @@ without that opt-in, the `plan-approval` instruction, the `person-approval-requi
 denial do not ask the agent to relay an approval. They ask it to have the owner approve with `adlc-next approve`, the
 `approveElsewhere` command, or the approval prompt when the base allows it. The `tool-before.approve-verb-*`
 [vectors](../conformance/vectors/path-rules/tool-before.jsonl) pin the denial's text for each harness.
-- `usage`, `judgeDispatch`, `notifications`, `commandExpansion`: not built for this adapter.
+- `usage`, `notifications`, `commandExpansion`: not built for this adapter.
 
 The `harness` object is `{"modelNaming":"gateway","agents":["general-purpose"],"defaultAgent":"general-purpose"}`,
 with `sessionModel` when a source of "The session model under Claude Code" gives it.
@@ -14556,7 +14570,7 @@ or the current branch. So a learning shows from the first session start after it
 The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
 action is to run `adlc-next enable` and restart Claude Code.
 
-The tool takes these text fields, and no others:
+The tool takes these fields, and no others. Each is text, except `judgeReplies`:
 
 | Field | Use |
 |---|---|
@@ -14567,6 +14581,7 @@ The tool takes these text fields, and no others:
 | `items` | Only for `approve` with a reopen question: the feedback item ids, separated by spaces or commas. The server passes them to the core as a list (§7.2, "Feedback rounds from the owner's words"). |
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
+| `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
@@ -14585,6 +14600,8 @@ The tool takes these text fields, and no others:
   The hook and the server deny `reply` on any other action.
 - Only `answer` takes `proxy`. The server adds `source: proxy` to the core request. It refuses `proxy` on any other
   action with `proxy-answer-not-allowed`.
+- Only `start` and `done` take `judgeReplies`. The hook and the server deny it on any other action, and deny a value
+  that is not an object of text.
 - The tool result holds the core's reply as JSON text.
 
 Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window
@@ -14613,7 +14630,7 @@ An MCP call carries no session id, so the input names its session. The `pre-tool
 tool:
 
 - It sends the call to the guard as the `adlc_next` tool, with `{"action": <verb>}`, only when the input has only the
-  fields above, all as text, the action is an agent verb or `approve`, and `session` names the calling
+  fields above, each of the right kind, the action is an agent verb or `approve`, and `session` names the calling
   session.
 - A call with `agent_id` must name its child session `<session_id>:<agent_id>`. The denial names that session.
 - It denies any other input before the core. Such an input never reaches the reading of unmapped tools.
@@ -22246,6 +22263,11 @@ Examples for each level:
 - `ADLC_NEXT_SETTINGS` overrides the path. An empty value selects personal defaults for reads and refuses writes.
   `settings set` also refuses a relative value, so the working folder cannot choose where the file lands.
 - A missing personal settings file uses defaults.
+- Only the `adlc-next` process that a person or harness starts reads that path from its environment. It gives the
+  path to the engine ([`Engine::with_settings`](../crates/adlc-core/src/engine.rs)). An engine that a caller builds
+  without a path, such as an in-process engine in a test, reads no personal file and uses defaults. The person's
+  home folder and `ADLC_NEXT_SETTINGS` then change nothing. A test that tests settings chooses its own file.
+  [`settings_isolation.rs`](../crates/adlc-core/tests/it/settings_isolation.rs) pins this.
 
 | Key | Values | Default |
 |---|---|---|
