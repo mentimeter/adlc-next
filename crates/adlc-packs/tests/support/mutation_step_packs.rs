@@ -641,6 +641,61 @@ fn mutation_test_added_to_a_base_test_file_is_refused() {
 }
 
 #[test]
+fn mutation_drops_unchanged_ignore_baseline_entries_of_a_built_snapshot() {
+    // Each row edits one saved file after `built.json` holds it, or edits none.
+    for edited in [
+        None,
+        Some(".local-tool/settings.json"),
+        Some("generated/out/route.js"),
+    ] {
+        let scenario = Scenario::new(false);
+        let top = &scenario.scratch.path;
+        let write = |path: &str, text: &str| {
+            let path = top.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        write(".git/info/exclude", ".local-tool/\n");
+        write(".local-tool/settings.json", "{\"theme\":\"dark\"}\n");
+        write("generated/out/.gitignore", "*\n");
+        write("generated/out/route.js", "export const x = 1;\n");
+        let baseline = adlc_evidence::ignore_baseline::current(top, &top.join(".git")).unwrap();
+        adlc_evidence::ignore_baseline::save(&scenario.state, &baseline).unwrap();
+        // A build that ignored the baseline saved every untracked file in built.json.
+        let base = changes::base(&scenario.state).unwrap();
+        let built = changes::ChangeSnapshot::read(top, &base)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        for path in [".local-tool/settings.json", "generated/out/route.js"] {
+            assert!(
+                built["files"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|file| file["path"] == path),
+                "{built}"
+            );
+        }
+        changes::save_built(&scenario.state, &built).unwrap();
+        let Some(path) = edited else {
+            assert_eq!(
+                rust_lint_check(&scenario, crate::steps::STEP_BUDGET),
+                Verdict::Pass
+            );
+            continue;
+        };
+        write(path, "edited after start\n");
+        let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
+        let Verdict::NotReady { message, .. } = verdict else {
+            panic!("an edited saved file still counts: {verdict:?}")
+        };
+        assert!(message.contains("Restore the implementation"), "{message}");
+        assert!(message.contains(path), "{message}");
+    }
+}
+
+#[test]
 fn mutation_lints_the_tests_added_to_a_run_owned_file() {
     let scenario = Scenario::new(false);
     let path = scenario.scratch.path.join("tests/new.rs");
