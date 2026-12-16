@@ -12,6 +12,9 @@ pub enum Phase {
     Owner,
     Passed,
     NotRun,
+    /// The verifier dismissed findings. A `reviewer.dismissal` subagent checks each
+    /// dismissal before the step goes on.
+    Dismissing,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +110,13 @@ pub struct State {
     /// that its statement records the revert.
     #[serde(default, skip_serializing_if = "is_false")]
     pub restate: bool,
+    /// The model that the `second-opinion` handoff names: a third family where one is
+    /// available. The harness may run another one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_model: Option<String>,
+    /// The verifier's decisions while the dismissal check runs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_decisions: Vec<Decision>,
 }
 /// A fix that the core can still revert, with what the state held before it.
 #[derive(Debug, Clone, Serialize, Deserialize)]

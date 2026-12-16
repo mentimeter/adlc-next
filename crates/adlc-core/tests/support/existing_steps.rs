@@ -244,7 +244,18 @@ impl Run {
                 )
                 .unwrap();
         }
-        if args == ["done"] && support::planning::commit_after_refusal(&self.repo.0, &reply) {
+        if args == ["start"]
+            && let Some(run) = reply["run"].as_str()
+        {
+            // The scenario's harness has subagents, as the shipped adapters report.
+            support::review_harness::report_subagents(
+                &self.repo.0.join(".git/adlc-next/runs").join(run),
+            );
+        }
+        if args == ["done"]
+            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
+                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
+        {
             return self.call(args);
         }
         reply

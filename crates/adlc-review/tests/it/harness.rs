@@ -917,7 +917,7 @@ fn keyless_review_records_the_family_of_each_harness_model() {
         let ctx = context(&repo, &config);
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
         for id in ["correctness", "tests"] {
-            step::record_harness_model(&repo.dir, id, mapped).unwrap();
+            step::record_harness_model(&repo.dir, step::Kind::Review, id, mapped).unwrap();
             answer(&repo, 1, id, json!({"findings":[]}));
         }
         step::advance(&ctx).unwrap();
@@ -942,7 +942,7 @@ fn keyless_review_records_the_family_of_each_harness_model() {
 }
 
 #[test]
-fn failed_provider_round_keeps_its_route_when_the_key_disappears() {
+fn an_unfinished_provider_round_asks_the_owner_to_restart_on_the_harness_route() {
     let repo = Repo::default();
     repo.write("src/a.rs", "changed\n");
     let config = ModelsConfig::builtin();
@@ -953,23 +953,24 @@ fn failed_provider_round_keeps_its_route_when_the_key_disappears() {
     let mut ctx = context(&repo, &config);
     ctx.provider = Some(&provider);
     assert_eq!(step::advance(&ctx).unwrap(), Action::Failed);
-    let before = std::fs::read(repo.dir.join("review.json")).unwrap();
+    // The core no longer calls a provider. The round cannot finish on the harness route.
     ctx.provider = None;
-    let error = step::advance(&ctx).unwrap_err();
-    assert!(
-        error.contains("AI_GATEWAY_API_KEY") && error.contains("call done"),
-        "{error}"
-    );
-    assert!(
-        error.contains("otherwise ask the owner to stop this run and start a new one"),
-        "{error}"
-    );
-    assert_eq!(std::fs::read(repo.dir.join("review.json")).unwrap(), before);
+    let Action::Owner(notice) = step::advance(&ctx).unwrap() else {
+        panic!("expected an owner handover");
+    };
+    assert!(notice.contains("provider route"), "{notice}");
+    assert!(notice.contains("restart review at round 1"), "{notice}");
     assert!(!repo.dir.join("review-packet-tests.txt").exists());
-    let clean = StandIn::default();
-    ctx.provider = Some(&clean);
-    assert_eq!(step::advance(&ctx).unwrap(), Action::Pass);
-    assert_eq!(clean.requests.lock().unwrap().len(), 1);
+    // The owner's restart starts round 1 on the harness route.
+    step::decide_kind(&repo.dir, step::Kind::Review, step::OwnerDecision::Restart).unwrap();
+    assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+    let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+    assert_eq!(
+        (state.round, state.phase),
+        (1, adlc_review::state::Phase::Answering)
+    );
+    assert!(state.results.is_empty());
+    assert!(repo.dir.join("review-packet-tests.txt").exists());
 }
 
 #[test]

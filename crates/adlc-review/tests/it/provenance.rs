@@ -35,7 +35,17 @@ fn context<'a>(
 
 /// Advance on a harness that reports the holder's subagent calls.
 fn advance_with_proof(ctx: &Context) -> adlc_review::Result<Action> {
-    step::advance_with_dispatch_proof(ctx, Kind::Review, None, false, &|_, _| Ok(()), true)
+    step::advance_with_dispatch_proof(
+        ctx,
+        Kind::Review,
+        None,
+        false,
+        &|_, _| Ok(()),
+        step::Harness {
+            dispatch_proof: true,
+            subagents: true,
+        },
+    )
 }
 
 fn answer(repo: &Repo, round: u32, id: &str, value: serde_json::Value) {
@@ -188,31 +198,82 @@ fn an_answer_or_a_verdict_without_a_subagent_call_is_refused_where_the_harness_r
 }
 
 #[test]
-fn with_a_provider_a_medium_dismissal_stands_only_when_the_provider_upholds_it() {
+fn a_medium_dismissal_stands_only_when_its_check_upholds_it() {
     let config = ModelsConfig::builtin();
-    for upheld in [true, false] {
+    // A provider checks the dismissal, or without one a `reviewer.dismissal` subagent does.
+    for (harness, upheld) in [(false, true), (false, false), (true, true), (true, false)] {
+        let name = format!("harness {harness}, upheld {upheld}");
         let repo = Repo::default();
         repo.write("src/a.rs", "first change\n");
         let provider = Medium { upheld };
-        let ctx = context(&repo, &config, Some(&provider));
+        let ctx = context(
+            &repo,
+            &config,
+            (!harness).then_some(&provider as &dyn Provider),
+        );
         assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        if harness {
+            answer(&repo, 1, "correctness", medium());
+            answer(&repo, 1, "tests", json!({"findings":[]}));
+            assert_eq!(step::advance(&ctx).unwrap(), Action::Continue);
+        }
         assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
         support::confirm(&repo, "dismissed");
+        if harness {
+            assert_eq!(step::advance(&ctx).unwrap(), Action::Continue, "{name}");
+            let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+            assert_eq!(handoff.role, "reviewer.dismissal", "{name}");
+            let path = format!(".adlc/changes/{RUN}/review-r1-dismissal.json");
+            assert!(
+                handoff
+                    .brief
+                    .contains(".adlc/changes/{run}/review-r1-dismissal.json"),
+                "{name}"
+            );
+            let packet = std::fs::read_to_string(&handoff.file).unwrap();
+            assert!(packet.contains(adlc_review::dismissal::PROMPT), "{name}");
+            assert!(packet.contains("Synthetic bug"), "{name}");
+            assert_eq!(
+                step::may_write(&repo.dir, RUN).unwrap(),
+                std::slice::from_ref(&path)
+            );
+            // No answer yet is a wait. An answer without a check for the dismissal refuses.
+            let Ok(Action::WaitingForReviewers { message, .. }) = step::advance(&ctx) else {
+                panic!("{name}: expected a wait");
+            };
+            assert!(message.contains("reviewer.dismissal"), "{message}");
+            repo.write(&path, r#"{"checks":[]}"#);
+            let error = step::advance(&ctx).unwrap_err();
+            assert!(error.contains("exactly one check"), "{error}");
+            assert!(error.contains(&path), "{error}");
+            step::record_harness_model(
+                &repo.dir,
+                Kind::Review,
+                "dismissal",
+                Some("synthetic/checker"),
+            )
+            .unwrap();
+            support::check_dismissals(&repo, "review", upheld);
+        }
         let action = step::advance(&ctx).unwrap();
         let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
         let decision = &state.verdicts[0];
-        let check = decision.provider_check.as_ref().expect("a provider check");
-        assert_eq!(check.upheld, upheld);
-        assert!(check.model.contains('/'), "{}", check.model);
+        let check = decision.provider_check.as_ref().expect("a dismissal check");
+        assert_eq!(check.upheld, upheld, "{name}");
+        if harness {
+            assert_eq!(check.model, "synthetic/checker", "{name}");
+        } else {
+            assert!(check.model.contains('/'), "{}", check.model);
+        }
         if upheld {
-            assert_eq!(action, Action::Pass);
+            assert_eq!(action, Action::Pass, "{name}");
             assert_eq!(decision.verdict, Verdict::Dismissed);
             assert!(state.confirmed.is_empty());
             let terminal = step::terminal(&repo.dir).unwrap().unwrap();
             assert!(terminal.reviewers.iter().all(|r| r.needs_person == 0));
         } else {
             // The dismissal does not stand: the finding goes to the fixer.
-            assert_eq!(action, Action::Continue);
+            assert_eq!(action, Action::Continue, "{name}");
             assert_eq!(state.phase, Phase::Fixing);
             assert_eq!(decision.verdict, Verdict::Confirmed);
             assert_eq!(state.confirmed.len(), 1);
@@ -326,6 +387,15 @@ fn mixed_round(repo: &Repo, ctx: &Context, confirm: bool, dismissed: &str) -> Ac
     assert_eq!(step::advance(ctx).unwrap(), Action::Continue);
     assert_eq!(step::dispatch(&repo.dir).unwrap().unwrap().role, "verifier");
     judge(repo, if confirm { 1 } else { 0 });
+    let action = step::advance(ctx).unwrap();
+    if ctx.provider.is_some() {
+        return action;
+    }
+    // Without a provider, a `reviewer.dismissal` subagent checks the dismissal and upholds it.
+    assert_eq!(action, Action::Continue);
+    let handoff = step::dispatch(&repo.dir).unwrap().unwrap();
+    assert_eq!(handoff.role, "reviewer.dismissal");
+    support::check_dismissals(repo, "review", true);
     step::advance(ctx).unwrap()
 }
 
@@ -333,7 +403,7 @@ fn mixed_round(repo: &Repo, ctx: &Context, confirm: bool, dismissed: &str) -> Ac
 fn a_dismissal_never_waits_for_the_owner_and_stays_disputed_with_its_id() {
     use adlc_review::state::Group;
     let config = ModelsConfig::builtin();
-    // Keyless, so no provider checks a dismissal.
+    // Keyless, so a `reviewer.dismissal` subagent checks each dismissal and upholds it.
     for (name, confirm, dismissed) in [
         (
             "medium dismissal beside a confirmed finding",

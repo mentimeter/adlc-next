@@ -90,6 +90,7 @@ pub fn listed(file: &str) -> bool {
             "spec-diff",
             "tests",
             "second-opinion",
+            "dismissal",
         ]
         .contains(&id)
 }
@@ -376,6 +377,7 @@ mod tests {
             "review-r5-second-opinion.json",
             "review-r6-security.json",
             "review-r255-tests.json",
+            "review-r1-dismissal.json",
             "review-eval-1.json",
             "review-eval-65535.json",
         ] {

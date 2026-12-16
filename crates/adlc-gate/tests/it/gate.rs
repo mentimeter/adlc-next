@@ -1100,6 +1100,29 @@ fn complete_chain_passes() {
     assert!(r.text.contains("not-checked"));
 }
 
+/// The gate does not read the endpoint evidence of review and second-opinion. A chain from
+/// before the harness-only review route names a gateway host there, and still passes.
+#[test]
+fn review_endpoint_evidence_of_either_route_passes() {
+    for endpoint in [
+        "review-endpoint:harness",
+        "review-endpoint:gateway.example.test",
+    ] {
+        let f = Fixture::standard();
+        let mut steps = STEPS.to_vec();
+        steps.insert(steps.len() - 1, "second-opinion");
+        f.chain_steps(&steps, true, |_, st| {
+            if matches!(st.predicate.step.as_str(), "review" | "second-opinion") {
+                st.predicate
+                    .evidence
+                    .push(entry(endpoint, format!("sha256:{}", "a".repeat(64))));
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{endpoint}: {}", r.text);
+    }
+}
+
 fn replace_with_eval(f: &Fixture) {
     f.chain(None, None, false);
     convert_to_eval(f);

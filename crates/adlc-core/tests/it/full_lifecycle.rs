@@ -39,6 +39,15 @@ fn ask(serve: &mut Serve, judge: &mut HarnessJudge, op: &str) -> Value {
         .ask(&request.to_string(), Duration::from_secs(180))
         .unwrap()
 }
+/// `done`, with the review subagents answering each review dispatch from the gateway stub.
+fn done_reviewed(serve: &mut Serve, judge: &mut HarnessJudge, top: &Path, gateway: &str) -> Value {
+    loop {
+        let reply = ask(serve, judge, "done");
+        if !support::review_harness::answer(top, &reply, gateway) {
+            return reply;
+        }
+    }
+}
 fn scenario(pack: &str, held: bool) {
     scenario_with_eval(pack, held, false);
 }
@@ -208,6 +217,8 @@ fn scenario_with_usage(
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
     let run_folder = adlc_evidence::run_folder::name(run, None);
+    // The scenario's harness has subagents, as the shipped adapters report.
+    support::review_harness::report_subagents(&repo.0.join(format!(".git/adlc-next/runs/{run}")));
     support::planning::write_plan(&repo.0, run);
     let changes = repo.0.join(format!(".adlc/changes/{run_folder}"));
     if unclear {
@@ -398,13 +409,13 @@ fn scenario_with_usage(
         .unwrap();
         commit(&repo.0);
     }
-    let mut reviewed = ask(&mut serve, &mut judge, "done");
+    let mut reviewed = done_reviewed(&mut serve, &mut judge, &repo.0, &model_url);
     if pack == "rust" {
         assert_eq!(reviewed["dispatch"]["role"], "verifier", "{reviewed}");
         let state: Value =
             serde_json::from_slice(&std::fs::read(dir.join("review.json")).unwrap()).unwrap();
         let verdicts: Vec<_> = state["results"].as_array().unwrap().iter().flat_map(|r| r["findings"].as_array().unwrap()).map(|f| json!({"id":f["id"],"verdict":"dismissed","reason":"Checked synthetic boundary with strong tests","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}})).collect();
-        // The provider checks each dismissal, and upholds it here.
+        // The dismissal check subagent checks each dismissal, and upholds it here.
         let checks: Vec<_> = verdicts
             .iter()
             .map(|v| json!({"id":v["id"],"upheld":true,"reason":"The diff keeps the boundary."}))
@@ -431,7 +442,7 @@ fn scenario_with_usage(
                 "messages":[]
             })).unwrap();
         }
-        reviewed = ask(&mut serve, &mut judge, "done");
+        reviewed = done_reviewed(&mut serve, &mut judge, &repo.0, &model_url);
     }
     if usage_case == Some("review-tree") {
         assert!(eval);

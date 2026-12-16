@@ -189,3 +189,26 @@ pub fn finished(mut answer: Value) -> Value {
     }
     answer
 }
+
+/// Write the `reviewer.dismissal` subagent's answer for the open dismissal check of `kind`
+/// (`review` or `second-opinion`): one check for each saved dismissal, with `upheld`.
+pub fn check_dismissals(repo: &Repo, kind: &str, upheld: bool) {
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(repo.dir.join(format!("{kind}.json"))).unwrap())
+            .unwrap();
+    assert_eq!(state["phase"], "dismissing", "{state}");
+    let checks: Vec<Value> = state["pending_decisions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| d["verdict"] == "dismissed")
+        .map(|d| json!({"id":d["id"],"upheld":upheld,"reason":"Synthetic check of the dismissal."}))
+        .collect();
+    repo.write(
+        &format!(
+            ".adlc/changes/{RUN}/review-r{}-dismissal.json",
+            state["round"]
+        ),
+        &json!({ "checks": checks }).to_string(),
+    );
+}

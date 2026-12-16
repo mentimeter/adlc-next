@@ -561,10 +561,19 @@ impl Run {
             command.env(key, value);
         }
         let output = command.output().unwrap();
-        let reply = serde_json::from_slice(&output.stdout)
+        let reply: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
+        if args.first() == Some(&"start")
+            && let Some(run) = reply["run"].as_str()
+        {
+            // The scenario's harness has subagents, as the shipped adapters report.
+            support::review_harness::report_subagents(
+                &self.repo.0.join(".git/adlc-next/runs").join(run),
+            );
+        }
         if args.first() == Some(&"done")
-            && support::planning::commit_after_refusal(&self.repo.0, &reply)
+            && (support::planning::commit_after_refusal(&self.repo.0, &reply)
+                || support::review_harness::answer(&self.repo.0, &reply, &self.models.url()))
         {
             return self.call_with_envs(args, extra);
         }
@@ -3127,6 +3136,25 @@ fn committed_record(run: &Run) -> Value {
     .unwrap()
 }
 
+/// Asserts that `commit` holds the change of `head`: it is `head`, or `head` with later commits
+/// that change only run data. Review subagents answer in committed run-data files, so a review
+/// can move the head without changing the change.
+fn assert_same_change(run: &Run, commit: &str, head: &str, label: &str) {
+    if commit == head {
+        return;
+    }
+    let ancestor = adlc_conformance::test_env::git()
+        .current_dir(&run.repo.0)
+        .args(["merge-base", "--is-ancestor", head, commit])
+        .status()
+        .unwrap();
+    assert!(ancestor.success(), "{label}: {head} is not under {commit}");
+    assert!(
+        !adlc_evidence::run_data::trees_differ(&run.repo.0, &run.id, head, commit).unwrap(),
+        "{label}: {commit} changes more than run data after {head}"
+    );
+}
+
 fn record_parent(run: &Run) -> String {
     assert_eq!(
         git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
@@ -3929,7 +3957,12 @@ fn mutation_added_tests_finish_without_rebuilding_and_pass_verify() {
             .rfind(|(_, st)| st.predicate.step == step)
             .unwrap()
             .1;
-        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+        assert_same_change(
+            &run,
+            &statement.subject[0].digest.git_commit,
+            &final_head,
+            step,
+        );
     }
     // Mutation checked the added tests on the final tree, so the older build and
     // static-checks statements are not stale for verify.
@@ -4315,16 +4348,16 @@ fn mutation_added_test_does_not_reopen_build_after_second_opinion() {
             "{step}"
         );
     }
-    assert_eq!(
-        chain
-            .iter()
-            .rfind(|(_, st)| st.predicate.step == "second-opinion")
-            .unwrap()
-            .1
-            .subject[0]
-            .digest
-            .git_commit,
-        final_head
+    let opinion = &chain
+        .iter()
+        .rfind(|(_, st)| st.predicate.step == "second-opinion")
+        .unwrap()
+        .1;
+    assert_same_change(
+        &run,
+        &opinion.subject[0].digest.git_commit,
+        &final_head,
+        "second-opinion",
     );
 }
 
@@ -4336,7 +4369,7 @@ fn review_verdict(run: &Run, verdict: &str) {
         .map(|finding| json!({"id":finding.id,"verdict":verdict,"reason":"Checked the change","checked":{"paths":[finding.path],"commands":[]}}))
         .collect();
     if verdict == "dismissed" {
-        // The provider checks each dismissal, and upholds it here.
+        // The dismissal check subagent checks each dismissal, and upholds it here.
         let checks: Vec<_> = state
             .verifier_findings()
             .iter()
@@ -4416,7 +4449,12 @@ fn second_opinion_reruns_the_checks_after_a_change() {
             .rfind(|(_, st)| st.predicate.step == step)
             .unwrap()
             .1;
-        assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+        assert_same_change(
+            &run,
+            &statement.subject[0].digest.git_commit,
+            &final_head,
+            step,
+        );
     }
     let output = run.verify();
     assert!(
@@ -4509,15 +4547,18 @@ fn second_opinion_change_breaking_a_static_check_is_refused() {
 
     // The owner accepts a second opinion that did not run, and the tree changed.
     run.repo.commit("src/lib.rs", FAILING);
-    let without_key = Some((adlc_models::ApiKey::ENV, std::ffi::OsStr::new("")));
-    let question = run.call_with_env(&["done"], without_key);
+    // A harness without subagents cannot run the second opinion.
+    let mut state = run.state();
+    state["capabilities"]["subagents"] = json!(false);
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+    let question = run.call(&["done"]);
     assert_eq!(
         question["questions"][0]["id"], "not-run-second-opinion",
         "{question}"
     );
     let answered = run.call(&["answer", "not-run-second-opinion", "continue"]);
     assert_eq!(answered["ok"], true, "{answered}");
-    let packet = run.call_with_env(&["done"], without_key);
+    let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "build", "{packet}");
     assert_eq!(run.call(&["done"])["step"], "static-checks");
     assert_final_static_refusal(&run);
@@ -4638,7 +4679,12 @@ fn review_without_a_fix_reruns_only_the_checks_it_needs() {
                 .rfind(|(_, st)| st.predicate.step == step)
                 .unwrap()
                 .1;
-            assert_eq!(statement.subject[0].digest.git_commit, final_head, "{step}");
+            assert_same_change(
+                &run,
+                &statement.subject[0].digest.git_commit,
+                &final_head,
+                step,
+            );
         }
         let output = run.verify();
         assert!(
@@ -5783,7 +5829,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     assert_eq!(tip.predicate.step, "certificate");
     // The round's finish commits the decision record again, with the findings that stay open and
     // without the picked one. The certificate holds that commit, on top of the fixed head.
-    assert_eq!(record_parent(&run), fixed);
+    assert_same_change(&run, &record_parent(&run), &fixed, "record parent");
     assert_eq!(
         tip.subject[0].digest.git_commit,
         git(&run.repo.0, &["rev-parse", "HEAD"])
@@ -5803,7 +5849,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         .rfind(|(_, st)| st.predicate.step == "review")
         .unwrap()
         .1;
-    assert_eq!(review.subject[0].digest.git_commit, fixed);
+    assert_same_change(&run, &review.subject[0].digest.git_commit, &fixed, "review");
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -6285,7 +6331,12 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");
-    assert_eq!(tip.subject[0].digest.git_commit, fixed);
+    assert_same_change(
+        &run,
+        &tip.subject[0].digest.git_commit,
+        &fixed,
+        "certificate",
+    );
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -6763,7 +6814,12 @@ fn chat_reopen_needs_the_requesting_chats_page_and_binds_the_round() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");
-    assert_eq!(tip.subject[0].digest.git_commit, fixed);
+    assert_same_change(
+        &run,
+        &tip.subject[0].digest.git_commit,
+        &fixed,
+        "certificate",
+    );
     let output = run.verify();
     assert!(
         output.status.success(),

@@ -224,6 +224,7 @@ pub fn file_check(path: &str) -> String {
         format!("test -f {path}")
     }
 }
+pub mod review_harness;
 pub mod scenario;
 
 /// A tool folder for `PATH` with `git`, `curl` and a fake `gh` that returns one synthetic issue,

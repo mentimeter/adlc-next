@@ -330,7 +330,7 @@ fn sensitive_schedule_has_second_opinion_after_review_but_behavior_only_does_not
 }
 
 #[test]
-fn no_key_records_not_run_reason_and_waits_for_owner() {
+fn no_subagents_records_not_run_reason_and_waits_for_owner() {
     let (repo, engine, run, _eval) = run(unavailable, "sensitive-code");
     let reply = done(&engine);
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
@@ -339,10 +339,7 @@ fn no_key_records_not_run_reason_and_waits_for_owner() {
     let adlc_evidence::StepResult::NotRun { reason } = statement.predicate.result else {
         panic!("expected not-run")
     };
-    assert!(
-        reason.contains("key") && reason.contains("Set AI_GATEWAY_API_KEY"),
-        "{reason}"
-    );
+    assert!(reason.contains("reports no subagents"), "{reason}");
 }
 
 #[test]
