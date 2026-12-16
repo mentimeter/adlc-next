@@ -456,11 +456,6 @@ impl Engine {
         };
         let review_available = crate::second_opinion_step::review_like(open.id)
             && adlc_models::GatewayProvider::from_env().is_ok();
-        let eval_budget = self
-            .eval
-            .as_ref()
-            .filter(|mode| mode.uses_owner_model())
-            .map_or(Duration::ZERO, |_| crate::eval::OWNER_SETTLE_LIMIT);
         // The run's step budget comes from the config at the run base.
         let commands = adlc_packs::steps::step_budget(&repo.top, &dir);
         let limit = done_reply_budget(
@@ -470,7 +465,6 @@ impl Engine {
                 .as_ref()
                 .map_or(Duration::ZERO, crate::signals::Judge::budget),
             review_available,
-            eval_budget,
             closing && self.table.signal_driven(),
         );
         // A fix can run commands and then start another reviewer round on this done.

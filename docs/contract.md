@@ -1090,6 +1090,14 @@ judgments and for the existing-work relation (§7.1, "Existing work: selecting i
    to the subagent's reply text. It keeps earlier replies of the same call in the object.
 4. The core rebuilds the packet. It uses only the reply under that packet's id, and checks the reply itself.
 
+The same handoff carries two more packet-only roles after `done` settles. Their packets use the `done` scope, and
+their dispatch title is `<step> · <role>`:
+
+| Role | Packet | Without a reply |
+|---|---|---|
+| `approver` | The model approver's decision (§7.2, "The model approver") | The question stays for a person |
+| `eval-owner` | An owner-model question (§7.5, "Owner-model answers") | The questions policy's `otherwise` |
+
 Each packet gets one try. The packet file marks the try:
 
 - With a reply for the packet, the core checks the reply and deletes the packet file.
@@ -9234,8 +9242,8 @@ For `done`:
 - `done` allows for the open step's commands or review calls.
 - A review fix that runs tests and then starts the next round can use both budgets.
 - `done` adds 60 s for output and state work.
-- The eval owner counts toward that budget only if its 120 s deadline exceeds the combined check and judgment time.
-- A `done` that only settles a pending eval-owner question gets 130 s.
+- The model approver and the eval owner add no time. Their subagents run between two `done` calls, and the core
+  reads their replies without a call (§5, "The judge through the harness").
 
 The pull-request step and the first existing-work host read get 600 s.
 
@@ -10440,27 +10448,49 @@ names who approves each human gate: `rules`, `model` or `person`.
   name, a gate that a `paths` entry caps, or a gate that the grant does not name.
 - Its packet holds the request, the human gates, the question, the decision that the rules chose and the changed
   paths. For a plan approval, the decision holds the covered plan (§4). The system text treats the packet as data.
-- The reply must be exactly `{"decision": "approve"}` or `{"decision": "escalate"}`. Only `approve` settles the
-  question, with `approver: "model"`.
-- Every other outcome escalates: `escalate`, extra or missing keys, another value, a failed or timed-out call, a bad
-  reply, a spend failure, no provider key, no approver outside the planner's family, an unreadable base config, and a
-  packet over 64 KiB. The question then stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
-- An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The log never copies
-  the model's text. An escalation is final: the core does not ask the model approver about that question again.
+- The model approver runs as a harness subagent through the judge handoff (§5, "The judge through the harness"). The
+  core writes its packet file and refuses `judge-dispatch` with role `approver`. The agent runs the dispatch once and
+  repeats `done` with the reply in `judgeReplies`.
+- The reply text must be one JSON object, exactly `{"decision": "approve"}` or `{"decision": "escalate"}`. Only
+  `approve` settles the question, with `approver: "model"`.
+- Every other outcome escalates. The cause names it:
+
+| Outcome | Cause |
+|---|---|
+| The reply is `{"decision": "escalate"}` | `escalate` |
+| The reply is a JSON object with extra or missing keys, or another value | `invalid-answer-shape` |
+| The reply text is not one JSON object | `bad-reply` |
+| The reply is empty, or a repeat `done` comes without it | `reply-missing` |
+| The adapter does not report `judgeDispatch` | `no-judge-dispatch` |
+| No approver outside the planner's family | `planner-family` |
+| An unreadable base config | `config` |
+| A packet over 64 KiB | `packet-too-large` |
+
+- After an escalation, the question stays for a person, or the run stops under `onPersonNeeded: stop` (§12).
+- An escalation logs `policy-escalated` with `question`, `gates`, `approver: "model"` and `cause`. The event never
+  copies the subagent's text. The request log keeps the `done` request as the agent sent it. An escalation is final:
+  the core does not ask the model approver about that question again.
 - A run log that exists but cannot be read counts as an escalation of every question. When the log cannot record an
   escalation, the question stays for a person and the request refuses `state-io`.
-- Only `done` asks the model approver, within the 120-second owner-call deadline of eval mode (§7.5). A `done` that
-  the run refuses with `waiting-for-owner` still asks it. Other requests leave the question open for the next `done`.
-  `onPersonNeeded: stop` waits only while the first open question waits for the model approver.
-- When no time is left in that deadline, the core does not call. The question waits for the next `done`.
+- Only `done` asks the model approver. A `done` that the run refuses with `waiting-for-owner` still asks it. Other
+  requests leave the question open for the next `done`.
+- A `done` that writes an approver packet replies with its `judge-dispatch` refusal. The step that this `done` passed
+  stays passed: the core does not undo it, as it does for a judge refusal of the step's own check. The question waits
+  for the reply in the next `done`.
+- One `done` writes at most one approver packet. Another question that needs the model approver waits for the next
+  `done`.
+- `onPersonNeeded: stop` waits while the first open question waits for the model approver, also while its dispatch is
+  out.
 - In a plan approval that the model approved, each gate keeps its own approver in the decisions and the
   `gate-record`: `rules` for a gate that the rules settle alone, `model` for a gate that the grant opens.
 - The model approver is a second check against an honest but wrong run. It is not a boundary against the agent: the
-  agent's process environment chooses the provider, and the run's signer is in reach (§8). The boundary is the gate:
+  agent runs the approver's subagent and passes its reply, and the run's signer is in reach (§8). The boundary is the gate:
   it accepts `model` only for a gate that the trusted base and the valid grant open, which is what the grant alone
   allows.
-- The models config comes from the run's base commit, as the policy does. The call uses `GatewayProvider::from_env`.
-  Usage lands in `spend.jsonl` under step and role `approver`.
+- The models config comes from the run's base commit, as the policy does. With `modelPerDispatch`, the dispatch names
+  the resolved approver model, outside the planner's family. Without it, the harness chooses the model, and the
+  dispatch's `unmapped` says so (§8). The core does not check which model answered.
+- The approver writes no spend line. A harness answer is not a billed call (§7.4, "Spend lines").
 
 A failed take keeps the answers it already saved.
 
@@ -12814,9 +12844,9 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
 | `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
-| `approver` | Direct call | mid, from a model family other than the planner's | A provider | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
+| `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Direct call for chat approval; a harness subagent for signals | For chat approval: System One endpoint, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider for chat approval; `judgeDispatch` for signals | Typed judgments for signals and chat approval. The signal judgments and the existing-work relation use only a harness judge (§5, "The judge through the harness") |
-| `eval-owner` | Direct call, eval only | Model pinned in the startup eval config, no model fallback, at most the cheap call limit, no effort override | A provider | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
+| `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
 Not built yet: the advisor. **The advisor** is the one role that advises the main agent. It gets a short packet, returns advice only, and has no
@@ -13132,42 +13162,52 @@ For `owner-model`, a harness sets the questions section to:
 {"policy":"owner-model","model":"acme/medium","brief":"Keep the public output portable.","otherwise":"stop"}
 ```
 
-The core calls the packet-only `eval-owner` role through the direct model-call path.
+The packet-only `eval-owner` role answers as a harness subagent through the judge handoff (§5, "The judge through the
+harness"). The core writes its packet file and refuses `judge-dispatch` with role `eval-owner`. The agent runs the
+dispatch once and repeats `done` with the reply in `judgeReplies`.
 
-- The JSON packet holds `brief`, `request` and `question`. The question includes `id`, `text`, `options`,
-  `recommended` and `reason`.
-- The system text treats the packet as data, not instructions.
-- The reply must be exactly `{"answer": string}`. The answer is one offered option, byte for byte, or nonempty free
-  text when options are empty.
-- Missing keys, extra keys, invalid answers, bad replies and failed calls use `otherwise`. A missing or invalid
-  fallback recommendation stops the run.
-- The log names the failure cause without copying provider output.
+- The packet holds `brief`, `request` and `question`. The question includes `id`, `text`, `options`, `recommended`
+  and `reason`.
+- The packet file's task treats the packet as data, not instructions.
+- The reply text must be one JSON object, exactly `{"answer": string}`. The answer is one offered option, byte for
+  byte, or nonempty free text when options are empty.
+- Every other reply uses `otherwise`. A missing or invalid fallback recommendation stops the run.
+- The log names the failure cause without copying the reply.
 - Fallback answers still use policy `owner-model`.
 - Model and brief come only from the startup config. They never come from repository config, request fields or the
-  question.
-- Calls use `GatewayProvider::from_env`.
-- Usage lands in `spend.jsonl` under step and role `eval-owner`. This includes billed unusable replies.
+  question. With `modelPerDispatch`, the dispatch names that model. Without it, the harness chooses the model, and the
+  dispatch's `unmapped` says so (§8).
+- The eval owner writes no spend line. A harness answer is not a billed call (§7.4, "Spend lines").
 
-Only `done` may make owner-model calls. `start`, `status`, `next` and adapter operations defer those questions. They
-tell the agent to call `done`, without exposing an owner prompt. Internally the question stays open. Deferral is not an
+| Outcome | Cause |
+|---|---|
+| The answer is not an offered option, or it is empty | `answer-outside-options` |
+| The reply is a JSON object with extra or missing keys, or `answer` is not text | `invalid-answer-shape` |
+| The reply text is not one JSON object | `bad-reply` |
+| The reply is empty, or a repeat `done` comes without it | `reply-missing` |
+| The adapter does not report `judgeDispatch` | `no-judge-dispatch` |
+| The serialized packet is over 64 KiB. The core writes no packet file | `packet-too-large` |
+
+Only `done` asks the eval owner. `start`, `status`, `next` and adapter operations defer those questions. They tell the
+agent to call `done`, without exposing an owner prompt. Internally the question stays open. Deferral is not an
 intervention.
+
+- A `done` that writes an eval-owner packet replies with its `judge-dispatch` refusal and the eval fields. Its
+  instruction tells the agent to dispatch, then call `done` with the reply. The question stays open.
+- One `done` writes at most one eval-owner packet. The next question waits for the next `done`.
+- Each `done` settles on its own. The subagent runs between two `done` calls, outside the core, so no deadline spans
+  them, and the core waits for no model inside a request. So no owner-call deadline limits the eval owner.
 
 The core does not end a deferred run. If the agent never calls `done` again, the run waits. The harness time limit
 ends it.
 
-Limits on owner-model calls:
+The owner-model circuit carries across `done` calls:
 
-- Each `done` gets one owner-call deadline: 120 seconds from request entry. This includes the time spent checking the
-  step.
-- A call's limit is the smaller of 60 seconds and the time left. The same deadline caps curl's wall-clock backstop.
-- If no time is left before a call starts, and no call failed in that settlement, the core defers the remaining
-  questions. The reply tells the agent to call `done` again. The next `done` gets a new deadline.
-- A call that the deadline cuts off uses `provider-call-failed`.
-- After the first failed provider call, each remaining owner-model question in that settlement uses `otherwise` with
-  the same cause. The core makes no other call.
-- Bad provider replies and spend failures also disable further calls in that settlement.
-- Invalid answer shapes or options still use `otherwise`.
-- A serialized packet over 64 KiB uses `packet-too-large` and `otherwise`, before any provider call.
+- The causes `reply-missing`, `bad-reply` and `no-judge-dispatch` open it.
+- After the first owner-model answer with one of these causes, each later owner-model question of the run uses
+  `otherwise` with the same cause. The core writes no other packet.
+- The core finds that answer in the run log, so the circuit also holds after a restart.
+- Invalid answer shapes, answers outside the options and `packet-too-large` use `otherwise`, but do not open it.
 
 Every eval run pins the gateway privacy setting in `eval.json`, including when it is unset. `next`, `done` and `answer` refuse a changed or missing privacy pin before dispatch or model work. Status and stop stay open. An older eval run without the pin must be stopped and started again.
 
@@ -13376,7 +13416,7 @@ Some capabilities need more detail:
   completed call to the core. The core then offers the `nativeQuestion` packet field (§7.2). See "Native owner
   questions" below.
 - `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` or `done`
-  (§5). The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
+  (§5). The model approver (§7.2) and the eval owner (§7.5) answer through it too. The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
   `judgeReplies`. The Claude Code adapter reports it at a `start` through the `adlc_next` MCP tool, which forwards
   `judgeReplies` (see "The `adlc_next` MCP tool").
 
@@ -22127,7 +22167,8 @@ can. The repository's value wins over the organisation's.
 - `stop`: the run stops instead. `status` shows `stopped` with `by: "policy"`, `moment: "person-needed"`, the
   question, and `gates`: the human gates that needed a person. For a plan approval, these are the plan-approval gates
   that neither the rules nor the grant settle. A question that no human gate covers, such as an unreadable named
-  issue, has no gate. The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
+  issue, has no gate. A question whose model approver dispatch is out does not need a person yet (§7.2, "The model
+  approver"). The reason names the gates. The log gets `policy-stop`. The reply's notice says that the run stopped and that a new run can start when
   a person can answer. Use it for unattended runs.
 
 The `gates.on-person-needed-*` vectors pin the key. The `gates.remote-approval-*` vectors pin `remoteApproval`. The
