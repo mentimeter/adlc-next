@@ -958,7 +958,7 @@ pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
             .iter()
             .any(|q| crate::agent_question::marked(st, q))
         {
-            "This eval cannot answer or confirm a marked agent-asked question. Leave it open; do not ask a person or take the earlier choice."
+            "This eval cannot answer or confirm a marked agent-asked question. Leave it open; do not ask a person or take the earlier answer the agent reported."
         } else {
             "Eval owner-model answers are pending. Call done to settle them; do not ask a person."
         });

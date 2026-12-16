@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 pub(crate) const KIND: &str = "agent-question";
 pub(crate) const YES: &str = "Confirm answer";
 pub(crate) const NO: &str = "Keep waiting";
+/// Kept in page markup so pages issued before this wording change remain recognizable.
 pub(crate) const MARKER: &str = "Agent-asked planner question";
+pub(crate) const HEADING: &str = "Agent-reported planner question";
+pub(crate) const REPORTED_EARLIER: &str = "Earlier answer, as the agent reports it";
 pub(crate) const NATIVE_UNAVAILABLE: &str = "This run uses a native-question harness that cannot forward proof of a confirmation page. Do not relay an answer or use a question form. Wait, or ask the owner to stop this run and start a new one in OpenCode with OpenChamber; a different chat cannot confirm this run.";
 
 pub(crate) fn marked(st: &RunState, q: &Question) -> bool {
@@ -136,20 +139,22 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
     };
     let initial = script_string(if earlier_is_option { "" } else { earlier });
     let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}label{{display:block;margin:.6rem 0}}textarea{{display:block;max-width:100%;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>Confirmation C-{}
+        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}label{{display:block;margin:.6rem 0}}textarea{{display:block;max-width:100%;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><!--{}--><pre>Confirmation C-{}
 
 {}
 Run: {}
 Question {}: {}
 
-Your earlier choice: {}
+{}: {}
 {}
 Only the answer and conditions you confirm here are recorded.</pre>{}<label>Conditions or notes <textarea id="condition" aria-label="Conditions or notes" rows="3"></textarea></label><button id="confirm">{}</button><button id="cancel">{}</button><script>const initial={};const input=document.getElementById('answer');input.value=initial;const other=document.querySelector('input[name=answer][value=other]');let edited=false;input.addEventListener('input',()=>{{edited=true;if(other)other.checked=true}});for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{let data={{button:button.textContent}};if(button.id==='confirm'){{const selected=document.querySelector('input[name=answer]:checked');data.condition=document.getElementById('condition').value;if(selected&&selected.value!=='other'){{data.choice='option';data.index=selected.value}}else{{data.choice='text';data.answer=edited?input.value:initial}}}}await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
-        html_escape(nonce),
         MARKER,
+        html_escape(nonce),
+        HEADING,
         shown(run),
         shown(&q.id),
         shown(&q.text),
+        REPORTED_EARLIER,
         shown(earlier),
         rationale,
         controls,

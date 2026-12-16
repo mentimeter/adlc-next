@@ -750,9 +750,10 @@ pub(crate) fn request(
                 })?;
             let (question, digest) = crate::agent_question::prepare(repo, &st, id)?;
             let detail = format!(
-                "{}\n{}\nYour earlier choice: {}",
-                crate::agent_question::MARKER,
+                "{}\n{}\n{}: {}",
+                crate::agent_question::HEADING,
                 one_line(&question.text),
+                crate::agent_question::REPORTED_EARLIER,
                 one_line(
                     question
                         .earlier_answer

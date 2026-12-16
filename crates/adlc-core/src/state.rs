@@ -53,7 +53,7 @@ pub struct Question {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub scope_only: bool,
-    /// The agent asked the owner this planner question outside the core. Only the owner's
+    /// The agent reports asking this planner question outside the core. Only the owner's
     /// answer to the core counts.
     #[serde(
         default,
@@ -61,7 +61,7 @@ pub struct Question {
         skip_serializing_if = "std::ops::Not::not"
     )]
     pub asked_by_agent: bool,
-    /// The owner's earlier words when they differ from the planner's recommendation.
+    /// The agent's report of the owner's earlier words, not an independently verified answer.
     #[serde(
         default,
         rename = "earlierAnswer",

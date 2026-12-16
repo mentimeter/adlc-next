@@ -1943,12 +1943,18 @@ pub(crate) fn question_options(q: &Question) -> Vec<Value> {
         .collect()
 }
 
-/// How a question names its recommended option: `your earlier choice` when the agent asked the
-/// owner before, `smallest scope` when the planner recommends it only for its scope, or
-/// `recommended`.
+/// Whether the recommended option is also the agent's report of the earlier choice.
+fn recommended_is_reported_earlier(q: &Question) -> bool {
+    q.asked_by_agent
+        && q.earlier_answer
+            .as_deref()
+            .is_none_or(|earlier| q.recommended.as_deref() == Some(earlier))
+}
+
+/// Name a recommendation as agent-reported only when it matches the reported earlier choice.
 pub(crate) fn recommendation_tag(q: &Question) -> &'static str {
-    if q.asked_by_agent {
-        "your earlier choice"
+    if recommended_is_reported_earlier(q) {
+        "earlier answer the agent reported"
     } else if q.scope_only {
         "smallest scope"
     } else {
@@ -1979,8 +1985,7 @@ fn question_prompt(st: &RunState) -> Option<Value> {
 }
 
 /// The page line for a planner question that the agent asked the owner before.
-const EARLIER_CHOICE: &str =
-    "The agent asked you this before. The run records only the answer that you send here.";
+const EARLIER_CHOICE: &str = "The agent says that it asked you this before. The core did not see that answer, so it records only the answer that you confirm here.";
 
 /// The title of the core's page for planner questions.
 pub const QUESTION_PAGE_TITLE: &str = "Planner questions";
@@ -2001,8 +2006,8 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
         let name = format!("q{}", i + 1);
         let mut text = q.text.clone();
         if let Some(recommended) = q.recommended.as_deref() {
-            let tag = if q.asked_by_agent {
-                "Your earlier choice"
+            let tag = if recommended_is_reported_earlier(q) {
+                "Earlier answer the agent reported"
             } else if q.scope_only {
                 "Smallest scope"
             } else {
@@ -2550,6 +2555,14 @@ mod tests {
             asked_by_agent: true,
             ..question(&["Commas.", "Tabs."], true)
         };
+        let custom = Question {
+            earlier_answer: Some("CSV, with a header".into()),
+            ..earlier.clone()
+        };
+        let custom_recommended = Question {
+            scope_only: false,
+            ..custom.clone()
+        };
         let cases = [
             (
                 question(&["Commas.", "Tabs."], false),
@@ -2572,7 +2585,21 @@ mod tests {
             (
                 earlier,
                 [
-                    "Option 1, your earlier choice: Commas. Why: Portable.",
+                    "Option 1, earlier answer the agent reported: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
+            ),
+            (
+                custom,
+                [
+                    "Option 1, smallest scope: Commas. Why: Portable.",
+                    "Option 2: Tabs.",
+                ],
+            ),
+            (
+                custom_recommended,
+                [
+                    "Option 1, recommended: Commas. Why: Portable.",
                     "Option 2: Tabs.",
                 ],
             ),

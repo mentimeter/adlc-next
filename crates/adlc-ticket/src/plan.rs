@@ -30,9 +30,9 @@ pub struct Question {
     /// The planner recommends the option only because it has the smallest scope, not for its
     /// effect on users.
     pub scope_only: bool,
-    /// The agent asked the owner this question outside the core.
+    /// The agent reports asking the owner this question outside the core.
     pub asked_by_agent: bool,
-    /// The owner's earlier words when they differ from the planner's recommendation.
+    /// The agent's report of the owner's earlier words, not an independently verified answer.
     pub earlier_answer: Option<String>,
 }
 pub enum Progress {

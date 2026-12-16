@@ -1424,6 +1424,23 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .as_str()
             .unwrap();
         assert!(
+            html.contains("Earlier answer, as the agent reports it:"),
+            "{html}"
+        );
+        assert!(!html.contains("\nYour earlier choice:"), "{html}");
+        assert!(
+            html.contains("Only the answer and conditions you confirm here are recorded."),
+            "{html}"
+        );
+        let prompt = current["confirmPrompt"]["args"]["questions"][0]["question"]
+            .as_str()
+            .unwrap();
+        assert!(
+            prompt.contains("Earlier answer, as the agent reports it:"),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("Your earlier choice:"), "{prompt}");
+        assert!(
             html.contains(if case == "multiline" {
                 r#"const initial="rows\r\nlast.csv""#
             } else if case == "script-value" {

@@ -1169,14 +1169,14 @@ impl Engine {
         if !marked.is_empty() {
             let lead = if st.eval {
                 format!(
-                    "This eval cannot answer or confirm the marked agent-asked questions ({}). Leave them open; do not ask a person or take the earlier choices. ",
+                    "This eval cannot answer or confirm the marked agent-asked questions ({}). Leave them open; do not ask a person or take the earlier answers the agent reported. ",
                     marked.join(", ")
                 )
             } else if super::no_approve_action(st) {
                 format!("{} ", crate::agent_question::NATIVE_UNAVAILABLE)
             } else {
                 format!(
-                    "For each previously agent-asked question ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Show confirmPage unchanged using openchamber_render. The page records the answer itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable, or the owner does not confirm, wait; do not accept the earlier choice. ",
+                    "For each question marked as asked by the agent ({}), call confirm with kind agent-question, params.question set to its id and a short reason. Show confirmPage unchanged using openchamber_render. The page records the answer itself; never call answer or relay a form or chat answer for these questions. If confirmPage or the page tool is unavailable, or the owner does not confirm, wait; do not accept the earlier answer the agent reported. ",
                     marked.join(", ")
                 )
             };

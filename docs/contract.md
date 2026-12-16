@@ -857,15 +857,18 @@ does not trust that answer: a decision in `ticket.json` needs an answer that the
 decision for that question. The agent hands the question to the core instead:
 
 - It adds the question to `questions.json` as a planner question, with its options, and sets `askedByAgent: true`.
-- If the choice matches an option, `recommended` holds it. For free text, `recommended` holds the owner's words.
-- If the choice is not an option, `earlierAnswer` holds the owner's exact words. Keep `recommended` as one valid
-  original option, and give its `reason`. The earlier answer is a suggestion until the owner confirms it.
+- If the reported choice matches an option, `recommended` holds it. For free text, `recommended` holds the words
+  the agent reports.
+- If the reported choice is not an option, `earlierAnswer` holds the words the agent reports. Keep `recommended` as
+  one valid original option, and give its `reason`. The core does not verify the earlier answer; it is a suggestion
+  until the owner confirms it.
 - It commits the file with the plan files and calls `done`.
 
 For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
-The earlier choice is selected on the page. The owner may choose another option or write another answer. They can add
-conditions or notes before confirming. A bare `answer`, a relayed confirmation, away answers and policy answers cannot
-answer it. Eval does not answer it or confirm it.
+The earlier answer that the agent reported is selected on the page. The page and confirmation prompt label it
+`Earlier answer, as the agent reports it`. The owner may choose another option or write another answer. They can add
+conditions or notes before confirming. A bare `answer`, a relayed confirmation, away
+answers and policy answers cannot answer it. Eval does not answer it or confirm it.
 
 - Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Show `confirmPage`
   unchanged. The core records the answer when the owner confirms it; the agent does not relay it with `answer`.
@@ -11393,7 +11396,7 @@ At any other step, with open questions, or while the run waits for the owner, th
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
   questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
   (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
-  the core. `earlierAnswer`, when present, holds the owner's earlier words (§4, "Questions the agent asked").
+  the core. `earlierAnswer`, when present, holds the earlier words the agent reports (§4, "Questions the agent asked").
 - Planner entries in `questions.json` write each option as `{label, effect}`.
 - Planner entries in `questions.json` require `recommended`, one non-empty string.
 - Planner entries also require `reason`, one non-empty line.
