@@ -101,6 +101,10 @@ impl Engine {
             let Some((index, q)) = next(st, &left) else {
                 break;
             };
+            if crate::agent_question::marked(st, &q) {
+                left.push(q.id);
+                continue;
+            }
             let before = st.clone();
             settler.turn();
             let settled = match settler.choose(repo, st, &q) {

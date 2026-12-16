@@ -1567,29 +1567,53 @@ fn recommended_without_a_recommendation_stops() {
 
 #[test]
 fn script_answers_by_id_then_by_text() {
-    let repo = support::scratch_repo("eval-script");
-    let (e, _, _eval) = engine(
-        &repo,
-        json!({"schema":"adlc.eval/1","questions":{"policy":"script","answers":[
-            {"contains":"format","answer":"TSV"}, {"id":"D1","answer":"CSV"},
-            {"id":"D1","answer":"TSV"}, {"contains":"FORMAT","answer":"CSV"}
-        ]}}),
-    );
-    let started = start(&e);
-    let run = started["run"].as_str().unwrap();
-    inject(&repo, run, "D1", &["CSV", "TSV"], Some("TSV"));
-    inject(&repo, run, "D2", &["CSV", "TSV"], Some("CSV"));
-    let reply = ask(&e, "next", json!({}));
-    assert_eq!(reply["waitingFor"], "agent", "{reply}");
-    let st = saved(&repo, run);
-    assert_eq!(
-        st.answers
-            .iter()
-            .map(|a| a.text.as_str())
-            .collect::<Vec<_>>(),
-        ["CSV", "TSV"]
-    );
-    assert!(st.answers.iter().all(|a| a.by == state::AnswerBy::Eval));
+    for marked in [false, true] {
+        let repo = support::scratch_repo(&format!("eval-script-{marked}"));
+        let (e, _, _eval) = engine(
+            &repo,
+            json!({"schema":"adlc.eval/1","questions":{"policy":"script","answers":[
+                {"contains":"format","answer":"TSV"}, {"id":"D1","answer":"CSV"},
+                {"id":"D1","answer":"TSV"}, {"contains":"FORMAT","answer":"CSV"}
+            ]}}),
+        );
+        let started = start(&e);
+        let run = started["run"].as_str().unwrap();
+        inject(&repo, run, "D1", &["CSV", "TSV"], Some("TSV"));
+        inject(&repo, run, "D2", &["CSV", "TSV"], Some("CSV"));
+        if marked {
+            let discovered = git::discover(&repo).unwrap();
+            let mut st = saved(&repo, run);
+            st.questions[0].asked_by_agent = true;
+            state::save_atomic(&state::run_dir(&discovered.common_dir, run), &st).unwrap();
+        }
+        let reply = ask(&e, "next", json!({}));
+        assert_eq!(reply["waitingFor"], "agent", "{reply}");
+        if marked {
+            assert!(
+                reply["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("cannot answer or confirm"),
+                "{reply}"
+            );
+        }
+        let st = saved(&repo, run);
+        assert_eq!(
+            st.answers
+                .iter()
+                .map(|a| a.text.as_str())
+                .collect::<Vec<_>>(),
+            if marked {
+                vec!["TSV"]
+            } else {
+                vec!["CSV", "TSV"]
+            }
+        );
+        assert!(st.answers.iter().all(|a| a.by == state::AnswerBy::Eval));
+        if marked {
+            assert!(st.questions.iter().any(|q| q.id == "D1"));
+        }
+    }
 }
 
 #[test]

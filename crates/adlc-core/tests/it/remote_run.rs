@@ -265,6 +265,15 @@ fn unsupported_questions_and_answers_refuse_before_a_page() {
     ask_question(&model.repo, &run, "approval-0123456789ab", &["approve"]);
     ask_question(&model.repo, &run, "handover-stub-one", &["stop"]);
     ask_question(&model.repo, &run, "D3", &["1 file", "2 files"]);
+    ask_question(&model.repo, &run, "D4", &["First", "Second"]);
+    edit_state(&model.repo, &run, |st| {
+        st["questions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|q| q["id"] == "D4")
+            .unwrap()["askedByAgent"] = json!(true);
+    });
     for (params, code) in [
         (
             json!({"run":run,"action":"answer","question":"approval-0123456789ab","answer":"approve"}),
@@ -285,6 +294,10 @@ fn unsupported_questions_and_answers_refuse_before_a_page() {
         (
             json!({"run":run,"action":"answer","question":"D3","answer":"2"}),
             "unclear-answer",
+        ),
+        (
+            json!({"run":run,"action":"answer","question":"D4","answer":"First"}),
+            "remote-question-unsupported",
         ),
         (
             json!({"run":run,"action":"stop","question":"D1"}),

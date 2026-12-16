@@ -681,7 +681,9 @@ pub(crate) fn request(
             crate::approve::eval_refusal()
         });
     }
-    away_off()?;
+    if obj.get("kind").and_then(Value::as_str) != Some(crate::agent_question::KIND) {
+        away_off()?;
+    }
     let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {
         refused(
             "bad-request",
@@ -715,7 +717,47 @@ pub(crate) fn request(
     let mut plan_digest = None;
     let mut review_digest = None;
     let mut binding = None;
+    let mut agent_question = None;
     let (detail, yes, no) = match kind {
+        crate::agent_question::KIND => {
+            let st = get_run(repo, run_id(obj, &params))?;
+            if st.eval {
+                return Err(crate::approve::eval_refusal());
+            }
+            if !is_related(repo, &st, session) {
+                return Err(refused(
+                    "confirmation-session",
+                    "This session cannot request a confirmation for the run.",
+                    "Ask in the session that holds the run.",
+                ));
+            }
+            let id = params["question"]
+                .as_str()
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    refused(
+                        "bad-request",
+                        "A question confirmation needs params.question.",
+                        "Pass the open question id in params.question.",
+                    )
+                })?;
+            let (question, digest) = crate::agent_question::prepare(repo, &st, id)?;
+            let detail = format!(
+                "{}\n{}\nYour earlier choice: {}",
+                crate::agent_question::MARKER,
+                one_line(&question.text),
+                one_line(question.recommended.as_deref().unwrap_or_default())
+            );
+            agent_question = Some(question);
+            binding = Some(digest);
+            run = Some(st.run.clone());
+            snapshot = Some(state_digest(&st));
+            (
+                detail,
+                crate::agent_question::YES,
+                crate::agent_question::NO,
+            )
+        }
         "resume-run" => {
             let st = get_run(repo, run_id(obj, &params))?;
             if st.eval {
@@ -1089,7 +1131,12 @@ pub(crate) fn request(
     };
     let shown = |detail: &str| {
         let text = format!("Confirmation C-{nonce}\n\n{detail}");
-        let rendered = page(&text, yes, no);
+        let rendered = match &agent_question {
+            Some(question) => {
+                crate::agent_question::page(&nonce, run.as_deref().unwrap_or_default(), question)
+            }
+            None => page(&text, yes, no),
+        };
         let safe = adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
             == adlc_paths::decide::Decision::Allow;
         (text, rendered, safe)
@@ -1335,7 +1382,12 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     if crate::eval::process_env().is_some() {
         return Err(crate::approve::eval_refusal());
     }
-    away_off()?;
+    if !input["parameters"]["html"]
+        .as_str()
+        .is_some_and(|html| html.contains(crate::agent_question::MARKER))
+    {
+        away_off()?;
+    }
     let matches = request["tool"]
         .as_str()
         .is_some_and(adlc_paths::tools::is_render_tool);
@@ -1420,7 +1472,10 @@ fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result
 }
 
 fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Refusal> {
-    away_off()?;
+    if !matches!(&answer, Answer::Page { input, .. } if input["parameters"]["html"].as_str().is_some_and(|html| html.contains(crate::agent_question::MARKER)))
+    {
+        away_off()?;
+    }
     let dir = folder(repo)?;
     let lock = state::lock(&dir)?;
     let mut found = None;
@@ -1580,7 +1635,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
     {
         return Err(crate::approve::eval_refusal());
     }
-    away_off()?;
+    if pending["kind"] != crate::agent_question::KIND {
+        away_off()?;
+    }
     if let Answer::Page {
         request, choice, ..
     } = &answer
@@ -1614,11 +1671,33 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
             "If needed, call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.",
         ));
     }
+    let page_answer = if pending["kind"] == crate::agent_question::KIND {
+        match &answer {
+            Answer::Page { request, .. } => crate::approve::page_answer(request)
+                .ok()
+                .and_then(|(data, _)| data.and_then(|data| data["answer"].as_str()))
+                .filter(|text| !text.trim().is_empty())
+                .map(str::to_owned),
+            Answer::Relay { .. } => None,
+        }
+    } else {
+        None
+    };
     let words = match answer {
         Answer::Relay { words, .. } => Some(words),
         Answer::Page { .. } => None,
     };
     let result = match pending["kind"].as_str() {
+        Some(crate::agent_question::KIND) => {
+            let text = page_answer.as_deref().ok_or_else(|| {
+                refused(
+                    "confirmation-invalid",
+                    "The page has no answer.",
+                    "Request the page again and confirm an answer.",
+                )
+            })?;
+            return crate::agent_question::confirmed(repo, &pending, answerer, text);
+        }
         Some("stop") => {
             let run = pending_run(&pending)?.ok_or_else(|| io_error("missing run"))?;
             crate::stop::stop_confirmed(

@@ -534,6 +534,26 @@ impl Engine {
                 )));
             }
         }
+        if op == "answer"
+            && obj
+                .get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|id| {
+                    st.planning_questions
+                        .get(id)
+                        .is_some_and(|q| q.asked_by_agent)
+                        || st
+                            .questions
+                            .iter()
+                            .any(|q| q.id == id && crate::agent_question::marked(&st, q))
+                })
+        {
+            return Err(logged(Refusal::new(
+                "confirmation-required",
+                "An agent relay cannot answer a question marked as previously asked by the agent.",
+                "Request confirm with kind agent-question and this question id in params.question. Show confirmPage unchanged. If no page is available, wait for the owner.",
+            )));
+        }
         if op == "answer" && st.eval {
             return Err(logged(Refusal::new(
                 "eval-owner-answers",

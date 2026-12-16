@@ -860,15 +860,19 @@ decision for that question. The agent hands the question to the core instead:
 - `recommended` holds the owner's choice from the agent's own question. `reason` says why the plan follows it.
 - It commits the file with the plan files and calls `done`.
 
-The core then asks the question as any planner question (§7.2, "Packet field: `questions`"). Its forms and its page
-name the owner's choice `your earlier choice` instead of `recommended`, so the owner confirms it with one answer. The
-page also says that the run records only the answer that the owner sends there. Only that answer enters the record,
-with `by: owner`. Away, policy and eval answers take the recommendation as for any planner question, with their own
-`by`. So the agent's own question never counts as an owner answer.
+For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
+The earlier choice is selected on the page. The owner may change it before confirming. A bare `answer`, a relayed
+confirmation, away answers and policy answers cannot answer it. Eval does not answer it or confirm it.
 
+- Call `confirm` with kind `agent-question`, the question id in `params.question`, and a reason. Show `confirmPage`
+  unchanged. The core records the answer when the owner confirms it; the agent does not relay it with `answer`.
+- The page binds the open question, run state and `questions.json`. A stale page or a result without the page's
+  forwarded proof records nothing. If the page tool is unavailable, or the owner does not confirm, the run waits.
 - `askedByAgent` is `true` or `false`. Any other value refuses the question. A free-text question can set it, with
-  the owner's words as `recommended`.
-- With `askedByAgent` and `scopeOnly` both set, the forms and the page name the choice `your earlier choice`.
+  the owner's words as `recommended`. Its earlier choice must be one line without hidden or direction characters.
+  The page escapes line breaks and hidden characters in the displayed question and options.
+- The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
+  unmarked questions keep their usual answer routes.
 - The step instructions of `plan`, `questions` and `plan-approval` name this route.
 
 #### Outcomes the planner adds
@@ -9391,7 +9395,8 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Skip a team review | `confirm` kind `skip-team-review`, relayed | The same kind's page | `adlc-next approve --without-team-review` |
 | Stop a run | `confirm` kind `stop`, relayed; `chat-stop` under Claude Code | The `stop` page; the `Stop the run` option of a prompt approval (§8, "Plan approval through the prompt"); `remote-run` action `stop`; `remote-decision` action `stop` | `stop --remote`, `adlc-next stop` |
 | Archive a run | `confirm` kind `archive`, relayed | The `archive` page; `remote-decision` action `archive` | `archive --remote` |
-| Answer a planner question | `answer` with the owner's words in `reply` | The harness question form (`questionPrompt`, `nativeQuestion`); the core's question page (`questionPage`); `remote-run` action `answer` | None |
+| Answer an unmarked planner question | `answer` with the owner's words in `reply` | The harness question form (`questionPrompt`, `nativeQuestion`); the core's question page (`questionPage`); `remote-run` action `answer` | None |
+| Confirm a planner question marked `askedByAgent` | None | `confirm` kind `agent-question` | None |
 | Answer a handover | `answer` with the owner's words in `reply` | The harness question form; `remote-run` action `retry`; `remote-decision` action `answer` | `answer --remote` |
 | Answer another owner question, such as an advisory to accept (§5, "`advisory-check`"), the test command question or a named-issue question | `answer` with the owner's words in `reply` | None | None |
 | Decide a review wait | None | `confirm` kind `review-handover` | None |
@@ -9420,8 +9425,8 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
 setting change, team-review skip, run archive, blocked resume, review decision, core install, remote run action,
 feedback round, signed remote decision (kind `remote-decision`), run grant (kind `grant`), re-pin (kind `repin`),
-move onto a newer base (kind `move`) or removal of a stopped run's folder (kind `remove-stopped-run`). The request does
-not act.
+move onto a newer base (kind `move`), removal of a stopped run's folder (kind `remove-stopped-run`), or an answer to a
+marked agent-asked question (kind `agent-question`). The request does not act.
 
 A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
 one line, as for a remote run action: the branch, the request, the command, the note and the
@@ -9457,7 +9462,8 @@ Prompts and records:
 - An answered question form confirms nothing by itself. For the supported kinds, the agent can relay the owner's
   go-ahead received in chat.
 - Both paths require a current, unexpired confirmation and can act only once. They check session ancestry and action
-  freshness before acting. Away answers must be off, and eval runs and eval processes cannot confirm.
+  freshness before acting. Away answers must be off except for kind `agent-question`. Eval runs and eval processes
+  cannot confirm.
 
 Nonces:
 
@@ -10235,7 +10241,7 @@ Only unanswered planner questions in `questions` qualify.
 
 - Eligibility requires a matching planner question from validated `questions.json`. A recommendation in state is not
   enough.
-- Plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
+- Questions marked `askedByAgent`, plan approval, intent questions, handovers, `not-run-*` and stop never qualify.
 
 Timing:
 
@@ -11394,7 +11400,7 @@ options or code, such as `P1 Plan · Ask: which test runner?`. At a step without
 
 `questionPrompt` is present only when all of these hold:
 
-- the step is `questions`, and planner questions are open;
+- the step is `questions`, and unmarked planner questions are open;
 - the adapter reported `questions` at `start`;
 - the run is outside eval mode;
 - personal settings load, with away answers off.
@@ -11404,13 +11410,13 @@ An open handover or approval question leaves it out.
 Its shape is
 `{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple": false}]}}`.
 
-- It has one entry per open question, in packet order.
+- It has one entry per open unmarked question, in packet order.
 - The header is the question id, never `Plan approval`.
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
 - The recommended one is `Option <n>, recommended: <effect> Why: <reason>`, or
   `Option <n>, recommended: <reason>` without an effect. With `scopeOnly`, `smallest scope` replaces
-  `recommended`. With `askedByAgent`, `your earlier choice` replaces it.
+  `recommended`.
 - A free-text question offers its recommendation as the one option. The harness adds a typed answer.
 
 The instruction tells the agent to:
@@ -11423,13 +11429,14 @@ Other rules:
 
 - The form notifies the owner, because the client shows the session as waiting.
 - `approve --chat` returns `text: null` for its answers, so the form never signs a plan.
-- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path.
+- Without `questionPrompt` and `questionPage`, the instruction keeps the chat path for unmarked questions. Marked
+  questions wait for the confirmation page.
 
 #### Packet field: `questionPage`
 
 `questionPage` is present only when all of these hold:
 
-- the step is `questions`, and planner questions are open;
+- the step is `questions`, and unmarked planner questions are open;
 - the adapter reported `approvalPage` at `start`;
 - the run is outside eval mode;
 - personal settings load, with away answers off;
@@ -11440,10 +11447,8 @@ An open handover or approval question leaves it out. When the guard refuses the 
 
 It holds `render.page` arguments: the title `Planner questions`, a `ui` program and `awaitAnswer: true`.
 
-- It has one card per open question, in packet order. The card shows the question, the recommended answer and the
-  reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`. With
-  `askedByAgent`, the card names it `Your earlier choice`, and adds that the run records only the answer sent on the
-  page.
+- It has one card per open unmarked question, in packet order. The card shows the question, the recommended answer and
+  the reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`.
 - A question with options has one `Choice` field. A free-text question has one `Input` field, with the
   recommendation as its placeholder.
 - The field name is the question id.
@@ -11485,7 +11490,7 @@ names the routes that work:
 
 **The answer prompt** is present when an open question qualifies:
 
-- a planner question (`D<n>`) at the step `questions`, while personal settings load with away answers off;
+- an unmarked planner question (`D<n>`) at the step `questions`, while personal settings load with away answers off;
 - a handover (`handover-<step>`) at any step, except `handover-review` and `handover-second-opinion`.
 
 It holds `tool`, `args`, `questionIds`, `answeredBy: "hook"`, `chat`, and `refused` when the hook
@@ -11953,8 +11958,8 @@ Each refusal names one repair step that the owner can take.
   that table and the original binary.
 - Not built yet: a stop, archive and restart step for a saved table with a selectable name but different steps.
 
-The owner's `stop` confirmation does not run the binding or existing-work checks. Like every confirmation, it needs
-away answers off. Its `confirmation-away` refusal says so.
+The owner's `stop` confirmation does not run the binding or existing-work checks. It needs away answers off. Its
+`confirmation-away` refusal says so.
 
 #### Rules for `done`: a running planner or builder
 

@@ -202,6 +202,7 @@ fn target_question<'a>(
             // Plan approval, handovers, review decisions and other owner moments
             // keep their own paths.
             if !crate::answer_choice::is_planner_question(id)
+                || crate::agent_question::marked(st, found)
                 || st
                     .answers
                     .iter()

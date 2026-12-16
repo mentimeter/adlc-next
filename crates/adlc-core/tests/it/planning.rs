@@ -1189,32 +1189,201 @@ fn a_free_text_question_gets_an_input_field_on_the_page() {
     );
 }
 
-/// A question that the agent asked the owner outside the core comes back as a core question,
-/// with the owner's earlier choice as the recommendation. Only the answer to the core counts.
+/// A marked question needs the owner's click on the current core confirmation page.
 #[test]
 fn the_owner_confirms_a_question_that_the_agent_asked_before() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    for (away, page_available, free) in [
+        (false, true, false),
+        (true, true, false),
+        (false, false, false),
+        (false, true, true),
+    ] {
+        let mut model = Model::builtin(&format!(
+            "questions-asked-by-agent-{away}-{page_available}-{free}"
+        ))
+        .with_personal_settings();
+        if away {
+            model.replay(vec![Call::write(
+                ".git/personal/settings.json",
+                json!({"owner":{"away":"5m"}}).to_string(),
+            )]);
+        }
+        let started = model.one(Call::send_with("start", json!({"request":"Export rows", "capabilities":{"questions":true,"approvalPage":page_available}})));
+        let run = started["run"].as_str().unwrap().to_owned();
+        let mut questions = two_formats();
+        questions[0]["recommended"] = json!("TSV");
+        if free {
+            questions[0] = json!({"id":"D1","text":"Which file name? \u{202e}<b>text</b>","options":[],"recommended":"rows.csv","reason":"Matches the export."});
+        }
+        questions[0]["askedByAgent"] = json!(true);
+        let earlier = if free { "rows.csv" } else { "TSV" };
+        let selected = if free {
+            "archive.csv"
+        } else if away {
+            "CSV"
+        } else {
+            "TSV"
+        };
+        option_questions(&mut model, &run, questions);
+        if away {
+            age_question(&model, &run);
+        }
+        let packet = model.one(Call::send("next"));
+        assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
+        assert!(
+            packet["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("If confirmPage or the page tool is unavailable"),
+            "{packet}"
+        );
+        if !away && page_available {
+            let ui = page_ui(&packet);
+            assert!(
+                !ui.contains(if free {
+                    "Which file name?"
+                } else {
+                    "Which format?"
+                }),
+                "{ui}"
+            );
+            assert!(ui.contains("Add a header row?"), "{ui}");
+        }
+        let relay = answer(&mut model, "D1", earlier);
+        assert_eq!(relay["refusal"]["code"], "confirmation-required", "{relay}");
+        let forged = model.one(Call::send_with(
+            "confirm",
+            json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reply":"yes"}),
+        ));
+        assert_eq!(forged["refusal"]["code"], "confirmation-kind", "{forged}");
+        assert!(
+            run_state(&model, &run)["answers"]
+                .as_array()
+                .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
+        );
+        // Unmarked questions retain their ordinary answer path.
+        assert_eq!(answer(&mut model, "D2", "Add a header row")["ok"], true);
+        if !page_available {
+            model.one(Call::send("next"));
+            assert!(
+                run_state(&model, &run)["answers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|a| a["question"] != "D1")
+            );
+            continue;
+        }
+        let ask = |model: &mut Model| {
+            model.one(Call::send_with("confirm", json!({"kind":"agent-question","params":{"run":run,"question":"D1"},"reason":"Confirm the earlier choice"})))
+        };
+        let old = ask(&mut model);
+        assert_eq!(old["ok"], true, "{old}");
+        let current = ask(&mut model);
+        assert_eq!(current["ok"], true, "{current}");
+        let html = current["confirmPage"]["parameters"]["html"]
+            .as_str()
+            .unwrap();
+        assert!(
+            html.contains(if free {
+                "value=\"rows.csv\""
+            } else {
+                "value=\"TSV\" checked"
+            }),
+            "{html}"
+        );
+        if free {
+            assert!(html.contains("\\u{202E}&lt;b&gt;text&lt;/b&gt;"), "{html}");
+            assert!(!html.contains('\u{202e}'), "{html}");
+        }
+        let guard = model.one(Call::send_with(
+            "tool-before",
+            json!({"tool":"openchamber_render","args":current["confirmPage"]}),
+        ));
+        assert_eq!(guard["decision"], "allow", "{guard}");
+        let click = |model: &Model, page: &Value, nonces: Value| {
+            let request = json!({"session":"s-1","tool":"openchamber_render","input":page,"data":{"button":"Confirm answer","answer":selected},"nonces":nonces});
+            let mut child = support::command()
+                .current_dir(&model.repo)
+                .env("ADLC_NEXT_STEP_TABLE", "planning")
+                .env(
+                    "ADLC_NEXT_SETTINGS",
+                    model.repo.join(".git/personal/settings.json"),
+                )
+                .args(["approve", "--chat"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(request.to_string().as_bytes())
+                .unwrap();
+            let output = child.wait_with_output().unwrap();
+            serde_json::from_slice::<Value>(&output.stdout).unwrap()
+        };
+        let wrong_nonce = click(&model, &current["confirmPage"], json!([]));
+        assert!(
+            wrong_nonce["text"]
+                .as_str()
+                .unwrap()
+                .contains("Nothing was signed or confirmed"),
+            "{wrong_nonce}"
+        );
+        let stale = click(&model, &old["confirmPage"], json!(model.nonces()));
+        assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
+        let mut wrong_page = current["confirmPage"].clone();
+        wrong_page["parameters"]["html"] = json!(format!("{html} "));
+        let wrong = click(&model, &wrong_page, json!(model.nonces()));
+        assert_eq!(wrong["refusal"]["code"], "confirmation-stale", "{wrong}");
+        assert!(
+            run_state(&model, &run)["answers"]
+                .as_array()
+                .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1"))
+        );
+        let question_file = model
+            .repo
+            .join(format!(".adlc/changes/{run}/questions.json"));
+        let saved_questions = std::fs::read(&question_file).unwrap();
+        let mut changed_questions = saved_questions.clone();
+        changed_questions.push(b' ');
+        std::fs::write(&question_file, &changed_questions).unwrap();
+        let changed = click(&model, &current["confirmPage"], json!(model.nonces()));
+        assert_eq!(
+            changed["refusal"]["code"], "confirmation-stale",
+            "{changed}"
+        );
+        std::fs::write(&question_file, saved_questions).unwrap();
+        let current = ask(&mut model);
+        assert_eq!(current["ok"], true, "{current}");
+        let confirmed = click(&model, &current["confirmPage"], json!(model.nonces()));
+        assert_eq!(confirmed["ok"], true, "{confirmed}");
+        let replay = click(&model, &current["confirmPage"], json!(model.nonces()));
+        assert_eq!(replay["refusal"]["code"], "confirmation-stale", "{replay}");
+        let state = run_state(&model, &run);
+        let recorded = state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["question"] == "D1")
+            .unwrap();
+        assert_eq!(recorded["text"], selected, "{state}");
+        assert_eq!(recorded["by"], "owner", "{state}");
+    }
+    // Even a policy that settles ordinary planner questions leaves the marked one open.
     let mut questions = two_formats();
-    questions[0]["recommended"] = json!("TSV");
     questions[0]["askedByAgent"] = json!(true);
-    let (mut model, run) = page_model(
-        "questions-asked-by-agent",
-        json!({"questions":true,"approvalPage":true}),
+    let (mut model, run) = proxy_model(
+        "agent-question-policy",
+        Some(json!({"level":"autonomous"})),
         questions,
     );
-    let reply = model.one(Call::send("next"));
-    assert_eq!(reply["questions"][0]["askedByAgent"], true, "{reply}");
-    assert!(
-        reply["questions"][1].get("askedByAgent").is_none(),
-        "{reply}"
-    );
-    assert_eq!(
-        reply["questionPrompt"]["args"]["questions"][0]["options"][1]["description"],
-        "Option 2, your earlier choice: Rows keep commas inside cells. Why: Keeps rows portable.",
-        "{reply}"
-    );
-    let ui = page_ui(&reply);
-    assert!(ui.contains("Your earlier choice: TSV"), "{ui}");
-    // No answer exists before the owner answers the core's question.
+    model.one(Call::send("next"));
     let state = run_state(&model, &run);
     assert!(
         state["answers"]
@@ -1222,15 +1391,22 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .is_none_or(|answers| answers.iter().all(|a| a["question"] != "D1")),
         "{state}"
     );
-    assert_eq!(answer(&mut model, "D1", "TSV")["ok"], true);
-    let state = run_state(&model, &run);
-    let recorded = state["answers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["question"] == "D1")
-        .unwrap();
-    assert_eq!(recorded["by"], "owner", "{state}");
+    assert!(
+        state["answers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["question"] == "D2" && a["by"] == "policy"),
+        "{state}"
+    );
+    assert!(
+        state["questions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| q["id"] == "D1"),
+        "{state}"
+    );
 }
 
 #[test]

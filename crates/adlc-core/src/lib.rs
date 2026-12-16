@@ -4,6 +4,7 @@ mod adoption;
 mod advisories;
 mod advisory_step;
 mod affected_tests;
+mod agent_question;
 mod answer_choice;
 mod approval_request;
 pub mod approve;

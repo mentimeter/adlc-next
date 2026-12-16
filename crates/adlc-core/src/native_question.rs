@@ -42,7 +42,7 @@ pub fn reported(st: &RunState) -> bool {
 /// owner's confirmation page.
 pub fn answerable(q: &Question, step: &str, away_off: &dyn Fn() -> bool) -> bool {
     if crate::answer_choice::is_planner_question(&q.id) {
-        return step == "questions" && away_off();
+        return !q.asked_by_agent && step == "questions" && away_off();
     }
     q.id.strip_prefix(crate::engine::HANDOVER_PREFIX)
         .is_some_and(|step| !step.is_empty() && !crate::second_opinion_step::review_like(step))
@@ -119,7 +119,7 @@ pub fn plan(
     for q in st
         .questions
         .iter()
-        .filter(|q| answerable(q, step, away_off))
+        .filter(|q| !crate::agent_question::marked(st, q) && answerable(q, step, away_off))
     {
         match entry(q) {
             // The tool keys answers by question text, so a repeated text goes to chat.
@@ -395,7 +395,7 @@ pub fn bind(
     let open: Vec<(&Question, Value)> = st
         .questions
         .iter()
-        .filter(|q| answerable(q, step, away_off))
+        .filter(|q| !crate::agent_question::marked(st, q) && answerable(q, step, away_off))
         .filter_map(|q| entry(q).map(|entry| (q, entry)))
         .collect();
     let mut bound: Vec<Bound> = Vec::new();
@@ -547,6 +547,13 @@ mod tests {
         assert!(answerable(&d1, "questions", &on));
         assert!(!answerable(&d1, "questions", &|| false));
         assert!(!answerable(&d1, "plan-approval", &on));
+        let marked = Question {
+            asked_by_agent: true,
+            ..d1.clone()
+        };
+        assert!(!answerable(&marked, "questions", &on));
+        let shown = json!([entry(&d1).unwrap()]);
+        assert!(bind(&run(vec![marked]), "questions", &shown, &on).is_err());
         assert!(answerable(
             &question("handover-build", "?", &["retry", "stop"]),
             "build",

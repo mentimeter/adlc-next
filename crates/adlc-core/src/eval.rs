@@ -951,12 +951,17 @@ pub(crate) fn update_reply(reply: &mut serde_json::Value, st: &RunState) {
     reply["questions"] = serde_json::Value::Null;
     reply["waitingFor"] = serde_json::json!(st.waiting_for);
     if !st.questions.is_empty() {
-        // Only owner-model questions can remain after settlement. Do not expose
-        // the question as a person prompt while waiting for a long-budget verb.
+        // An eval never exposes an owner prompt. Marked questions cannot be settled by it.
         reply["waitingFor"] = serde_json::json!("agent");
-        reply["instruction"] = serde_json::json!(
+        reply["instruction"] = serde_json::json!(if st
+            .questions
+            .iter()
+            .any(|q| crate::agent_question::marked(st, q))
+        {
+            "This eval cannot answer or confirm a marked agent-asked question. Leave it open; do not ask a person or take the earlier choice."
+        } else {
             "Eval owner-model answers are pending. Call done to settle them; do not ask a person."
-        );
+        });
     }
     if let Some(stopped) = &st.stopped {
         reply["status"] = serde_json::json!("stopped");
