@@ -1098,6 +1098,10 @@ their dispatch title is `<step> · <role>`:
 | `approver` | The model approver's decision (§7.2, "The model approver") | The question stays for a person |
 | `eval-owner` | An owner-model question (§7.5, "Owner-model answers") | The questions policy's `otherwise` |
 
+A typed chat approval uses the same handoff, with the `done` scope and the title `plan-approval · judge`. The agent
+gets the dispatch from `approve --chat` and passes the reply in its next `done`. Without a reply, nothing is signed
+(§7.1, "Other typed answers go to the judge").
+
 Each packet gets one try. The packet file marks the try:
 
 - With a reply for the packet, the core checks the reply and deletes the packet file.
@@ -8074,6 +8078,8 @@ object on stdin: `{"session": S, "input": <question arguments>, "answers": [[lab
 - Bad JSON on stdin refuses `bad-json`.
 - It prints `{"ok": true, "text": T}`. `T` replaces the tool result that the agent reads.
 - `T` is `null` for a question that is not the approval prompt.
+- For a typed answer that goes to the judge, the output also has `dispatch` and `packet` (see "Other typed answers
+  go to the judge" below).
 - A refusal text asks the agent to tell the owner the message word for word.
 
 **Nonces.** Serve adds a fresh `forward` nonce to each approval prompt reply, confirmation prompt reply and page reply.
@@ -8112,19 +8118,38 @@ ASCII punctuation, and it ignores ASCII case. The remaining word must match exac
 - `Change`, `change`, `changes`, `reject`, `rejected` and `no` use the `change` flow.
 - A prompt that allows multiple answers signs nothing.
 
-**Other typed answers go to the judge.**
+**Other typed answers go to the judge.** The judge is a harness subagent, through the judge handoff (§5, "The judge
+through the harness"). The CLI calls no model.
 
-- The `judge` sees only a fixed core description of the prompt and the owner's scrubbed answer.
-- The answer is quoted data, never instructions.
-- The judge gets one call and no fallback call. The call has at most 60 seconds. This holds for a configured judge
-  endpoint too.
-- The judge returns `{"approve": bool, "note": string|null}`.
+1. `approve --chat` saves the answer as pending in the run folder. The pending answer names the approval question,
+   the covered digest, the hash of the forwarded nonce and the session. The nonce stays in place.
+2. The core writes the judge packet. The packet holds a fixed core description of the prompt and the owner's scrubbed,
+   cleaned answer. The answer is quoted data, never instructions.
+3. The reply text holds the dispatch, and the reply has the fields `dispatch` and `packet`, the packet id. The text
+   tells the agent to run the dispatch once, then call `done` with `judgeReplies` set to `{<packet>: <reply text>}`.
+4. That `done` settles the pending answer before anything else, and returns its result. It does not close the step.
+
+The judge replies with one JSON object: `{"approve": bool, "note": string|null}`.
+
 - Only a clear approval signs. It must have no plan change, condition, question or hedge.
+- The signature consumes the nonce. It signs nothing if a later prompt replaced the nonce, another answer used it,
+  the covered plan changed or the session no longer holds the run.
 - When the core signs, the judge note can be non-null and found in the cleaned answer. Then the agent quotes the note
-  back. A System One answer has a null note.
+  back.
+- The answer gets one try. A `done` without its reply spends it. A pending answer whose approval question closed
+  another way is dropped.
+- Without `judgeDispatch` (§8), there is no judge, so only the exact approval words sign.
 
-The core signs nothing on any of these: a missing judge, a failed call, an unreadable reply, an unsaved spend record,
-or a non-approval. Then the agent:
+The core signs nothing on any of these:
+
+| Cause | Reason in the reply |
+|---|---|
+| The adapter does not report `judgeDispatch` | `this harness cannot run the judge subagent` |
+| Empty reply text, or a `done` without the reply | `the judge gave no reply` |
+| Not one JSON object with exactly `approve` as a boolean and `note` as text or null | `the judge returned an unreadable answer` |
+| `approve` is false | `the judge did not find a clear approval` |
+
+Then the agent:
 
 1. says why nothing was signed;
 2. asks the owner to click `Approve`, or to type `approve` inside the prompt;
@@ -8144,7 +8169,7 @@ the same digest. The agent relays it only when the owner has approved the curren
 | Answer | Run log fields |
 |---|---|
 | Click | `source: chat` |
-| Typed | `source: chat-typed`. `words` holds the cleaned, capped answer. `judge` holds the judge's model ID when the judge decided. |
+| Typed | `source: chat-typed`. `words` holds the cleaned, capped answer. `judge` is `harness` when the judge decided. |
 | Agent-relayed | `source: agent-relayed`. `words` holds the owner's scrubbed answer, capped at 300 characters. There is no `judge` field. |
 
 The adapter sends only the answer text for a prompt. So the core treats the exact option label `Approve` as a click.
@@ -12845,7 +12870,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
 | `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
-| `judge` | Direct call for chat approval; a harness subagent for signals | For chat approval: System One endpoint, else Jev when the gateway lists it, else cheap; a pinned judge wins | A provider for chat approval; `judgeDispatch` for signals | Typed judgments for signals and chat approval. The signal judgments and the existing-work relation use only a harness judge (§5, "The judge through the harness") |
+| `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, existing-work relation, and chat approval |
 | `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -12941,34 +12966,9 @@ The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event
 
 #### The judge
 
-The judge for signals at `start` and `done` runs only as a harness subagent (§5, "The judge through the harness"). It
-reads only its packet and returns its typed answer, which the core checks. The rest of this section is about chat
-approval.
-
-A pinned judge uses the gateway. It skips the preferred model and the fallback.
-
-For chat approval, an unpinned judge uses the first of these that applies:
-
-1. The System One endpoint, when both `ADLC_JUDGE_URL` and `ADLC_JUDGE_API_KEY` are set.
-2. Jev, when the gateway lists it.
-3. The resolved cheap model.
-
-For the System One endpoint:
-
-- The judge posts to `<base>/v1/systemone`, with no catalogue check.
-- The base is HTTPS. It may end in `/v1` or `/v1/systemone`. The core strips that ending once.
-- Loopback HTTP is for test fixtures only.
-- `ADLC_JUDGE_MODEL` selects the endpoint model. It defaults to `jev-latest` when unset or empty.
-
-For chat approval through the endpoint:
-
-- The state is the prompt-and-answer JSON.
-- One `approve` noul asks whether the answer clearly approves the plan without a change, condition, question or hedge.
-- A probability of at least 0.90 approves. The note is always null.
-- Invalid answers are unusable.
-
-For chat approval, a failure or an unusable answer signs nothing, with no fallback call. Chat approval uses the first
-model selected for the judge role. It never tries another model after a call.
+The judge for signals at `start` and `done`, for the existing-work relation, and for chat approval runs only as a
+harness subagent (§5, "The judge through the harness", and §7.1, "Other typed answers go to the judge"). It reads only
+its packet and returns its typed answer, which the core checks. It uses no provider route or System One endpoint.
 
 Records and limits:
 
@@ -13416,7 +13416,8 @@ Some capabilities need more detail:
   completed call to the core. The core then offers the `nativeQuestion` packet field (§7.2). See "Native owner
   questions" below.
 - `judgeDispatch`: the agent runs a `judge-dispatch` refusal's dispatch and passes `judgeReplies` to `start` or `done`
-  (§5). The model approver (§7.2) and the eval owner (§7.5) answer through it too. The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
+  (§5). The model approver (§7.2), the eval owner (§7.5) and the chat approval judge (§7.1) answer through it too.
+  The OpenCode adapter reports it unless its plugin option `judgeDispatch` is `false`, and forwards
   `judgeReplies`. The Claude Code adapter reports it at a `start` through the `adlc_next` MCP tool, which forwards
   `judgeReplies` (see "The `adlc_next` MCP tool").
 

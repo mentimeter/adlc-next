@@ -1,6 +1,5 @@
-//! Contract 7.2 and 7.4: chat approval through System One.
+//! Contract 7.1 and 5: a typed chat approval through the harness judge.
 use adlc_conformance::core::{self, Serve};
-use adlc_models::stub::{Response, Stub};
 use serde_json::{Value, json};
 use std::{io::Write, path::Path, process::Stdio, time::Duration};
 
@@ -10,12 +9,48 @@ fn ask(serve: &mut Serve, id: u32, op: &str, mut extra: Value) -> Value {
     extra["id"] = json!(id);
     extra["session"] = json!("owner");
     extra["op"] = json!(op);
-    serve
-        .ask(&extra.to_string(), Duration::from_secs(10))
-        .unwrap()
+    loop {
+        let reply = serve
+            .ask(&extra.to_string(), Duration::from_secs(10))
+            .unwrap();
+        // Play the signal judge's subagent: it adds no signal that the rules left undecided.
+        let Some(packet) = signal_packet(&reply) else {
+            return reply;
+        };
+        let data: Value =
+            serde_json::from_str(packet.trim_end().rsplit_once('\n').unwrap().1).unwrap();
+        let verdicts: Vec<_> = data["undecided"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| json!({"signal": item["signal"], "verdict": "none", "reason": "Synthetic"}))
+            .collect();
+        let id = reply["refusal"]["next"]
+            .as_str()
+            .and_then(|next| next.split_once("{\""))
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .unwrap()
+            .0
+            .to_string();
+        extra["judgeReplies"][id] = json!(json!({"verdicts": verdicts}).to_string());
+    }
 }
 
-fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str) {
+/// The signal judge's packet when `reply` asks for its dispatch.
+fn signal_packet(reply: &Value) -> Option<String> {
+    if reply["refusal"]["code"] != "judge-dispatch" {
+        return None;
+    }
+    let brief = reply["refusal"]["dispatch"]["brief"].as_str()?;
+    let (_, rest) = brief.split_once("Read the file ")?;
+    let (path, _) = rest.split_once(" and follow it")?;
+    let packet = std::fs::read_to_string(path).ok()?;
+    packet
+        .starts_with("You are the signal judge.")
+        .then_some(packet)
+}
+
+fn check(bin: &Path, judge_reply: Option<&str>, signs: bool) {
     let repo = fixture::Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
@@ -28,9 +63,11 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
         &mut serve,
         1,
         "start",
-        json!({"request":"Export synthetic rows","capabilities":{"approvalPrompt":true}}),
+        json!({"request":"Export synthetic rows","capabilities":{"approvalPrompt":true,"judgeDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"]}}),
     );
-    let run = started["run"].as_str().unwrap();
+    let run = started["run"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{started}"));
     let run_folder = adlc_evidence::run_folder::name(run, None);
     let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
@@ -96,24 +133,10 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
         "forged approval wrote a certificate"
     );
 
-    let endpoint = Stub::start(vec![response]);
-    let gateway = Stub::start(vec![Response::json(200, json!({"unused":true}))]);
-    let curl = core::loopback_curl(&repo.0.join(".git"));
-    let key = ["synthetic", "endpoint", &std::process::id().to_string()].join("-");
     let request = json!({"session":"owner","input":packet["approvalPrompt"]["args"],"answers":[["Go ahead!"]],"nonces":[packet["forward"]]});
     let mut child = core::isolated_command(bin)
         .current_dir(&repo.0)
         .args(["approve", "--chat"])
-        .env(
-            "ADLC_JUDGE_URL",
-            format!("{}{suffix}", endpoint.url().trim_end_matches("/v1"))
-                .replacen("http://", "https://", 1),
-        )
-        .env("ADLC_CURL", curl)
-        .env("ADLC_JUDGE_API_KEY", &key)
-        .env("ADLC_JUDGE_MODEL", model)
-        .env("AI_GATEWAY_API_KEY", &key)
-        .env("ADLC_AI_GATEWAY_URL", gateway.url())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -126,29 +149,30 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
         .unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{output:?}");
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let requests = endpoint.requests();
-    assert_eq!(requests.len(), 1, "{reply}");
-    assert_eq!(requests[0].path, "/v1/systemone");
-    let body: Value = serde_json::from_str(&requests[0].body).unwrap();
+    let pending: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The CLI calls no model: it hands the answer to the harness judge.
+    assert_eq!(pending["dispatch"]["role"], "judge", "{pending}");
+    let brief = pending["dispatch"]["brief"].as_str().unwrap();
+    let (path, _) = brief
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it"))
+        .unwrap();
+    let judged = std::fs::read_to_string(path).unwrap();
+    let (_, data) = judged.rsplit_once('\n').unwrap();
     assert_eq!(
-        body["model"],
-        if model.trim().is_empty() {
-            "jev-latest"
-        } else {
-            model
-        }
-    );
-    let state: Value = serde_json::from_str(body["state"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        state,
+        serde_json::from_str::<Value>(data).unwrap(),
         json!({"prompt":"The person was shown a plan and asked to approve it or ask for a change.","answer":"Go ahead!"})
     );
-    let questions = body["questions"].as_object().unwrap();
-    assert_eq!(questions.len(), 1);
-    assert_eq!(questions["approve"]["type"], "noul");
-    assert!(gateway.requests().is_empty());
-    assert!(gateway.catalogue_requests().is_empty());
+    let mut done = json!({});
+    if let Some(judge_reply) = judge_reply {
+        let mut replies = serde_json::Map::new();
+        replies.insert(
+            pending["packet"].as_str().unwrap().to_string(),
+            json!(judge_reply),
+        );
+        done["judgeReplies"] = Value::Object(replies);
+    }
+    let reply = ask(&mut serve, 5, "done", done);
     let reference = fixture::git(
         &repo.0,
         &[
@@ -158,14 +182,11 @@ fn check(bin: &Path, response: Response, signs: bool, model: &str, suffix: &str)
         ],
     );
     assert_eq!(!reference.is_empty(), signs, "{reply}");
-    if !signs {
-        assert!(
-            reply["text"]
-                .as_str()
-                .unwrap()
-                .contains("nothing was signed"),
-            "{reply}"
-        );
+    let text = reply["text"].as_str().unwrap_or_default();
+    if signs {
+        assert!(text.contains("typed answer"), "{reply}");
+    } else {
+        assert!(text.contains("nothing was signed"), "{reply}");
     }
 }
 
@@ -259,63 +280,26 @@ fn forwarded_change_keeps_current_approval_nonce() {
     );
 }
 
-fn response(probability: f64) -> Response {
-    Response::json(
-        200,
-        json!({"model":"jev-latest","answers":{"approve":{"type":"noul","noul":probability}},"usage":{"input_tokens":1,"output_tokens":1}}),
-    )
+#[test]
+fn harness_chat_approval_signs_a_clear_approval() {
+    let Some(bin) = core::bin_or_skip("harness_chat_approval_signs_a_clear_approval") else {
+        return;
+    };
+    check(&bin, Some(r#"{"approve":true,"note":null}"#), true);
 }
 
 #[test]
-fn system_one_chat_approval_signs_at_095() {
-    let Some(bin) = core::bin_or_skip("system_one_chat_approval_signs_at_095") else {
+fn harness_chat_approval_refuses_a_non_approval() {
+    let Some(bin) = core::bin_or_skip("harness_chat_approval_refuses_a_non_approval") else {
         return;
     };
-    check(&bin, response(0.95), true, "acme/endpoint", "/v1");
+    check(&bin, Some(r#"{"approve":false,"note":null}"#), false);
 }
 
 #[test]
-fn system_one_chat_approval_empty_model_uses_default() {
-    let Some(bin) = core::bin_or_skip("system_one_chat_approval_empty_model_uses_default") else {
+fn harness_chat_approval_refuses_a_missing_reply() {
+    let Some(bin) = core::bin_or_skip("harness_chat_approval_refuses_a_missing_reply") else {
         return;
     };
-    check(&bin, response(0.95), true, "", "/v1");
-}
-
-#[test]
-fn system_one_chat_approval_full_endpoint_url_is_normalized() {
-    let Some(bin) = core::bin_or_skip("system_one_chat_approval_full_endpoint_url_is_normalized")
-    else {
-        return;
-    };
-    check(
-        &bin,
-        response(0.95),
-        true,
-        "acme/endpoint",
-        "/v1/systemone/",
-    );
-}
-
-#[test]
-fn system_one_chat_approval_refuses_at_05() {
-    let Some(bin) = core::bin_or_skip("system_one_chat_approval_refuses_at_05") else {
-        return;
-    };
-    check(&bin, response(0.5), false, "acme/endpoint", "/v1");
-}
-
-#[test]
-fn system_one_chat_approval_refuses_http_500_without_fallback() {
-    let Some(bin) = core::bin_or_skip("system_one_chat_approval_refuses_http_500_without_fallback")
-    else {
-        return;
-    };
-    check(
-        &bin,
-        Response::text(500, "unavailable".into()),
-        false,
-        "acme/endpoint",
-        "/v1",
-    );
+    check(&bin, None, false);
 }

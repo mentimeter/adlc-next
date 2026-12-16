@@ -196,6 +196,43 @@ pub(crate) fn consume_approval_locked(
     Ok(true)
 }
 
+/// The stored nonce hash for `question` when `request` forwards its nonce, without consuming
+/// it. A typed chat approval keeps this hash until the judge's reply arrives at `done`.
+pub(crate) fn approval_hash(
+    dir: &std::path::Path,
+    question: &str,
+    request: &Value,
+) -> Option<String> {
+    let record: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()?;
+    (record["question"] == question && matches(record["hash"].as_str(), request))
+        .then(|| record["hash"].as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// Whether the stored record is still the one for `question` with nonce hash `hash`: no later
+/// prompt replaced it and no answer consumed it.
+pub(crate) fn holds(dir: &std::path::Path, question: &str, hash: &str) -> bool {
+    std::fs::read(dir.join(FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|record| record["question"] == question && record["hash"] == hash)
+}
+
+/// Consume the record that [`holds`] names. The caller holds the run lock, through the
+/// subsequent signature.
+pub(crate) fn consume_hash_locked(
+    dir: &std::path::Path,
+    question: &str,
+    hash: &str,
+) -> Result<bool, Refusal> {
+    if !holds(dir, question, hash) {
+        return Ok(false);
+    }
+    std::fs::remove_file(dir.join(FILE)).map_err(io_error)?;
+    state::sync_dir(dir);
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

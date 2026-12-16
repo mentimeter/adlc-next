@@ -1254,7 +1254,7 @@ fn approve_chat() -> i32 {
             .map_err(|_| ())
             .and_then(|cwd| crate::git::discover(&cwd).map_err(|_| ()))
         {
-            Ok(repo) => crate::approve::chat_from_cli(&repo, &request),
+            Ok(repo) => crate::approve::chat(&repo, &request),
             // Outside a repository there is no run, so no prompt to answer.
             Err(()) => json!({"ok": true, "text": null}),
         },

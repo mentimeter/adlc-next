@@ -7,7 +7,7 @@ mod fixture;
 
 mod affected_tests_contract;
 mod agent_relayed_approval;
-mod approval_system_one;
+mod approval_judge;
 mod ci_script;
 mod confirmation;
 mod core;
