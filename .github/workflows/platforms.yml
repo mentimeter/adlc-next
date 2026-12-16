@@ -69,6 +69,11 @@ jobs:
       - name: cargo clippy (no fixture tables)
         run: cargo clippy --locked -p adlc-core --bin adlc-next -- -D warnings
 
+      # A test must not read the runner's personal settings file. Every version of adlc-next
+      # refuses this file, so any test that reads ~/.config/adlc/settings.json fails.
+      - name: Hostile personal settings
+        run: bash scripts/hostile-personal-settings.sh "$HOME"
+
       - name: cargo nextest
         # The guard test fails, not skips, when the git-isolation setup script did not run.
         env:
@@ -134,6 +139,12 @@ jobs:
 
       - uses: ./.github/actions/rust-setup
 
+      # A test must not read the runner's personal settings file. Every version of adlc-next
+      # refuses this file, so any test that reads %USERPROFILE%\.config\adlc\settings.json fails.
+      - name: Hostile personal settings
+        shell: bash
+        run: bash scripts/hostile-personal-settings.sh "$USERPROFILE"
+
       # Each slice runs every twelfth test, so together the slices run the whole suite.
       - name: cargo nextest
         # The guard test fails, not skips, when the git-isolation setup script did not run.
@@ -159,6 +170,12 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/rust-setup
+
+      # A test must not read the runner's personal settings file. Every version of adlc-next
+      # refuses this file, so any test that reads %USERPROFILE%\.config\adlc\settings.json fails.
+      - name: Hostile personal settings
+        shell: bash
+        run: bash scripts/hostile-personal-settings.sh "$USERPROFILE"
 
       - name: conformance (ADLC_NEXT_BIN)
         shell: bash

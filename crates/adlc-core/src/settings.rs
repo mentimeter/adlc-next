@@ -613,6 +613,16 @@ pub(crate) fn with_file<R>(file: Option<&Path>, f: impl FnOnce() -> R) -> R {
     f()
 }
 
+static ALLOW_PERSONAL_FILE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Lets calls outside an [`Engine`](crate::engine::Engine) read the person's settings file from
+/// `ADLC_NEXT_SETTINGS` or the home folder. Only the `adlc-next` binary calls this, so
+/// integration tests and embedded callers never read the machine's personal settings.
+pub fn allow_personal_file() {
+    ALLOW_PERSONAL_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The person's settings file, from `ADLC_NEXT_SETTINGS` or the home folder. Only the process
 /// that a person starts reads it; it gives the path to the engine.
 pub(crate) fn personal_file() -> Option<PathBuf> {
@@ -637,7 +647,12 @@ pub(crate) fn configured_path() -> Option<PathBuf> {
     }
     #[cfg(not(test))]
     {
-        engine.unwrap_or_else(personal_file)
+        engine.unwrap_or_else(|| {
+            ALLOW_PERSONAL_FILE
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .then(personal_file)
+                .flatten()
+        })
     }
 }
 
