@@ -321,6 +321,9 @@ fn without_virtual_families_aliases_share_one_family() {
 fn unused_virtual_prefixes_are_listed() {
     let cfg = virtual_config(serde_json::json!({"virtualFamilies":["virt","spare"]}));
     assert_eq!(cfg.unused_virtual_families(), ["spare"]);
+    let fallback = ModelsConfig::from_config_json(Some(r#"{"models":{"virtualFamilies":["spare"],"roles":{"reviewer.tests":{"model":"acme/a","fallback":"spare/b"}}}}"#)).unwrap();
+    assert!(fallback.unused_virtual_families().is_empty());
+    assert!(fallback.families().contains("spare/b"));
     assert!(
         virtual_config(serde_json::json!({}))
             .unused_virtual_families()

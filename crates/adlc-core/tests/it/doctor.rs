@@ -407,7 +407,7 @@ fn doctor_marks_virtual_families_and_unused_prefixes() {
     let judge = line("judge");
     assert!(!judge.contains(mark), "{judge}");
     assert!(
-        text.contains("models: note: models.virtualFamilies lists spare, but no strength or pinned role uses a spare/ model."),
+        text.contains("models: note: models.virtualFamilies lists spare, but no configured model uses a spare/ model."),
         "{text}"
     );
     assert!(!text.contains("lists virt,"), "{text}");

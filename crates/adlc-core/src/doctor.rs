@@ -2305,7 +2305,7 @@ fn model_checks(out: &mut impl Write) -> io::Result<()> {
             out,
             "{}",
             scrub(&format!(
-                "models: note: models.virtualFamilies lists {prefix}, but no strength or pinned role uses a {prefix}/ model. Fix: remove it, or add a model under it."
+                "models: note: models.virtualFamilies lists {prefix}, but no configured model uses a {prefix}/ model. Fix: remove it, or add a model under it."
             ))
         )?;
     }

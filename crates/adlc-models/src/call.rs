@@ -359,6 +359,7 @@ pub fn fallback_candidates(
             let builder_family_kept = Some(candidate.family.as_str()) == builder_family
                 && (matches!(resolution.role, crate::Role::SecondOpinion)
                     || matches!(resolution.role, crate::Role::Reviewer(_))
+                        && resolution.strength.is_none()
                         && Some(resolution.family.as_str()) != builder_family);
             if model == &resolution.model || builder_family_kept {
                 return vec![];

@@ -186,7 +186,7 @@ impl ModelsConfig {
             .is_some_and(|(prefix, _)| self.virtual_families.contains(prefix))
     }
 
-    /// Virtual prefixes that no strength or pinned role uses.
+    /// Virtual prefixes that no configured model uses.
     pub fn unused_virtual_families(&self) -> Vec<&str> {
         self.virtual_families
             .iter()
@@ -201,6 +201,10 @@ impl ModelsConfig {
             .flatten()
             .chain(self.roles.values().filter_map(|r| match &r.choice {
                 Choice::Model(m) => Some(m),
+                _ => None,
+            }))
+            .chain(self.roles.values().filter_map(|r| match &r.fallback {
+                RoleFallback::Model(m) => Some(m),
                 _ => None,
             }))
     }

@@ -6033,7 +6033,7 @@ pin, the effort, and any family advice.
 
 - A line whose model is under a `models.virtualFamilies` prefix says that the model counts as its own family, with
   independence assumed.
-- For each listed prefix that no strength or pinned role uses, doctor prints a `models: note:` line before the role
+- For each listed prefix that no configured model uses, doctor prints a `models: note:` line before the role
   lines.
 
 - For a packet-only role, discovery can say that the first strength model is not listed. When another candidate is
@@ -12492,7 +12492,7 @@ A role setting can change the candidates with `fallback` (§12):
 |---|---|
 | Absent or `true` | The remaining models of the role's strength, as above |
 | `false` | None. The core calls only the resolved model, also when the catalogue does not list it |
-| A model id | Only that model, at the role's limits and effort. `second-opinion` skips the builder's family. A reviewer outside the builder's family skips a fallback in that family |
+| A model id | Only that model, at the role's limits and effort. `second-opinion` skips the builder's family. A pinned reviewer outside the builder's family skips a fallback in that family |
 
 The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event. The event has `ts`, `role`, `from`,
 `to` and a reason of at most 500 bytes. Spend records name each called model.
