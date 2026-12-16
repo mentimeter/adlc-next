@@ -104,6 +104,7 @@ pub mod state;
 pub mod stats;
 pub mod steps;
 pub mod stop;
+pub mod stopped_run_page;
 mod team_review;
 pub mod test_report;
 mod timing;

@@ -9355,6 +9355,7 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Grant runs | None | `confirm` kind `grant` | `adlc-next grant` |
 | Re-pin a run's routes | `approve` action with the re-pin question (§8, "Re-pinning a run's routes") | `confirm` kind `repin`; `remote-decision` action `repin` | `repin --remote`, `adlc-next repin` |
 | Move a run onto a newer base | None | `confirm` kind `move` | `adlc-next move` |
+| Remove a stopped run's folder before a new run | None | `confirm` kind `remove-stopped-run` | A commit by hand: `git rm -r` of the folder, then `git commit` |
 | Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
 | Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
 | Update the core | None: the agent runs `adlc-next update` in its shell, as the owner asks (§7.1, "Update the core") | `confirm` kind `update-core`; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
@@ -9372,8 +9373,9 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 
 To request confirmation, call `confirm` with `kind`, `params` and `reason`. It asks the owner to approve a stop,
 setting change, team-review skip, run archive, blocked resume, review decision, core install, remote run action,
-feedback round, signed remote decision (kind `remote-decision`), run grant (kind `grant`), re-pin (kind `repin`) or
-move onto a newer base (kind `move`). The request does not act.
+feedback round, signed remote decision (kind `remote-decision`), run grant (kind `grant`), re-pin (kind `repin`),
+move onto a newer base (kind `move`) or removal of a stopped run's folder (kind `remove-stopped-run`). The request does
+not act.
 
 A confirmation page shows the facts that the core checked first. Text that an agent can write comes after them, each on
 one line, as for a remote run action: the branch, the request, the command, the note and the
@@ -9909,6 +9911,33 @@ a newer base") on the core's page.
   an interrupted move, the journal must be the one that the page showed: the core compares it again under the run
   lock. A journal that appears after a page for a normal move refuses too. Under the run lock, before the first write,
   the core checks again that the page is still current. Otherwise it refuses `move-stale`. The reply is the reply of `adlc-next move`, with `kind: move`.
+
+#### Stopped-run folders from chat
+
+A stopped-run removal from chat (kind `remove-stopped-run`) lets the owner remove the folder of a stopped run from the
+branch on the core's page. `start` refuses `existing-work-stopped-run` while that folder is in the branch's diff
+([existing work: entry refusals](#existing-work-entry-refusals)). The click replaces the commit that the owner would
+otherwise write by hand.
+
+- `params` holds only `run`, a run id. Any other field refuses `bad-request`, so the agent cannot name a path.
+- Only a top-level chat can ask, and only the chat that asked can click. The relay path does not accept this kind.
+  Away answers must be off, and eval runs and eval processes refuse.
+- The request checks the requesting checkout. It refuses `stopped-run-folder` before a page unless all of these hold:
+  the run's state is readable and stopped, the branch has one merge-base with origin's default branch, a commit since
+  that merge-base adds or changes the run's `ticket.json`, and HEAD holds the folder `.adlc/changes/<run>/`. A
+  detached HEAD refuses `detached-head`. An uncommitted change in the folder, an untracked file included, refuses
+  `uncommitted-changes`.
+- The page shows the run, the folder, the worktree, the branch, HEAD, the number of files in the folder and the commit
+  subject `chore: remove stopped run <run>`. The buttons are `Yes, remove this folder` and `Keep the folder`.
+- The confirmation binds the run, the folder, the worktree, the branch, HEAD, the folder's tree and its file count.
+  The click takes the stopped run's lock and reads them again. Any difference refuses `confirmation-stale`, and
+  nothing changes.
+- The click removes the folder from the index and the working tree, then commits only that folder with the subject
+  `chore: remove stopped run <run>`. The commit skips Git hooks. Other changes in the checkout, staged or not, stay
+  out of the commit. The run's state folder and its earlier commits stay.
+- A failed removal or commit refuses `stopped-run-remove`. Its next action names how to restore the folder or finish
+  the commit by hand.
+- The reply holds `stoppedRun`, the new `commit` and a text that tells the agent to call `start` again.
 
 #### Remote decisions
 
@@ -10899,8 +10928,11 @@ The next actions marked "See below" are:
 - `run-documents-ignored`: repair the named ignore rule, commit it if it is in the repository, then call `start`.
 - `no-existing-work`, in all three cases: commit a change, or start with a request for new work.
 - `existing-work-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
-- `existing-work-stopped-run`: ask the owner. Remove that run folder in a commit. Then call `start` again to check
-  every commit since the merge-base.
+- `existing-work-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
+  `remove-stopped-run` with the run id ([stopped-run folders from chat](#stopped-run-folders-from-chat)). Without
+  the page, it names the commit by hand:
+  `git rm -r -- <folder>`, then `git commit -m "chore: remove stopped run <run>" -- <folder>`. Then call `start`
+  again to check every commit since the merge-base.
 - `existing-work-has-ticket`: resume that run, or remove its folder in a commit.
 
 The `existing-work-stopped-run` refusal applies with or without a request. The stopped run may have no certificate or

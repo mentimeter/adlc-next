@@ -1008,6 +1008,16 @@ pub(crate) fn request(
             snapshot = Some(prepared.snapshot);
             (prepared.detail, crate::move_page::YES, crate::move_page::NO)
         }
+        crate::stopped_run_page::KIND => {
+            let prepared = crate::stopped_run_page::request(repo, &params, reason, session)?;
+            params = prepared.params;
+            snapshot = Some(prepared.snapshot);
+            (
+                prepared.detail,
+                crate::stopped_run_page::YES,
+                crate::stopped_run_page::NO,
+            )
+        }
         crate::repin_page::KIND => {
             let prepared = crate::repin_page::request(repo, &params, reason, session)?;
             params = prepared.params;
@@ -1541,6 +1551,7 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         || pending["kind"] == crate::grant_page::KIND
         || pending["kind"] == crate::repin_page::KIND
         || pending["kind"] == crate::move_page::KIND
+        || pending["kind"] == crate::stopped_run_page::KIND
     {
         // Bound to the requesting top-level chat, not to the run's holder or its ancestors.
         crate::remote_run::allowed(repo, &pending, answerer)
@@ -1696,6 +1707,10 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         Some(crate::move_page::KIND) => {
             return crate::move_page::confirmed(repo, &pending, answerer);
+        }
+        // The reply tells the agent to call start again.
+        Some(crate::stopped_run_page::KIND) => {
+            return crate::stopped_run_page::confirmed(repo, &pending, answerer);
         }
         _ => return Err(io_error("unknown confirmation kind")),
     };
