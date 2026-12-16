@@ -383,37 +383,44 @@ fn a_done_that_does_not_reach_publication_keeps_its_own_limit_with_origin() {
     ) {
         return;
     }
-    let r = Run::new("signals-short-check-with-origin");
-    assert_eq!(r.call(&["start", "Edit README.md"])["step"], "minimal");
-    let remote = r.repo.join(".git/budget-remote.git");
-    signing_fixture::git(&r.repo, &["init", "--bare", remote.to_str().unwrap()]);
-    signing_fixture::git(
-        &r.repo,
-        &["remote", "add", "origin", remote.to_str().unwrap()],
-    );
-    let engine =
-        adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::signals_fixture());
-    let mut out = Vec::new();
-    adlc_models::stub::without_provider_env(|| {
-        adlc_core::serve::serve(
-            &engine,
-            &b"{\"id\":1,\"session\":\"signals-test\",\"op\":\"done\",\"replyBudget\":true}\n"[..],
-            &mut out,
-        )
-    })
-    .unwrap();
-    let lines: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
-    assert_eq!(
-        lines[0],
-        json!({"id":1,"replyTimeoutMs":60000}),
-        "{lines:?}"
-    );
-    assert_eq!(lines[1]["refusal"]["code"], "not-ready", "{lines:?}");
+    // The work frame comes before the clean-tree check, so a dirty tree still gets it first.
+    for (dirty, refusal) in [(false, "not-ready"), (true, "uncommitted-changes")] {
+        let r = Run::new("signals-short-check-with-origin");
+        assert_eq!(r.call(&["start", "Edit README.md"])["step"], "minimal");
+        let remote = r.repo.join(".git/budget-remote.git");
+        signing_fixture::git(&r.repo, &["init", "--bare", remote.to_str().unwrap()]);
+        signing_fixture::git(
+            &r.repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        if dirty {
+            std::fs::write(r.repo.join("README.md"), "Uncommitted docs\n").unwrap();
+        }
+        let engine =
+            adlc_core::engine::Engine::new(r.repo.clone(), adlc_core::steps::signals_fixture());
+        let mut out = Vec::new();
+        adlc_models::stub::without_provider_env(|| {
+            adlc_core::serve::serve(
+                &engine,
+                &b"{\"id\":1,\"session\":\"signals-test\",\"op\":\"done\",\"replyBudget\":true}\n"
+                    [..],
+                &mut out,
+            )
+        })
+        .unwrap();
+        let lines: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            json!({"id":1,"replyTimeoutMs":60000}),
+            "{lines:?}"
+        );
+        assert_eq!(lines[1]["refusal"]["code"], refusal, "{lines:?}");
+    }
 }
 
 #[test]

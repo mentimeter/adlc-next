@@ -17,6 +17,9 @@ const UNREADABLE: Why = "the core cannot read the `package.json` of each workspa
 const SELECTOR: Why =
     "the workspace filter is a selector, not one plain package name or `./` folder";
 const MANY: Why = "the test command names more than one workspace filter";
+const REF: Why = "the git range filter names no plain git ref, or the core cannot read the files that changed since it";
+const CHANGED: Why = "the files that changed since the git range filter's ref are in no workspace package other than the root, or in more than one";
+const IGNORED: Why = "a pnpm setting leaves out some changed files from the git range filter";
 const NOT_ONE: Why = "the workspace value matches no workspace package or more than one";
 const NOT_FOLDER: Why = "the npm workspace value is not the folder of exactly one listed workspace";
 const WIDE: Why = "the test command runs the script in more than one package";
@@ -222,8 +225,13 @@ fn resolve(top: &Path, parsed: &Parsed) -> Result<Selected, Why> {
     if *unknown {
         return Err(UNKNOWN);
     }
-    let [value] = values.as_slice() else {
-        return Err(MANY);
+    let (value, root_out) = if *manager == "pnpm" {
+        pnpm_filter(values)?
+    } else {
+        let [value] = values.as_slice() else {
+            return Err(MANY);
+        };
+        (value.as_str(), false)
     };
     if rest.iter().any(|arg| folder_option(arg)) {
         return Err(FOLDER_AND_WORKSPACE);
@@ -233,12 +241,22 @@ fn resolve(top: &Path, parsed: &Parsed) -> Result<Selected, Why> {
     }
     let (folder, workspace) = match *manager {
         "npm" => (npm_folder(top, value)?, Some(Workspace::Npm)),
-        "pnpm" => (pnpm_folder(top, value)?, None),
+        "pnpm" => {
+            let folder = match value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                Some(reference) => pnpm_changed(top, reference, root_out)?,
+                None => pnpm_folder(top, value)?,
+            };
+            // `!{.}` leaves out the root package, so it cannot be the selected one.
+            if root_out && folder.is_empty() {
+                return Err(NOT_ONE);
+            }
+            (folder, None)
+        }
         _ => {
             let major = yarn_major(top)?;
             let workspace = Workspace::Yarn {
                 major,
-                name: value.clone(),
+                name: value.to_owned(),
             };
             (yarn_folder(top, value, major)?, Some(workspace))
         }
@@ -370,12 +388,7 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
     } else {
         return Err(SELECTOR);
     };
-    let text = match working(top, "pnpm-workspace.yaml") {
-        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|_| NO_PNPM_WORKSPACES)?,
-        _ => return Err(NO_PNPM_WORKSPACES),
-    };
-    let patterns = pnpm_patterns(&text)?;
-    let packages = packages(top, &patterns, true)?;
+    let packages = pnpm_packages(top)?;
     let mut matches = packages.iter().filter(|package| match &selector {
         Selector::Folder(path) => inside(&package.folder, path),
         Selector::Name(name) => package.name.as_deref().is_some_and(|own| {
@@ -393,6 +406,120 @@ fn pnpm_folder(top: &Path, value: &str) -> Result<String, Why> {
         (Some(package), None, Selector::Name(_)) => Ok(package.folder.clone()),
         _ => Err(NOT_ONE),
     }
+}
+
+/// The root package and the packages that the `pnpm-workspace.yaml` `packages` list selects.
+fn pnpm_packages(top: &Path) -> Result<Vec<Package>, Why> {
+    let text = pnpm_workspace_text(top)?;
+    let patterns = pnpm_patterns(&text)?;
+    packages(top, &patterns, true)
+}
+
+fn pnpm_workspace_text(top: &Path) -> Result<String, Why> {
+    match working(top, "pnpm-workspace.yaml") {
+        Ok(Some(bytes)) => String::from_utf8(bytes).map_err(|_| NO_PNPM_WORKSPACES),
+        _ => Err(NO_PNPM_WORKSPACES),
+    }
+}
+
+/// The one pnpm filter value that selects packages, and whether a `!{.}` filter leaves out
+/// the root package. A command with only `!{.}` runs the script in every other package.
+fn pnpm_filter(values: &[String]) -> Result<(&str, bool), Why> {
+    let root_out = values.iter().any(|value| value == "!{.}");
+    let mut include = values.iter().filter(|value| *value != "!{.}");
+    match (include.next(), include.next()) {
+        (Some(value), None) => Ok((value, root_out)),
+        (None, _) => Err(WIDE),
+        _ => Err(MANY),
+    }
+}
+
+/// The folder that `pnpm --filter "[<ref>]"` selects: the one package with files that changed
+/// since `<ref>`. pnpm reads the changed files with `git diff --name-only <ref>`, and gives
+/// each file to the package with the deepest folder that holds it. The core also counts the
+/// untracked files and each old path of a rename, so it can only see more packages than
+/// pnpm. With `root_out`, the files of the root package do not count.
+fn pnpm_changed(top: &Path, reference: &str, root_out: bool) -> Result<String, Why> {
+    let packages = pnpm_packages(top)?;
+    let npmrc = working(top, ".npmrc").map_err(|_| IGNORED)?;
+    if pnpm_workspace_text(top)?.contains("changedFilesIgnorePattern")
+        || npmrc.is_some_and(|bytes| {
+            String::from_utf8_lossy(&bytes).contains("changed-files-ignore-pattern")
+        })
+    {
+        return Err(IGNORED);
+    }
+    if !plain_ref(reference) {
+        return Err(REF);
+    }
+    let commit = git_text(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{reference}^{{commit}}"),
+        ],
+    )?;
+    let commit = commit.trim();
+    let tracked = git_text(
+        top,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--end-of-options",
+            commit,
+            "--",
+        ],
+    )?;
+    let untracked = git_text(top, &["ls-files", "--others", "--exclude-standard", "-z"])?;
+    let owners = |text: &str| -> BTreeSet<String> {
+        text.split('\0')
+            .filter(|path| !path.is_empty())
+            .map(|path| {
+                packages
+                    .iter()
+                    .map(|package| package.folder.as_str())
+                    .filter(|folder| !folder.is_empty() && inside(path, folder))
+                    .max_by_key(|folder| folder.len())
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .filter(|folder| !(root_out && folder.is_empty()))
+            .collect()
+    };
+    let changed = owners(&tracked);
+    let mut one = changed.iter();
+    match (one.next(), one.next()) {
+        (Some(folder), None) if owners(&untracked).iter().all(|other| other == folder) => {
+            Ok(folder.clone())
+        }
+        _ => Err(CHANGED),
+    }
+}
+
+/// A git ref without spaces, control characters, `..`, `:`, `{`, `}` or a leading `-`.
+fn plain_ref(reference: &str) -> bool {
+    !reference.is_empty()
+        && !reference.starts_with('-')
+        && !reference.contains("..")
+        && !reference
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '{' | '}' | '\\'))
+}
+
+/// The standard output of a git read in `top`. A failed run gives a reason.
+fn git_text(top: &Path, args: &[&str]) -> Result<String, Why> {
+    let out = crate::changes::git(top, args).map_err(|_| REF)?;
+    if !out.status.success() {
+        return Err(REF);
+    }
+    String::from_utf8(out.stdout).map_err(|_| REF)
 }
 
 enum Selector<'a> {

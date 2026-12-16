@@ -3610,7 +3610,22 @@ A workspace option selects the script's folder too. The core reads the workspace
 | `npm -w <dir> <script>`, `npm --workspace <dir> <script>`, `npm --workspace=<dir> <script>` | `<dir>`, when it is the folder of exactly one workspace that the root `package.json` `workspaces` lists, as an array or as `{"packages": [...]}` | `npm -w <dir> exec --no --` |
 | `pnpm --filter <name> <script>`, `pnpm -F <name> <script>`, `pnpm --filter=<name> <script>` | The one package whose `package.json` `name` is `<name>`, or ends in `/<name>` after a scope. The packages are the root package and the folders that the `pnpm-workspace.yaml` `packages` list selects. | `pnpm --dir <folder> exec` |
 | `pnpm --filter ./<dir> <script>` | `<dir>`, when it is the folder of exactly one of those packages | `pnpm --dir <dir> exec` |
+| `pnpm --filter "[<ref>]" <script>`, `pnpm --filter=[<ref>] <script>` | The one package with files that changed since `<ref>`, as the rules below give | `pnpm --dir <folder> exec` |
 | `yarn workspace <name> <script>`, `yarn workspace <name> run <script>` | The one workspace whose `package.json` `name` is `<name>`, the whole name. The workspaces are the folders that the root `package.json` `workspaces` lists, as for npm. The root package must not have that name. For Yarn 2 or later, `workspaces` must be an array. | `yarn workspace <name> exec -- --` for Yarn 1, `yarn workspace <name> exec` for Yarn 2 or later |
+
+A pnpm command can also name `--filter "!{.}"` or `--filter=!{.}`. This filter leaves out the root package. It goes
+with one other filter, which must not select the root package. Alone, it runs the script in every other package.
+
+A git range filter, `[<ref>]`, selects each package with a file that changed since `<ref>`. The core finds that package
+as follows:
+
+1. It resolves `<ref>` to a commit with git. The ref must be plain: no spaces, `..`, `:`, `{`, `}` or leading `-`.
+2. It reads the changed files: the output of `git diff --name-only <commit>`, with each old path of a rename, and the
+   untracked files that git does not ignore.
+3. It gives each changed file to the package with the deepest folder that holds it. A file in no other package is a
+   file of the root package. With `!{.}`, the files of the root package do not count.
+4. The files from `git diff` must be in exactly one package, and the untracked files must be in no other package.
+   That package must not be the root package.
 
 Yarn 1 and Yarn 2 or later give the same words different behaviour. So the core uses a yarn form only when it is certain
 of the Yarn major version:
@@ -3626,8 +3641,13 @@ The core uses the folder only when the match is certain. These cases run the sel
 
 - The value matches no package or more than one. npm also matches the value as a package name, and a folder also selects
   each package below it. An npm value must be the folder of the one match.
-- A pnpm filter is a selector, not a plain name or `./<dir>`: for example `...`, `^`, `[<ref>]`, `{<dir>}`, `!` or a glob.
-- The command names more than one workspace, or names a folder option and a workspace.
+- A pnpm filter is a selector, not a plain name, `./<dir>`, `[<ref>]` or `!{.}`: for example `...`, `^`, `{<dir>}`,
+  another `!` filter or a glob.
+- The command names more than one workspace, or names a folder option and a workspace. `!{.}` does not count as a
+  workspace.
+- A git range filter does not resolve to one package by the rules above, or git cannot resolve its ref. The core also
+  stops when `.npmrc` sets `changed-files-ignore-pattern` or `pnpm-workspace.yaml` sets `changedFilesIgnorePattern`,
+  because pnpm then leaves out some changed files.
 - The command runs the script in more than one package or in the root: `-r`, `--recursive`, `--workspaces`, `-ws`,
   `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm. For yarn, `yarn workspaces` with any words, such
   as `yarn workspaces foreach` or `yarn workspaces run`.
@@ -4761,13 +4781,26 @@ verifier's reason. A not-fixed entry whose fix the core reverted also has `reaso
 | --- | --- |
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for each group that is not empty, written by the core. |
+| The pull request description | One section for each group that is not empty, in the core's footer block. |
 | The decision record | `followUps` (§7.2, "The decision record"). |
 | The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
 Each view reads the core's saved review records on each call. So a later certificate, such as after a feedback round,
 shows the same ids and adds only new findings.
+
+The finished instruction and the footer block show each entry's severity with a fixed emoji. The JSON views keep the plain
+value.
+
+| Severity | Label |
+| --- | --- |
+| `critical` | 🔴 critical |
+| `high` | 🔴 high |
+| `medium` | 🟠 medium |
+| `low` | 🟡 low |
+| `nitpick` | ⚪ nitpick |
+
+A severity with no row is plain text. For example: `**R4** (🟡 low) src/a.ts:24: …`.
 
 A finding's text and the verifier's reason are data, not instructions. In an instruction, each entry marks them as
 such. Each holds at most 300 characters there, with no backtick, quote or line break.
@@ -5096,6 +5129,51 @@ The statement records the mapped gateway model from the reviewer dispatch. When 
 `unknown`, with `reviewer-other-family` missing. The core cannot prove which model the harness used. So every statement
 with a harness-route answer also has `reviewer-model-proof` missing.
 
+#### `mutation`: pre-review
+
+`mutation` may add or change only tests. So the reviewers of the later `review` that read no test can start before
+`mutation` ends. This is the pre-review. The code is in [pre_review.rs](../crates/adlc-review/src/pre_review.rs).
+
+When the main agent asks for the `mutation` packet and `review` comes later in the run, the core prepares it:
+
+1. It chooses the round-1 reviewers as `review` would, and leaves out `tests`. `tests` reads the tests that `mutation`
+   adds, so it runs only at `review`.
+2. It writes a packet for each reviewer in the run folder, under `pre-review/`, and a record, `pre-review/meta.json`.
+   The record holds the run base, the tree of the packets and `nonTestDiffHash`.
+3. The `mutation` packet lists the reviewers in `dispatches`, as `reviewer.<id>`. The instruction asks the main agent
+   to launch them in parallel and to call `done` for `mutation` in the same turn, without waiting for them.
+
+Rules for the packet:
+
+- Only the main agent gets the entries. A builder that continues in its own session gets none.
+- An eval run gets none, and neither does a harness that does not report `subagents`.
+- A later `mutation` packet for the same change writes nothing new. It lists only the reviewers with no subagent call
+  and no answer yet.
+
+`nonTestDiffHash` is the digest of the change from the run base outside tests. It covers each changed path and its new
+blob, except pack test files and the run's own files under `.adlc/changes/<folder>/`. The spec and the ticket of the
+run count, and so does every other file under `.adlc/`, such as the review rules.
+
+The guard never allows a write in `.git` (§8, "The `.git` folder"). So each reviewer writes its answer to a private drop
+folder outside the repository, in the form of the core's scratch folder (§8, "Agent notes"). The working tree stays
+clean for `done`. A subagent call counts for a reviewer when its arguments name that reviewer's packet file.
+
+At round 1 of `review`, the core reads the pre-review once:
+
+| The change outside tests | What round 1 does |
+| --- | --- |
+| The same `nonTestDiffHash` and run base | For each answer that passes every check of "Review: routes for reviewers", the core keeps a copy under `pre-review/` and writes it to the reviewer's round-1 answer file. No dispatch goes out for that reviewer. `tests`, and each reviewer with a missing or invalid answer, is dispatched as usual. |
+| Another hash, for example after `build` reopens | The core removes the pre-review and dispatches every round-1 reviewer as usual. |
+
+Rules for a taken answer:
+
+- A taken answer still needs a subagent call when the harness reports them. That call is the one made during
+  `mutation`.
+- The main agent commits the written answer files with the other answers. `done` then checks them as any answer.
+- When `done` cannot take a written answer, that reviewer is dispatched again.
+- The core records the pre-review packet manifest as review packet evidence.
+- The review statement is unchanged. It binds to the final `HEAD` and lists every reviewer with its verdicts.
+
 #### Review: proof of reviewer answers and verdicts
 
 A harness-route reviewer answer and every verifier verdict file are files in the branch. The main agent can write
@@ -5209,7 +5287,7 @@ The revert:
    stages a path that only the working tree holds, then restores the index and the working tree from the snapshot.
    It never touches run data.
 3. The step's tries reset. The refusal keeps the failure and names the restored paths and the finding ids. Its next
-   action is the exact commit: `git commit -m "Revert the review fix that failed its checks" -- <paths>`, then
+   action is the exact commit: `git commit -m "chore(adlc): revert the review fix that failed its checks" -- <paths>`, then
    `done`.
 4. Each confirmed finding of the fix becomes not fixed, with the failing check as its reason (see "Review: findings
    the run does not fix"). This holds at every autofix level: a reverted finding never becomes a follow-up.
@@ -5271,6 +5349,7 @@ open pull request that meets all of these. A draft counts.
 - Its head commit is the certified commit.
 - Its description is not blank.
 - Its description passes the structure rules of "`pull-request`: the description check".
+- Its description ends with the core's current footer block (see "`pull-request`: the footer block").
 - Its title matches the repository's `pullRequest.titlePattern` (§12), when the run base sets one.
 
 HEAD and the run branch must also still name the certified commit.
@@ -5286,20 +5365,24 @@ HEAD and the run branch must also still name the certified commit.
 #### `pull-request`: an earlier description
 
 A run for existing work can find an open pull request at the owner read (§7.2). Its authors may have written its
-description with care. So the owner decides once whether the run keeps it.
+description with care. So the run decides once whether it keeps that description.
 
-- While the question is open, the instruction tells the agent to call `done` without `text` and not to edit the pull
-  request.
-- At that `done`, when the open pull request's description is not blank, the core asks the owner the question
-  `pr-description`, with the options `update` and `keep`. The recommended answer is `update`. Eval runs are not
-  asked; they update.
-- On `keep`, the instruction tells the agent not to edit the description, and the check skips the structure rules.
-  Every other check of the step stays, including the CI-skip markers and the title pattern.
-- On `update`, or when the description is blank, the step runs as for any run.
+1. The personal `pullRequest.description` (§12) decides, when it is `keep` or `update`. The core asks nothing.
+2. Else the core asks the owner the question `pr-description` at the `questions` step, with the planner questions. Its
+   options are `update` and `keep`. The recommended answer is `update`.
+3. Else the run updates the description. An eval run is never asked and always updates.
+
+The `pull-request` step never asks this question.
+
+- On `keep`, the instruction tells the agent not to edit the authors' text. The check skips the structure rules. Every
+  other check of the step stays, including the CI-skip markers, the title pattern and the footer block.
+- On `update`, the step runs as for any run.
 
 The answer is in the run's answers and decision record. It is not in the ticket, and the gate does not read it,
-because the gate does not check the description. `an_earlier_pull_request_keeps_its_description_only_when_the_owner_says_so`
-in [`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pins the rule.
+because the gate does not check the description.
+`an_earlier_pull_request_keeps_its_description_by_the_setting_or_the_planning_answer` and
+`the_description_question_is_asked_in_planning_only_when_nothing_answers_it` in
+[`pull_request_step.rs`](../crates/adlc-core/src/pull_request_step.rs) pin the rule.
 
 #### `pull-request`: the guide file
 
@@ -5350,13 +5433,14 @@ The agent calls `done` with `text` set to the whole description, at most 65536 b
 
 1. checks the text with the rules of "`pull-request`: the description check";
 2. refuses `pull-request-description` when a structure rule fails, names each one, and saves nothing;
-3. else writes the text, with the core's follow-up sections and run stats block after it, to `pull-request-body.md` in the run folder, and
+3. else writes the text, with the core's footer block after it, to `pull-request-body.md` in the run folder, and
    replies with the step's packet and a `notice`. The notice names the path, the length notices and the command to run
    next.
 
-The core checks the text with its sections and its stats block added, so the check reads the whole body file. A text
+Before the check, the core removes a footer block that the text holds, so an agent can start from the open description.
+The core checks the text with its footer block added, so the check reads the whole body file. A text
 that holds a section of the core, or a folded block titled `ADLC run stats`, refuses `pull-request-description` with the
-rule `core-sections`. A body of more than 65536 bytes with these parts added refuses with `description-size`.
+rule `core-sections`. A body of more than 65536 bytes with the footer block added refuses with `description-size`.
 
 This `done` adds no try and does not read the host. The agent then runs
 `gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
@@ -5405,8 +5489,7 @@ their own check.
 #### `pull-request`: the follow-up sections
 
 The core, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
-findings the run does not fix"). It adds them after the agent's text when `done` saves the body file, and again each time
-the agent calls `done` with `text`.
+findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block").
 
 Each group that is not empty gets one `##` section, in this order:
 
@@ -5416,21 +5499,18 @@ Each group that is not empty gets one `##` section, in this order:
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
 
-The core puts one horizontal rule, `---`, with a blank line on each side, before the first section. It does not put a
-rule between its own sections. The rule has a blank line before it, so it never underlines the last line of the agent's
-text.
-
-A section holds one list item for each finding, then a hint line:
+The core does not put a rule between its own sections. A section holds one list item for each finding, then a hint
+line:
 
 ```markdown
----
-
 ## ADLC follow-ups
 
-- **R1** (low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
+- **R1** (🟡 low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
 <small>To act on a follow-up, ask your agent to "fix R1".</small>
 ```
+
+- The severity has its label from "Review: findings the run does not fix".
 
 - The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
   digit, `-`, `.`, `_`, `~` and `/` is written as `%XX`.
@@ -5459,10 +5539,39 @@ The check skips these sections and the rule before them for every rule but `revi
 heading to the next heading of its level or a higher one. So no length notice counts it, and no link rule reads it. The check of the open pull
 request skips them in the same way.
 
+#### `pull-request`: the footer block
+
+The description ends with a block that the core owns, after the author's text. Hidden markers delimit it, so a `---`
+that the author wrote is never taken for the block:
+
+```markdown
+<!-- adlc-next:footer -->
+
+---
+
+{the follow-up sections, then the run stats block}
+
+<!-- /adlc-next:footer -->
+```
+
+- When the body has no block, the core appends one. When it has one, the core replaces only the block. The author's
+  text above it and below it does not change.
+- A body that the core wrote before it marked its block has a `---` line followed by one of its section headings or
+  its run stats block. The core takes that part as the block.
+- With no follow-up section and no run stats block, the description has no block. The core removes an earlier one.
+- Line ends and white space at the end of the body do not count when the core compares it.
+
+The core writes the block when `done` saves the body file. At each check of the open pull request, the core also
+compares the description with the same body and the current block. This also applies when the run keeps an earlier
+description, and after a feedback round. When the two differ, the core writes the body with the current block to the
+body file, and the check refuses with the command `gh pr edit N --body-file <path>`. The core never asks first.
+`the_footer_block_is_appended_or_replaced_and_the_author_text_stays` in
+[follow_ups.rs](../crates/adlc-core/src/pull_request_step/follow_ups.rs) pins the cases.
+
 #### `pull-request`: the run stats block
 
 The core also writes the run's stats (§7.2, "Run stats") into the description. It reads `stats` from the decision record
-at `HEAD` and adds a folded block after the follow-up sections, each time `done` saves the body file. A run whose record
+at `HEAD` and adds a folded block after the follow-up sections, in the footer block. A run whose record
 has no `stats` gets no block.
 
 ```markdown
@@ -5688,22 +5797,16 @@ The run wants a tour when it has `behavior-change` or `wide-change`, or changes 
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. The core keeps an
 accepted tour by the tree of that commit.
 
-The core asks for a tour twice at most, each time only while it keeps none for the current tree:
+The core asks for a tour only at `pull-request`, before the description, and only while it keeps none for the
+certified tree. The main agent writes the tour itself. It already reads the certified diff for the description, so the
+run starts no subagent for the tour.
 
-| When | Packet | Commit |
-|---|---|---|
-| After build | `static-checks`, next to the checks, when no other dispatch is open | `HEAD` |
-| Before the description | `pull-request` | The certified commit |
-
-So a review or a mutation step that keeps the tree reuses the tour from after build. One that changes the tree gets a
-new tour at `pull-request`.
-
-1. The packet carries a `tour` dispatch. The `tour` role is a fresh-context harness subagent at `mid` strength. It
-   reads a packet in the run folder, the diff from the run base to the commit and the code around it. It writes no
+1. The `pull-request` instruction names a packet in the run folder, `artifacts/tour-packet.md`. The packet holds the
+   task, the response schema, the run base, the commit to explain and the approved spec as data.
+2. The main agent reads the packet, the diff from the run base to the commit and the code around it. It writes no
    file.
-2. The instruction asks the agent to run it, and to call `done` with `text` set to its answer.
-3. At `static-checks` and `pull-request`, a `done` whose `text` is a JSON object with
-   `"schema": "adlc.architecture-tour/1"` is that answer. The core checks it and runs no other check for that call.
+3. The main agent calls `done` with `text` set to one JSON object with `"schema": "adlc.architecture-tour/1"`. At
+   `pull-request`, such a `done` is the tour. The core checks it and runs no other check for that call.
 
 The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The core refuses it with
 `architecture-tour` and lists each problem when:
@@ -9144,7 +9247,8 @@ Each reason has a `by` field:
 - `core` gives `run` and `byStep`. Each holds calls, input tokens, output tokens and cost. It counts only billed
   calls: it skips spend lines with `model` `harness` (§7.4, "Spend lines").
 - `harness` gives `run`, `byStep` and `byRole`. Each holds separate input, output, reasoning, cache-read and
-  cache-write amounts. Each also holds cost, message count, failure count and completeness.
+  cache-write amounts. Each also holds cost, message count, failure count and completeness. Each role of `byRole`
+  also lists `models`: the models that its messages name.
 
 Totals follow these rules:
 
@@ -9213,6 +9317,7 @@ the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crate
 | `since` | When the `done` call took the lock. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
+| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
 
 `command` holds these fields:
 
@@ -9234,6 +9339,12 @@ How the core keeps the record:
 
 While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
 answers what runs and how long it takes.
+
+The `sessionTitle` of such a `status` names the running check after the phase, such as
+`#242 · P4 Build · Mutation 4/14 · Export rows`. The check is `Mutation` with `mutants`, the step id as words, such as
+`Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. It has no `⏳`: that mark is only for a wait for
+a person. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
+than 5 s, and sets that title. The reply of `done` sets the usual title again.
 
 #### Time limits for `start` and `done`
 
@@ -10644,61 +10755,69 @@ Run stats:
 builds it from the run folder, with the code that `status` uses for `timing` and `usage` (§7.1). It holds no session id
 and no person's name.
 
+The core leaves out each field that has its default value, so the section stays short. The formatted record writes
+each step on one line.
+
 ```json
 "stats": {
-  "coveredUntil": "finish",
-  "usageStatus": "recorded",
   "steps": [
-    {
-      "step": "plan", "phase": 1,
-      "wallMs": 377139, "ownerWaitMs": 0, "agentMs": 352698, "coreMs": 24441,
-      "refusals": {"plan-rules": 1},
-      "rounds": [{"startedAt": 1797352639529, "wallMs": 377139}],
-      "usage": [{
-        "role": "planner", "source": "harness",
-        "model": {"alias": "team/frontier", "resolved": null},
-        "tokens": {"input": 48, "output": 7733, "reasoning": 4796, "cacheRead": 2486398, "cacheWrite": 152879},
-        "tokensComplete": true,
-        "costUsd": {"value": 1.51, "complete": true}
-      }]
-    }
+    {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
   ],
   "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}]
 }
 ```
 
-- `coveredUntil` is `finish`. The section covers the steps from the start of the run to the moment of the finish. A step
-  that is open at the finish runs to that moment. The `pull-request` step and the rounds of a later feedback round are
-  not in it. Only steps of P1 to P5 are listed, in the order of their first round.
-- Each step has `step`, its `phase`, `wallMs`, `ownerWaitMs`, `agentMs`, `coreMs`, `refusals`, `rounds` and `usage`.
+| Field | Left out when |
+|---|---|
+| `coveredUntil` | It is `finish`, its only value |
+| `usageStatus` | It is `recorded` |
+| `reapprovals` | It is empty |
+| `ownerWaitMs` of a step | It is 0 |
+| `refusals` of a step | It is empty |
+| `rounds` of a step | The step has one round. The step then has `startedAt` |
+| `source` of a usage entry | It is `harness` |
+| `tokensComplete` of a usage entry | It is true |
+| A count in `tokens` | It is 0 or unknown |
+| `model` of a usage entry | The totals cannot name a model |
+
+A reader of the section takes a left-out field as its default. It also reads a section that the core wrote with every
+field: `model` as `{alias, resolved}`, `costUsd` as `{value, complete}` and the fields `agentMs` and `rounds` with one
+round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_model_and_month` in
+[record_stats.rs](../crates/adlc-core/tests/it/record_stats.rs) and the `-slim` vectors of
+[run-stats-block.jsonl](../conformance/vectors/run-state/run-stats-block.jsonl) pin this.
+
+- The section covers the steps from the start of the run to the moment of the finish. A step that is open at the finish
+  runs to that moment. The `pull-request` step and the rounds of a later feedback round are not in it. Only steps of P1
+  to P5 are listed, in the order of their first round.
+- Each step has `step`, its `phase`, `wallMs`, `coreMs` and `usage`, and the fields of the table when they are not
+  their default.
   - `wallMs` is the sum of the step's rounds. A round starts at the first accepted packet that names the step. It ends
     at the first accepted reply that names another step, or that finishes or stops the run. `wallMs` includes the owner
     wait and the core time. `null` means that a round has no known length.
   - `ownerWaitMs` is the time that the run waited for the owner during the step. A wait starts at the accepted reply
     that waits for the owner, and ends at the first later accepted reply that waits for the agent, or that stops the
     run. The wait counts for the step that the first reply names.
-  - `agentMs` is `wallMs` less `ownerWaitMs` and `coreMs`, or `null` when either is unknown. It is the time that the
-    agent and its subagents had.
   - `coreMs` is the core time of the step, as in "`status`: timing". `null` means that a log line has no `ms`.
   - `refusals` counts the refusals while the step was open, by cause. `unknown` counts the refusals whose line names no
     cause.
-  - `rounds` lists each round, with `startedAt` in Unix milliseconds and its `wallMs`. A step that the run repeats has
-    more than one round, and the step totals above sum them.
+  - `rounds` lists each round of a step that the run repeats, with `startedAt` in Unix milliseconds and its `wallMs`.
+    The step totals above sum them.
   - `usage` lists the step's model use, or is `null` when the usage files cannot be read. A role of the harness has one
-    entry, with `source` `harness`. A role and model of the core's own model calls have one entry, with `source`
-    `core`. A judgment check that a harness subagent answered is only in the harness entry. An entry has `role`,
-    `source`, `model`, `tokens`, `tokensComplete` and `costUsd`.
-- `model.alias` is the model name that the dispatch or the call used. It is `null` when the totals cannot name one:
-  the main session, or a role with more than one alias in the step. `model.resolved` is `null`. The usage files do not
-  name a resolved model.
-- `tokens` holds the raw counts: `input`, `output`, `reasoning`, `cacheRead` and `cacheWrite`. A count that the source
-  does not report is `null`. A core call reports `input` and `output` only. `tokensComplete` is false when a count is
-  unknown.
+    entry. A role and model of the core's own model calls have one entry, with `source` `core`. A judgment check that a
+    harness subagent answered is only in the harness entry. An entry has `role`, `model`, `costUsd` and `tokens`.
+- A role of the harness is the role of the brief that its subagent got. The core reads the brief of each packet's
+  `dispatch`, of each entry of its `dispatches`, such as parallel reviewers, and of a refusal's `dispatch`. A refusal's
+  brief belongs to the step of the last packet.
+- `model` is the model name that the dispatch or the call used. A role with no dispatch, such as the main session,
+  takes the one model that its messages name, such as `provider/id`. The entry has no `model` when the totals cannot
+  name one: a role with more than one model in the step.
+- `tokens` holds the raw counts: `input`, `output`, `reasoning`, `cacheRead` and `cacheWrite`. A core call reports
+  `input` and `output` only. `tokensComplete: false` marks an entry with an unknown count.
 - `costUsd` is the cost that the harness or the provider reported, with the raw tokens beside it. It is not repriced.
-  `complete` is false when a message has no known cost, and then `value` is the sum of the known costs. A missing
-  price gives `complete: false`.
-- `usageStatus` is `recorded`, `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or
-  `unreadable` (the usage files cannot be read; each step has `usage: null`).
+  It is a number when every message has a known cost. Else it is `{value, complete: false}`, and `value` is the sum of
+  the known costs. A missing price gives `complete: false`.
+- `usageStatus` is `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or `unreadable` (the
+  usage files cannot be read; each step has `usage: null`). The usage of every other section is recorded.
 - `reapprovals` lists each repeat plan approval, in order. It has `cause`, a signal id such as `trust-root-change` or
   `gate-lapsed`, and `paths`, the changed paths that raised the signal. It holds at most 20 paths for each approval.
   The core logs one `approval-reopened` line for each cause when a signal that the last approval does not record
@@ -12739,6 +12858,8 @@ then send one work frame after preflight, before its final reply. A work frame i
 
 - Short operations send only the final reply.
 - Requests without `replyBudget` get only the final reply.
+- `done` sends its work frame as soon as it knows the open step and the step budget. This is before the clean-tree
+  check and before the check of existing tests.
 
 The adapter also sends `"replyPhases": true`. Only `start` with both flags sends the phased limits of §7.2. Each of
 its work frames carries `"stage": "git"`, `"issue"` or `"judge"`.
@@ -12868,7 +12989,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
-| `tour` | Subagent, fresh context | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour") |
+| `tour` | Not dispatched. The main agent writes the tour at `pull-request` | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, existing-work relation, and chat approval |
 | `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
@@ -16695,7 +16816,7 @@ The line joins these commands with ` && `, in this order. A command with an empt
 
 1. `git add -- <add>`
 2. `git restore --source=<source> --staged --worktree -- <paths>`
-3. `git commit -m "Restore files outside the reviewer answers" -- <commit>`
+3. `git commit -m "chore(adlc): restore files outside the reviewer answers" -- <commit>`
 
 The guard allows the call only when:
 
@@ -22418,6 +22539,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.draft` | boolean | `false` |
 | `pullRequest.issueComment` | boolean | `false` |
 | `pullRequest.artifacts` | boolean | unset |
+| `pullRequest.description` | `ask`, `update`, `keep` | `ask` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
 | `branch.nameRule` | text | empty |
@@ -22433,6 +22555,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.artifacts`: `true` publishes the run report as a pull request artifact, and `false` publishes none (§6,
   "`pull-request`: artifacts"). Unset, the run base's `pullRequest.artifacts` applies, and then off.
+- `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
+  run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
+  core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
   cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").
@@ -22504,10 +22629,13 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | Step | Role | Action |
 |---|---|---|
 | `plan` | `planner` | `Write the plan` |
+| `questions` | `planner` | `Update the plan` |
+| `plan-approval` | `planner` | `Revise the plan` |
 | `premortem` | `premortem` | `List risks` |
 | `test-first` | `builder` | `Write failing tests` |
 | `base-proof` | `builder` | `Repair tests for existing work` |
 | `build` | `builder` | `Write the code` |
+| `static-checks` | `builder` | `Fix static checks` |
 | `mutation` | `builder`, `fixer` | `Strengthen tests` |
 | `review` | `verifier` | `Check findings` |
 | `review` | `fixer` | `Fix findings` |
@@ -22515,6 +22643,7 @@ The actions of child session titles (§7.2, "Packet field: `dispatch`"):
 | `second-opinion` | `verifier` | `Check second-opinion findings` |
 | `second-opinion` | `fixer` | `Fix second-opinion findings` |
 | Any step | `judge` | `Decide which checks apply`. The judge at `start` takes the phase of `plan`. |
+| Any step | `tour` | `Map the change` |
 
 #### Task names
 

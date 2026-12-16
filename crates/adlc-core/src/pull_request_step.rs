@@ -1,7 +1,7 @@
 //! The read-only check after certification. Only the owner can merge.
 use crate::{
     refusal::Refusal,
-    settings::Settings,
+    settings::{DescriptionChoice, Settings},
     state::{self, Question},
     steps::{CheckCtx, Outcome, Step},
 };
@@ -73,11 +73,8 @@ pub(crate) fn tail(
 /// The id of the owner question whether to keep the description of the branch's pull request.
 pub const DESCRIPTION_QUESTION: &str = "pr-description";
 
-/// The instruction before the owner answers whether to keep the pull request description.
-const ASK_DESCRIPTION: &str = "This branch had a pull request before the run. Call done first, without `text` and without editing the pull request: the core asks the owner whether to keep its description as written.";
-
-/// The instruction when the owner kept the description of the branch's pull request.
-const KEPT_DESCRIPTION: &str = "The owner chose to keep the pull request description as written. Do not edit the description. Keep the head at the certified commit and do not merge. Call done without `text` so the core can check the open pull request.";
+/// The instruction when the run keeps the description of the branch's pull request.
+const KEPT_DESCRIPTION: &str = "The run keeps the pull request description as its authors wrote it. Do not edit their text. Call done without `text`: the core writes its footer block after their text into the body file and names the `gh pr edit` command to run. Keep the head at the certified commit and do not merge.";
 
 /// The pull request that the owner read found for existing work, from run state.
 fn earlier_pull_request(state: &Value) -> Option<&Value> {
@@ -86,27 +83,72 @@ fn earlier_pull_request(state: &Value) -> Option<&Value> {
         .filter(|pull| pull["number"].is_u64())
 }
 
-/// The owner's answer to [`DESCRIPTION_QUESTION`]: `Some(true)` keeps the description.
-fn keeps_description(answers: &[crate::state::Answer]) -> Option<bool> {
+/// The owner's answer to [`DESCRIPTION_QUESTION`].
+fn answered_choice(answers: &[crate::state::Answer]) -> Option<DescriptionChoice> {
     answers
         .iter()
         .rev()
         .find(|answer| answer.question == DESCRIPTION_QUESTION)
-        .map(|answer| answer.text.trim().eq_ignore_ascii_case("keep"))
+        .and_then(|answer| DescriptionChoice::parse(&answer.text))
+}
+
+/// Whether the run keeps the description of the branch's earlier pull request (contract §6,
+/// "`pull-request`: an earlier description"). The personal `pullRequest.description` wins over
+/// the owner's answer in planning. Without either, and in an eval run, the run updates it.
+fn keeps_description(
+    state: &Value,
+    answers: &[crate::state::Answer],
+    setting: Option<DescriptionChoice>,
+    eval: bool,
+) -> bool {
+    !eval
+        && earlier_pull_request(state).is_some()
+        && setting.or_else(|| answered_choice(answers)) == Some(DescriptionChoice::Keep)
+}
+
+/// The question [`DESCRIPTION_QUESTION`], which the core asks with the planner questions in P1.
+/// `None` when the branch had no pull request before the run, the personal setting answers it,
+/// the owner already answered it, or the run is an eval run.
+pub(crate) fn description_question(
+    state_dir: &Path,
+    answers: &[crate::state::Answer],
+    setting: Option<DescriptionChoice>,
+    eval: bool,
+) -> Option<Question> {
+    if eval || setting.is_some() || answered_choice(answers).is_some() {
+        return None;
+    }
+    let state: Value =
+        serde_json::from_slice(&std::fs::read(state_dir.join("state.json")).ok()?).ok()?;
+    let number = earlier_pull_request(&state)?["number"].as_u64()?;
+    Some(Question {
+        id: DESCRIPTION_QUESTION.into(),
+        text: format!(
+            "Pull request {number} had a description before this run. Keep it as written, or let the run update it?"
+        ),
+        options: vec!["update".into(), "keep".into()],
+        recommended: Some("update".into()),
+        reason: Some(
+            "The run's description links the approved spec and names its checks. Both keep the core's footer block with the findings."
+                .into(),
+        ),
+        ..Default::default()
+    })
 }
 
 pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
     if let Some(state) = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        && earlier_pull_request(&state).is_some()
     {
         let answers: Vec<crate::state::Answer> =
             serde_json::from_value(state["answers"].clone()).unwrap_or_default();
-        match keeps_description(&answers) {
-            Some(true) => return KEPT_DESCRIPTION.into(),
-            Some(false) => {}
-            None => return ASK_DESCRIPTION.into(),
+        let eval = state["eval"].as_bool().unwrap_or(false);
+        let setting = Settings::load_for_run(eval)
+            .ok()
+            .and_then(|settings| settings.pull_request_description);
+        if keeps_description(&state, &answers, setting, eval) {
+            return KEPT_DESCRIPTION.into();
         }
     }
     let mut text = brief(dir, fallback, draft);
@@ -654,7 +696,7 @@ pub fn step() -> Step {
         may_write: &[],
         why: "The reviewed change needs an open pull request with a description, waiting for its owner.",
         check,
-        dispatch: Some(tour::dispatch),
+        dispatch: None,
     }
 }
 fn not_ready(message: impl Into<String>, next: impl Into<String>) -> Outcome {
@@ -938,34 +980,15 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
-        // Existing work: the owner says once whether to keep the description that the branch's
-        // authors wrote, before the agent edits it (contract §6, "`pull-request`").
-        let kept = match earlier_pull_request(&state) {
-            Some(_) if !pr.body.trim().is_empty() && ctx.eval.is_none() => {
-                match keeps_description(ctx.answers) {
-                    Some(kept) => kept,
-                    None => {
-                        return Ok(Outcome::Ask {
-                            questions: vec![Question {
-                                id: DESCRIPTION_QUESTION.into(),
-                                text: format!(
-                                    "Pull request {} had a description before this run. Keep it as written, or let the run update it?",
-                                    pr.number
-                                ),
-                                options: vec!["update".into(), "keep".into()],
-                                recommended: Some("update".into()),
-                                reason: Some(
-                                    "The run's description links the approved spec and names its checks."
-                                        .into(),
-                                ),
-                                ..Default::default()
-                            }],
-                        });
-                    }
-                }
-            }
-            _ => false,
-        };
+        // Existing work: the personal setting or the owner's answer in planning says whether
+        // the run keeps the description that the branch's authors wrote (contract §6,
+        // "`pull-request`: an earlier description"). This step never asks.
+        let kept = keeps_description(
+            &state,
+            ctx.answers,
+            settings.pull_request_description,
+            ctx.eval.is_some(),
+        );
         if pr.body.trim().is_empty() {
             return Ok(not_ready(
                 "The pull request description is empty.",
@@ -1018,6 +1041,23 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
                 format!(
                     "Ask the owner first if the owner wrote the description. {describe} `gh pr edit {} --body-file {body_file}`, then call done.",
+                    pr.number
+                ),
+            ));
+        }
+        // The core owns the footer block at the end of the description. It replaces only that
+        // block, and never asks, also when the run keeps the authors' text (contract §6,
+        // "`pull-request`: the footer block").
+        let footer = guide::core_footer(ctx.top, ctx.state_dir, ctx.run, Some(certified));
+        let wanted = follow_ups::apply(&pr.body, &footer);
+        if !follow_ups::same_body(&wanted, &pr.body) {
+            let file = ctx.state_dir.join(guide::BODY_FILE);
+            std::fs::write(&file, &wanted)
+                .map_err(|_| host_error("Make the run folder writable, then call done."))?;
+            return Ok(not_ready(
+                "The pull request description does not end with the core's current footer block.",
+                format!(
+                    "The core wrote the description with its footer block to `{body_file}`. It changed only the footer block. Run `gh pr edit {} --body-file {body_file}`, then call done.",
                     pr.number
                 ),
             ));
@@ -1338,6 +1378,14 @@ mod tests {
         }
 
         fn check_answered(&self, answers: &[crate::state::Answer]) -> Outcome {
+            self.check_with_settings(answers, &Settings::default())
+        }
+
+        fn check_with_settings(
+            &self,
+            answers: &[crate::state::Answer],
+            settings: &Settings,
+        ) -> Outcome {
             check_with(
                 &CheckCtx {
                     eval: None,
@@ -1349,7 +1397,7 @@ mod tests {
                     on_done: true,
                 },
                 &host(&self.server),
-                &Settings::default(),
+                settings,
             )
         }
 
@@ -1639,7 +1687,8 @@ mod tests {
     }
 
     #[test]
-    fn an_earlier_pull_request_keeps_its_description_only_when_the_owner_says_so() {
+    fn an_earlier_pull_request_keeps_its_description_by_the_setting_or_the_planning_answer() {
+        use DescriptionChoice::{Keep, Update};
         let answer = |text: &str| crate::state::Answer {
             question: DESCRIPTION_QUESTION.into(),
             text: text.into(),
@@ -1647,11 +1696,20 @@ mod tests {
             by: crate::state::AnswerBy::Owner,
             at: 1,
         };
-        // A list lead breaks the `lead` rule of the description check.
-        for (name, answers, expected) in [
-            ("no answer", vec![], "ask"),
-            ("keep", vec![answer("keep")], "pass"),
-            ("update", vec![answer("update")], "refuse"),
+        // A list lead breaks the `lead` rule of the description check, which only an update
+        // applies. The step never asks.
+        for (name, setting, answers, expected) in [
+            ("no setting, no answer", None, vec![], "refuse"),
+            ("answer keep", None, vec![answer("keep")], "pass"),
+            ("answer update", None, vec![answer("update")], "refuse"),
+            ("setting keep", Some(Keep), vec![], "pass"),
+            ("setting update", Some(Update), vec![], "refuse"),
+            (
+                "the setting wins",
+                Some(Update),
+                vec![answer("keep")],
+                "refuse",
+            ),
         ] {
             let pull = PullRun::new(None, "{}", "Update", "- A list first.");
             std::fs::write(
@@ -1659,21 +1717,77 @@ mod tests {
                 json!({"branch":"main","answers":answers,"existingWork":{"owner":{"kind":"runner","pullRequest":{"number":7}}}}).to_string(),
             )
             .unwrap();
-            let outcome = pull.check_answered(&answers);
+            let settings = Settings {
+                pull_request_description: setting,
+                ..Settings::default()
+            };
+            let outcome = pull.check_with_settings(&answers, &settings);
             let got = match &outcome {
-                Outcome::Ask { questions } if questions[0].id == DESCRIPTION_QUESTION => "ask",
                 Outcome::Pass => "pass",
                 Outcome::NotReady { .. } => "refuse",
                 other => panic!("{name}: {other:?}"),
             };
             assert_eq!(got, expected, "{name}: {outcome:?}");
-            let text = instruction(&pull.dir, "Write the description.".into(), false);
-            assert_eq!(text == ASK_DESCRIPTION, expected == "ask", "{name}: {text}");
-            assert_eq!(
-                text == KEPT_DESCRIPTION,
-                expected == "pass",
-                "{name}: {text}"
-            );
+            // The instruction reads the personal settings file, which tests leave unset.
+            if setting.is_none() {
+                let text = instruction(&pull.dir, "Write the description.".into(), false);
+                assert_eq!(
+                    text == KEPT_DESCRIPTION,
+                    expected == "pass",
+                    "{name}: {text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_description_question_is_asked_in_planning_only_when_nothing_answers_it() {
+        let dir = crate::testutil::temp_dir("pr-description-question");
+        let earlier = json!({"branch":"main","existingWork":{"owner":{"kind":"runner","pullRequest":{"number":7}}}});
+        let answered = [crate::state::Answer {
+            question: DESCRIPTION_QUESTION.into(),
+            text: "keep".into(),
+            reply: None,
+            by: crate::state::AnswerBy::Owner,
+            at: 1,
+        }];
+        for (name, state, setting, answers, eval, asked) in [
+            ("unset", &earlier, None, &[][..], false, true),
+            (
+                "setting keep",
+                &earlier,
+                Some(DescriptionChoice::Keep),
+                &[][..],
+                false,
+                false,
+            ),
+            (
+                "setting update",
+                &earlier,
+                Some(DescriptionChoice::Update),
+                &[][..],
+                false,
+                false,
+            ),
+            ("answered", &earlier, None, &answered[..], false, false),
+            ("eval", &earlier, None, &[][..], true, false),
+            (
+                "no earlier pull request",
+                &json!({"branch":"main"}),
+                None,
+                &[][..],
+                false,
+                false,
+            ),
+        ] {
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+            let question = description_question(&dir, answers, setting, eval);
+            assert_eq!(question.is_some(), asked, "{name}: {question:?}");
+            if let Some(question) = question {
+                assert_eq!(question.id, DESCRIPTION_QUESTION, "{name}");
+                assert_eq!(question.options, ["update", "keep"], "{name}");
+                assert_eq!(question.recommended.as_deref(), Some("update"), "{name}");
+            }
         }
     }
 

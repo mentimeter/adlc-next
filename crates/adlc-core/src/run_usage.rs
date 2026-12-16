@@ -268,29 +268,40 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
         }
     }
     let holder_refs: Vec<_> = holders.iter().map(String::as_str).collect();
+    // Every brief that a reply names counts: the packet's `dispatch`, each entry of its
+    // `dispatches`, such as parallel reviewers, and the dispatch of a refusal. A refusal names
+    // no step, so its brief belongs to the step of the last packet.
     let mut unique = BTreeSet::new();
+    let mut open_step: Option<String> = None;
     for entry in entries {
         let reply = &entry["reply"];
-        if reply["ok"] != true
-            || !matches!(
-                entry["request"]["op"].as_str(),
-                Some("start" | "next" | "done" | "answer" | "turn-ended")
-            )
-        {
+        if !matches!(
+            entry["request"]["op"].as_str(),
+            Some("start" | "next" | "done" | "answer" | "turn-ended")
+        ) {
             continue;
         }
-        if let (Some(step), Some(brief), Some(role)) = (
-            reply["step"].as_str(),
-            reply["dispatch"]["brief"].as_str(),
-            reply["dispatch"]["role"].as_str(),
-        ) {
-            let model = reply["dispatch"]["model"].as_str().unwrap_or_default();
-            unique.insert((
-                step.to_owned(),
-                adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes())),
-                role.to_owned(),
-                model.to_owned(),
-            ));
+        if let Some(step) = reply["step"].as_str() {
+            open_step = Some(step.to_owned());
+        }
+        let Some(step) = open_step.as_deref() else {
+            continue;
+        };
+        let named = std::iter::once(&reply["dispatch"])
+            .chain(reply["dispatches"].as_array().into_iter().flatten())
+            .chain(std::iter::once(&reply["refusal"]["dispatch"]));
+        for dispatch in named {
+            if let (Some(brief), Some(role)) =
+                (dispatch["brief"].as_str(), dispatch["role"].as_str())
+            {
+                let model = dispatch["model"].as_str().unwrap_or_default();
+                unique.insert((
+                    step.to_owned(),
+                    adlc_evidence::lower_hex(&Sha256::digest(brief.as_bytes())),
+                    role.to_owned(),
+                    model.to_owned(),
+                ));
+            }
         }
     }
     let briefs: Vec<_> = unique

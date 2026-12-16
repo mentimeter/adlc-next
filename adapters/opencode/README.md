@@ -46,17 +46,19 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
   asks the core's one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the
   nonces that the core issued before that prompt opened. The core decides what the answer means.
 - **For session titles**, the plugin sets the title that the core supplies. If you rename the session after that, the
-  plugin keeps your title for the rest of the run. To turn titles off, run
-  `adlc-next settings set session.titleRule ""`.
+  plugin keeps your title for the rest of the run. While a `done` call runs its checks for longer than 5 seconds, the
+  plugin asks for `status` every 10 seconds and shows the running check in the title, such as
+  `P4 Build · Mutation 4/14`. To turn titles off, run `adlc-next settings set session.titleRule ""`.
 
 ### When the core is not available
 
-The plugin starts a second `serve` process on demand when the first process is handling a request with an extended time
-limit or an in-flight `turn-ended` request. The second process handles tool checks, status calls and undo checks during
-that wait. Usage reports, turn ends and undo events stay on the first process.
+The plugin starts a second `serve` process on demand while the first process holds a `done` request, a `turn-ended`
+request or a request with an extended time limit. The second process handles tool checks, status calls and undo checks
+during that wait, also before `done` announces its time limit. Usage reports, turn ends and undo events stay on the
+first process.
 
-The second process stays open until the plugin closes. When the extended request ends and the second process has
-answered its pending calls, new requests go to the first process again.
+The second process stays open until the plugin closes. When that wait ends and the second process has answered its
+pending calls, new requests go to the first process again.
 
 If the core cannot start, stops, or sends an invalid reply:
 

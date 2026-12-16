@@ -59,6 +59,29 @@ impl Engine {
         }
     }
 
+    /// The title of a `status` reply while a `done` runs: the phase, then `check`, the words
+    /// of the running check (contract §7.2, "`status`: a running check").
+    pub(super) fn add_checking_title(
+        &self,
+        reply: &mut Value,
+        st: &RunState,
+        repo: &Repo,
+        session: &str,
+        check: &str,
+    ) {
+        if st.root_session.as_deref() != Some(session) {
+            return;
+        }
+        let settings = if st.eval {
+            Ok(Settings::default())
+        } else {
+            Settings::load()
+        };
+        if let Ok(settings) = settings {
+            self.title_with(reply, st, repo, session, &settings, Some(check));
+        }
+    }
+
     pub(super) fn add_session_title_with_settings(
         &self,
         reply: &mut Value,
@@ -66,6 +89,18 @@ impl Engine {
         repo: &Repo,
         session: &str,
         settings: &Settings,
+    ) {
+        self.title_with(reply, st, repo, session, settings, None);
+    }
+
+    fn title_with(
+        &self,
+        reply: &mut Value,
+        st: &RunState,
+        repo: &Repo,
+        session: &str,
+        settings: &Settings,
+        check: Option<&str>,
     ) {
         if st.root_session.as_deref() != Some(session)
             || (st.status == RunStatus::Stopped
@@ -118,6 +153,7 @@ impl Engine {
             step,
             wait,
             round: crate::reopen::round_number(&dir, st.open),
+            check: check.filter(|_| wait.is_none()),
         };
         let end = match st.status {
             RunStatus::Stopped => Some(End::Stopped),

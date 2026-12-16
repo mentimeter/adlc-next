@@ -25,11 +25,25 @@ const TIMES_LIMIT: usize = 100;
 
 thread_local! {
     static FINISHED: RefCell<Vec<Value>> = const { RefCell::new(Vec::new()) };
+    static RUNNING: RefCell<Value> = const { RefCell::new(Value::Null) };
+    static MUTANTS: RefCell<Option<(usize, usize)>> = const { RefCell::new(None) };
 }
 
 /// Clears the finished commands of an earlier check on this thread.
 pub(super) fn reset() {
     FINISHED.with(|finished| finished.borrow_mut().clear());
+    RUNNING.with(|running| *running.borrow_mut() = Value::Null);
+    MUTANTS.with(|mutants| *mutants.borrow_mut() = None);
+}
+
+/// Records how many mutants the mutation check has decided, of `total`, for `status`
+/// (contract §7.2, "`status`: a running check"). Best effort, like the rest of [`FILE`].
+pub fn mutants(completed: usize, total: usize) {
+    MUTANTS.with(|mutants| *mutants.borrow_mut() = Some((completed, total)));
+    if let Some(dir) = super::group::run_dir() {
+        let running = RUNNING.with(|running| running.borrow().clone());
+        write(&dir, running);
+    }
 }
 
 /// Removes [`FILE`] when the check ends.
@@ -100,8 +114,12 @@ impl Entry {
 
 /// Best effort: a file that cannot be written leaves `status` without the field.
 fn write(dir: &Path, running: Value) {
+    RUNNING.with(|slot| *slot.borrow_mut() = running.clone());
     let finished = FINISHED.with(|finished| finished.borrow().clone());
-    let body = json!({"running": running, "finished": finished});
+    let mut body = json!({"running": running, "finished": finished});
+    if let Some((completed, total)) = MUTANTS.with(|mutants| *mutants.borrow()) {
+        body["mutants"] = json!({"completed": completed, "total": total});
+    }
     let _ = std::fs::write(dir.join(FILE), format!("{body}\n"));
 }
 
@@ -137,4 +155,36 @@ pub fn earlier(dir: &Path, command: &str) -> Option<(u64, Value)> {
     let times: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
     let time = times.get(command)?;
     Some((time["ms"].as_u64()?, time["exit"].clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_record_keeps_the_mutant_progress_until_the_check_ends() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("running-mutants");
+        let dir = scratch.path.clone();
+        let read = || -> Value {
+            serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap()
+        };
+        super::super::recording_groups_in(&dir, || {
+            for (completed, total) in [(0, 14), (4, 14), (14, 14)] {
+                mutants(completed, total);
+                assert_eq!(
+                    read()["mutants"],
+                    json!({"completed": completed, "total": total})
+                );
+            }
+        });
+        assert!(
+            !dir.join(FILE).exists(),
+            "the record goes when the check ends"
+        );
+        // A new check starts without the progress of the last one.
+        super::super::recording_groups_in(&dir, || {
+            write(&dir, Value::Null);
+            assert!(read().get("mutants").is_none());
+        });
+    }
 }

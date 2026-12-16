@@ -5070,7 +5070,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         packet = run.call(&["done"]);
         assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
     }
-    let message = "Revert the review fix that failed its checks";
+    let message = "chore(adlc): revert the review fix that failed its checks";
     assert_eq!(
         packet["refusal"]["next"],
         format!("Run `git commit -m \"{message}\" -- src/lib.rs`, then call done."),
@@ -5625,7 +5625,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
     // The record holds the run's stats up to the finish. The certificate names the record commit.
     let first_stats = committed_record(&run)["stats"].clone();
-    assert_eq!(first_stats["coveredUntil"], "finish", "{first_stats}");
+    // The slim record leaves out `coveredUntil`: its only value is `finish`.
+    assert!(first_stats.get("coveredUntil").is_none(), "{first_stats}");
+    assert!(first_stats["steps"].is_array(), "{first_stats}");
     let phases: Vec<_> = first_stats["steps"]
         .as_array()
         .unwrap()

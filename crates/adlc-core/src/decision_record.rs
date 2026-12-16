@@ -305,11 +305,34 @@ pub(crate) fn committed_stats(top: &Path, folder: &str) -> Option<Value> {
         .filter(|stats| !stats.is_null())
 }
 
-/// The exact bytes the core writes for a run's record.
+/// The exact bytes the core writes for a run's record: indented JSON, with each step of
+/// `stats` on one line (contract §7.2, "Run stats").
 pub fn bytes(st: &RunState) -> Vec<u8> {
-    let mut text = serde_json::to_vec_pretty(&build(st)).expect("a JSON value serializes");
+    let mut text = format(&build(st)).into_bytes();
     text.push(b'\n');
     text
+}
+
+/// `record` as indented JSON, with each entry of `stats.steps` on one line.
+fn format(record: &Value) -> String {
+    let mut shown = record.clone();
+    let Some(steps) = shown["stats"]["steps"].as_array_mut() else {
+        return serde_json::to_string_pretty(record).expect("a JSON value serializes");
+    };
+    // Each step becomes a marker string first. `stats` is the last key, so the markers are
+    // the last strings of the text, after every text that a person wrote.
+    let compact: Vec<String> = steps.iter().map(Value::to_string).collect();
+    for (index, step) in steps.iter_mut().enumerate() {
+        *step = json!(format!("adlc-step-{index}"));
+    }
+    let pretty = serde_json::to_string_pretty(&shown).expect("a JSON value serializes");
+    let start = pretty.rfind("\"stats\"").unwrap_or(0);
+    let (head, tail) = pretty.split_at(start);
+    let mut tail = tail.to_owned();
+    for (index, step) in compact.iter().enumerate() {
+        tail = tail.replacen(&format!("\"adlc-step-{index}\""), step, 1);
+    }
+    format!("{head}{tail}")
 }
 
 /// The record that the core last committed for a run: the commit and the digest of its bytes.

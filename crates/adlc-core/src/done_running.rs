@@ -91,12 +91,20 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
         .as_object()
         .and_then(|running| running_command(dir, running, now));
     let finished = record["finished"].as_array().cloned().unwrap_or_default();
-    Some(json!({
+    let mut check = json!({
         "step": marker["step"],
         "since": marker["startedAt"],
         "command": command,
         "finished": finished,
-    }))
+    });
+    // How many mutants the mutation check has run, of how many.
+    if let (Some(completed), Some(total)) = (
+        record["mutants"]["completed"].as_u64(),
+        record["mutants"]["total"].as_u64(),
+    ) {
+        check["mutants"] = json!({"completed": completed, "total": total});
+    }
+    Some(check)
 }
 
 fn running_command(
@@ -221,6 +229,32 @@ mod tests {
         assert!(running_step(&dir).is_some());
         clear_stale(&dir);
         assert_eq!(running_step(&dir), None);
+    }
+
+    #[test]
+    fn the_running_check_carries_the_mutant_progress_when_the_record_has_it() {
+        for (record, expected) in [
+            (
+                json!({"running": null, "finished": [], "mutants": {"completed": 4, "total": 14}}),
+                json!({"completed": 4, "total": 14}),
+            ),
+            (json!({"running": null, "finished": []}), Value::Null),
+            (
+                json!({"running": null, "finished": [], "mutants": {"completed": "4"}}),
+                Value::Null,
+            ),
+        ] {
+            let dir = dir("mutants");
+            let _marker = Marker::begin(&dir, "s-1", Some("mutation"));
+            std::fs::write(
+                dir.join(adlc_packs::command::running::FILE),
+                record.to_string(),
+            )
+            .unwrap();
+            let check = running_check(&dir, crate::engine::now_millis()).unwrap();
+            assert_eq!(check["mutants"], expected, "{record}");
+            assert_eq!(check["step"], "mutation");
+        }
     }
 
     #[test]

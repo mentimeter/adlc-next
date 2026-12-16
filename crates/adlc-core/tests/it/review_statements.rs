@@ -896,7 +896,7 @@ fn a_dismissal_writes_one_rich_pass_statement_with_no_owner_handoff() {
         reply["instruction"]
             .as_str()
             .unwrap()
-            .contains("Disputed: R1 (high) `src/a.rs:1` (review, correctness)"),
+            .contains("Disputed: R1 (🔴 high) `src/a.rs:1` (review, correctness)"),
         "{reply}"
     );
     // The pass reviewed the committed verdict reply, so HEAD matches the

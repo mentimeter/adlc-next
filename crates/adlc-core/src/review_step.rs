@@ -6,7 +6,7 @@ use adlc_review::step::{self, Action, Context, Kind};
 
 macro_rules! review_loop {
     () => {
-        "Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"Review\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
+        "Commit only the mayWrite paths it changed, with `git add -- <paths>` and then `git commit -m \"chore(adlc): record review answers\" -- <paths>`, each run alone from the repository root. Call done again, and repeat until the review passes. If done reports uncommitted-changes, commit those paths the same way and call done again. Relay only the owner questions that done returns, without deciding them yourself. If a subagent asks for leave or says it cannot finish, do not wait in chat: call done again, and done asks the owner when it must."
     };
 }
 const REVIEW_LOOP: &str = review_loop!();
@@ -54,7 +54,21 @@ pub(crate) fn phase_instruction(dir: &std::path::Path) -> Option<String> {
             );
         }
     };
-    Some(format!("{lead} {REVIEW_LOOP}"))
+    // Answers taken from the pre-review are already in their files; the agent commits them.
+    let staged = if state.phase == Phase::Answering && !state.staged.is_empty() {
+        format!(
+            " The core wrote the answers of {} from the pre-review; commit them with the other reviewer answers. If no dispatch is left, commit them and call done.",
+            state
+                .staged
+                .iter()
+                .map(|id| format!("reviewer.{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    } else {
+        String::new()
+    };
+    Some(format!("{lead}{staged} {REVIEW_LOOP}"))
 }
 
 pub fn step() -> Step {
@@ -91,46 +105,9 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                 },
             );
         }
-        let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
-        let base = signals
-            .as_ref()
-            .and_then(|s| s.base.clone())
-            .map(Ok)
-            .unwrap_or_else(|| {
-                adlc_packs::changes::base(ctx.state_dir).map_err(|e| e.to_string())
-            })?;
-        let reviewers = signals
-            .as_ref()
-            .map(|s| adlc_review::reviewers::select(&s.signals))
-            .unwrap_or_else(adlc_review::reviewers::by_signal);
-        let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
-        crate::signing::load(ctx.top).map_err(|r| r.message)?;
-        // Reviewers and the fixer keep the run's own files as they are.
-        let frozen = frozen_paths(ctx.folder);
-        let may_write = vec!["**".into()];
-        let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
-        let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
-        advance(
-            ctx,
-            &Context {
-                top: ctx.top,
-                run_dir: ctx.state_dir,
-                run: ctx.run,
-                folder: ctx.folder,
-                base: &base,
-                reviewers,
-                may_write,
-                frozen,
-                changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
-                signals: signal_ids,
-                config: &config,
-                provider,
-                autofix: crate::second_opinion_step::run_autofix(ctx),
-            },
-            Kind::Review,
-            signals.as_ref(),
-            plan.as_ref(),
-        )
+        with_context(ctx, provider, |review, signals, plan| {
+            advance(ctx, review, Kind::Review, signals, plan)
+        })
     }();
     match result {
         Ok(Action::Pass) => Outcome::Pass,
@@ -150,6 +127,78 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
         },
         Err(message) => not_ready(message),
     }
+}
+/// Builds the review context of the run and calls `f` with it, the run signals and the
+/// approved plan.
+fn with_context<T>(
+    ctx: &CheckCtx,
+    provider: Option<&dyn Provider>,
+    f: impl FnOnce(
+        &Context,
+        Option<&crate::signals::RunSignals>,
+        Option<&adlc_ticket::approval::Covered>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
+    let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
+    let base = signals
+        .as_ref()
+        .and_then(|s| s.base.clone())
+        .map(Ok)
+        .unwrap_or_else(|| adlc_packs::changes::base(ctx.state_dir).map_err(|e| e.to_string()))?;
+    let reviewers = signals
+        .as_ref()
+        .map(|s| adlc_review::reviewers::select(&s.signals))
+        .unwrap_or_else(adlc_review::reviewers::by_signal);
+    let config = crate::models::load_at_base(ctx.top, &base).map_err(|r| r.message)?;
+    crate::signing::load(ctx.top).map_err(|r| r.message)?;
+    // Reviewers and the fixer keep the run's own files as they are.
+    let frozen = frozen_paths(ctx.folder);
+    let may_write = vec!["**".into()];
+    let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
+    let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
+    f(
+        &Context {
+            top: ctx.top,
+            run_dir: ctx.state_dir,
+            run: ctx.run,
+            folder: ctx.folder,
+            base: &base,
+            reviewers,
+            may_write,
+            frozen,
+            changed_checks: crate::build_steps::checks_changed_after_approval(ctx),
+            signals: signal_ids,
+            config: &config,
+            provider,
+            autofix: crate::second_opinion_step::run_autofix(ctx),
+        },
+        signals.as_ref(),
+        plan.as_ref(),
+    )
+}
+
+/// The pre-review dispatches of `mutation`: read-only reviewers of the later `review` that
+/// run while `mutation` runs. `drop` is the private folder outside the repository where they
+/// write. Empty when the review would choose no reviewer other than `tests`, or when the
+/// review state cannot be built (contract §6, "`mutation`: pre-review").
+pub(crate) fn pre_review_dispatches(ctx: &CheckCtx, drop: &std::path::Path) -> Vec<Dispatch> {
+    with_context(ctx, None, |review, _, _| {
+        adlc_review::pre_review::prepare(review, drop)
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .map(|handoff| Dispatch {
+        role: handoff.role,
+        model: handoff.model,
+        effort: None,
+        brief: "{request}",
+        input: Some(DispatchInput {
+            label: "pre-review handoff",
+            text: handoff.brief,
+            file: handoff.file,
+        }),
+    })
+    .collect()
 }
 /// Names every failed reviewer, with its saved error when there is one.
 pub(crate) fn failed_reviewers(results: &[adlc_review::run::ReviewResult]) -> String {

@@ -1,14 +1,14 @@
 //! The `adlc-architecture-tour` pull request artifact (contract §6, "`pull-request`:
 //! architecture tour").
 //!
-//! A fresh-context `tour` subagent reads the spec and the certified diff and returns a small
+//! At `pull-request`, the main agent reads the spec and the certified diff and returns a small
 //! JSON graph: modules, flows before and after the change, coupling notes and tour stops. It
-//! writes no file. The core checks the graph against the diff, keeps it by the certified
-//! tree and renders the page itself, as HTML and inline SVG. The page says that a model wrote
-//! the explanation and the core did not verify it.
+//! runs no subagent for this and writes no file. The core checks the graph against the diff,
+//! keeps it by the certified tree and renders the page itself, as HTML and inline SVG. The
+//! page says that a model wrote the explanation and the core did not verify it.
 use super::run_report::escape;
 use crate::refusal::Refusal;
-use crate::steps::{CheckCtx, Dispatch, DispatchInput};
+use crate::steps::CheckCtx;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -20,7 +20,7 @@ pub(crate) const NAME: &str = "adlc-architecture-tour";
 pub(crate) const SCHEMA: &str = "adlc.architecture-tour/1";
 /// The accepted graph, with the tree it describes, in the run folder.
 const TOUR_FILE: &str = "artifacts/tour.json";
-/// The packet of the `tour` subagent, in the run folder.
+/// The packet of the tour, in the run folder.
 const PACKET_FILE: &str = "artifacts/tour-packet.md";
 /// The refused answers for the current tree, in the run folder.
 const REFUSED_FILE: &str = "artifacts/tour-refused.json";
@@ -38,8 +38,6 @@ const MAX_STOPS: usize = 12;
 const MAX_LABEL: usize = 60;
 const MAX_TEXT: usize = 300;
 const MAX_PATH: usize = 200;
-
-const BRIEF: &str = "Start in fresh context. Read `{packet}` first: it holds your task, the response schema, the run base and the commit to explain. Then read the change with `git diff {base} {commit}` and the code around it, as far as you need. Change nothing: write no file, commit nothing and run no command that changes the repository. Reply with one JSON object that matches the schema, and nothing else.";
 
 /// The task in the packet.
 const TASK: &str = "Act as the architecture tour writer. Explain how this change alters the structure of the code, for a reviewer who has not read the diff.
@@ -168,7 +166,7 @@ fn pending(ctx: &CheckCtx) -> Option<Target> {
         .then_some(target)
 }
 
-/// The response schema of the `tour` role.
+/// The response schema of the tour.
 pub(crate) fn schema() -> Value {
     let short = |max: usize| json!({"type": "string", "minLength": 1, "maxLength": max});
     json!({
@@ -221,15 +219,14 @@ pub(crate) fn schema() -> Value {
     })
 }
 
-/// The pull request step's dispatch: a `tour` subagent while the run waits for a tour.
-pub(crate) fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
-    let target = pending(ctx)?;
-    let file: PathBuf = ctx.state_dir.join(PACKET_FILE);
+/// Writes the packet of the tour of `target` and returns its path.
+fn write_packet(top: &Path, dir: &Path, folder: &str, target: &Target) -> Option<PathBuf> {
+    let file: PathBuf = dir.join(PACKET_FILE);
     let spec = text(
-        ctx.top,
+        top,
         &[
             "show",
-            &format!("{}:{}", target.commit, super::guide::spec_path(ctx.folder)),
+            &format!("{}:{}", target.commit, super::guide::spec_path(folder)),
         ],
     )
     .and_then(|spec| adlc_ticket::spec::covered_prefix(&spec).map(str::to_owned))
@@ -244,25 +241,15 @@ pub(crate) fn dispatch(ctx: &CheckCtx) -> Option<Dispatch> {
     );
     std::fs::create_dir_all(file.parent()?).ok()?;
     std::fs::write(&file, packet).ok()?;
-    let shown = crate::path_text::run_path(&file).display().to_string();
-    Some(Dispatch {
-        role: "tour".into(),
-        model: None,
-        effort: None,
-        brief: "{request}",
-        input: Some(DispatchInput {
-            label: "architecture tour handoff",
-            text: BRIEF
-                .replace("{packet}", &shown)
-                .replace("{base}", &target.base)
-                .replace("{commit}", &target.commit),
-            file,
-        }),
-    })
+    Some(file)
 }
 
-/// The sentence that the `pull-request` instruction adds while the run waits for a tour.
+/// The sentence that the `pull-request` instruction adds while the run waits for a tour. It
+/// writes the tour packet first. The main agent writes the tour itself, with no subagent.
 pub(crate) fn sentence(top: &Path, dir: &Path, run: &str, eval: bool) -> Option<String> {
+    if eval {
+        return None;
+    }
     let folder = crate::state::folder_in_dir(dir, run);
     let ctx = CheckCtx {
         eval: None,
@@ -273,31 +260,14 @@ pub(crate) fn sentence(top: &Path, dir: &Path, run: &str, eval: bool) -> Option<
         answers: &[],
         on_done: false,
     };
-    if eval {
-        return None;
-    }
-    pending(&ctx).map(|_| {
-        "\nArchitecture tour: before you write the description, run the tour dispatch exactly as given, in a fresh-context subagent. It replies with one JSON object. Call done with `text` set to that object, unchanged. When done refuses it, send the subagent the problems and call done with its new answer; after the second refusal the run goes on without the tour.".into()
-    })
-}
-
-/// The `static-checks` step's dispatch: the tour of the built change, while the run wants
-/// one and keeps none for `HEAD`'s tree. Review may still change the tree; then
-/// `pull-request` asks once more.
-pub(crate) fn after_build(ctx: &CheckCtx) -> Option<Dispatch> {
-    dispatch(ctx)
-}
-
-/// The sentence that the `static-checks` instruction adds while the run waits for a tour.
-pub(crate) fn after_build_sentence(
-    top: &Path,
-    dir: &Path,
-    run: &str,
-    eval: bool,
-) -> Option<String> {
-    sentence(top, dir, run, eval).map(|_| {
-        " Architecture tour: run the tour dispatch exactly as given, in a fresh-context subagent, alongside the checks. It replies with one JSON object. Call done with `text` set to that object, unchanged; the core keeps it and does not run the checks for that call. When done refuses it, send the subagent the problems and send its new answer once.".into()
-    })
+    let target = pending(&ctx)?;
+    let file = write_packet(top, dir, &folder, &target)?;
+    Some(format!(
+        "\nArchitecture tour: before you write the description, read `{}` (run folder) and the change with `git diff {} {}`. Write the tour yourself, with no subagent: one JSON object that matches the packet's schema. Call done with `text` set to that object. When done refuses it, fix each problem that it names and call done with the new object once; after the second refusal the run goes on without the tour.",
+        crate::path_text::run_path(&file).display(),
+        target.base,
+        target.commit,
+    ))
 }
 
 /// Whether `text` is a tour answer: a JSON object whose `schema` names the tour.
@@ -528,7 +498,7 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
         }
         return Err(refuse(
             format!("The tour breaks these rules: {list}"),
-            "Send these problems to the tour subagent, then call done with its new answer as `text`.",
+            "Fix these problems in the tour, then call done with the new tour as `text`.",
         ));
     }
     std::fs::write(
@@ -905,9 +875,9 @@ mod tests {
     }
 
     #[test]
-    fn the_tour_after_build_is_kept_by_tree_and_asked_again_when_the_tree_changes() {
+    fn the_tour_is_asked_inline_kept_by_tree_and_asked_again_when_the_tree_changes() {
         use crate::testutil::git;
-        let repo = crate::testutil::temp_repo("tour-after-build");
+        let repo = crate::testutil::temp_repo("tour-inline");
         let write = |path: &str, text: &str| {
             let path = repo.join(path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -948,9 +918,15 @@ mod tests {
             answers: &[],
             on_done: false,
         };
-        // After build, the run wants a tour of HEAD.
-        let wanted = after_build(&ctx).expect("a tour dispatch after build");
-        assert_eq!(wanted.role, "tour");
+        let asked = || sentence(&repo, &dir, ctx.run, false);
+        // The run wants a tour of HEAD, written by the main agent from the packet.
+        let wanted = asked().expect("a tour sentence");
+        assert!(wanted.contains("no subagent"), "{wanted}");
+        assert!(dir.join(PACKET_FILE).is_file());
+        assert!(
+            sentence(&repo, &dir, ctx.run, true).is_none(),
+            "no tour in evals"
+        );
         let graph = json!({"schema": SCHEMA, "summary": "A now calls B.",
             "modules": [{"id": "a", "label": "A", "paths": ["src/a.rs"], "change": "modified"},
                         {"id": "b", "label": "B", "paths": ["src/b.rs"], "change": "added"}],
@@ -959,14 +935,14 @@ mod tests {
             "stops": [{"title": "Call", "path": "src/a.rs", "startLine": 1, "endLine": 1, "why": "The new call."}]});
         let notice = submit(&repo, &dir, ctx.run, &graph).unwrap();
         assert!(notice.contains("accepted"), "{notice}");
-        assert!(after_build(&ctx).is_none(), "the kept tour covers HEAD");
+        assert!(asked().is_none(), "the kept tour covers HEAD");
         // Review adds a commit that keeps the tree: the kept tour still covers it.
         commit("Synthetic review, no change");
-        assert!(after_build(&ctx).is_none(), "same tree, same tour");
+        assert!(asked().is_none(), "same tree, same tour");
         // Review changes the code: the tree differs, so the core asks again.
         write("src/b.rs", "pub fn b() { let _ = 1; }\n");
         commit("Synthetic review fix");
-        assert!(after_build(&ctx).is_some(), "a changed tree asks again");
+        assert!(asked().is_some(), "a changed tree asks again");
     }
 
     #[test]

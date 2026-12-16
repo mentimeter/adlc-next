@@ -388,7 +388,7 @@ fn command_text(text: &str) -> bool {
 }
 
 /// The level and the title of a heading line.
-fn heading(line: &str) -> Option<(usize, &str)> {
+pub(crate) fn heading(line: &str) -> Option<(usize, &str)> {
     HEADING.captures(line).map(|found| {
         (
             found[1].len(),
@@ -538,7 +538,7 @@ const SECTION_FIX: &str = "Remove this section. The core writes the sections for
 const STATS_FIX: &str = "Remove this block. The core writes the folded \"ADLC run stats\" block from the run's record, and adds it when it saves the description.";
 
 /// Whether a line opens a folded block with the title of the core's run stats block.
-fn forges_stats_block(line: &str) -> bool {
+pub(crate) fn forges_stats_block(line: &str) -> bool {
     let squeezed: String = line
         .chars()
         .filter(|ch| !ch.is_whitespace())

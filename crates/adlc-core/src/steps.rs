@@ -981,7 +981,7 @@ mod tests {
             .iter()
             .filter_map(|s| s.dispatch.as_ref())
             .collect();
-        assert_eq!(briefs.len(), 10); // Premortem, review, second-opinion, mutation and pull-request each add a dispatch hook.
+        assert_eq!(briefs.len(), 9); // Premortem, review, second-opinion and mutation each add a dispatch hook.
         let top = temp_dir("dispatch-briefs");
         let ctx = CheckCtx {
             eval: None,
