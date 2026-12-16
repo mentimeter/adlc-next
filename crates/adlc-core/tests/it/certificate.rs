@@ -24,7 +24,7 @@ fn unsigned(repo: &std::path::Path) {
     std::fs::create_dir_all(repo.join(".adlc")).unwrap();
     std::fs::write(
         repo.join(".adlc/config.json"),
-        r#"{"signing":{"mode":"unsigned"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"worktree":{"mode":"off"}}"#,
     )
     .unwrap();
     let exclude = repo.join(".git/info/exclude");

@@ -30,7 +30,7 @@ fn setup_with(team: bool, reviewers: Value, host: &pull_server::Server) -> (Mode
     let model = Model::builtin("team-review").with_env(host_env(host));
     std::fs::write(
         model.repo.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":team,"reviewers":reviewers}}).to_string(),
+        json!({"signing":{"mode":"unsigned"},"worktree":{"mode":"off"},"test":{"command":"git status --short"},"planReview":{"team":team,"reviewers":reviewers}}).to_string(),
     ).unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");
     let origin = model.repo.join(".git/origin");

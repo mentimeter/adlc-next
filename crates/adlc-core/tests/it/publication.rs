@@ -135,7 +135,10 @@ fn unchecked_done_sends_the_host_window_before_a_slow_push() {
 fn signal_start_repo() -> Repo {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
-    repo.commit(".adlc/config.json", r#"{"signing":{"mode":"unsigned"}}"#);
+    repo.commit(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"worktree":{"mode":"off"}}"#,
+    );
     repo
 }
 
@@ -591,7 +594,7 @@ fn start_refuses_when_the_owner_turned_the_branch_mirror_off() {
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"publication":{"branchMirror":false}}"#,
+        r#"{"signing":{"mode":"unsigned"},"worktree":{"mode":"off"},"publication":{"branchMirror":false}}"#,
     );
     let remote = repo.bare();
     git(&remote, &["config", "receive.hideRefs", "refs/adlc/"]);
@@ -613,7 +616,7 @@ fn start_refuses_a_publication_setting_it_does_not_know() {
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
         ".adlc/config.json",
-        r#"{"signing":{"mode":"unsigned"},"publication":{"branchMirror":"no"}}"#,
+        r#"{"signing":{"mode":"unsigned"},"worktree":{"mode":"off"},"publication":{"branchMirror":"no"}}"#,
     );
     repo.bare();
     let engine = Engine::new(repo.0.clone(), adlc_core::steps::signals_fixture());
