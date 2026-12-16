@@ -807,14 +807,13 @@ fn opencode_session_titles_follow_tool_replies_and_skip_unchanged_titles() {
 }
 
 #[test]
-fn opencode_session_titles_keep_hand_set_titles_after_the_grace_period() {
+fn opencode_session_titles_keep_hand_set_titles() {
     let Some(replies) = fake_scaled_with(
         "session-titles",
         1.0,
-        json!({"manualClock":true}),
+        json!({}),
         &[
             json!({"args":{"action":"start"}}),
-            json!({"kind":"advance-clock","ms":30000}),
             json!({"kind":"set-title","title":"My title"}),
             json!({"args":{"action":"next"}}),
             json!({"kind":"current-title"}),
@@ -825,9 +824,9 @@ fn opencode_session_titles_keep_hand_set_titles_after_the_grace_period() {
     ) else {
         return;
     };
-    assert_eq!(replies[4], "My title", "{replies:?}");
+    assert_eq!(replies[3], "My title", "{replies:?}");
     assert_eq!(
-        replies[7],
+        replies[6],
         json!([{"sessionID":"s-1","title":"#123 · plan"}])
     );
 }

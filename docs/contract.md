@@ -13622,10 +13622,11 @@ The adapter writes titles by these rules:
   can handle the same session, for example after the session moves into a worktree. So each write reads the stored
   record first.
 - On its first write, it replaces any existing title. After that, it skips unchanged titles.
-- In the first 30 seconds, it repairs at most one difference, to account for the harness auto-title. This includes
-  a one-time check at the end of that window.
-- Any later difference means that someone renamed the session. The adapter then stops writing to it. A live title
-  that equals the title being written is no difference: another copy of the plugin wrote it.
+- After the first write, a live title that differs from the last written title means that someone renamed the
+  session. The adapter then stops writing to it for the rest of the run. A live title that equals the title being
+  written is no difference: another copy of the plugin wrote it.
+- OpenCode drops its own generated title when the session is renamed while it generates. So no difference comes
+  from the harness auto-title.
 - Title updates run in the background. Their failures do not delay or change replies.
 - On undo, the adapter restores the title from before its first write when its latest title still belongs to that run.
   It keeps a manual rename. If an older title record has no saved previous title, it uses `New session`.
