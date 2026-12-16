@@ -427,7 +427,7 @@ fn undo_stopped_runs_remain_visible() {
     let (path, common, mut st) = fixture("dashboard-undo-stopped");
     let style = dashboard::render::Style::detect(false, true, true, None, None);
     let open = dashboard::render::table(&snapshot(&path, false), 160, style);
-    assert!(open.contains("build"), "{open}");
+    assert!(open.contains("P4 (Build)"), "{open}");
     assert!(!open.contains("stopped"), "{open}");
     st.status = RunStatus::Stopped;
     st.request = "Undo synthetic request".into();
@@ -601,7 +601,7 @@ fn once_and_json_work_piped_without_escape_bytes() {
             assert_eq!(v["version"], 1);
         } else {
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(text.lines().next().unwrap().contains("Step"));
+            assert!(text.lines().next().unwrap().contains("Started at"));
             assert!(text.contains("Working and idle (1)"));
             assert_eq!(text.lines().filter(|l| l.contains("P4")).count(), 1);
         }
@@ -986,7 +986,7 @@ fn broken_repo_list_warns_but_keeps_the_current_repo() {
     );
     let plain = dashboard::plain(&view);
     assert!(plain.lines().next().unwrap().starts_with("warning:"));
-    assert!(plain.contains("Step"));
+    assert!(plain.contains("Started at"));
     assert!(plain.contains("Working and idle (1)"));
     assert_eq!(plain.lines().filter(|l| l.contains("P4")).count(), 1);
     assert!(plain.contains("repos-unreadable"));

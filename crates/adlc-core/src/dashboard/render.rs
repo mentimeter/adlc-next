@@ -117,11 +117,13 @@ pub fn terminal_columns(terminal: bool) -> usize {
 
 #[derive(Debug, Clone)]
 pub struct Widths {
-    /// State, number, repo, branch, request, phase, step, elapsed, cost.
+    /// State, number, repo, branch, request, phase, started, elapsed, cost.
     pub cells: [usize; 9],
 }
 
 const REQUEST_MIN: usize = "Request".len();
+/// The Started at header, and so the column's least width.
+const STARTED_MIN: usize = "Started at".len();
 /// A long request wraps onto at most this many lines of its row.
 pub const REQUEST_LINES: usize = 3;
 
@@ -131,7 +133,17 @@ pub const MAX_COST: f64 = 1e9;
 pub fn layout(cols: usize) -> Widths {
     layout_with(
         cols,
-        [2, if cols >= 60 { 3 } else { 2 }, 0, 6, 0, 9, 4, 12, 4],
+        [
+            2,
+            if cols >= 60 { 3 } else { 2 },
+            0,
+            6,
+            0,
+            9,
+            STARTED_MIN,
+            12,
+            4,
+        ],
     )
 }
 
@@ -144,7 +156,7 @@ fn layout_with(cols: usize, mut base: [usize; 9]) -> Widths {
     base[1] = base[1].max(3);
     base[3] = base[3].max(6);
     base[5] = base[5].max(5);
-    base[6] = base[6].max(4);
+    base[6] = base[6].max(STARTED_MIN);
     base[7] = base[7].max(7);
     base[8] = base[8].max(4);
     let mut cells = fit(base, cols);
@@ -245,43 +257,156 @@ fn file_url_of(text: &str, windows: bool) -> Option<String> {
     Some(url)
 }
 
-/// The lines below an expanded live row: the indented request, then a nested
-/// bullet with the run's folder. Together they take at most `max_lines` lines,
-/// except that a URL is never cut short.
-fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec<String> {
+/// A `file://` OSC 8 link around `text` when the terminal can show one.
+fn osc8(text: &str, target: Option<&str>) -> String {
+    match target {
+        Some(target) => format!("\x1b]8;;{target}\x1b\\{text}\x1b]8;;\x1b\\"),
+        None => text.into(),
+    }
+}
+
+/// Where expanded content starts: section titles, then their contents.
+const SECTION_INDENT: usize = 4;
+const ITEM_INDENT: usize = 6;
+/// Item labels are padded to this width, so values line up.
+const LABEL_WIDTH: usize = "Session ".len();
+
+/// One labelled item of an expanded row. A long value wraps under itself and is
+/// never cut. `target` links every part of the value.
+fn item(label: &str, value: &str, target: Option<&str>, cols: usize, style: Style) -> Vec<String> {
     let nested = if style.emoji { '◦' } else { '-' };
-    let folder = row.folder.as_deref().map(|folder| {
+    let value_column = ITEM_INDENT + 2 + LABEL_WIDTH;
+    let room = cols.saturating_sub(value_column).max(1);
+    width::wrap(value, room, usize::MAX, style.ellipsis())
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let part = osc8(&part, target);
+            if i == 0 {
+                format!("{:ITEM_INDENT$}{nested} {label:<LABEL_WIDTH$}{part}", "")
+            } else {
+                format!("{:value_column$}{part}", "")
+            }
+        })
+        .collect()
+}
+
+/// A section title of an expanded row, dimmed like the column headers.
+fn section_title(title: &str, style: Style) -> String {
+    format!(
+        "{:SECTION_INDENT$}{}",
+        "",
+        style.paint(title, "2", style.bold || style.color)
+    )
+}
+
+/// The lines below an expanded live row, in sections: Request with the full
+/// request, Questions with the open questions, Progress with the step and the
+/// full start time, and Where with the folder, the branch page and the session. Together
+/// they take at most `max_lines` lines. Sections that do not fit are left out,
+/// Progress first, then Questions, then Where. The request then takes the lines
+/// that are left, and a URL is never cut short.
+fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec<String> {
+    let cursor = style.cursor_moves;
+    let mut questions = Vec::new();
+    if row.status == crate::state::RunStatus::Open {
+        let nested = if style.emoji { '◦' } else { '-' };
+        let room = cols.saturating_sub(ITEM_INDENT + 2).max(1);
+        for question in &row.questions {
+            let text = width::clean(&question.text)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            questions.push(format!(
+                "{:ITEM_INDENT$}{nested} {}",
+                "",
+                width::cut_end_with(&text, room, style.ellipsis())
+            ));
+        }
+    }
+    let mut progress = Vec::new();
+    if known_step(row)
+        && let Some(step) = &row.step
+    {
+        let value = format!(
+            "{} {} {} {} step {} of {}",
+            width::clean(&step.label),
+            style.separator(),
+            width::clean(&step.id),
+            style.separator(),
+            (step.index + 1).min(row.progress.total),
+            row.progress.total
+        );
+        progress.extend(item("Step", &value, None, cols, style));
+    }
+    if row.times.started != 0
+        && let Ok(seconds) = i64::try_from(row.times.started / 1000)
+    {
+        // The column shows the short form; here the date and zone are spelled out.
+        let started = crate::build_info::local_time(seconds, local_zone());
+        progress.extend(item("Started", &started, None, cols, style));
+    }
+    let mut place = Vec::new();
+    if let Some(folder) = row.folder.as_deref() {
+        let target = file_url(folder).filter(|_| cursor);
         let text = width::clean(&folder.to_string_lossy());
-        let room = cols.saturating_sub(4).max(1);
-        let target = file_url(folder).filter(|_| style.cursor_moves);
-        width::wrap(&text, room, usize::MAX, style.ellipsis())
-            .into_iter()
+        place.extend(item("Folder", &text, target.as_deref(), cols, style));
+    }
+    if let Some(url) = &row.branch_url {
+        let target = Some(url.as_str()).filter(|_| cursor);
+        place.extend(item("Branch", url, target, cols, style));
+    }
+    let session = width::clean(&row.session.open);
+    if !session.trim().is_empty() {
+        place.extend(item("Session", &session, None, cols, style));
+    }
+    // Sections in the order they are shown, and how soon each gives way.
+    let mut sections: Vec<(&str, Vec<String>, usize)> = vec![
+        ("Questions", questions, 2),
+        ("Progress", progress, 3),
+        ("Where", place, 1),
+    ];
+    sections.retain(|(_, lines, _)| !lines.is_empty());
+    let titled = max_lines >= 2;
+    let request_least = 1 + usize::from(titled);
+    let used = |sections: &[(&str, Vec<String>, usize)]| {
+        sections
+            .iter()
+            .map(|(_, lines, _)| 1 + lines.len())
+            .sum::<usize>()
+    };
+    while !sections.is_empty() && used(&sections) + request_least > max_lines {
+        let last = sections
+            .iter()
             .enumerate()
-            .map(|(i, part)| {
-                let text = match &target {
-                    Some(target) => format!("\x1b]8;;{target}\x1b\\{part}\x1b]8;;\x1b\\"),
-                    None => part,
-                };
-                if i == 0 {
-                    format!("  {nested} {text}")
-                } else {
-                    format!("    {text}")
-                }
-            })
-            .collect::<Vec<_>>()
-    });
-    let path_lines = folder.as_ref().map_or(0, Vec::len);
+            .max_by_key(|(_, (_, _, rank))| *rank)
+            .map(|(index, _)| index)
+            .unwrap_or_default();
+        sections.remove(last);
+    }
+    let request_room = max_lines
+        .saturating_sub(used(&sections) + usize::from(titled))
+        .max(1);
+    let indent = if titled { ITEM_INDENT } else { 2 };
     let request = width::wrap_pieces(
         &width::clean(&row.request),
-        cols.saturating_sub(2).max(1),
-        max_lines.saturating_sub(path_lines).max(1),
+        cols.saturating_sub(indent).max(1),
+        request_room,
         style.ellipsis(),
     );
-    let mut lines: Vec<String> = request
-        .iter()
-        .map(|pieces| format!("  {}", request_text(pieces, style)))
-        .collect();
-    lines.extend(folder.into_iter().flatten());
+    let mut lines = Vec::new();
+    if titled {
+        lines.push(section_title("Request", style));
+    }
+    lines.extend(
+        request
+            .iter()
+            .map(|pieces| format!("{:indent$}{}", "", request_text(pieces, style))),
+    );
+    for (title, content, _) in sections {
+        lines.push(section_title(title, style));
+        lines.extend(content);
+    }
     lines
 }
 
@@ -380,6 +505,9 @@ fn percentage_digits(view: &Dashboard) -> usize {
 }
 
 fn phase_cell(row: &Row, style: Style, digits: usize) -> String {
+    if row.status == crate::state::RunStatus::Stopped {
+        return "stopped".into();
+    }
     let Some(percent) = percentage(row) else {
         return String::new();
     };
@@ -391,16 +519,44 @@ fn phase_cell(row: &Row, style: Style, digits: usize) -> String {
     )
 }
 
-fn step_cell(row: &Row) -> String {
-    if row.status == crate::state::RunStatus::Stopped {
-        return "stopped".into();
+/// The system time zone, read once.
+fn local_zone() -> &'static jiff::tz::TimeZone {
+    static ZONE: std::sync::OnceLock<jiff::tz::TimeZone> = std::sync::OnceLock::new();
+    ZONE.get_or_init(crate::build_info::local_zone)
+}
+
+/// When a run started, in the local time zone: see [`started_in`].
+pub fn started_cell(started: u64, now: u64) -> String {
+    started_in(started, now, local_zone())
+}
+
+/// When a run started, in `zone`: `14:05` on the day of `now`, `Dec 15 14:05`
+/// earlier in the same year, else `2025-12-15`. `--` when it is unknown.
+pub fn started_in(started: u64, now: u64, zone: &jiff::tz::TimeZone) -> String {
+    let at = |ms: u64| {
+        let time = jiff::Timestamp::from_millisecond(i64::try_from(ms).ok()?).ok()?;
+        Some(zone.to_offset_info(time).offset().to_datetime(time))
+    };
+    let (Some(started), Some(now)) = (at(started).filter(|_| started != 0), at(now)) else {
+        return "--".into();
+    };
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let clock = format!("{:02}:{:02}", started.hour(), started.minute());
+    if started.date() == now.date() {
+        clock
+    } else if started.year() == now.year() {
+        let month = MONTHS[usize::try_from(started.month() - 1).unwrap_or_default()];
+        format!("{month} {} {clock}", started.day())
+    } else {
+        format!(
+            "{:04}-{:02}-{:02}",
+            started.year(),
+            started.month(),
+            started.day()
+        )
     }
-    if !known_step(row) {
-        return String::new();
-    }
-    row.step
-        .as_ref()
-        .map_or_else(String::new, |step| width::clean(&step.id))
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
@@ -408,6 +564,7 @@ fn fields(
     values: &[String],
     widths: &[usize],
     codes: &[Option<&str>],
+    links: &[Option<&str>],
     style: Style,
     cols: usize,
 ) -> String {
@@ -442,10 +599,16 @@ fn fields(
         let text = width::cut_end_with(value, *w, style.ellipsis());
         let text = if i == last { text.trim_end() } else { &text };
         let padding = w.saturating_sub(width::display_width(text));
-        if let Some(code) = code {
-            result.push_str(&style.paint(text, code, true));
-        } else {
-            result.push_str(text);
+        let painted = match code {
+            Some(code) => style.paint(text, code, true),
+            None => text.to_owned(),
+        };
+        // A link is an OSC 8 hyperlink, so the terminal does not guess one.
+        match links.get(i).copied().flatten() {
+            Some(target) if style.cursor_moves && !text.trim().is_empty() => {
+                result.push_str(&osc8(&painted, Some(target)));
+            }
+            _ => result.push_str(&painted),
         }
         if i != last {
             result.push_str(&" ".repeat(padding));
@@ -558,10 +721,10 @@ fn table_inner(
                 0
             },
         );
-    let step = view
+    let started = view
         .runs
         .iter()
-        .map(|row| width::display_width(&step_cell(row)))
+        .map(|row| width::display_width(&started_cell(row.times.started, view.now)))
         .max()
         .unwrap_or(0);
     let number = view
@@ -601,7 +764,7 @@ fn table_inner(
     let state = if style.emoji { 2 } else { 1 } + if live { 2 } else { 0 };
     let widths = layout_with(
         cols,
-        [state, number, 0, branch, 0, phase, step, clock, cost],
+        [state, number, 0, branch, 0, phase, started, clock, cost],
     )
     .cells;
     let mut output = String::new();
@@ -631,11 +794,16 @@ fn table_inner(
     let titles: Vec<String> = [
         "",
         "#",
-        "Repo",
+        // The full title when it fits; narrow layouts keep the four-cell short form.
+        if widths[2] >= "Repository".len() {
+            "Repository"
+        } else {
+            "Repo"
+        },
         "Branch",
         if live { "Session" } else { "Request" },
         "Phase",
-        "Step",
+        "Started at",
         "In step",
     ]
     .iter()
@@ -661,6 +829,7 @@ fn table_inner(
         &titles,
         &header_widths,
         &vec![header_code; titles.len()],
+        &[],
         style,
         cols,
     );
@@ -713,7 +882,6 @@ fn table_inner(
             // wrapped request. The request shows in full when the row expands.
             let mut request = if row.status == crate::state::RunStatus::Stopped
                 && widths[5] == 0
-                && widths[6] == 0
                 && widths[4] >= "stopped".len()
             {
                 vec![vec![width::Piece {
@@ -769,12 +937,8 @@ fn table_inner(
                 width::cut_end_with(&width::clean(&row.repo), widths[2], style.ellipsis()),
                 width::clean(row.branch.as_deref().unwrap_or("(detached)")),
                 request_plain.clone(),
-                if widths[6] == 0 && row.status == crate::state::RunStatus::Stopped {
-                    "stopped".into()
-                } else {
-                    phase_cell(row, style, display_digits)
-                },
-                step_cell(row),
+                phase_cell(row, style, display_digits),
+                started_cell(row.times.started, view.now),
                 clock,
                 format!("{:>cost$}", cost_cell(row.session.cost)),
             ];
@@ -789,7 +953,9 @@ fn table_inner(
                 };
             }
             let dim = row.state == State::Abandoned && (style.bold || style.color);
-            let line = fields(&values, &widths, &codes, style, cols);
+            let mut links = [None; 9];
+            links[3] = row.branch_url.as_deref();
+            let line = fields(&values, &widths, &codes, &links, style, cols);
             if line.is_empty() {
                 continue;
             }
@@ -941,6 +1107,41 @@ mod tests {
             "C:\\a\tb",
         ] {
             assert_eq!(file_url_of(text, true), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn started_shows_the_clock_today_the_day_this_year_and_the_date_before() {
+        // 2026-12-16 12:00 UTC.
+        const NOW: u64 = 1_797_422_400_000;
+        const HOUR: u64 = 60 * 60 * 1000;
+        let utc = jiff::tz::TimeZone::UTC;
+        let plus_two = jiff::tz::TimeZone::fixed(jiff::tz::offset(2));
+        for (started, now, zone, expected) in [
+            (NOW - HOUR, NOW, &utc, "11:00"),
+            (NOW - 12 * HOUR, NOW, &utc, "00:00"),
+            (NOW - 12 * HOUR - 60_000, NOW, &utc, "Dec 15 23:59"),
+            // The zone decides the day: 23:59 UTC is the next day at +2.
+            (NOW - 12 * HOUR - 60_000, NOW, &plus_two, "01:59"),
+            (NOW - 300 * 24 * HOUR, NOW, &utc, "Feb 19 12:00"),
+            (NOW - 365 * 24 * HOUR, NOW, &utc, "2025-12-16"),
+            (0, NOW, &utc, "--"),
+            (u64::MAX, NOW, &utc, "--"),
+        ] {
+            assert_eq!(started_in(started, now, zone), expected, "{started}");
+        }
+    }
+
+    #[test]
+    fn a_branch_url_encodes_every_byte_but_unreserved_and_slash() {
+        for (branch, url) in [
+            ("feat/x", "https://github.com/acme/app/tree/feat/x"),
+            (
+                "a b#c%ä",
+                "https://github.com/acme/app/tree/a%20b%23c%25%C3%A4",
+            ),
+        ] {
+            assert_eq!(super::super::branch_url("acme/app", branch), url);
         }
     }
 

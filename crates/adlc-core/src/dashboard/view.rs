@@ -466,8 +466,59 @@ impl View {
                 },
             })
             .collect();
+        let prompt = match &self.mode {
+            Mode::Search => format!("Search: {}", self.input),
+            Mode::ConfirmStop { row, retry } => {
+                // Shorten the run's name, never the typed answer.
+                let head = format!(
+                    "{}Stop #{} ",
+                    if *retry {
+                        "Type y or n, then press Enter. "
+                    } else {
+                        ""
+                    },
+                    row.n
+                );
+                let tail = format!("? y/n: {}", width::clean(&self.input));
+                let target = width::clean(&format!(
+                    "in {} on {}",
+                    row.repo,
+                    row.branch.as_deref().unwrap_or("(detached)")
+                ));
+                let room =
+                    cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
+                format!("{head}{}{tail}", width::cut_middle(&target, room))
+            }
+            Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
+            Mode::Normal if !self.message.is_empty() => self.message.clone(),
+            Mode::Normal if !self.dashboard.warnings.is_empty() => {
+                format!(
+                    "Warning: {} {}",
+                    self.dashboard.warnings[0].message, self.dashboard.warnings[0].next
+                )
+            }
+            Mode::Normal => {
+                let mut filters = vec![];
+                if self.waiting_only {
+                    filters.push("waiting".to_owned());
+                }
+                if !self.query.is_empty() {
+                    filters.push(format!("\"{}\"", self.query));
+                }
+                if filters.is_empty() {
+                    String::new()
+                } else {
+                    format!("Filter: {}", filters.join(", "))
+                }
+            }
+        };
         let asking = !matches!(self.mode, Mode::Normal);
-        let controls = if height >= 3 {
+        // A blank line always comes before the keys. A shown prompt gets a blank
+        // line above it too, when the screen has room.
+        let spaced = !prompt.is_empty() && height >= 5;
+        let controls = if spaced {
+            4
+        } else if height >= 3 {
             2
         } else if asking {
             height.min(1)
@@ -728,52 +779,6 @@ impl View {
                 }
             }
         }
-        let prompt = match &self.mode {
-            Mode::Search => format!("Search: {}", self.input),
-            Mode::ConfirmStop { row, retry } => {
-                // Shorten the run's name, never the typed answer.
-                let head = format!(
-                    "{}Stop #{} ",
-                    if *retry {
-                        "Type y or n, then press Enter. "
-                    } else {
-                        ""
-                    },
-                    row.n
-                );
-                let tail = format!("? y/n: {}", width::clean(&self.input));
-                let target = width::clean(&format!(
-                    "in {} on {}",
-                    row.repo,
-                    row.branch.as_deref().unwrap_or("(detached)")
-                ));
-                let room =
-                    cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
-                format!("{head}{}{tail}", width::cut_middle(&target, room))
-            }
-            Mode::Normal if !self.number.is_empty() => format!("Open row: {}", self.number),
-            Mode::Normal if !self.message.is_empty() => self.message.clone(),
-            Mode::Normal if !self.dashboard.warnings.is_empty() => {
-                format!(
-                    "Warning: {} {}",
-                    self.dashboard.warnings[0].message, self.dashboard.warnings[0].next
-                )
-            }
-            Mode::Normal => {
-                let mut filters = vec![];
-                if self.waiting_only {
-                    filters.push("waiting".to_owned());
-                }
-                if !self.query.is_empty() {
-                    filters.push(format!("\"{}\"", self.query));
-                }
-                if filters.is_empty() {
-                    String::new()
-                } else {
-                    format!("Filter: {}", filters.join(", "))
-                }
-            }
-        };
         let mut lines: Vec<String> = lines.into_iter().map(|line| line.text).collect();
         if heading {
             lines.insert(0, String::new());
@@ -787,8 +792,14 @@ impl View {
             );
         }
         let ellipsis = if style.emoji { '…' } else { '~' };
+        if spaced {
+            lines.push(String::new());
+        }
         if controls >= 2 {
             lines.push(width::cut_end_with(&width::clean(&prompt), cols, ellipsis));
+        }
+        if spaced {
+            lines.push(String::new());
         }
         if controls > 0 {
             let footer = if controls == 1 && asking {

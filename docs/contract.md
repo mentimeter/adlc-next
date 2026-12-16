@@ -8422,6 +8422,8 @@ it scrolls, waiting runs stay at the top when space permits.
 - The live view ends with these lines, from top to bottom:
   1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
   2. The keys: `<N> runs | o open | w wait | / find | a all | x stop | q quit`.
+- A blank line always comes before the keys. An empty prompt line is that blank line. When the prompt has text and the
+  screen has at least five rows, a blank line comes above the prompt and another below it.
 - A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
   of two rows or fewer shows only the question.
 
@@ -8429,14 +8431,27 @@ it scrolls, waiting runs stay at the top when space permits.
 ASCII mode the marks are `>` and `v`. Only the selected row's mark is highlighted. The rest of the row and its
 expanded content keep their normal styling.
 
-- An expanded row shows the full request below its line, indented without a bullet and wrapped to the screen width.
-  URLs in it follow the rules for Request in table output.
-- A nested bullet below the request holds the full path of the run's folder. On a capable Unix terminal, it is an
-  OSC 8 hyperlink to a `file://` URL of that path. A run without a folder has no path bullet.
+- An expanded row shows sections below its line. Each section has a title, dimmed on a capable terminal, then its
+  content, indented two more cells. The sections, in order:
+
+  | Section | Content | Shown when |
+  |---|---|---|
+  | Request | The full request, without a bullet, wrapped to the screen width. URLs follow the rules for Request in table output. | Always |
+  | Questions | One bullet per open question, on one line, cut at the end with the shortening mark. | The run is open and has questions |
+  | Progress | `Step`: the phase label, the step id and `step <N> of <total>`. `Started`: the local date, time and zone, as in `--version`. | The item is known |
+  | Where | `Folder`: the full path of the run's folder. `Branch`: the branch's GitHub page. `Session`: the session id. | The item is known |
+
+- The bullets are `◦`, or `-` in ASCII mode. Item labels are padded so the values line up. A long value wraps under
+  itself and is never cut.
+- On a capable Unix terminal, `Folder` is an OSC 8 hyperlink to a `file://` URL of the path, and `Branch` is an OSC 8
+  hyperlink to its page.
 - Many rows can be expanded. A row stays expanded when the selection moves and across refreshes, until it is
   collapsed or leaves the list.
 - An expanded row takes at most the lines that fit beside its group title, its column header and the two control
-  lines. Text past them is dropped, and the last line ends with the shortening mark. A URL is never cut short.
+  lines. Sections that do not fit are left out: Progress first, then Questions, then Where. Request then takes the
+  lines that are left. Request text past them is dropped, and its last line ends with the shortening mark. A URL is
+  never cut short.
+- With room for only one line, Request has no title.
 
 | Key | Effect |
 |---|---|
@@ -8474,8 +8489,10 @@ operation holds the run, the stop is refused at once instead of waiting, and the
   like the away answer line. On a failure, the line names the failure.
 - Neither `status` nor the dashboard calls the host.
 
-**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Step, In step and Cost. Headers are
+**Columns.** The columns are a state symbol, `#`, Repo, Branch, Request, Phase, Started at, In step and Cost. Headers are
 capitalised. They are styled only on a capable terminal: bold in table output, dimmed in the live view.
+
+The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
 In the live view, the expand mark and a space come before the state symbol, and Session replaces Request. Session
 shows the OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is
@@ -8487,7 +8504,7 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   terminal. Else they use 80 cells.
 - The live view reads the terminal size on each redraw, so it follows resizes.
 - The width is capped at 1000 cells. The cap applies to direct renderer calls too.
-- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Step, In step, Phase
+- Narrow terminals shorten Request first, then Repo. To keep the four-cell Repo header, they drop Started at, In step, Phase
   and `#`, in that order, when Repo fits alongside the state symbol and Branch. Otherwise they drop these columns only
   when the remaining columns do not fit. Space freed by a dropped column goes to Repo, up to 12 cells, and then to
   Request.
@@ -8535,7 +8552,7 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
-`5% · P4 (Build)`.
+`5% · P4 (Build)`. A stopped run shows `stopped`.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 [`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:
@@ -8559,12 +8576,23 @@ phase shows `P?`.
 - The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
   The header takes at least five cells.
 
-**The Step column.** Step shows the current step's id, such as `premortem` or `second-opinion`. It is blank when the
-Phase cell is blank.
+**The Started at column.** Started at shows when the run started, from `started`, in the local time zone:
 
-- The widest selected id sets the column width, so one long id widens the column for every row. In the live view, this
-  includes rows selected before screen clipping. The header takes at least four cells.
-- Step is the first column that narrow terminals drop. It returns only when that full width fits.
+| When | Form | Example |
+|---|---|---|
+| The same local day as now | Hours and minutes | `14:05` |
+| Earlier in the same year | Month, day, hours and minutes | `Dec 15 14:05` |
+| An earlier year | The date | `2025-12-15` |
+| Unknown | `--` | `--` |
+
+- The widest selected cell sets the column width. In the live view, this includes rows selected before screen
+  clipping. The header takes at least ten cells.
+- Started at is the first column that narrow terminals drop. It returns only when that full width fits.
+
+**Branch links.** When the repository's `origin` is on GitHub, the branch has a page at
+`https://github.com/<owner>/<name>/tree/<branch>`. Every byte of the branch other than unreserved characters and `/`
+is percent-encoded. On a capable Unix terminal, the Branch cell is an OSC 8 hyperlink to that page, so the terminal
+does not guess a link from the branch name. JSON does not carry the page.
 
 **Layout.**
 
