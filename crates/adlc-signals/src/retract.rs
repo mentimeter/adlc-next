@@ -3,9 +3,14 @@ use crate::{Signal, SignalId, SignalSet, Source};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// The only signals a planner can retract. Both come from a judgment of the request text alone.
-/// `behavior-change` is not one: it stays the conservative default.
-pub const RETRACTABLE: &[SignalId] = &[SignalId::UnclearRequest, SignalId::OutsideDependency];
+/// The only signals a planner can retract, when a judgment of the request text alone added them.
+/// A retracted `behavior-change` comes back from the diff when the build changes production code
+/// (contract §5, "Retracting a judgment signal").
+pub const RETRACTABLE: &[SignalId] = &[
+    SignalId::UnclearRequest,
+    SignalId::OutsideDependency,
+    SignalId::BehaviorChange,
+];
 
 /// The longest retraction reason that the core keeps.
 pub const REASON_LIMIT: usize = 300;
@@ -80,7 +85,7 @@ pub fn retract(
         let reason = reason.trim();
         let Some(id) = SignalId::parse(id_text).filter(|id| RETRACTABLE.contains(id)) else {
             return Err(refuse(format!(
-                "The planner cannot retract `{id_text}`. Only `unclear-request` and `outside-dependency` can be retracted."
+                "The planner cannot retract `{id_text}`. Only `unclear-request`, `outside-dependency` and `behavior-change` can be retracted."
             )));
         };
         if reason.is_empty() || reason.chars().count() > REASON_LIMIT {
@@ -203,7 +208,8 @@ mod tests {
             &mut signals,
             &json!([
                 {"id": "unclear-request", "reason": "The issue has a Done-when list."},
-                {"id": "outside-dependency", "reason": "Only local files are read."}
+                {"id": "outside-dependency", "reason": "Only local files are read."},
+                {"id": "behavior-change", "reason": "Only docs change."}
             ]),
             &[],
             &[],
@@ -211,16 +217,20 @@ mod tests {
             true,
         )
         .unwrap();
-        assert_eq!(applied.len(), 2);
+        assert_eq!(applied.len(), 3);
         assert_eq!(applied[0].was, crate::judge::NOT_CONFIGURED);
-        assert_eq!(signals.ids(), ["behavior-change"]);
+        assert!(signals.ids().is_empty());
     }
 
     #[test]
-    fn behavior_change_and_rule_signals_stay() {
+    fn rule_signals_stay() {
         for (signals, entry) in [
             (
-                judged(),
+                set(&[(
+                    SignalId::BehaviorChange,
+                    Source::Diff,
+                    "src/app.ts changes code or executable data",
+                )]),
                 json!({"id": "behavior-change", "reason": "docs only"}),
             ),
             (

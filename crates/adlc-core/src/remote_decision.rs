@@ -802,6 +802,7 @@ fn apply(
                     // A reopen file always names both; an empty commit or round 0 never binds.
                     commit: decision.commit.as_deref().unwrap_or_default(),
                     round: decision.round.unwrap_or_default(),
+                    head: decision.head.as_deref(),
                     record,
                     at,
                 },
@@ -999,6 +1000,9 @@ pub struct Request<'a> {
     pub key: Option<&'a Path>,
     /// The pull request item ids to address. Required for a reopen.
     pub items: &'a [String],
+    /// For a reopen, optional: the run branch's head after the certified commit, whose
+    /// commits the round adopts.
+    pub head: Option<&'a str>,
     /// The handover question id, its generation and the answer. Required for an answer.
     pub question: Option<&'a str>,
     pub generation: Option<&'a str>,
@@ -1353,6 +1357,7 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
         signer: None,
         signer_expires: None,
         commit: None,
+        head: None,
         round: None,
         items: None,
         generation: None,
@@ -1704,9 +1709,24 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
                     "Ask the agent to check the run's certificate refs, then retry.",
                 )
             })?;
+            if let Some(head) = request.head {
+                if !adlc_evidence::object_id(head) || head == commit {
+                    return Err(usage(
+                        "--head is not a full commit id after the certified commit.",
+                        "Pass the full commit id of the pull request's head, or leave --head out.",
+                    ));
+                }
+                decision.head = Some(head.to_string());
+            }
             let mut shown = format!(
-                "Run: {run}\nRepository: {repository}\nAction: reopen the finished run for feedback round {round}.\nCertified commit: {commit}\n\nPicked pull request items:\n"
+                "Run: {run}\nRepository: {repository}\nAction: reopen the finished run for feedback round {round}.\nCertified commit: {commit}\n"
             );
+            if let Some(head) = request.head {
+                shown.push_str(&format!(
+                    "Head: {head}. The round adopts every commit after the certified commit up to this head, and its checks cover them. Read them on the pull request before you sign.\n"
+                ));
+            }
+            shown.push_str("\nPicked pull request items:\n");
             for item in request.items {
                 shown.push_str(&format!("- {item}\n"));
             }

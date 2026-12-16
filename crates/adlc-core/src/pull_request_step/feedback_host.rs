@@ -5,6 +5,17 @@ use super::*;
 pub(crate) const FEEDBACK_PAGES: u8 = 3;
 
 impl GitHubPullRequests {
+    /// Reads whether pull request `number` is still open: its `state` is `open` and it is not
+    /// merged.
+    pub(crate) fn is_open(&self, number: u64) -> Result<bool, Refusal> {
+        let repository = self.0.repository().to_string();
+        let pull = self
+            .0
+            .api_call("GET", &format!("/repos/{repository}/pulls/{number}"), None)
+            .map_err(|_| host_error("GitHub pull request lookup failed."))?;
+        Ok(pull["state"] == "open" && pull["merged"] != true)
+    }
+
     /// Reads the pull request, its comments and reviews, and the checks on its live head.
     /// The result is the host object that [`crate::feedback::collect`] reads.
     pub(crate) fn feedback_snapshot(&self, number: u64) -> Result<Value, Refusal> {

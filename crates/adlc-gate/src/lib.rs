@@ -198,6 +198,7 @@ fn verify_scoped(
         express_approved,
         config_only_no_test,
         changed_tests,
+        no_test_proof,
         changed_checks,
         flaky,
         unproven,
@@ -374,6 +375,12 @@ fn verify_scoped(
                 .map(|path| report::name(&input.secret.scrub(path)))
                 .collect::<Vec<_>>()
                 .join(", ")
+        ));
+    }
+    if let Some(reason) = &no_test_proof {
+        text.push_str(&format!(
+            "test-first passed without a failing test: {}\n",
+            report::quoted(&input.secret.scrub(reason), 200)
         ));
     }
     if changed_checks {

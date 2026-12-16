@@ -499,6 +499,11 @@ impl Engine {
                 next,
             ));
         }
+        if approved_work.is_none()
+            && let Some(refusal) = crate::reopen::certified_on_branch(repo, branch)
+        {
+            return Err(refusal);
+        }
         let clean_next = (
             crate::existing_work::entry::DIRTY_NEXT,
             crate::existing_work::entry::DIRTY_HIDDEN_NEXT,

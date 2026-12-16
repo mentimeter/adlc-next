@@ -524,7 +524,8 @@ pub struct RunState {
     /// The signal engine's original diff boundaries, independent of signals.json.
     #[serde(default)]
     pub signal_base: Option<SignalBase>,
-    /// Last commit checked at minimal or a later escalation that adds test-first.
+    /// Last commit checked at minimal, or at a later step that adds test-first after minimal or
+    /// after a build that changed production code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub minimal_head: Option<String>,
     /// The later escalation can still have work left to prove at HEAD.

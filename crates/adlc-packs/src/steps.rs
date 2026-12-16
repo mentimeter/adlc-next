@@ -232,6 +232,15 @@ pub(crate) fn selected_test(
 pub fn test_first(ctx: &Ctx) -> Verdict {
     verdict(test_first_check(ctx, None).map(|_| ()))
 }
+/// `test-first` after a build that changed no production code (contract §6, "`test-first` after
+/// `build`"). No failing test is needed, so no test command runs here. The ticket must still
+/// match its seal, and the core locks it as any passed `test-first` does.
+pub fn test_first_without_proof(ctx: &Ctx) -> Verdict {
+    verdict((|| {
+        test_record::verify_ticket(ctx.top, ctx.run, ctx.run_dir)?;
+        test_record::lock_ticket(ctx.top, ctx.run, ctx.run_dir)
+    })())
+}
 pub fn test_first_on_base(
     ctx: &Ctx,
     base: &str,

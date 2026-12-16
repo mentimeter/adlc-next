@@ -1385,12 +1385,40 @@ pub(crate) fn record(
     } else {
         false
     };
+    // A `test-first` after a build that changed no production code ran no test command. It
+    // records why instead (contract §6, "`test-first` after `build`").
+    let no_test_proof = if step == "test-first" {
+        match std::fs::read(
+            state::run_dir(&repo.common_dir, &st.run).join(crate::build_steps::NO_TEST_PROOF_FILE),
+        ) {
+            Ok(bytes) => Some(bytes),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                return Err(Refusal::new(
+                    "evidence",
+                    format!("Cannot read the no-test-proof record: {error}."),
+                    "Call done to rerun test-first.",
+                ));
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(bytes) = &no_test_proof {
+        evidence.push(structured_evidence(
+            &repo.top,
+            &st.run,
+            "no-test-proof",
+            bytes,
+        )?);
+    }
     if matches!(
         step,
         "test-first" | "base-proof" | "build" | "static-checks"
     ) && !full_after_review
         && !config_only_no_test
         && !static_without_test
+        && no_test_proof.is_none()
     {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }

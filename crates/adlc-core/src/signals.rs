@@ -638,7 +638,7 @@ pub(crate) fn minimal_test_base(
     Ok(Some((start.into(), st.minimal_head_advanced)))
 }
 
-fn is_ancestor(top: &Path, before: &str, after: &str) -> Result<bool, Refusal> {
+pub(crate) fn is_ancestor(top: &Path, before: &str, after: &str) -> Result<bool, Refusal> {
     Ok(reader(top)?
         .args(["merge-base", "--is-ancestor", before, after])
         .output()
@@ -656,6 +656,78 @@ fn has_non_test_change(top: &Path, run: &str, before: &str, after: &str) -> Resu
             .chain(file.status.renamed_from())
             .any(|path| !path.starts_with(&plan) && !packs.iter().any(|pack| pack.is_test(path)))
     }))
+}
+
+/// Whether the commits from `before` to `after` change production code (contract §6, "`test-first`
+/// after `build`"). A pack test file, a file whose inline test modules alone changed and this run's
+/// folder do not count. Every other path counts when the diff rules raise `behavior-change` for it
+/// or cannot decide it, so docs alone do not count.
+pub(crate) fn production_change(
+    top: &Path,
+    run: &str,
+    before: &str,
+    after: &str,
+) -> Result<bool, Refusal> {
+    let packs = adlc_packs::manifest::builtin().map_err(|error| failure(error.message))?;
+    let plan = format!(".adlc/changes/{run}/");
+    let mut diff = adlc_signals::diff_between(top, before, after).map_err(diff_failure)?;
+    diff.files.retain(|file| {
+        let paths = || std::iter::once(file.path.as_str()).chain(file.status.renamed_from());
+        let tests_only = file.status.renamed_from().is_none()
+            && adlc_packs::test_modules::change(
+                &file.path,
+                file.old.as_deref().map(str::as_bytes),
+                file.new.as_deref().map(str::as_bytes),
+            ) == Some(adlc_packs::test_modules::Change::Tests);
+        !tests_only
+            && paths().any(|path| {
+                !path.starts_with(&plan) && !packs.iter().any(|pack| pack.is_test(path))
+            })
+    });
+    let outcome = adlc_signals::diff_rules(&diff, &RepoRules::default());
+    Ok(outcome
+        .raised
+        .iter()
+        .any(|signal| signal.id == SignalId::BehaviorChange)
+        || outcome
+            .undecided
+            .iter()
+            .any(|undecided| undecided.id == SignalId::BehaviorChange))
+}
+
+/// The reason that a `test-first` after a passed `build` needs no failing test, or `None` when it
+/// needs one (contract §6, "`test-first` after `build`"). It needs none only when the run changed no
+/// production code since it started, up to HEAD: then the build left no behavior for a test to
+/// prove. Production code committed after the build's boundary also counts, so it gets the proof
+/// path, which refuses it.
+/// `st` is the run state of the caller, which may not be saved yet.
+pub(crate) fn no_test_proof(
+    top: &Path,
+    st: &RunState,
+    dir: &Path,
+) -> Result<Option<String>, Refusal> {
+    let run = st.run.as_str();
+    let Some(signals) = load(dir)? else {
+        return Ok(None);
+    };
+    let after_build = signals
+        .derived
+        .steps
+        .get(..st.open)
+        .is_some_and(|done| done.iter().any(|step| step == "build"));
+    // Only a late `test-first` after a build has the build's commit as its boundary.
+    if !after_build || st.minimal_head.is_none() {
+        return Ok(None);
+    }
+    let Some(start) = frozen_base(top, run, dir)? else {
+        return Ok(None);
+    };
+    if production_change(top, run, &start, "HEAD")? {
+        return Ok(None);
+    }
+    Ok(Some(
+        "The run changed no production code since it started: only tests, docs or its own folder. No behavior is left for a failing test to prove.".into(),
+    ))
 }
 
 fn load_for_table(dir: &Path, table: &StepTable) -> Result<Option<RunSignals>, Refusal> {
@@ -1762,12 +1834,16 @@ fn retracted_now(run: &RunSignals) -> bool {
     run.retracted.iter().any(|r| !run.signals.contains(r.id))
 }
 
-/// Lets the ticket rewrite drop a retracted signal and the steps that only it added. The baseline is
-/// the core's own record, so this is the only way a signal leaves the ticket.
+/// Lets the ticket rewrite drop a retracted signal and the steps that only it added, and for
+/// `behavior-change` the required failing test. The baseline is the core's own record, so this is
+/// the only way a signal leaves the ticket.
 fn allow_retracted(baseline: &mut Value, run: &RunSignals, steps: &[String]) {
     for retraction in run.retracted.iter().filter(|r| !run.signals.contains(r.id)) {
         if let Some(signals) = baseline["signals"].as_array_mut() {
             signals.retain(|signal| signal["id"] != retraction.id.as_str());
+        }
+        if retraction.id == SignalId::BehaviorChange {
+            baseline["tests"]["required"] = json!(false);
         }
         for step in adlc_signals::steps::added_by(retraction.id) {
             if steps.iter().any(|s| s == step) {
@@ -3207,6 +3283,15 @@ pub(crate) fn after_with_eval(
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
     let mut derived = derive_run_steps(&run.signals, table, mode)?;
+    // A run that planned keeps `plan` and `build` when retractions leave it no signal. It never
+    // falls back to `minimal` (contract §5, "Retracting a judgment signal").
+    if let Some(at) = derived.steps.iter().position(|id| id == "minimal")
+        && run.derived.steps.iter().any(|id| id == "plan")
+    {
+        derived
+            .steps
+            .splice(at..=at, ["plan".to_string(), "build".to_string()]);
+    }
     // These sections need approval even without a signal that schedules it.
     if matches!(step, "plan" | "questions")
         && !derived.steps.iter().any(|id| id == "plan-approval")
@@ -3221,14 +3306,26 @@ pub(crate) fn after_with_eval(
     {
         derived.steps.insert(at, "plan-approval".into());
     }
-    let escalating_minimal = derived.steps.iter().any(|id| id == "test-first")
-        && !run.derived.steps.iter().any(|id| id == "test-first")
+    let late_test_first = derived.steps.iter().any(|id| id == "test-first")
+        && !run.derived.steps.iter().any(|id| id == "test-first");
+    let escalating_minimal = late_test_first
         && run
             .derived
             .steps
             .iter()
             .take(st.open)
             .any(|id| id == "minimal");
+    // A build that ran without `test-first`, because no `behavior-change` was in the run
+    // (contract §6, "`test-first` after `build`"). Its late `test-first` proves the tests
+    // against the tree before the run, as after `minimal`.
+    let escalating_build = late_test_first
+        && !escalating_minimal
+        && run
+            .derived
+            .steps
+            .iter()
+            .take(st.open + 1)
+            .any(|id| id == "build");
     let rebuild = if step == "static-checks" && build_after_review(&run.derived.steps, st.open) {
         // Mutation requires the implementation from build. Refresh it before
         // mutation starts, rather than relying on the earlier review to close.
@@ -3291,6 +3388,9 @@ pub(crate) fn after_with_eval(
         let steps: Vec<String> =
             serde_json::from_value(fields["steps"].clone()).map_err(failure)?;
         allow_retracted(&mut baseline, &run, &steps);
+        // A retracted `behavior-change` also drops the failing test that it required.
+        let tests_required =
+            run.signals.contains(SignalId::BehaviorChange) || baseline["tests"]["required"] == true;
         let written = adlc_ticket::set_run_fields(
             &repo
                 .top
@@ -3298,7 +3398,7 @@ pub(crate) fn after_with_eval(
             &fields["signals"],
             &steps,
             fields["size"].as_str().unwrap(),
-            fields["tests"]["required"] == true,
+            tests_required,
             Some(&baseline),
             expected.as_deref(),
         )
@@ -3388,6 +3488,16 @@ pub(crate) fn after_with_eval(
             st.minimal_head = Some(head);
             st.minimal_head_advanced = true;
         }
+    } else if escalating_build
+        && let Some(start) = checked_base(&dir, st, &run)?.start_head.clone()
+        && let Some(head) = head(&repo.top)?
+        && start != head
+        && is_ancestor(&repo.top, &start, &head)?
+    {
+        // Only tests may change after this commit before `test-first`, whether or not the
+        // build changed production code. `test-first` decides the proof from it.
+        st.minimal_head = Some(head);
+        st.minimal_head_advanced = true;
     }
     save(&dir, &run, st)?;
     let planning = ["plan", "questions"].contains(&step)

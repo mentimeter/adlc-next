@@ -110,6 +110,10 @@ pub struct Decision {
     /// For a reopen, the certified commit that the round starts from. For a countersign,
     /// the commit of the run's closing statement at the tip of its certificate chain.
     pub commit: Option<String>,
+    /// For a reopen only, and optional: HEAD of the run's branch, a commit after `commit`.
+    /// The round adopts the commits from `commit` to `head` (contract §6, "Commits made after
+    /// the certificate"). Without it, a reopen adopts no commit.
+    pub head: Option<String>,
     /// The number of the feedback round that the reopen opens, for a reopen only.
     pub round: Option<u64>,
     /// The picked pull request item ids, for a reopen only. At most [`MAX_ITEMS`], each
@@ -480,6 +484,7 @@ impl Decision {
                     | "signer"
                     | "signerExpires"
                     | "commit"
+                    | "head"
                     | "round"
                     | "items"
                     | "generation"
@@ -642,6 +647,21 @@ impl Decision {
                     .to_string(),
             ),
         };
+        let head = match value.get("head") {
+            None => None,
+            Some(head) => Some(
+                head.as_str()
+                    .filter(|head| adlc_evidence::object_id(head))
+                    .ok_or_else(|| invalid("head is not 40 or 64 lowercase hex digits"))?
+                    .to_string(),
+            ),
+        };
+        if head.is_some() && action != Action::Reopen {
+            return Err(invalid("decision that is not a reopen names head"));
+        }
+        if head.is_some() && head == commit {
+            return Err(invalid("head is the certified commit"));
+        }
         let round = match value.get("round") {
             None => None,
             Some(round) => Some(
@@ -872,6 +892,7 @@ impl Decision {
             signer,
             signer_expires,
             commit,
+            head,
             round,
             items,
             generation,
@@ -913,6 +934,9 @@ impl Decision {
         }
         if let (Some(commit), Some(round), Some(items)) = (&self.commit, self.round, &self.items) {
             fields.push(("commit", quote(commit)));
+            if let Some(head) = &self.head {
+                fields.push(("head", quote(head)));
+            }
             fields.push(("round", round.to_string()));
             fields.push(("items", Value::from(items.clone()).to_string()));
         } else if self.action == Action::Countersign
