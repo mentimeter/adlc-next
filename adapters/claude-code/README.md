@@ -18,6 +18,7 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
 | `binary.json`, the absolute path of the core that runs `enable` | `~/.claude/adlc-next/binary.json` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
+| [`commands/adlc-next-update.md`](commands/adlc-next-update.md) | `~/.claude/commands/adlc-next-update.md` |
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 

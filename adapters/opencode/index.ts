@@ -84,12 +84,18 @@ export default {
       const copy = owners.get(key(e)) ?? current, owned = owners.delete(key(e));
       try { return await use(null, adlc => adlc.after(e), copy); } finally { if (owned) release(copy); }
     };
-    const tool = copy => (copy.tool ??= copy.adlc.tool()), command = copy => (copy.command ??= copy.adlc.command());
+    const tool = copy => (copy.tool ??= copy.adlc.tool());
+    const commands = copy => (copy.commands ??= copy.adlc.commands?.() ?? [copy.adlc.command()]);
+    // Each command runs in the copy for the call, so new plugin code changes what a command does.
+    const command = (copy, name) => commands(copy).find(c => c.name === name)
+      ?? { execute: () => { throw new Error(`The adlc-next plugin code has no /${name} command now. Restart OpenCode.`); } };
     stamp = look(), current = await load(read());
     await ctx.tool.hook("execute.before", before);
     await ctx.tool.hook("execute.after", after);
     await ctx.tool.transform(e => e.add({ ...tool(current), execute: (args, c) => use(c.sessionID, (_, copy) => tool(copy).execute(args, c)) }));
-    await ctx.command.transform(e => e.add({ ...command(current), execute: input => use(input.sessionID, (_, copy) => command(copy).execute(input)) }));
+    await ctx.command.transform(e => {
+      for (const c of commands(current)) e.add({ ...c, execute: input => use(input.sessionID, (_, copy) => command(copy, c.name).execute(input)) });
+    });
     current.adlc.observe();
     return () => { for (const copy of [...old, current]) close(copy); if (folder) rmSync(folder, { recursive: true, force: true }); };
   },

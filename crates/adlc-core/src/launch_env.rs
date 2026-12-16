@@ -264,8 +264,9 @@ pub fn claude_config_files(
 }
 
 /// The files and folders of the installed adapters and the OpenCode config that loads them.
-/// The files are `commands/adlc-next.md` in each Claude Code folder, and `opencode.json`,
-/// `opencode.jsonc` and `config.json` in each OpenCode config folder, in each project folder
+/// The files are `commands/adlc-next.md` and `commands/adlc-next-update.md` in each Claude Code
+/// folder, and `opencode.json`, `opencode.jsonc` and `config.json` in each OpenCode config
+/// folder, in each project folder
 /// and in its `.opencode` folder, and the file in `OPENCODE_CONFIG`. The folders are
 /// `adlc-next` in each Claude Code folder, which holds the installed hook script, and the
 /// plugin folders `plugins` and `plugin` of each OpenCode config folder and of `.opencode`
@@ -298,6 +299,7 @@ pub fn adapter_paths(
     let mut folders = Vec::new();
     for dir in claude_dirs {
         files.push(dir.join("commands").join("adlc-next.md"));
+        files.push(dir.join("commands").join("adlc-next-update.md"));
         folders.push(dir.join("adlc-next"));
     }
     for dir in &opencode_dirs {

@@ -122,9 +122,20 @@ export function plugin(ctx, url) {
       await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
     },
   });
+  // The core reads the target from the arguments and says which page to open.
+  const update = () => ({
+    name: "adlc-next-update",
+    description: "Install a new adlc-next core: a release, main, a branch, a pull request or a local clone.",
+    execute: async ({ sessionID, prompt, delivery }) => {
+      const r = await core.ask(sessionID, "command", { name: "adlc-next-update", arguments: prompt.text });
+      if (!r.ok) throw new Error(`${r.refusal.message} ${r.refusal.next}`);
+      await ctx.session.prompt({ ...prompt, sessionID, text: r.text, delivery });
+    },
+  });
   const wake = turnEnded(ctx, core.ask, wakes, titles, tasks, undo);
   return {
-    before, after, tool, command,
+    // A loader from before `commands` asks only for `command`.
+    before, after, tool, command, commands: () => [command(), update()],
     observe: () => observe(ctx, abort.signal, wake, usage.reportTurn, undo),
     close: () => {
       abort.abort();

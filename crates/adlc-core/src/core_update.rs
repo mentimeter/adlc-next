@@ -1,7 +1,8 @@
 //! The owner's update of the installed core from chat: confirm kind `update-core`.
 //!
 //! - The request resolves the exact target: the executable that runs, and a release with the checksum of its
-//!   download, or one commit of the main branch. The page shows it, and the confirmation binds it.
+//!   download, or one commit of the main branch, another branch, a pull request of this repository or a local
+//!   clone. The page shows it, and the confirmation binds it.
 //! - Only a click on the core's page installs it. The install reuses the checks of `adlc-next update`: the
 //!   release checksum, the version check, the atomic swap and doctor. It holds the update lock throughout.
 
@@ -83,41 +84,145 @@ pub(crate) struct Prepared {
 }
 
 fn bad_request(message: &str) -> Refusal {
-    Refusal::new(
-        "bad-request",
-        message,
-        "Pass params target `release` with an optional tag such as v1.2.3, or target `main`.",
-    )
+    Refusal::new("bad-request", message, PARAMS_NEXT)
+}
+
+const PARAMS_NEXT: &str = "Pass params target `release` with an optional tag such as v1.2.3, target `main`, target `branch` with `branch`, target `pr` with `pr` (the pull request number), or target `local` with `path` (the absolute path of a local clone).";
+
+/// The most uncommitted files that the page lists for a local clone.
+const UNCOMMITTED_SHOWN: usize = 20;
+
+/// The target that the request's params name, checked for shape only.
+enum Wanted<'a> {
+    Release(Option<&'a str>),
+    Main,
+    Branch(&'a str),
+    Pr(u64),
+    Local(&'a str),
+}
+
+fn wanted(params: &Value) -> Result<Wanted<'_>, Refusal> {
+    let Some(fields) = params.as_object() else {
+        return Err(bad_request("Confirmation params must be an object."));
+    };
+    let target = params["target"].as_str().unwrap_or_default();
+    let allowed: &[&str] = match target {
+        "release" => &["target", "tag"],
+        "main" => &["target"],
+        "branch" => &["target", "branch"],
+        "pr" => &["target", "pr"],
+        "local" => &["target", "path"],
+        _ => {
+            return Err(bad_request(
+                "An update-core confirmation needs target `release`, `main`, `branch`, `pr` or `local`.",
+            ));
+        }
+    };
+    if let Some(key) = fields.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(bad_request(&format!(
+            "Target `{target}` does not take `{key}`."
+        )));
+    }
+    Ok(match target {
+        "release" => Wanted::Release(match params.get("tag") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(tag)) if update::is_release_tag(tag) => Some(tag.as_str()),
+            Some(_) => return Err(bad_request("The tag is not a release tag such as v1.2.3.")),
+        }),
+        "main" => Wanted::Main,
+        "branch" => Wanted::Branch(
+            params["branch"]
+                .as_str()
+                .filter(|branch| crate::build_info::valid_branch(branch))
+                .ok_or_else(|| {
+                    bad_request("`branch` must be a branch name: letters, digits and `._/-`.")
+                })?,
+        ),
+        "pr" => Wanted::Pr(
+            params["pr"]
+                .as_u64()
+                .filter(|number| *number > 0)
+                .ok_or_else(|| bad_request("`pr` must be a pull request number such as 42."))?,
+        ),
+        _ => Wanted::Local(
+            params["path"]
+                .as_str()
+                .filter(|path| {
+                    Path::new(path).is_absolute()
+                        && path.len() <= 4096
+                        && !path.chars().any(char::is_control)
+                })
+                .ok_or_else(|| {
+                    bad_request("`path` must be the absolute path of a local clone, on one line.")
+                })?,
+        ),
+    })
+}
+
+/// The chat command that opens this page.
+pub(crate) const COMMAND: &str = "adlc-next-update";
+
+/// The text of `/adlc-next-update <arguments>`: the confirm call that opens the page for the target that the
+/// arguments name. Empty arguments name the newest release.
+pub(crate) fn command_text(arguments: &str) -> Result<String, Refusal> {
+    let words: Vec<&str> = arguments.split_whitespace().collect();
+    let params = match words.as_slice() {
+        [] | ["release"] => Some(json!({"target":"release"})),
+        ["release", tag] if update::is_release_tag(tag) => {
+            Some(json!({"target":"release","tag":tag}))
+        }
+        ["main"] => Some(json!({"target":"main"})),
+        ["branch", branch] if crate::build_info::valid_branch(branch) => {
+            Some(json!({"target":"branch","branch":branch}))
+        }
+        ["pr", number] => number
+            .trim_start_matches('#')
+            .parse::<u64>()
+            .ok()
+            .filter(|number| *number > 0)
+            .map(|number| json!({"target":"pr","pr":number})),
+        // A path can hold spaces: it is the rest of the arguments.
+        ["local", ..] => {
+            let path = arguments
+                .trim()
+                .strip_prefix("local")
+                .unwrap_or_default()
+                .trim();
+            (Path::new(path).is_absolute() && !path.chars().any(char::is_control))
+                .then(|| json!({"target":"local","path":path}))
+        }
+        _ => None,
+    };
+    let Some(params) = params else {
+        return Err(Refusal::new(
+            "bad-request",
+            format!("/{COMMAND} cannot read {:?}.", arguments.trim()),
+            format!(
+                "Type /{COMMAND} alone for the newest release, or add one of: release v1.2.3, main, branch <name>, pr <number>, local <absolute path>."
+            ),
+        ));
+    };
+    Ok(format!(
+        "The owner asked to install a new adlc-next core. Call adlc_next with action confirm, kind {KIND}, params {params}, and the reason \"The owner asked with /{COMMAND}.\" Follow the reply's instruction to show the page, and wait for the owner's click. Then tell the owner the result in one or two sentences. Do not install the core in another way."
+    ))
+}
+
+/// The commit of a branch build, with the time that the page shows.
+fn commit_plan(target: &str, branch: &str, commit: &Commit) -> Value {
+    let shown = crate::build_info::local_time(commit.time, &crate::build_info::local_zone());
+    json!({"target":target,"branch":branch,"commit":commit.sha,"time":commit.time,"timeShown":shown})
 }
 
 /// Resolve the target that the agent asked for and build the page text. Nothing is installed.
 pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal> {
-    let Some(fields) = params.as_object() else {
-        return Err(bad_request("Confirmation params must be an object."));
-    };
-    if fields
-        .keys()
-        .any(|key| !matches!(key.as_str(), "target" | "tag"))
-    {
-        return Err(bad_request(
-            "An update-core confirmation takes only target and tag.",
-        ));
-    }
+    let wanted = wanted(params)?;
     let target = params["target"].as_str().unwrap_or_default();
-    let tag = match params.get("tag") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(tag)) if update::is_release_tag(tag) => Some(tag.as_str()),
-        Some(_) => return Err(bad_request("The tag is not a release tag such as v1.2.3.")),
-    };
-    if target != "release" && tag.is_some() {
-        return Err(bad_request("Only target `release` takes a tag."));
-    }
     let probe = probe().map_err(refusal)?;
     if update::installed_by_npm(&probe.path) {
-        let next = update::npm_next(&match (target, tag) {
-            ("main", _) => update::Target::Branch("main".into()),
-            (_, Some(tag)) => update::Target::Release(tag.into()),
-            _ => update::Target::Newest,
+        let next = update::npm_next(&match wanted {
+            Wanted::Release(Some(tag)) => update::Target::Release(tag.into()),
+            Wanted::Release(None) => update::Target::Newest,
+            _ => update::Target::Branch("main".into()),
         });
         return Err(Refusal::new(
             "update-npm",
@@ -125,10 +230,20 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
             format!("{next} Run it in the shell."),
         ));
     }
-    let mut tools = vec![Tool::resolve("gh").map_err(refusal)?];
+    // A local clone needs no GitHub read.
+    let mut tools = match wanted {
+        Wanted::Local(_) => vec![],
+        _ => vec![Tool::resolve("gh").map_err(refusal)?],
+    };
+    if !matches!(wanted, Wanted::Release(_)) {
+        tools.push(Tool::resolve("cargo").map_err(refusal)?);
+    }
     let _pinned = update::Pinned::new(&tools_map(&tools));
-    let mut plan = match target {
-        "release" => {
+    if !matches!(wanted, Wanted::Release(_)) {
+        update::cargo_ready().map_err(refusal)?;
+    }
+    let mut plan = match wanted {
+        Wanted::Release(tag) => {
             let release = match tag {
                 Some(tag) => update::release_by_tag(tag),
                 None => update::list_releases().and_then(|releases| {
@@ -156,20 +271,55 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
             }
             json!({"target":"release","tag":release.tag,"version":release.version,"prerelease":release.prerelease,"older":older,"asset":asset,"sha256":sha256})
         }
-        "main" => {
-            tools.push(Tool::resolve("cargo").map_err(refusal)?);
-            let _pinned = update::Pinned::new(&tools_map(&tools));
-            update::cargo_ready().map_err(refusal)?;
+        Wanted::Main => {
             let commit = update::branch_commit("main").map_err(refusal)?;
-            let shown =
-                crate::build_info::local_time(commit.time, &crate::build_info::local_zone());
-            json!({"target":"main","commit":commit.sha,"time":commit.time,"timeShown":shown})
+            commit_plan("main", "main", &commit)
         }
-        _ => {
-            return Err(bad_request(
-                "An update-core confirmation needs target `release` or `main`.",
-            ));
+        Wanted::Branch(branch) => {
+            let commit = update::branch_commit(branch).map_err(refusal)?;
+            commit_plan("branch", branch, &commit)
         }
+        Wanted::Pr(number) => {
+            let head = update::pull_request_head(number).map_err(refusal)?;
+            let ours = head
+                .repository
+                .as_deref()
+                .is_some_and(|repository| repository.eq_ignore_ascii_case(REPOSITORY));
+            if !ours {
+                return Err(Refusal::new(
+                    "update-fork",
+                    format!(
+                        "Pull request #{number} comes from {}, not from {REPOSITORY}. The page builds only pull requests of {REPOSITORY}.",
+                        head.repository.as_deref().unwrap_or("a deleted fork")
+                    ),
+                    format!(
+                        "Nothing changed. To try it anyway, read its code first, then install its branch by hand in a terminal: cargo install --locked --git <the fork's URL> --rev {} adlc-core, then adlc-next doctor.",
+                        head.sha
+                    ),
+                ));
+            }
+            // The pull request does not hold the commit time; the commit does.
+            let commit = update::branch_commit(&head.sha).map_err(refusal)?;
+            if commit.sha != head.sha {
+                return Err(refusal(Failure::new(
+                    format!(
+                        "GitHub returned commit {} for the head {} of pull request #{number}.",
+                        commit.sha, head.sha
+                    ),
+                    "Retry later.",
+                )));
+            }
+            // The build labels itself with the head branch, or with the number when the name cannot be shown.
+            let label = if crate::build_info::valid_branch(&head.branch) {
+                head.branch.clone()
+            } else {
+                format!("pr-{number}")
+            };
+            let mut plan = commit_plan("pr", &label, &commit);
+            plan["pr"] = json!(number);
+            plan
+        }
+        Wanted::Local(path) => local_plan(Path::new(path)).map_err(refusal)?,
     };
     plan["executable"] = json!(probe.path.to_string_lossy());
     plan["installedSha256"] = json!(probe.sha256);
@@ -183,6 +333,81 @@ pub(crate) fn request(params: &Value, reason: &str) -> Result<Prepared, Refusal>
         params: json!({"target":target,"plan":plan}),
         snapshot,
     })
+}
+
+/// The HEAD commit of the local clone at `path`, and the uncommitted files that a build of it leaves out.
+fn local_plan(path: &Path) -> Result<Value, Failure> {
+    let not_clone = |why: String| {
+        Failure::new(
+            format!("{} is not a git clone with a commit: {why}", path.display()),
+            "Pass the absolute path of a local clone of adlc-next whose HEAD is a commit.",
+        )
+    };
+    let repo = crate::git::discover(path).map_err(|refusal| not_clone(refusal.message))?;
+    // The page shows the path on one line; a link can lead to a name that a path in params cannot have.
+    if [&repo.top, &repo.common_dir]
+        .iter()
+        .any(|path| path.to_string_lossy().chars().any(char::is_control))
+    {
+        return Err(not_clone("its path holds a control character.".into()));
+    }
+    let sha = crate::git::git_read(
+        &repo.top,
+        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+    )
+    .map_err(|_| not_clone("HEAD is not a commit.".into()))?
+    .trim()
+    .to_ascii_lowercase();
+    if sha.len() != 40 || !adlc_evidence::object_id(&sha) {
+        return Err(not_clone("HEAD is not a commit.".into()));
+    }
+    let time = crate::git::git_read(&repo.top, &["show", "-s", "--format=%ct", &sha])
+        .ok()
+        .and_then(|text| text.trim().parse::<i64>().ok())
+        .ok_or_else(|| not_clone("git cannot read the commit time.".into()))?;
+    // Only a list for the page: no fsmonitor program of the clone's config runs.
+    let status = crate::git::git(
+        &repo.top,
+        &[
+            "-c",
+            "core.fsmonitor=false",
+            "status",
+            "--porcelain",
+            "--untracked-files=normal",
+        ],
+    )
+    .map_err(|refusal| not_clone(refusal.message))?;
+    let uncommitted: Vec<String> = status
+        .lines()
+        .filter_map(|line| line.get(3..))
+        .map(one_line)
+        .collect();
+    let mut plan = commit_plan("local", "local", &Commit { sha, time });
+    plan["path"] = json!(repo.top.to_string_lossy());
+    // Cargo fetches from the shared git folder, which also serves a linked worktree.
+    plan["source"] = json!(file_url(&repo.common_dir));
+    plan["uncommitted"] = json!(
+        uncommitted
+            .iter()
+            .take(UNCOMMITTED_SHOWN)
+            .collect::<Vec<_>>()
+    );
+    plan["uncommittedMore"] = json!(uncommitted.len().saturating_sub(UNCOMMITTED_SHOWN));
+    Ok(plan)
+}
+
+/// A `file://` URL for `path`, with every byte outside the unreserved set and `/` percent-encoded.
+fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let mut url = String::from("file://");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~') {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
 }
 
 /// A program the install runs, bound by its canonical path and content.
@@ -276,6 +501,57 @@ fn describe(plan: &Value) -> Option<String> {
             ));
             lines.push("Warning: this is a branch build, not a release. Its code may not be reviewed or tested like a release. The install builds exactly this commit, even if main moves.".into());
         }
+        "branch" => {
+            lines.push(format!(
+                "New core: a build of branch {} at commit {} ({})",
+                text("branch")?,
+                text("commit")?,
+                text("timeShown")?
+            ));
+            lines.push(format!(
+                "{UNREVIEWED} The install builds exactly this commit, even if the branch moves."
+            ));
+        }
+        "pr" => {
+            lines.push(format!(
+                "New core: a build of pull request #{} (branch {}) at its head commit {} ({})",
+                plan["pr"].as_u64()?,
+                text("branch")?,
+                text("commit")?,
+                text("timeShown")?
+            ));
+            lines.push(format!("{UNREVIEWED} The install builds exactly this commit, even if the pull request gets new commits."));
+        }
+        "local" => {
+            lines.push(format!(
+                "New core: a build of the local clone {} at its HEAD commit {} ({})",
+                text("path")?,
+                text("commit")?,
+                text("timeShown")?
+            ));
+            lines.push(format!(
+                "{UNREVIEWED} The install builds exactly this commit, even if HEAD moves."
+            ));
+            let files: Vec<&str> = plan["uncommitted"]
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<_>>()?;
+            let more = plan["uncommittedMore"].as_u64()?;
+            if files.is_empty() {
+                lines.push("Uncommitted changes: none.".into());
+            } else {
+                let more = if more > 0 {
+                    format!(", and {more} more")
+                } else {
+                    String::new()
+                };
+                lines.push(format!(
+                    "Uncommitted changes that the build leaves out: {}{more}",
+                    files.join(", ")
+                ));
+            }
+        }
         _ => return None,
     }
     for tool in &tools {
@@ -291,6 +567,9 @@ fn describe(plan: &Value) -> Option<String> {
     lines.push(format!("After the install: {}", update::RESTART_NOTICE));
     Some(lines.join("\n"))
 }
+
+/// The warning of a build of a branch, a pull request or a local clone.
+const UNREVIEWED: &str = "Warning: this builds code that may not be reviewed. It is not a release, and it may not be tested like one.";
 
 fn digest(plan: &Value) -> String {
     adlc_evidence::sha256(&serde_json::to_vec(plan).expect("plan serializes"))
@@ -404,7 +683,7 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             let line = update::check_version(&fetched.binary, Some(&version)).map_err(unchanged)?;
             (fetched.binary, fetched.binary_sha256, line)
         }
-        "main" => {
+        target @ ("main" | "branch" | "pr" | "local") => {
             let sha = text("commit")?;
             let time = plan["time"]
                 .as_i64()
@@ -412,16 +691,25 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
             if sha.len() != 40 || !adlc_evidence::object_id(&sha) {
                 return Err(stale("The page has no full commit."));
             }
+            let label = text("branch")?;
+            if !crate::build_info::valid_branch(&label) {
+                return Err(stale("The page names no branch."));
+            }
+            let source = match target {
+                "local" => text("source")?,
+                _ => update::github_url(),
+            };
             let commit = Commit { sha, time };
-            let binary = update::build_commit("main", &commit, &folder.0, Some(BUILD_LIMIT))
-                .map_err(unchanged)?;
+            let binary =
+                update::build_commit_from(&source, &label, &commit, &folder.0, Some(BUILD_LIMIT))
+                    .map_err(unchanged)?;
             // Hash the build output at once; the install copies only these bytes.
             let built = update::sha256_file(&binary).map_err(unchanged)?;
             let line = update::check_version(&binary, None).map_err(unchanged)?;
-            if !line.contains(&format!("(main {}", &commit.sha[..8])) {
+            if !line.contains(&format!("({label} {}", &commit.sha[..8])) {
                 return Err(unchanged(Failure::new(
                     format!(
-                        "The build reports {line:?}, not main at {}.",
+                        "The build reports {line:?}, not {label} at {}.",
                         &commit.sha[..8]
                     ),
                     "Nothing changed. Report this with the commit.",
@@ -433,7 +721,28 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
     };
     update::swap_checked(&binary, &executable, &expected).map_err(unchanged)?;
     let commit = plan["commit"].as_str();
-    installed(&executable, &line, commit, &folder.0)
+    let built = commit.map(|commit| match plan["target"].as_str() {
+        Some("branch") => format!(
+            " Built from branch {} at commit {commit}.",
+            plan["branch"].as_str().unwrap_or_default()
+        ),
+        Some("pr") => format!(
+            " Built from pull request #{} at commit {commit}.",
+            plan["pr"]
+        ),
+        Some("local") => format!(
+            " Built from the local clone {} at commit {commit}.",
+            plan["path"].as_str().unwrap_or_default()
+        ),
+        _ => format!(" Built from main at commit {commit}."),
+    });
+    installed(
+        &executable,
+        &line,
+        commit,
+        built.unwrap_or_default(),
+        &folder.0,
+    )
 }
 
 /// Install the release executable that a checked remote update-core decision names (contract §7.2,
@@ -559,11 +868,9 @@ fn installed(
     executable: &Path,
     line: &str,
     commit: Option<&str>,
+    built: String,
     folder: &Path,
 ) -> Result<Value, Refusal> {
-    let built = commit
-        .map(|commit| format!(" Built from main at commit {commit}."))
-        .unwrap_or_default();
     let (passed, output) = update::doctor_quiet(executable, folder, DOCTOR_LIMIT);
     if !passed {
         return Err(Refusal::new(

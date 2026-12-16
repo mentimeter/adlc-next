@@ -722,6 +722,50 @@ pub(crate) fn branch_commit(branch: &str) -> Result<Commit, Failure> {
     Ok(Commit { sha, time })
 }
 
+/// The head of a pull request of this repository.
+pub(crate) struct PullHead {
+    /// The full head commit, in lowercase.
+    pub sha: String,
+    /// The head branch's name.
+    pub branch: String,
+    /// The repository that holds the head branch, `owner/name`, or `None` when it is gone.
+    pub repository: Option<String>,
+}
+
+/// Read the head of pull request `number` through `gh`. The caller checks the head repository before it reads
+/// anything of the head commit.
+pub(crate) fn pull_request_head(number: u64) -> Result<PullHead, Failure> {
+    let path = format!("repos/{REPOSITORY}/pulls/{number}");
+    let bytes = gh(&["api", &path]).map_err(|error| {
+        if error.not_found() {
+            Failure::new(
+                format!("No pull request #{number} in {REPOSITORY}."),
+                "Check the pull request number, then retry.",
+            )
+        } else {
+            error.into_failure()
+        }
+    })?;
+    let unreadable = || {
+        Failure::new(
+            format!("gh returned pull request #{number} in a form update cannot read."),
+            "Update gh, then retry.",
+        )
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+    let head = &value["head"];
+    let sha = head["sha"]
+        .as_str()
+        .filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(unreadable)?
+        .to_ascii_lowercase();
+    Ok(PullHead {
+        sha,
+        branch: head["ref"].as_str().ok_or_else(unreadable)?.to_owned(),
+        repository: head["repo"]["full_name"].as_str().map(str::to_owned),
+    })
+}
+
 /// Ask the person at the controlling terminal, `/dev/tty`, not stdin: piped input does not answer. Without a
 /// controlling terminal the answer is no.
 fn ask_person(question: &str) -> bool {
@@ -816,6 +860,23 @@ pub(crate) fn build_commit(
     folder: &Path,
     limit: Option<std::time::Duration>,
 ) -> Result<PathBuf, Failure> {
+    build_commit_from(&github_url(), branch, commit, folder, limit)
+}
+
+/// The URL that releases and branch builds come from.
+pub(crate) fn github_url() -> String {
+    format!("https://github.com/{REPOSITORY}")
+}
+
+/// Like [`build_commit`], from the git repository at `source`, such as a local clone's `file://` URL. Cargo
+/// fetches only committed objects, so uncommitted changes in a clone are never built.
+pub(crate) fn build_commit_from(
+    source: &str,
+    branch: &str,
+    commit: &Commit,
+    folder: &Path,
+    limit: Option<std::time::Duration>,
+) -> Result<PathBuf, Failure> {
     let mut command = Command::new(program("cargo"));
     if limit.is_some() {
         // A build from the owner's page must not take its toolchain, cargo config, wrappers or cached
@@ -851,8 +912,7 @@ pub(crate) fn build_commit(
         }
     }
     command
-        .args(["install", "--locked", "--git"])
-        .arg(format!("https://github.com/{REPOSITORY}"))
+        .args(["install", "--locked", "--git", source])
         .args(["--rev", &commit.sha, "--root"])
         .arg(folder)
         .arg("adlc-core")
@@ -898,9 +958,16 @@ pub(crate) fn build_commit(
                             "The build of {branch} at {short} did not finish within {} minutes. Nothing changed.",
                             limit.as_secs() / 60
                         ),
-                        format!(
-                            "Run adlc-next update {branch} in the shell, which has no time limit. A long build can run in the background."
-                        ),
+                        if source == github_url() {
+                            format!(
+                                "Run adlc-next update {branch} in the shell, which has no time limit. A long build can run in the background."
+                            )
+                        } else {
+                            format!(
+                                "Build it in the shell, which has no time limit: cargo install --locked --git {source} --rev {} adlc-core. Then run adlc-next doctor.",
+                                commit.sha
+                            )
+                        },
                     ));
                 }
             }

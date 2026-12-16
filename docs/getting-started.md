@@ -166,15 +166,16 @@ Use one of these ways:
 | Way | What it installs |
 |---|---|
 | Paste the install line into the chat again, or run the script again | The newest commit of `main`, or of `ADLC_REF`. When that commit is installed already, the script builds nothing and runs doctor. |
-| Type `/adlc-next-update` in the chat | What you pick on the core's confirmation page. Only your click on that page installs it. |
+| Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on the core's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
 | Run `adlc-next update` | A release, or a build of a branch. See below. |
 
 After an update, running OpenCode sessions switch to the new core on their next `adlc_next` call. You do not need to
 restart OpenCode. Only the first install needs a restart, because OpenCode loads the plugin only when it starts. In
 Claude Code, start a new session after an update.
 
-**The confirmation page.** It shows the executable, what it installs and how the core checks it. While a run is open
-in the session, agents cannot run `adlc-next update` themselves. Then use the page.
+**The confirmation page.** It shows the executable, what it installs and how the core checks it. It builds the exact
+commit that it shows. For a branch, a pull request or a local clone, it warns that the code may not be reviewed. For a
+local clone, it also lists the uncommitted files that the build leaves out.
 
 **`adlc-next update`.** In a terminal, it lets you pick one of the newest releases and asks before it installs.
 Without a terminal, such as in the agent's shell, it installs the release or branch that the command names, for

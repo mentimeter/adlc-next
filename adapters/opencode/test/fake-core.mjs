@@ -111,6 +111,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (mode === "staged-repeats" && r.op === "start") reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
+  if (mode === "capture" && r.op === "command") reply.text = JSON.stringify(r);
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
   if (mode === "session-titles" && r.op !== "tool-before") {

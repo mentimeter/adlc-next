@@ -537,6 +537,26 @@ impl Engine {
         announce: &mut dyn FnMut(ReplyBudget),
     ) -> Option<Result<Value, Refusal>> {
         match op {
+            "command" if obj.get("name").is_some_and(|name| name != "adlc-next") => Some(
+                match (
+                    obj.get("name").and_then(Value::as_str),
+                    obj.get("arguments"),
+                ) {
+                    (Some(crate::core_update::COMMAND), None | Some(Value::String(_))) => {
+                        let args = obj.get("arguments").and_then(Value::as_str);
+                        crate::core_update::command_text(args.unwrap_or_default())
+                            .map(|text| json!({"ok":true,"text":text}))
+                    }
+                    (Some(crate::core_update::COMMAND), Some(_)) => Err(bad_request(
+                        "`arguments` must be text.",
+                        "Pass the command's arguments as a string, or leave them out.",
+                    )),
+                    _ => Err(bad_request(
+                        "`name` must be adlc-next or adlc-next-update.",
+                        "Pass the name of the chat command that the owner typed, or leave it out for /adlc-next.",
+                    )),
+                },
+            ),
             "command" => Some(match obj.get("arguments") {
                 None => Ok(json!({"ok":true,"text":self.resume_text()})),
                 Some(Value::String(args)) if args.trim().is_empty() => {

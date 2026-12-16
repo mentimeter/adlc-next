@@ -61,3 +61,43 @@ test("a changed undo.mjs reaches the next hook call, and a broken one keeps the 
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("/adlc-next-update asks the core with op command, through the plugin code that is current", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-reload-command-"));
+  const closed = [];
+  const mock = t.mock.method(childProcess, "spawn", (bin, argv, opts) => {
+    const child = spawn(process.execPath, [fixture, "capture", "0", "0", "[]", ...argv], opts);
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const folder = {}, fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await loadPlugin(folder)).setup(fake.ctx);
+    assert.deepEqual((await fake.drive({ kind: "registered" })).commands, ["adlc-next", "adlc-next-update"]);
+    // The fake core answers with the request that it got, and the plugin sends that text as the prompt.
+    const asked = async text => {
+      const prompts = await fake.drive({ kind: "command", name: "adlc-next-update", text });
+      assert.equal(prompts.length, 1, JSON.stringify(prompts));
+      const { op, name, arguments: args } = JSON.parse(prompts[0].text);
+      return { op, name, arguments: args };
+    };
+    assert.deepEqual(await asked("pr 42"), { op: "command", name: "adlc-next-update", arguments: "pr 42" });
+
+    // New plugin code changes what the registered command does, without a new registration.
+    const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
+    const changed = code.replace('{ name: "adlc-next-update", arguments: prompt.text }', '{ name: "adlc-next-update", arguments: `new ${prompt.text}` }');
+    assert.notEqual(changed, code);
+    await writeFile(file, changed);
+    await pause();
+    assert.deepEqual(await asked("main"), { op: "command", name: "adlc-next-update", arguments: "new main" });
+  } finally {
+    fake.stop();
+    await cleanup?.();
+    await Promise.all(closed);
+    mock.mock.restore();
+    syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});

@@ -6392,8 +6392,8 @@ Doctor also reads the binary records that it does not write. Each record can sel
 [`undo.mjs`](../adapters/opencode/undo.mjs) beside it holds the logic of the plugin. A running OpenCode instance
 loads a changed `undo.mjs` without a restart, for example after doctor installs a new one:
 
-- The loader registers the OpenCode hooks, the `adlc_next` tool and the `/adlc-next` command once. Each of them
-  passes the call to the current copy of the logic.
+- The loader registers the OpenCode hooks, the `adlc_next` tool and the `/adlc-next` and `/adlc-next-update`
+  commands once. Each of them passes the call to the current copy of the logic.
 - Before a hook call, at most once a second, the loader compares the size and the modification time of `undo.mjs`.
   When they changed, it reads the file. When the SHA-256 of the file changed, it imports a new copy.
 - Each copy is a file with its own name in a private temporary folder that the loader makes. So the runtime never
@@ -6482,8 +6482,8 @@ For a package-managed binary, it uses the package manager when safe, or gives re
 
 These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
 `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
-`adlc-next/binary.json` and `commands/adlc-next.md` in that folder. `binary.json` holds the absolute path of the running
-core, as the OpenCode pin does.
+`adlc-next/binary.json`, `commands/adlc-next.md` and `commands/adlc-next-update.md` in that folder. `binary.json`
+holds the absolute path of the running core, as the OpenCode pin does.
 
 | Command | Claude Code adapter |
 |---|---|
@@ -6586,8 +6586,11 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
   after the answer changes nothing.
 - Without a terminal, update builds without the question.
 
-The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release or a
-main-branch build from chat, on the core's confirmation page (`confirm` kind `update-core`, §7.2). From another
+The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release, a
+build of `main` or another branch, a pull request of this repository or a local clone from chat. They type
+`/adlc-next-update` ("The chat command"), and the core's confirmation page shows the exact target (`confirm` kind
+`update-core`, §7.2). Only their click on that page installs it. Running OpenCode sessions then switch to the new core
+at their next request, without a restart. From another
 machine, the owner can sign the install of a release for the machine that holds a run, on the core's page in a chat
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
 another machine").
@@ -7504,7 +7507,7 @@ Each row has these fields:
 #### The chat command
 
 One command, `/adlc-next`, drives the core from the chat. Not built yet: after the final switch, the command is
-`/adlc`.
+`/adlc`. A second command, `/adlc-next-update`, installs a new core.
 
 | What the owner types | Effect |
 |---|---|
@@ -7512,6 +7515,25 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 | `/adlc-next` | Resumes the run of this branch. See the existing-work rule below. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
+| `/adlc-next-update [<target>]` | Opens the core's update page for the target (§7.2, "Core installs"). Starts no run. |
+
+`/adlc-next-update` takes one target. Without one, it names the newest release.
+
+| Target | `params` of the page |
+|---|---|
+| None, or `release` | `{"target":"release"}` |
+| `release v1.2.3` | `{"target":"release","tag":"v1.2.3"}` |
+| `main` | `{"target":"main"}` |
+| `branch <name>` | `{"target":"branch","branch":"<name>"}` |
+| `pr <number>`, also `pr #<number>` | `{"target":"pr","pr":<number>}` |
+| `local <absolute path>` | `{"target":"local","path":"<absolute path>"}`. The path can hold spaces. |
+
+- In OpenCode, the core supplies the command's text (§8, "The `command` reply"). The text tells the agent to call
+  `confirm` with kind `update-core` and these params, to show the page, and to report the result.
+- Other arguments refuse `bad-request`. The next action lists the targets.
+- Claude Code has no confirmation page. Its `/adlc-next-update` tells the agent to run `adlc-next update` with a
+  release or a branch in its shell (§7.1, "Update the core"). For a pull request or a local clone, it tells the owner
+  to use the command in an OpenCode chat of the repository.
 
 Existing work is a qualifying branch with commits that no run has checked. On such a branch:
 
@@ -9379,7 +9401,7 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 | Remove a stopped run's folder before a new run | None | `confirm` kind `remove-stopped-run` | A commit by hand: `git rm -r` of the folder, then `git commit` |
 | Delegate the run's signer key | None | `remote-decision` action `delegate` | `delegate --remote` |
 | Countersign a certificate | None | `remote-decision` action `countersign` | `countersign --remote` |
-| Update the core | None: the agent runs `adlc-next update` in its shell, as the owner asks (§7.1, "Update the core") | `confirm` kind `update-core`; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
+| Update the core | None: the agent runs `adlc-next update` in its shell, as the owner asks (§7.1, "Update the core") | `confirm` kind `update-core`, which `/adlc-next-update` opens; `remote-decision` action `update-core` | `adlc-next update` on a terminal; `update --remote` |
 | Let a step that did not run pass | `answer` `continue` to the `not-run-<step>` question. It writes no statement, and the gate still reports the step as not run | None | None |
 | Waive a step that did not run | None | None | `adlc-next approve --waive <step>`, which signs a waiver (§7.1, "Waive a step that did not run") |
 
@@ -9500,15 +9522,32 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
 
 Core installs (kind `update-core`, §7.1 "Update the core"):
 
-- `params` holds `target`: `release` or `main`, and nothing else but an optional `tag` for a release. A tag must be a
-  release tag such as `v1.2.3`. Without a tag, the newest release counts. Anything else refuses `bad-request`.
+- `params` holds `target` and the one field of that target. Any other field or value refuses `bad-request`.
+
+| `target` | Field | What the page installs |
+|---|---|---|
+| `release` | `tag`, optional: a release tag such as `v1.2.3` | That release. Without a tag, the newest release |
+| `main` | None | A build of the main branch's commit |
+| `branch` | `branch`, required: a branch name of letters, digits and `._/-` | A build of that branch's commit in this repository |
+| `pr` | `pr`, required: a pull request number | A build of the pull request's head commit |
+| `local` | `path`, required: the absolute path of a local clone | A build of the clone's `HEAD` commit |
+
+- Each build is `cargo install --locked --git <source> --rev <commit> adlc-core`, as for `adlc-next update <branch>`
+  (§7.1, "Update the core"). So a push or a new commit after the page changes nothing.
+- The source of `main`, `branch` and `pr` is this repository on GitHub. `gh` reads the commit.
+- A pull request must come from a branch of this repository. A pull request from a fork refuses `update-fork`. The
+  next action says to read its code, then install its commit by hand.
+- The source of `local` is a `file://` URL of the clone's git folder. Cargo fetches only committed objects, so the
+  build never holds uncommitted changes. A path that is not in a git clone, or a clone whose `HEAD` is not a
+  commit, refuses `update-failed`. A local build runs no `gh`.
 - The request reads the target and installs nothing. It refuses before a page in these cases:
 
 | Situation | Code |
 |---|---|
 | The core came from npm. The next action is the `npm install -g` command, which the agent runs in its shell | `update-npm` |
 | The release is the installed version, and the installed core is a release build | `update-current` |
-| `gh` or `cargo` fails, the release or its download is missing, or the platform is not macOS or Linux | `update-failed` |
+| `gh` or `cargo` fails, the release, branch, pull request or download is missing, the local path is not a clone with a commit, or the platform is not macOS or Linux | `update-failed` |
+| The pull request's head branch is in a fork | `update-fork` |
 
 The page is not the only route. The agent may run `adlc-next update` in its own shell for any target, an older
 release included (§7.1, "Update the core").
@@ -9518,7 +9557,13 @@ release included (§7.1, "Update the core").
 - For a release, the page shows the tag, the version, the download for this computer and the download's SHA-256 from
   the release's checksum files.
 - For `main`, the page shows the full commit, its time, and a warning that a branch build is not a release.
-- The page names each program that the install runs, `gh` and, when needed, `cargo` or `tar`. It shows each
+- For `branch`, `pr` and `local`, the page shows the branch, the pull request or the clone's path, the full commit and
+  its time. A warning line says that the build holds code that may not be reviewed, and that it is not a release.
+- For `local`, the page also lists the uncommitted files that the build leaves out: the first 20, then how many more.
+- After the install, the reply names the commit that was built. It says that running OpenCode instances switch to the
+  new core at their next request, without a restart.
+- The page names each program that the install runs: `gh`, except for a local build, and `cargo` or `tar` when
+  needed. It shows each
   program's path on PATH and its SHA-256. The install runs that path unresolved, because a rustup proxy or a BusyBox
   tool chooses what it does by its name.
 - The page shows the agent's reason on one line, labelled as the agent's words that the core did not check. Control
@@ -9540,13 +9585,15 @@ click then acts in this order:
 4. Under the lock, it refuses `update-stale` when the executable's SHA-256 changed after the page was shown, or when
    a named program's SHA-256 changed. It then runs each program by the path that the page named.
 5. For a release, it downloads and checks the file as `adlc-next update` does. The download's SHA-256 must also equal
-   the one on the page. For `main`, it builds exactly the shown commit, even if `main` moved.
-6. The new binary must report the release's version, or a `main` build of the shown commit.
+   the one on the page. For a build, it builds exactly the shown commit, even if the branch, the pull request or the
+   clone moved.
+6. The new binary must report the release's version, or a build of the shown branch and commit. A pull request build
+   names its head branch, or `pr-<number>` when the branch name has other characters. A local build names `local`.
 7. It replaces the binary as §7.1 says, from one read of the new file. That read must have the SHA-256 that was
    checked: the download's, the unpacked file's, or the build output's right after the build.
 8. It runs the new binary's `doctor`.
 
-A `main` build does not read settings from places that an agent writes:
+A build from the page does not read settings from places that an agent writes:
 
 - It runs in the install's private temporary folder, not in the worktree, so no `rust-toolchain.toml` there applies.
 - It sets `RUSTUP_TOOLCHAIN=stable` and a new `CARGO_HOME` in that folder. A cached checkout or a cargo config of the
@@ -13228,12 +13275,15 @@ start" below. The adapter has these duties:
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
-| Supply the command text | `command` | The text of `/adlc-next` |
+| Supply the command text | `command`, with `name` `adlc-next-update` for that command | The text of `/adlc-next` or `/adlc-next-update` |
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 | Under Claude Code, forward each completed `AskUserQuestion` call | `adlc-next hook post-tool-use` with the hook input | Text for the agent, or nothing |
 
 #### The `command` reply
 
+- Without `name`, or with `name` `adlc-next`, the reply is the text of `/adlc-next`. With `name` `adlc-next-update`, it
+  is the text of `/adlc-next-update` ("The chat command"). It has no `request`, and it leaves the session's saved
+  text as it is. Any other `name` refuses `bad-request`.
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
   as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
