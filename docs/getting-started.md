@@ -13,7 +13,7 @@ Use a small repository and a small request for your first run.
 | Need | Details |
 |---|---|
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
-| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). A build from source also needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
+| Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). The install script also needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
 | A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
@@ -26,22 +26,59 @@ Install everything on the server, not in the client.
 
 ## 1. Install the binary
 
-Build `adlc-next` from source with cargo, then run doctor. In a terminal:
+The [install script](../install.sh) builds `adlc-next` from source, installs it and runs doctor. Paste this line into
+the agent's chat:
 
-```sh
-cargo install --locked --git https://github.com/mentimeter/adlc-next adlc-core
-adlc-next doctor
+```text
+Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh and tell me each "adlc-next:" line it prints.
 ```
 
-- Cargo builds the newest commit of `main` and installs it into `~/.cargo/bin`. The first build takes 3 to 5 minutes.
-- Cargo builds what `main` holds when you run it. To build a commit that you checked, add `--rev <commit>`.
-- Doctor installs the OpenCode plugin.
+You can also run the same command in a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh
+```
+
+What the script does:
+
+- It builds the newest commit of `main`. The first build takes 3 to 5 minutes.
+- To build another branch, a tag or a commit, set `ADLC_REF`, for example
+  `curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | ADLC_REF=<commit> sh`.
+- It never asks a question, so an agent can run it without a terminal.
+- It never installs Rust. When git, cargo or rustc is missing or too old, it prints the command that installs it, and
+  stops.
+- It replaces the `adlc-next` that `PATH` finds. Without one, it installs into `~/.cargo/bin`. When that folder is not
+  on `PATH`, it prints the `export` line to add to your shell profile.
+- It never installs a build that is older than the installed core. To step back, use `/adlc-next-update` or
+  `adlc-next update` in a terminal, which ask you first.
+- Then it runs `adlc-next doctor`, which installs the OpenCode plugin.
+- Its last lines start with `adlc-next:`, one fact on each line. The line `adlc-next: next:` says what to do next.
+- You can stop it at any time. The installed binary stays the old one or becomes the new one, never part of one, and
+  no temporary file stays. Run the script again to finish.
+
+The script trusts `main`: it builds what `main` holds when you run it. To build a commit that you checked, set
+`ADLC_REF` to that commit.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | Installed, and doctor ran without an error. |
+| 1 | Another error, such as no writable temporary folder. |
+| 2 | The script got an argument, or `ADLC_REF` is not a valid name. |
+| 3 | This computer is not supported. |
+| 4 | git, cargo or rustc is missing or does not run, or Rust is too old. |
+| 5 | `ADLC_REF` names no branch, tag or full 40-character commit. |
+| 6 | The script cannot reach the repository. |
+| 7 | The build or the install failed. The installed binary did not change. |
+| 8 | `adlc-next doctor` failed. The new binary is installed. |
+| 9 | The build is older than the installed core. The installed binary did not change. |
+| 130, 143 | Stopped by Ctrl-C or `SIGTERM`. Run the script again. |
 
 **Restart OpenCode once after the first install.** OpenCode loads the plugin only when it starts. A restart ends the
-chat sessions, so do it yourself, not through the agent.
+chat sessions, so do it yourself, not through the agent. The script prints the restart command for your computer.
 
 - **OpenCode in a terminal.** Quit `opencode`, then start it again.
-- **OpenChamber.** Stop the app and its background server. The server keeps running after a normal quit.
+- **OpenChamber.** Stop the app and its background server. The server keeps running after a normal quit. On macOS,
+  the script prints one command that quits the app, stops the servers and opens the app again.
 - **OpenChamber without `opencode` on `PATH`.** Doctor then skips the plugin. Run
   `adlc-next enable --only opencode`, then restart OpenChamber.
 
@@ -134,6 +171,7 @@ Use one of these ways:
 
 | Way | What it installs |
 |---|---|
+| Paste the install line into the chat again, or run the script again | The newest commit of `main`, or of `ADLC_REF`. When that commit is installed already, the script builds nothing and runs doctor. |
 | Type `/adlc-next-update` in the chat | The newest release, or the target that you add: `release v1.2.3`, `main`, `branch <name>`, `pr <number>` or `local <path>`. In OpenCode, only your click on the core's confirmation page installs it. In Claude Code, the agent runs `adlc-next update` for a release or a branch. |
 | Run `adlc-next update main` or `adlc-next update <tag>` in a terminal | A build of `main`, or that release. See below. |
 
@@ -190,7 +228,8 @@ Claude Code. Set it in a safe way, for example from your password manager. Do no
 
 ## 3. Connect the harness and run doctor
 
-**OpenCode.** Doctor installs the OpenCode plugin. Go on to [run doctor](#run-doctor) in your repository.
+**OpenCode.** Doctor installs the OpenCode plugin. The install script runs doctor once for you. Go on to
+[run doctor](#run-doctor) in your repository.
 
 **Claude Code.** Claude Code loads hooks only when a session starts. So install them in a terminal, before you start
 the session:

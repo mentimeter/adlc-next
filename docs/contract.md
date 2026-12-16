@@ -6863,6 +6863,30 @@ with `adlc-next:`. The `update-older` refusal then names its code: `adlc-next: u
 | The installed folder is not writable | Make it writable, or install in a folder you own |
 | Windows | Build from source |
 
+**Install script.** [install.sh](../install.sh) at the repository root installs or updates the core without a question
+and without a terminal. An agent can run it.
+
+- It builds the newest commit of `main`, or of `ADLC_REF` (a branch, a tag or a full commit). It reads that commit with
+  `git ls-remote` first, then builds it with `cargo install --locked --git <repository> --rev <commit> adlc-core`, as a
+  branch build does.
+- It needs `git`, `cargo` and a `rustc` at least as new as the workspace's `rust-version`. It never installs Rust: it
+  names the `rustup` command and exits.
+- It replaces the `adlc-next` that `PATH` finds when that is a regular file it can write. Otherwise it installs into
+  the `bin` folder of `CARGO_HOME`. When that commit is already installed, it does not build.
+- It never installs a build that is older than the installed core, in the order of the run's writer (§13). Nobody
+  confirms a step back without a terminal, as with `update-older` above. The next action names
+  `/adlc-next-update` and `adlc-next update` in a terminal.
+- Then it runs `adlc-next doctor`. Each of its own lines starts with `adlc-next:`. The last one, `adlc-next: next: …`,
+  asks for one OpenCode restart only when doctor printed `plugin: installed` or `plugin: updated, restart OpenCode
+  once`.
+- A stop at any point leaves the old binary or the new one, never part of one, and no temporary file:
+  - All of its code runs from one function that its last line calls. A download that stops early runs nothing.
+  - It builds into a temporary folder. It copies the new binary beside the installed one and renames it over it.
+  - On `SIGINT` or `SIGTERM` it removes its temporary folder and the staged copy, and exits 130 or 143.
+- Exit codes: 0 installed, 1 other error, 2 usage, 3 unsupported computer, 4 toolchain missing or too old, 5 ref not
+  found, 6 repository unreachable, 7 build or install failed (the installed binary did not change), 8 doctor failed
+  (the new binary is installed), 9 the build is older than the installed core (the installed binary did not change).
+
 **Version line.** A build without a build commit prints `adlc-next <version>`. A branch build prints:
 
 `adlc-next <version> (<branch> <short commit>, <YYYY-MM-DD HH:MM> <zone>)`

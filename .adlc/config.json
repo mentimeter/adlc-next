@@ -9,7 +9,8 @@
           ".github/scripts/**",
           ".github/workflows/pr-intake.yml",
           ".github/ISSUE_TEMPLATE/**",
-          "CONTRIBUTING.md"
+          "CONTRIBUTING.md",
+          "install.sh"
         ],
         "command": "node .github/scripts/run-tests.ts"
       },

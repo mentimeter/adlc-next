@@ -29,7 +29,8 @@ fn repository_config_is_accepted_by_every_reader() {
         ".github/scripts/**",
         ".github/workflows/pr-intake.yml",
         ".github/ISSUE_TEMPLATE/**",
-        "CONTRIBUTING.md"
+        "CONTRIBUTING.md",
+        "install.sh"
     ]);
     let scripts: Vec<_> = scopes
         .iter()
@@ -142,11 +143,20 @@ fn repository_config_is_accepted_by_every_reader() {
             ".github/workflows/pr-intake.yml".into(),
             ".github/ISSUE_TEMPLATE/bug_report.yml".into(),
             "CONTRIBUTING.md".into(),
+            "install.sh".into(),
         ],
     )
     .unwrap()
     .unwrap();
     assert_eq!(scripts.command, "node .github/scripts/run-tests.ts");
+    let installer = select_test_command(
+        &root,
+        adlc_packs::config::At::Worktree,
+        &["install.sh".into()],
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(installer.command, "node .github/scripts/run-tests.ts");
     for files in [
         vec![".github/workflows/ci.yml".into()],
         vec!["Cargo.toml".into()],
