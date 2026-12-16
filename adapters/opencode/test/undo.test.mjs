@@ -206,7 +206,7 @@ test("two plugin copies that share storage follow every title without a false lo
   for (const row of ["a stale memory", "a live title applied before its record"]) {
     const f = fixture(), other = sessionTitles(f.ctx, new AbortController().signal);
     await f.ctx.session.update({ sessionID: "session", title: "Run · plan" });
-    await f.ctx.storage.set(key, { title: "Run · plan", run: "run-a", previous: "Original title", grace: 0 });
+    await f.ctx.storage.set(key, { title: "Run · plan", run: "run-a", previous: "Original title" });
     other.apply("session", "Run · build", "run-a");
     await settle();
     if (row === "a stale memory") {

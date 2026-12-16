@@ -45,9 +45,10 @@ or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-
 - **At plan approval**, the agent writes the core's plan text once, and the plugin opens the spec. The agent then
   asks the core's one-line approval prompt. The plugin forwards the answer to `adlc-next approve --chat`, with the
   nonces that the core issued before that prompt opened. The core decides what the answer means.
-- **For session titles**, the plugin sets the title that the core supplies. If you rename a session after the first
-  30 seconds, the plugin keeps your title. While a `done` call runs its checks for longer than 5 seconds, the plugin
-  asks for `status` every 10 seconds and shows the running check in the title, such as `P4 Build · Mutation 4/14`.
+- **For session titles**, the plugin sets the title that the core supplies. If you rename the session after that, the
+  plugin keeps your title for the rest of the run. While a `done` call runs its checks for longer than 5 seconds, the
+  plugin asks for `status` every 10 seconds and shows the running check in the title, such as
+  `P4 Build · Mutation 4/14`. To turn titles off, run `adlc-next settings set session.titleRule ""`.
 
 ### When the core is not available
 
