@@ -1095,8 +1095,8 @@ impl Engine {
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "mutation" if adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some((
-                "Mutation stopped before its first mutant so you can decide how to proceed.",
-                "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged.",
+                "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
+                "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged. The next pause comes when the run takes one more limit beyond the estimate.",
             )),
             _ => None,
         }

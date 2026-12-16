@@ -1877,6 +1877,23 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
 /// Each pending mutant counts at the mean time of the mutants that this result finished.
 /// Before any finished, it counts at the selected baseline, which leaves out the rebuild.
 pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> String {
+    let (total, each, basis) = remaining_ms(result, pending);
+    // The work after the mutants keeps a 60 s reserve in each call.
+    let per_call = u64::try_from(budget.as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(60_000)
+        .max(1);
+    format!(
+        " Estimated time left: about {} min for {pending} pending mutants at about {} s each ({basis}), over about {} more done calls.",
+        total.div_ceil(60_000).max(1),
+        each.div_ceil(1000),
+        total.div_ceil(per_call).max(1)
+    )
+}
+
+/// The time left for `pending` mutants, as [`estimate`] counts it: the total, the time of
+/// each, and what that time comes from.
+fn remaining_ms(result: &Value, pending: usize) -> (u64, u64, String) {
     let finished = result["mutants"]
         .as_array()
         .into_iter()
@@ -1905,17 +1922,10 @@ pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> Stri
             format!("the mean of {} finished mutants", finished.len()),
         )
     };
-    let total = each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX));
-    // The work after the mutants keeps a 60 s reserve in each call.
-    let per_call = u64::try_from(budget.as_millis())
-        .unwrap_or(u64::MAX)
-        .saturating_sub(60_000)
-        .max(1);
-    format!(
-        " Estimated time left: about {} min for {pending} pending mutants at about {} s each ({basis}), over about {} more done calls.",
-        total.div_ceil(60_000).max(1),
-        each.div_ceil(1000),
-        total.div_ceil(per_call).max(1)
+    (
+        each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX)),
+        each,
+        basis,
     )
 }
 
@@ -1955,6 +1965,98 @@ fn baseline_of(result: &Value) -> (u64, bool) {
         Some(ms) => (ms, true),
         None => (result["switchedBaselineMs"].as_u64().unwrap_or(0), false),
     }
+}
+
+const MS_PER_MINUTE: u64 = 60_000;
+
+/// The runaway pause of one call that reaches the mutants (contract, "Mutation: runaway
+/// pause"). All times are wall-clock milliseconds of the cache key, over all its calls.
+struct Runaway {
+    /// The limit: `mutation.runawayMinutes`, or two step budgets.
+    limit_ms: u64,
+    /// The wall time that the key may reach before the next pause, once a call checked it.
+    allowed_ms: Option<u64>,
+    /// The wall time that the key has spent, this call's included.
+    spent_ms: u64,
+    /// The baseline time of each pending mutant, added up.
+    estimate_ms: u64,
+}
+
+impl Runaway {
+    /// The refusal that pauses the run, or `None`. Either way, `result` gets the wall time that
+    /// the key may reach before the next pause: the time spent, the time that the estimate
+    /// leaves and one more limit.
+    fn check(&self, result: &mut Value, budget: Duration) -> Option<PackError> {
+        let mutants = result["mutants"].as_array().cloned().unwrap_or_default();
+        let total = mutants.len();
+        let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
+        let left_ms = remaining_ms(result, pending).0;
+        let (pause, projected_ms) = match self.allowed_ms {
+            // The first check of the key: the estimate decides.
+            None => (
+                self.limit_ms == 0 || self.estimate_ms > self.limit_ms,
+                self.estimate_ms,
+            ),
+            // A later call: the wall time decides. A limit of 0 asked before the first
+            // mutant, and asks no more.
+            Some(allowed) => (self.limit_ms > 0 && self.spent_ms >= allowed, left_ms),
+        };
+        result["runawayAllowedMs"] = json!(
+            self.spent_ms
+                .saturating_add(projected_ms.max(left_ms))
+                .saturating_add(self.limit_ms)
+        );
+        if !pause {
+            return None;
+        }
+        let minutes = |ms: u64| ms.div_ceil(MS_PER_MINUTE);
+        let limit_minutes = self.limit_ms as f64 / MS_PER_MINUTE as f64;
+        let progress = if self.allowed_ms.is_none() {
+            format!(
+                "Mutation paused before running {pending} pending mutants. Estimated time: {} min; limit: {limit_minutes:.2} min.",
+                minutes(self.estimate_ms)
+            )
+        } else {
+            format!(
+                "Mutation paused after about {} min of wall time, with {} of {total} mutants done and {pending} pending; limit: {limit_minutes:.2} min beyond the estimate.",
+                minutes(self.spent_ms),
+                total - pending
+            )
+        };
+        Some(
+            PackError::new(
+                format!(
+                    "{progress}{}{}",
+                    slow_reasons(result),
+                    estimate(result, pending, budget)
+                ),
+                "Decide whether the estimated time is acceptable before retrying.",
+            )
+            .with_cause(RUNAWAY_CAUSE),
+        )
+    }
+}
+
+/// Why the paths that choose the tests of a mutant were not used, each with its fix, for the
+/// runaway pause. Empty when every path was used or none was tried.
+fn slow_reasons(result: &Value) -> String {
+    let mut text = String::new();
+    if result["switched"]["status"] == "unavailable"
+        && let Some(note) = result["switched"]["note"].as_str()
+    {
+        text.push_str(&format!(" Switched build not used: {note}"));
+    }
+    for (command, record) in result["coverage"].as_object().into_iter().flatten() {
+        if record["status"] == "unavailable"
+            && let Some(note) = record["note"].as_str()
+        {
+            text.push_str(&format!(" Covering tests not used for `{command}`: {note}"));
+        }
+    }
+    if let Some(reason) = result["relatedUnavailable"].as_str() {
+        text.push_str(&format!(" Related tests unavailable: {reason}."));
+    }
+    text
 }
 
 pub(crate) fn pending_result(
@@ -2930,6 +3032,11 @@ fn mutation_check(
             && cached
                 .as_ref()
                 .is_some_and(|saved| saved["classicNeeded"] == true);
+        // The wall time that the runaway pause allows this key, from an earlier call.
+        let runaway_allowed = cached
+            .as_ref()
+            .filter(|_| reuse)
+            .and_then(|saved| saved["runawayAllowedMs"].as_u64());
         let mut value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":classic.as_ref().map(|b| b.took.as_millis()),
@@ -2938,7 +3045,8 @@ fn mutation_check(
             "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
-            "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed
+            "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
+            "runawayAllowedMs":runaway_allowed
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
@@ -2981,6 +3089,8 @@ fn mutation_check(
         };
         value["switched"] = switched_record.clone();
         if let switched::Stages::Cut { stage, advanced } = stages {
+            // The time of the stages counts toward the wall time of the key.
+            value["ms"] = json!(elapsed_ms());
             adlc_mutator::save(&state, &value).map_err(engine_error)?;
             crate::trace::cause("mutants-pending");
             let mut error = PackError::new(
@@ -3019,46 +3129,6 @@ fn mutation_check(
         // baseline on the switched copy. Only the switched build decides with it.
         let switched_baseline = switched::baseline_ms(&switched_record);
         value["switchedBaselineMs"] = json!(switched_baseline);
-        let pending = generated.mutants.len() - completed_before;
-        if !reuse && pending > 0 {
-            const MS_PER_MINUTE: u128 = 60_000;
-            let limit_ms = runaway_minutes.map_or_else(
-                || 2 * crate::steps::step_budget(ctx.top, ctx.run_dir).as_millis(),
-                |minutes| u128::from(minutes) * MS_PER_MINUTE,
-            );
-            let fallback_ms = baseline_of(&value).0;
-            let estimate_ms: u128 = generated
-                .mutants
-                .iter()
-                .filter(|mutant| mutant.outcome == "pending")
-                .map(|mutant| {
-                    let baseline = prepared
-                        .related
-                        .get(&mutant.file)
-                        .and_then(|command| related_baselines[command]["baselineMs"].as_u64())
-                        .unwrap_or(fallback_ms);
-                    u128::from(baseline)
-                })
-                .sum();
-            if limit_ms == 0 || estimate_ms > limit_ms {
-                value["ms"] = json!(elapsed_ms());
-                adlc_mutator::save(&state, &value).map_err(engine_error)?;
-                let estimate_minutes = estimate_ms.div_ceil(MS_PER_MINUTE);
-                let limit_minutes = limit_ms as f64 / MS_PER_MINUTE as f64;
-                let related = value["relatedUnavailable"]
-                    .as_str()
-                    .map_or_else(String::new, |reason| {
-                        format!(" Related tests unavailable: {reason}.")
-                    });
-                return Err(PackError::new(
-                    format!(
-                        "Mutation paused before running {pending} pending mutants. Estimated time: {estimate_minutes} min; limit: {limit_minutes:.2} min.{related}"
-                    ),
-                    "Decide whether the estimated time is acceptable before retrying.",
-                )
-                .with_cause(RUNAWAY_CAUSE));
-            }
-        }
         let limit = match &classic {
             Some(baseline) => timeout(baseline.took),
             None => timeout(Duration::from_millis(switched_baseline.unwrap_or(0))),
@@ -3118,6 +3188,39 @@ fn mutation_check(
         let subsets = coverage::subsets(&prepared, &command, &unswitched, &key, &coverage);
         value["coverage"] = json!(coverage);
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
+        // The runaway pause: the first call that reaches the mutants checks the estimate, and
+        // each later call the wall time of the key (contract, "Mutation: runaway pause").
+        if generated.mutants.iter().any(|m| m.outcome == "pending") {
+            let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);
+            let estimate_ms = generated
+                .mutants
+                .iter()
+                .filter(|mutant| mutant.outcome == "pending")
+                .map(|mutant| {
+                    prepared
+                        .related
+                        .get(&mutant.file)
+                        .and_then(|command| related_baselines[command]["baselineMs"].as_u64())
+                        .unwrap_or(baseline_of(&value).0)
+                })
+                .fold(0u64, u64::saturating_add);
+            value["mutants"] = serde_json::to_value(&generated.mutants).expect("mutants JSON");
+            let runaway = Runaway {
+                limit_ms: runaway_minutes.map_or_else(
+                    || 2 * u64::try_from(budget.as_millis()).unwrap_or(u64::MAX / 2),
+                    |minutes| minutes.saturating_mul(MS_PER_MINUTE),
+                ),
+                allowed_ms: value["runawayAllowedMs"].as_u64(),
+                spent_ms: elapsed_ms(),
+                estimate_ms,
+            };
+            let paused = runaway.check(&mut value, budget);
+            value["ms"] = json!(elapsed_ms());
+            adlc_mutator::save(&state, &value).map_err(engine_error)?;
+            if let Some(paused) = paused {
+                return Err(paused);
+            }
+        }
         let recorded_before = generated
             .mutants
             .iter()
@@ -3446,6 +3549,9 @@ mod name_tests;
 
 #[cfg(test)]
 mod explained_tests;
+
+#[cfg(test)]
+mod runaway_tests;
 
 #[cfg(all(test, unix))]
 mod coverage_tests;

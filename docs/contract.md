@@ -3202,23 +3202,43 @@ not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_save
 
 #### Mutation: runaway pause
 
-A fresh mutation run with pending mutants pauses before its first mutant if the estimate exceeds the limit. The
-estimate adds the passing related baseline time for each pending mutant that has one. For each other pending mutant,
-it uses `baselineMs`, or `switchedBaselineMs` if the classic baseline did not run.
+The runaway pause keeps a slow mutation run from going on for hours without the owner. It counts the wall time of the
+cache key over all its calls: `ms` in `result.json`, which a call that the budget cuts in a stage of the switched build
+also adds to.
+
+- **The first check.** The first call of a cache key that reaches the mutants checks the estimate. This holds also when
+  an earlier call of the key ran only the stages of the switched build. It pauses when the estimate exceeds the limit.
+  The estimate adds the passing related baseline time for each pending mutant that has one. For each other pending
+  mutant, it uses `baselineMs`, or `switchedBaselineMs` if the classic baseline did not run.
+- **The wall-time cap.** Each check saves `runawayAllowedMs`: the wall time spent, the time that the estimate of
+  "Mutation: progress and tries" leaves, and one more limit. The first check takes the larger of the two estimates. A
+  later call of the key pauses when the wall time spent reaches `runawayAllowedMs`.
+- The checks run after the covering-tests measurement and before the first mutant of the call.
 
 The limit defaults to two step budgets (50 minutes with the default step budget). The repository can set
 [`mutation.runawayMinutes`](configuration.md#other-repository-settings) at the run base to a whole number from 0 to
-1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero.
+1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero, and then sets no
+wall-time cap.
 
-The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. The message
-names the pending count, estimated minutes, the limit and, when known, why related tests were unavailable. The refusal
-adds no try and opens `handover-mutation` with `retry` and `stop` at once.
+The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. No mutated
+file is left in the tree. The message names:
 
-`retry` continues the saved run without repeating the pause or the passing classic baseline. A new cache key, such as
-one from changed files, a different selected test command or a new binary, can pause again.
+- the pending count and, at the first check, the estimated minutes; at a later check, the minutes spent and the count
+  of mutants done,
+- the limit,
+- why each path that chooses the tests of a mutant was not used, with its fix: the `note` of a switched build that is
+  not used, the `note` of each unavailable covering-tests record, such as the one that names
+  `rustup component add llvm-tools` for missing coverage tools, and why related tests were unavailable,
+- the estimate of the time left, as "Mutation: progress and tries" gives it.
+
+The refusal adds no try and opens `handover-mutation` with `retry` and `stop` at once. `retry` continues the saved run
+without repeating the passing classic baseline. The next pause comes only at the new `runawayAllowedMs`. A new cache
+key, such as one from changed files, a different selected test command or a new binary, checks the estimate again.
 
 The pinning tests are `mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long` in
-[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+`the_runaway_pause_checks_the_estimate_once_and_then_the_wall_time_of_the_key` in
+[`runaway_tests.rs`](../crates/adlc-packs/src/mutation/runaway_tests.rs) and
 `a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try` in
 [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
