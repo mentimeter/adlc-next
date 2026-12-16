@@ -770,11 +770,28 @@ fn signal_start_local_exclude_vectors() {
         r.commit_all();
         std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
         let before = r.repo.join(case.str("before"));
-        std::fs::create_dir_all(before.parent().unwrap()).unwrap();
-        std::fs::write(&before, "owner file\n").unwrap();
+        let kind = case.str("kind");
+        if kind.starts_with("local-nested-") {
+            std::fs::create_dir_all(&before).unwrap();
+            signing_fixture::git(&before, &["init", "--quiet"]);
+            signing_fixture::git(&before, &["config", "user.name", "Test"]);
+            signing_fixture::git(&before, &["config", "user.email", "test@example.invalid"]);
+            std::fs::write(before.join("entry.txt"), "seed\n").unwrap();
+            signing_fixture::git(&before, &["add", "entry.txt"]);
+            signing_fixture::git(
+                &before,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Seed"],
+            );
+        } else {
+            std::fs::create_dir_all(before.parent().unwrap()).unwrap();
+            std::fs::write(&before, "owner file\n").unwrap();
+        }
         let expect = case.get("expect");
         let started = r.call(&["start", "Edit README.md"]);
-        if case.str("kind") == "local-run-file" {
+        if matches!(
+            kind,
+            "local-run-file" | "local-nested-run-file" | "local-nested-unexcluded"
+        ) {
             assert_eq!(started["refusal"]["code"], expect["code"], "{}", case.at());
             let message = started["refusal"]["message"].as_str().unwrap();
             assert!(
@@ -782,6 +799,10 @@ fn signal_start_local_exclude_vectors() {
                 "{}: {started}",
                 case.at()
             );
+            if let Some(next_includes) = expect.get("nextIncludes").and_then(Value::as_str) {
+                let next = started["refusal"]["next"].as_str().unwrap();
+                assert!(next.contains(next_includes), "{}: {started}", case.at());
+            }
             assert!(
                 !r.repo.join(".git/adlc-next/runs").exists(),
                 "{}",
@@ -790,7 +811,7 @@ fn signal_start_local_exclude_vectors() {
             continue;
         }
         assert_eq!(started["ok"], true, "{}: {started}", case.at());
-        if case.str("kind") == "local-accept" {
+        if matches!(kind, "local-accept" | "local-nested-accept") {
             assert!(
                 started["notice"]
                     .as_str()
@@ -799,12 +820,29 @@ fn signal_start_local_exclude_vectors() {
                 "{}: {started}",
                 case.at()
             );
+            if kind == "local-nested-accept" {
+                let id = started["run"].as_str().unwrap();
+                std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+                r.commit_all();
+                let done = r.call(&["done"]);
+                assert_eq!(done["ok"], true, "{}: {done}", case.at());
+                assert_eq!(r.saved(id)["signals"], json!([]), "{}", case.at());
+            }
             continue;
         }
         std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
         r.commit_all();
-        let after = r.repo.join(case.str("after"));
-        std::fs::write(&after, "changed after start\n").unwrap();
+        if kind == "local-nested-changed" {
+            std::fs::write(before.join("entry.txt"), "updated\n").unwrap();
+            signing_fixture::git(&before, &["add", "entry.txt"]);
+            signing_fixture::git(
+                &before,
+                &["commit", "--quiet", "--no-gpg-sign", "-m", "Update"],
+            );
+        } else {
+            let after = r.repo.join(case.str("after"));
+            std::fs::write(&after, "changed after start\n").unwrap();
+        }
         let done = r.call(&["done"]);
         assert_eq!(
             done["refusal"]["code"],
@@ -818,15 +856,17 @@ fn signal_start_local_exclude_vectors() {
             "{}: {done}",
             case.at()
         );
-        if case.str("kind") == "local-new" {
+        if kind == "local-new" {
             assert!(
                 !message.contains(case.str("before")),
                 "{}: {done}",
                 case.at()
             );
-            std::fs::remove_file(&after).unwrap();
+            std::fs::remove_file(r.repo.join(case.str("after"))).unwrap();
+        } else if kind == "local-nested-changed" {
+            signing_fixture::git(&before, &["reset", "--hard", "--quiet", "HEAD~1"]);
         } else {
-            std::fs::write(&after, "owner file\n").unwrap();
+            std::fs::write(r.repo.join(case.str("after")), "owner file\n").unwrap();
         }
         let done = r.call(&["done"]);
         assert_ne!(
@@ -836,7 +876,7 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 6 } else { 5 });
+    assert_eq!(ran, if cfg!(unix) { 10 } else { 9 });
 }
 
 #[test]

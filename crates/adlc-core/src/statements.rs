@@ -497,6 +497,8 @@ fn explain(baseline: Option<&crate::ignore_baseline::Baseline>, path: &str) -> S
     baseline.map_or_else(|| path.to_owned(), |baseline| baseline.explain(path))
 }
 
+const START_NESTED_REPO_NEXT: &str = "Move the nested repository out of the checkout, or add its folder to `.git/info/exclude`, then retry. `git stash` does not save nested repositories.";
+
 fn clean_paths(
     step: &str,
     hidden: Vec<String>,
@@ -523,6 +525,11 @@ fn clean_paths(
     if changed.is_empty() {
         return Ok(());
     }
+    let next = if step == "start" && changed.iter().any(|path| path.ends_with('/')) {
+        START_NESTED_REPO_NEXT
+    } else {
+        next
+    };
     let changed: Vec<String> = changed.iter().map(|path| explain(baseline, path)).collect();
     Err(Refusal::new(
         "uncommitted-changes",
