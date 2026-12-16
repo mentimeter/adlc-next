@@ -290,6 +290,14 @@ impl Engine {
             "The new test must fail on the run's starting tree. It may already pass at HEAD.";
         if late_test_first {
             instruction = format!("{PROOF_TREE} {instruction}");
+        } else if step == "test-first"
+            && crate::signals::no_test_proof(&repo.top, st, &state_dir)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            // No production code changed: the core never asks for a test that fails on purpose.
+            instruction = crate::build_steps::NO_TEST_PROOF_INSTRUCTION.into();
         }
         let question_prompt = (step == "questions").then(|| question_prompt(st)).flatten();
         let question_page = (step == "questions")

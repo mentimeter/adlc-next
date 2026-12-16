@@ -208,6 +208,10 @@ pub(crate) fn request(
         &reopen::github_snapshot,
         &Source::Terminal(&mut NoPrompt),
     )?;
+    // The page binds the certified head, so it cannot adopt commits made after it.
+    if !checked.adopted.is_empty() {
+        return Err(reopen::adoption_needs_words(checked.adopted.len()));
+    }
     let round = checked.rounds + 1;
     let branch = shown(st.branch.as_deref().unwrap_or("(detached)"), FIELD);
     let mut detail = format!(

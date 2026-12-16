@@ -2554,12 +2554,13 @@ fn turn_ended_stops_after_three_nudges_per_step() {
     assert!(turn(&e, "s-1")["nudge"].is_null());
 }
 /// A turn end is no `done` try, also after a restarted serve loads the run again. The handover
-/// after the spent reminders names reminders, never tries.
+/// after the spent reminders names reminders, never tries. The agent did call done, so the
+/// handover shows the refusal that it got.
 #[test]
 fn ended_turns_after_one_counted_refusal_add_no_try() {
     let (repo, e) = engine();
     started(&e);
-    counted_plan_refusal(&e);
+    let refused = counted_plan_refusal(&e);
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
     let e = Engine::new(repo.path.clone(), steps::builtin());
     spend_nudges(&e);
@@ -2577,9 +2578,13 @@ fn ended_turns_after_one_counted_refusal_add_no_try() {
     assert_eq!(question["options"], json!(["retry", "stop"]));
     let text = question["text"].as_str().unwrap();
     assert!(
-        text.contains("after 3 reminders without calling done"),
+        text.starts_with("The agent called done at step `plan` and the core refused it. Then the agent ended its turn 3 times without another try."),
         "{text}"
     );
+    assert!(!text.contains("without calling done"), "{text}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    let first = message.lines().next().unwrap();
+    assert!(text.contains(first), "{first}\n{text}");
     assert!(!text.contains("tries"), "{text}");
     assert_eq!(ask(&e, "s-1", "status", json!({}))["flail"]["count"], 1);
 }

@@ -275,7 +275,7 @@ fn dispatch(brief: &'static str) -> Option<Dispatch> {
 fn test_first(ctx: &CheckCtx) -> Outcome {
     check(ctx, "test-first", |pack| {
         // The statement may only attach proof from this check, not an earlier attempt.
-        for name in ["base-proof.json"] {
+        for name in ["base-proof.json", NO_TEST_PROOF_FILE] {
             if let Err(error) = std::fs::remove_file(ctx.state_dir.join(name))
                 && error.kind() != std::io::ErrorKind::NotFound
             {
@@ -288,7 +288,23 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
         let (base, advanced) =
             match crate::signals::minimal_test_base(ctx.top, ctx.run, ctx.state_dir) {
                 Ok(Some(base)) => base,
-                Ok(None) => return steps::test_first(pack),
+                Ok(None) => {
+                    // After a build that changed no production code, no failing test is
+                    // needed (contract §6, "`test-first` after `build`").
+                    let proof = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+                        .and_then(|st| crate::signals::no_test_proof(ctx.top, &st, ctx.state_dir));
+                    return match proof {
+                        Ok(Some(reason)) => match steps::test_first_without_proof(pack) {
+                            Verdict::Pass => save_no_test_proof(ctx, &reason),
+                            other => other,
+                        },
+                        Ok(None) => steps::test_first(pack),
+                        Err(refusal) => Verdict::NotReady {
+                            message: refusal.message,
+                            next: refusal.next,
+                        },
+                    };
+                }
                 Err(refusal) => {
                     return Verdict::NotReady {
                         message: refusal.message,
@@ -309,6 +325,27 @@ fn test_first(ctx: &CheckCtx) -> Outcome {
             },
         }
     })
+}
+
+/// The run file that records why a `test-first` after `build` needed no failing test. The
+/// `test-first` statement attaches it as `no-test-proof` evidence.
+pub(crate) const NO_TEST_PROOF_FILE: &str = "no-test-proof.json";
+
+/// The schema of the `no-test-proof` evidence.
+pub(crate) const NO_TEST_PROOF_SCHEMA: &str = "adlc.no-test-proof/1";
+
+/// The `test-first` instruction when the run changed no production code after its build.
+pub const NO_TEST_PROOF_INSTRUCTION: &str = "The build changed no production code, so no failing test is needed. Do not dispatch the builder and do not write a test that fails on purpose. Call done: the core checks the diff and records why no test proof is needed.";
+
+fn save_no_test_proof(ctx: &CheckCtx, reason: &str) -> Verdict {
+    let record = serde_json::json!({"schema": NO_TEST_PROOF_SCHEMA, "reason": reason});
+    match std::fs::write(ctx.state_dir.join(NO_TEST_PROOF_FILE), record.to_string()) {
+        Ok(()) => Verdict::Pass,
+        Err(error) => Verdict::NotReady {
+            message: format!("Cannot save the no-test-proof record: {error}."),
+            next: "Make the run folder writable, then call done.".into(),
+        },
+    }
 }
 
 fn save_base_proof(

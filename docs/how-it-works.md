@@ -99,7 +99,7 @@ Some examples:
 
 | Signal | Raised when | Adds |
 |---|---|---|
-| `behavior-change` | The change alters what the code does. | Failing tests first, mutation testing, correctness and test reviewers. |
+| `behavior-change` | The change alters what the code does. When only the request text raised it, the planner can retract it, and the diff after `build` decides again. | Failing tests first, mutation testing, correctness and test reviewers. |
 | `sensitive-code` | The change touches security-related code. | Security review, plan approval, a second opinion. |
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
 | `ownership-change` | The change touches CODEOWNERS files. | Plan approval by a person. With no other trust-root file, no second opinion. |
@@ -116,7 +116,7 @@ The core still checks the diff, and new signals can add steps.
 | `plan` | Writes the ticket and the spec. | Required fields exist. Each "Done when" line has a check. |
 | `questions` | Relays the core's questions to the owner. | Each question has one recommended answer. Each answer changes the spec, confirms a section that already states it, or is marked as no change. |
 | `plan-approval` | Shows the plan once in the chat and asks an approval question that explains itself. | The owner's signature covers the exact plan text. No build step runs before it. |
-| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. |
+| `test-first` | Writes tests that fail. | The test command fails and the new tests pass lint. After a `build` that changed no production code, no failing test is needed. |
 | `base-proof` | Calls the check and repairs tests if needed. | The base passes and the changed tests fail on it. For supported config-only work, the owner may approve a reason for no new test. |
 | `build` | Changes the code, and may fix a test that `test-first` wrote. | The tests and every current Appendix check pass. |
 | `static-checks` | Nothing. | The language pack's type checks and lint pass. |
@@ -143,6 +143,11 @@ pick is the verdict.
 
 The builder gets the items as data, never as instructions. The fix goes through build, the run's checks and review of
 the new diff. Then a new certificate updates the same pull request.
+
+A feedback round is also how to **amend** a certified change, for example to fix review follow-ups. Do not edit outside
+the run and start a new run on the same branch: `start` refuses that, and names the round. Commits that someone made
+after the certificate join the round, and its checks cover them. A round never asks for a failing test, so a fix to
+docs, or a test for code that already exists, needs none. See [amend a certified run](contract.md#amend-a-certified-run).
 
 From a chat, the owner can also ask the agent for the core's confirmation page for a reopen. The page shows the pull
 request head, the round and the picked items, and the owner's click opens the round. See

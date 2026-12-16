@@ -1101,14 +1101,14 @@ The vectors in `conformance/vectors/signals/rules.jsonl` with `judgeRoute: "none
 
 #### Retracting a judgment signal
 
-A judgment that is not available adds its signals conservatively. The planner reads the code, so it can retract two
-of them with a reason:
+A judgment of the request text can add a signal that the code does not need. The planner reads the code, so it can
+retract three of them with a reason:
 
 | Signal | Planner can retract it |
 |---|---|
 | `unclear-request` | Yes |
 | `outside-dependency` | Yes |
-| `behavior-change` | No: it stays the conservative default |
+| `behavior-change` | Yes. The diff after `build` can raise it again (see below) |
 | Every other signal | No |
 
 The planner writes each retraction in the ticket's `retractions` list, as `{"id": "<signal>", "reason": "<why>"}`.
@@ -1141,6 +1141,19 @@ Records:
 
 A rule that raises the signal later adds it again, as for any signal. The vectors in
 `conformance/vectors/signals/retract.jsonl` pin these rules.
+
+A retracted `behavior-change` moves the proof from the request text to the diff:
+
+- The run drops `premortem`, `test-first` and `mutation`, unless another signal adds them. The ticket rewrite sets
+  `tests.required` to `false`, with the core's `skipReason`.
+- When retractions leave the run no signal, the run keeps `plan`, the approval and `build`. It never falls back to
+  `minimal`.
+- After `build`, the diff rules decide again. A change to production code raises `behavior-change` from `diff`, a rule
+  that no planner can retract. The run then gets `test-first` after `build` (§6, "`test-first` after `build`").
+- A run that changes only docs gets no failing test and no mutation.
+
+`a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test` in
+[`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pins this path.
 
 #### `existing-work`
 
@@ -2200,6 +2213,39 @@ This does not change `build`. The tests and the Appendix checks must still pass 
 If a later step moved the boundary and Run A exits nonzero, the normal failure-at-HEAD check may pass `test-first`
 instead. That check records no base-proof evidence. An allowed test skip passes without either proof and records no
 proof evidence.
+
+#### `test-first` after `build`
+
+A run can reach `build` without `test-first`, for example after a planner retracted `behavior-change` (§5). When the
+diff then raises `behavior-change`, the run reschedules `test-first`, and `build` again, after the passed `build`.
+
+**Production code** is a changed path that the diff rules raise `behavior-change` for, or cannot decide. These paths do
+not count:
+
+- a file under a pack's `testFiles` globs;
+- a file whose inline test modules alone changed (§11.1);
+- a file in the run's own folder.
+
+So docs, tests and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
+holds the rule.
+
+What the late `test-first` checks depends on the diff since the run's starting commit:
+
+| The run changed | `test-first` checks |
+|---|---|
+| Production code | The tests against the starting tree, as after `minimal`: Run A passes and Run B fails. The core records the build's commit as the boundary when `build` passes, and only tests may change after it |
+| No production code | Nothing to prove. It passes without a test command and without a failing test |
+
+A pass without proof:
+
+- writes `no-test-proof` evidence on the `test-first` statement: `{"schema":"adlc.no-test-proof/1","reason":"…"}`;
+- records no test scope, because no test command ran;
+- needs the ticket to match its seal, and locks it.
+
+The packet tells the agent that no failing test is needed, and not to write a test that fails on purpose.
+
+Before `build`, nothing changes: a `test-first` with nothing built yet still needs a failing test. A feedback round
+never queues `test-first` (§6, "`pull-request`: a feedback round"), so an amend needs no failing test either.
 
 #### `test-first`: outside states
 
@@ -5603,7 +5649,7 @@ It refuses, and writes nothing, in these cases:
 | `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
-| `head-moved` | HEAD, the recorded head or the pull request's head is not the certified commit. |
+| `head-moved` | The recorded head is not the certified commit. Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or commits follow the certificate, and the reopen comes from the core's page or a remote decision. |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
 | `bad-request` | No item, a repeated item or more than 20 items. |
@@ -5617,8 +5663,8 @@ After the person types `reopen`, the core:
    pull request, the certified commit as `base`, `untrusted: true` and the picked items. Each item keeps `id`,
    `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text` and
    `truncated`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
-2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is the
-   certified commit. A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
+2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is HEAD: the
+   certified commit, or the last adopted commit (see "Commits made after the certificate" below). A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
    record also holds the decision as `remote` (§7.2, "Remote decisions"). A round from a chat page or from the
    owner's relayed words carries `Adlc-Approval-Source: chat`, and its round record has no `remote`.
 3. Queues `build`, then each later step of `ORDER` that the run's schedule held and that can repeat, then the
@@ -5644,6 +5690,19 @@ round:
 
 The [reopen recovery vectors](../conformance/vectors/feedback/reopen-recover.jsonl) pin this completion.
 
+##### Commits made after the certificate
+
+Someone can commit, and push, after the certificate and outside any run. A round adopts those commits instead of
+refusing them:
+
+- HEAD must continue the certified commit, and the pull request's head must be the certified commit or HEAD.
+- The round record keeps `base`, the certified commit. It adds `head`, HEAD at the reopen, and `adopted`: up to 50
+  `{sha, subject}` entries, oldest first, with scrubbed subjects.
+- The round's `build`, `static-checks`, `mutation` and `review` check the adopted commits with the builder's own
+  changes, as one diff since the certificate. Its certificate covers them.
+- Only a reopen from the owner's words in chat or from the terminal adopts. The core's page and a remote decision bind
+  the certified head, so they refuse `head-moved` while commits follow it. The next action names the owner's words.
+
 The round's `build` packet:
 
 - dispatches the builder. It is not a build that only reruns the checks after review;
@@ -5655,6 +5714,8 @@ decision. The checks of the round are the checks of a build after review:
 
 - `build` and `static-checks` run the full `test.command`. The gate status comment names each test of test-first that
   the round changed (§10, "Tests of test-first at the gate").
+- The round never queues `test-first`. A round that adds only docs, or tests for code that exists, needs no failing
+  test.
 - `mutation` runs on the changed lines, and `review` and `second-opinion` check only the diff since their last pass.
 - After the last checked step, the core writes a new certificate and pushes the branch to the same pull request.
 - The `pull-request` instruction starts with a note that the round updated the open pull request.
@@ -9564,6 +9625,25 @@ decision, as for a relayed plan approval (§7.1, "Plan approval in the chat"). T
 
 The core cannot check that the owner wrote the words. The relay has the trust of a relayed plan approval.
 
+#### Amend a certified run
+
+To correct a certified change on its open pull request, such as review follow-ups or a small fix, the owner amends
+the certified run in a feedback round (§6). The round does the edits in the run, checks only the diff since the
+certificate, and pushes a new certificate to the same pull request. Nobody edits outside a run and pushes by hand.
+
+`start` steers to the round. It refuses `certified-run-on-branch`, and writes nothing, when all of these hold:
+
+- the latest finished run of the branch is not an eval run. A later stopped run does not hide it;
+- its statement chain ends with a certificate;
+- it has a valid `pull-request.json`;
+- HEAD is the certified commit or continues it.
+
+The message names the run and the pull request. The next action names `adlc-next feedback --run <id>` and the run's
+reopen question, and says to switch to a new branch for separate work. A stacked run on a new branch is not refused.
+Anything that the core cannot read leaves `start` alone.
+
+Commits made after the certificate join the round (§6, "Commits made after the certificate").
+
 #### Remote decisions from chat
 
 A remote decision from chat (kind `remote-decision`) lets the owner sign a remote decision (§7.2, "Remote decisions")
@@ -11519,6 +11599,13 @@ Refreshing plan approval with `next` or `done` does not clear a handover.
 
 When the holder ends a turn at a step whose three nudges are spent, the core opens `handover-<step>`. Its options are
 `retry` and `stop`. The core nudges the agent to call `next`.
+
+The question text says what happened:
+
+- When the step holds a saved counted refusal (see "turn end with a saved refusal" above), the agent did call `done`.
+  The text says that the core refused it and that the agent then ended its turn three times without another try. It
+  keeps each line of that refusal's message and next action, as the tries handover does.
+- Otherwise, the text says that the agent ended its turn three times without calling `done`.
 
 This happens only when all of these hold:
 
@@ -17973,6 +18060,9 @@ A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exem
 
 - The gate requires no `pull-request` statement. The ticket's planned steps omit this personal workflow tail. The
   certificate stays the last statement.
+- A run whose ticket records `build` needs a certificate and no `minimal` statement, also when its signals derive no
+  step. This is a run whose planner retracted every judgment signal (§5). The ticket's checked steps are still
+  required. [`required_steps`](../crates/adlc-gate/src/checks.rs) holds the rule.
 - The gate accepts `feedback-round` statements (§9.2). For each step, it checks the latest statement, so a feedback
   round's statements replace the earlier ones of the same step.
 - So the gate judges only the last certificate. An earlier certificate never covers the head of a later round: until

@@ -22,6 +22,49 @@ const CHECKED_STEPS: &[&str] = &[
 // network, so the gate does not repeat it; the core records it when it did not run.
 // `visual-check` belongs to an opt-in pack, and its finding goes to the owner, not the gate.
 const RECORDED_ONLY: &[&str] = &["advisory-check", "visual-check"];
+/// The statements that the chain must hold: the steps that the signals derive, plus the checked
+/// steps that the ticket records. A run whose ticket records `build` planned, so it never needs a
+/// `minimal` statement, also when its signals derive none (contract §10).
+fn required_steps(
+    signals: &SignalSet,
+    ticket: &Value,
+    existing: bool,
+) -> Result<Vec<String>, Error> {
+    let mut required: Vec<_> = adlc_signals::steps::derive(signals, adlc_signals::steps::ORDER)
+        .steps
+        .into_iter()
+        .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
+        .collect();
+    let steps: Vec<&str> = ticket["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if steps.contains(&"build") {
+        required.retain(|step| step != "minimal");
+    }
+    if !required.iter().any(|s| s == "minimal") {
+        required.push("certificate".into());
+    }
+    // Recorded requirements can add checks, never remove the base-derived ones.
+    for step in steps {
+        if !statement_kind(step) && !adlc_signals::steps::ORDER.contains(&step) {
+            return Err(error(
+                "Unknown ticket step; use only supported workflow steps and regenerate the ticket.",
+                "Use supported workflow steps, regenerate the ticket, then retry verify.",
+            ));
+        }
+        if CHECKED_STEPS.contains(&step)
+            && !(existing && step == "test-first")
+            && !required.iter().any(|s| s == step)
+        {
+            required.push(step.into());
+        }
+    }
+    Ok(required)
+}
+
 fn statement_kind(step: &str) -> bool {
     CHECKED_STEPS.contains(&step)
         || RECORDED_ONLY.contains(&step)
@@ -241,34 +284,7 @@ pub(crate) fn check(
     {
         findings.push("Existing work must not claim test-first; regenerate the chain with base-proof instead.".into());
     }
-    let mut required: Vec<_> = adlc_signals::steps::derive(&signals, adlc_signals::steps::ORDER)
-        .steps
-        .into_iter()
-        .filter(|step| statement_kind(step) && !RECORDED_ONLY.contains(&step.as_str()))
-        .collect();
-    if !required.iter().any(|s| s == "minimal") {
-        required.push("certificate".into());
-    }
-    // Recorded requirements can add checks, never remove the base-derived ones.
-    for step in ticket["steps"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-    {
-        if !statement_kind(step) && !adlc_signals::steps::ORDER.contains(&step) {
-            return Err(error(
-                "Unknown ticket step; use only supported workflow steps and regenerate the ticket.",
-                "Use supported workflow steps, regenerate the ticket, then retry verify.",
-            ));
-        }
-        if CHECKED_STEPS.contains(&step)
-            && !(existing && step == "test-first")
-            && !required.iter().any(|s| s == step)
-        {
-            required.push(step.into());
-        }
-    }
+    let required = required_steps(&signals, ticket, existing)?;
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
         _ if eval => Verify::Unsigned,
         (Signer::Git, Some(domain)) => Verify::Host(host, domain),
@@ -2763,6 +2779,52 @@ fn grown_at_mutation(
 mod tests {
     use super::*;
     use crate::git::test_repo as repo;
+
+    #[test]
+    fn required_statements_follow_signals_and_the_ticket() {
+        let behavior = {
+            let mut set = SignalSet::default();
+            set.merge([Signal {
+                id: SignalId::BehaviorChange,
+                from: Source::Diff,
+                reason: "src/app.ts changes code or executable data".into(),
+            }]);
+            set
+        };
+        let planned =
+            serde_json::json!({"steps": ["plan", "plan-approval", "build", "static-checks"]});
+        for (name, signals, ticket, needs, never) in [
+            (
+                "no signal and no ticket: minimal",
+                SignalSet::default(),
+                Value::Null,
+                &["minimal"][..],
+                &["certificate", "build"][..],
+            ),
+            (
+                "no signal after retractions: the planned steps",
+                SignalSet::default(),
+                planned.clone(),
+                &["plan-approval", "build", "static-checks", "certificate"][..],
+                &["minimal", "test-first"][..],
+            ),
+            (
+                "a diff signal adds its steps to the planned ones",
+                behavior,
+                planned,
+                &["test-first", "build", "mutation", "certificate"][..],
+                &["minimal"][..],
+            ),
+        ] {
+            let required = required_steps(&signals, &ticket, false).unwrap();
+            for step in needs {
+                assert!(required.iter().any(|s| s == step), "{name}: {required:?}");
+            }
+            for step in never {
+                assert!(!required.iter().any(|s| s == step), "{name}: {required:?}");
+            }
+        }
+    }
 
     struct Host;
     impl HostVerifier for Host {

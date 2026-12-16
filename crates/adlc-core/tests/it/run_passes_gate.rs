@@ -5513,9 +5513,34 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let unknown = reopen(&run, &certified, &[&format!("R{}", last + 9)], true).unwrap_err();
     assert_eq!(unknown.code, "unknown-feedback-item");
 
+    // A new run on the branch of the certified run is refused: the next action names the
+    // feedback round that amends it (contract §7.2, "Amend a certified run").
+    let refused = run.call(&["start", "Fix the review follow-ups"]);
+    assert_eq!(
+        refused["refusal"]["code"], "certified-run-on-branch",
+        "{refused}"
+    );
+    let question = format!("reopen-{}-1", &certified[..12]);
+    assert!(
+        refused["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains(&question),
+        "{refused}"
+    );
+    // A commit made after the certificate, outside the run and pushed to the pull request,
+    // joins the round. The round checks it with the builder's own changes (contract §6).
+    let adopted = run
+        .repo
+        .commit("ANSWER.md", "answer() returns the expected value.\n");
+    let refused = run.call(&["start", "Fix the review follow-ups"]);
+    assert_eq!(
+        refused["refusal"]["code"], "certified-run-on-branch",
+        "{refused}"
+    );
     let reply = reopen(
         &run,
-        &certified,
+        &adopted,
         &["review-comment-61", "comment-72", &disputed],
         true,
     )
@@ -5530,9 +5555,12 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, adlc_evidence::FEEDBACK_ROUND_STEP);
-    assert_eq!(tip.subject[0].digest.git_commit, certified);
+    assert_eq!(tip.subject[0].digest.git_commit, adopted);
     let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
     assert_eq!(record["schema"], "adlc.feedback-round/1");
+    assert_eq!(record["base"], certified.as_str());
+    assert_eq!(record["head"], adopted.as_str());
+    assert_eq!(record["adopted"][0]["sha"], adopted.as_str(), "{record}");
     assert_eq!(record["untrusted"], true);
     assert_eq!(record["items"][1]["text"], INJECTION);
     assert_eq!(record["items"][2]["kind"], "finding");
