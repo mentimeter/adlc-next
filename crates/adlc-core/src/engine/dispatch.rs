@@ -484,6 +484,20 @@ impl Engine {
             reply["runningCheck"] = check;
             return Ok(reply);
         }
+        // A typed chat answer that waits for the harness judge settles first, with the judge's
+        // reply in this `done`. Signing takes the run lock itself (contract §7.1, "Other typed
+        // answers go to the judge").
+        if op == "done"
+            && self.eval.is_none()
+            && !st.eval
+            && let Some(reply) = crate::approve::settle_typed(
+                &repo,
+                &st,
+                done_replies.as_ref().unwrap_or(&Default::default()),
+            )
+        {
+            return reply;
+        }
         let _lock = timing::phase("lock", || state::lock(&dir))?;
         // Refusals from here until persist() still reach the log, without saving state.
         let logged = |refusal: Refusal| log_refused_before_save(&dir, req, refusal);

@@ -1563,27 +1563,6 @@ impl Judge {
         adlc_models::call::judge_wall_limit(&self.config)
     }
 
-    pub(crate) fn ask_once(
-        self,
-        budget: std::time::Duration,
-        dir: &Path,
-        step: &str,
-        packet: &str,
-        schema: Value,
-        ask: Option<&adlc_models::SystemOneAsk>,
-    ) -> adlc_models::JudgeAnswer {
-        let judge = self.with_budget(budget, false);
-        adlc_models::call::call_judge_once_with_ask(
-            &judge.provider,
-            &judge.config,
-            step,
-            packet,
-            schema,
-            Some(&dir.join("spend.jsonl")),
-            ask,
-        )
-    }
-
     fn with_budget(mut self, budget: std::time::Duration, shared_start: bool) -> Self {
         let deadline = std::time::Instant::now() + budget;
         self.provider = self.provider.with_deadline(deadline);
