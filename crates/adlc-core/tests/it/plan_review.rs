@@ -403,7 +403,7 @@ fn team_review_comments_on_existing_pull_request() {
     // request too.
     std::fs::write(
         model.repo.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":true,"reviewers":["reader","owner"]},"pullRequest":{"artifacts":true}}).to_string(),
+        json!({"signing":{"mode":"unsigned"},"test":{"command":"git status --short"},"planReview":{"team":true,"reviewers":["reader","owner"]},"pullRequest":{"artifacts":"every"}}).to_string(),
     )
     .unwrap();
     support::planning::commit(&model.repo, ".adlc/config.json");

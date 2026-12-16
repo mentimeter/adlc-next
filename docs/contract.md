@@ -1079,7 +1079,7 @@ judgments and for the existing-work relation (§7.1, "Existing work: selecting i
 | Point | Judgments | The call that the agent repeats | Dispatch title |
 |---|---|---|---|
 | `start` | The existing-work relation, the request judgment, and the diff judgment of existing work | `start`, with the same request | `start · judge` |
-| `done` | The diff judgment after `build`, after `minimal` or at the last step | `done` | `<step> · judge` |
+| `done` | The diff judgment after `build`, after `minimal` or at the last step. At `pull-request`, the architecture tour question (§6, "`pull-request`: architecture tour") | `done` | `<step> · judge` |
 
 1. The core writes the judge packet to `adlc-next/judge/<scope>/<id>.txt` under the Git common directory. The packet
    holds the task, the reply's JSON Schema and the data. `<id>` is the first 16 hex digits of the packet's SHA-256.
@@ -5728,14 +5728,38 @@ A **pull request artifact** is a Markdown or HTML page that GitHub shows on the 
 commit ([GitHub docs](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts)). GitHub keeps them in a
 preview that each reader turns on.
 
-A run publishes artifacts only when `pullRequest.artifacts` is on (§12). The personal value wins over the run base's
-`.adlc/config.json`. The default is off. An eval run never publishes one.
+`pullRequest.artifacts` (§12) is an ordered **artifacts level**. It says how often a run publishes artifacts:
 
-The core publishes `adlc-run-report`. The core renders it from run data only, and no model writes any of it:
+| Meter | Label | Value | Run report | Architecture tour |
+|---|---|---|---|---|
+| ○○○ | Off | `off` | never | never |
+| ●○○ | Complex changes | `complex` | only on an exception | only when the judge rates the change complex |
+| ●●○ | Most changes | `most` | only on an exception | when the judge rates the change medium complexity or more |
+| ●●● | Every change | `every` | every run | by the size of the change (see "`pull-request`: architecture tour") |
+
+The level of a run comes from the first of these that is set:
+
+1. `start` with `artifacts` (`adlc-next start --artifacts <level>`) sets the level of that run only. Run state keeps it
+   as `pullRequestArtifacts`. A value that is not a level refuses `bad-request`.
+2. The personal `pullRequest.artifacts`.
+3. The run base's `.adlc/config.json`.
+
+The default is `off`. An eval run never publishes an artifact.
+
+The core publishes `adlc-run-report`. Below `every`, it publishes the report only when the run has an **exception**:
+
+- a changed file outside the planned scope;
+- a step whose statement is not a pass;
+- a caveat;
+- a review finding that the run did not fix, or that is disputed;
+- a mutant that survived.
+
+A skipped report logs a `pull-request-artifact` event with `status: skipped` and the level. The core renders the
+report from run data only, and no model writes any of it:
 
 | Part | Source |
 |---|---|
-| Intent, Done when, Behavior choices, Out of scope, the spec link | `spec.md` at the commit |
+| What is unusual: each exception, and the spec link | The parts below, and `spec.md` at the commit |
 | Files changed, with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Signals and decisions | `ticket.json` at the commit, and the signals that the run found later |
@@ -5743,7 +5767,8 @@ The core publishes `adlc-run-report`. The core renders it from run data only, an
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file") |
 | Review findings and explained mutants | The records that the description lists |
 
-Unplanned files come first, and the totals show how many there are. So growth beyond the plan shows at a glance.
+The report links the spec and never copies a section of it. Unplanned files come first, and the totals show how many
+there are. So growth beyond the plan shows at a glance.
 
 The page is one self-contained HTML document. The core scrubs and escapes every value. The page loads nothing from
 outside: it has no `src` attribute, no stylesheet link and no `url(`.
@@ -5790,10 +5815,37 @@ The core never edits the pull request description for an artifact. The tests are
 
 #### `pull-request`: architecture tour
 
-With `pullRequest.artifacts` on, a run can also publish `adlc-architecture-tour`: a picture of how the change alters the
-structure of the code, and a short code tour. A model writes the explanation. The core checks it and draws the page.
+A run whose artifacts level is not `off` can also publish `adlc-architecture-tour`: a picture of how the change alters
+the structure of the code, and a short code tour. A model writes the explanation. The core checks it and draws the
+page.
 
-The run wants a tour when it has `behavior-change` or `wide-change`, or changes more than one file outside `.adlc/`.
+Whether the run wants a tour depends on its level:
+
+- `every`: the run wants a tour when it has `behavior-change` or `wide-change`, or changes more than one file outside
+  `.adlc/`.
+- `complex` and `most`: the rules decide first, and the judge only when the rules cannot.
+
+The rules leave out tests, generated files and `.adlc/`. A file is a test by its name or folder, and generated when
+the run base marks it `linguist-generated`. Then the run wants no tour when:
+
+- no changed file left is a source file of a known code type: only data, config, docs or lockfiles change;
+- one source file changes, and no changed line in it adds or removes an import, a module or a `require`.
+
+No signal decides it, also not `behavior-change`. For any other change, the judge answers one question with yes or
+no: does a reviewer who read the spec and the diff still need a separate structural explanation? The packet holds the
+approved spec, the changed files, the source files and the changed import lines, as data. The reply is
+`{"answer": "yes" | "no", "confidence": <0 to 1>}`. The chance of yes is the confidence of a yes, or one minus the
+confidence of a no.
+
+The judge goes through the harness (§5, "The judge through the harness"), at the first `done` of `pull-request` for
+each tree. That `done` refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run folder keeps
+the answer as `artifacts/tour-judge.json`, by tree, and the log adds an `architecture-tour-judge` event. The run wants
+a tour only when the chance of yes is above the threshold of its level. The thresholds are provisional: 0.85 at
+`complex` and 0.6 at `most`. When unsure, the run skips the tour. So a reply that does not match the schema, an
+empty reply, a repeat without the reply, or an adapter without `judgeDispatch` gives no tour. When the answer asks
+for a tour and the `done` has no `text`, the core does not run the check. It answers with the packet and a notice
+that asks for the tour.
+
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. The core keeps an
 accepted tour by the tree of that commit.
 
@@ -5802,7 +5854,8 @@ certified tree. The main agent writes the tour itself. It already reads the cert
 run starts no subagent for the tour.
 
 1. The `pull-request` instruction names a packet in the run folder, `artifacts/tour-packet.md`. The packet holds the
-   task, the response schema, the run base, the commit to explain and the approved spec as data.
+   task, the response schema, the run base, the commit to explain, the number of changed sections and the approved
+   spec as data.
 2. The main agent reads the packet, the diff from the run base to the commit and the code around it. It writes no
    file.
 3. The main agent calls `done` with `text` set to one JSON object with `"schema": "adlc.architecture-tour/1"`. At
@@ -5814,9 +5867,13 @@ The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The c
 - a field is unknown, missing, too long or of the wrong kind;
 - a module id is not unique, or a flow or a note names an unknown module;
 - a module path is neither in the diff nor at the commit, or it is absolute or holds `..`;
-- a tour stop names no file at the commit, or lines outside it.
+- a module is `unchanged` and no `before` or `after` flow touches it;
+- a tour stop names no file at the commit, or lines outside it;
+- the tour has more stops than the diff has changed sections, outside the run folders under `.adlc/changes/`;
+- the summary, a note or the reason of a stop shares more than 8 words in a row with the approved spec.
 
-The limits are 600 characters of summary, 24 modules of up to 8 paths, 48 flows, 8 notes and 12 stops.
+The limits are 600 characters of summary, 24 modules of up to 8 paths, 48 flows, 8 notes and 12 stops. A tour may
+have no note and no stop.
 
 After the second refused answer for one tree, the run goes on without a tour for that tree. A feedback round with a new
 tree asks again.
@@ -9124,6 +9181,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 |---|---|
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
+| `start --artifacts <level> <request>` | Begin a run with its own pull request artifacts level: `off`, `complex`, `most` or `every` (§6, "`pull-request`: artifacts"). Over the adapter, the `artifacts` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
@@ -14804,6 +14862,7 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies`:
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
 | `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
+| `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not
@@ -22083,10 +22142,11 @@ working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`
 
 #### Repository `pullRequest.artifacts`
 
-`.adlc/config.json` may hold `{"pullRequest":{"artifacts":true}}`. It turns on pull request artifacts for the team (§6,
+`.adlc/config.json` may hold `{"pullRequest":{"artifacts":"complex"}}`. It sets the artifacts level for the team (§6,
 "`pull-request`: artifacts").
 
-- The value is `true` or `false`. Absent means off. Any other value refuses `config` with its fix.
+- The value is `off`, `complex`, `most` or `every`. Absent means `off`. Any other value, also a boolean, refuses
+  `config` with its fix.
 - The core reads it from the config of the run base only.
 - A personal `pullRequest.artifacts` wins over it.
 
@@ -22638,7 +22698,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 |---|---|---|
 | `pullRequest.draft` | boolean | `false` |
 | `pullRequest.issueComment` | boolean | `false` |
-| `pullRequest.artifacts` | boolean | unset |
+| `pullRequest.artifacts` | `off`, `complex`, `most`, `every` | unset |
 | `pullRequest.description` | `ask`, `update`, `keep` | `ask` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
@@ -22653,8 +22713,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
 - `pullRequest.issueComment`: `true` makes the `pull-request` step comment on the named issue where the build differs
   from it (§6, "`pull-request`: the issue comment").
-- `pullRequest.artifacts`: `true` publishes the run report as a pull request artifact, and `false` publishes none (§6,
-  "`pull-request`: artifacts"). Unset, the run base's `pullRequest.artifacts` applies, and then off.
+- `pullRequest.artifacts`: the artifacts level (§6, "`pull-request`: artifacts"). The settings questions show each
+  level with its meter: ○○○ Off, ●○○ Complex changes, ●●○ Most changes, ●●● Every change. Unset, the run base's
+  `pullRequest.artifacts` applies, and then `off`. `start --artifacts` wins over it for one run.
 - `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
   run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
   core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.

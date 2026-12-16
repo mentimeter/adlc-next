@@ -232,6 +232,49 @@ impl Engine {
                 Some(_) => {}
             }
         }
+        // At `complex` and `most`, the judge answers whether the change wants an architecture
+        // tour when the rules cannot decide. It goes through the harness at the first done of
+        // `pull-request`, once per tree. Without the harness, or without a usable answer, the
+        // run wants no tour (contract §6, "`pull-request`: architecture tour").
+        if open.id == "pull-request"
+            && obj.get("question").is_none_or(Value::is_null)
+            && let Some(question) =
+                crate::pull_request_step::tour::judge_question(&repo.top, &dir, &st.run, st.eval)
+        {
+            let replies = crate::signals::harness_judge::replies(
+                obj.get(crate::signals::harness_judge::REPLIES_FIELD),
+            )?;
+            let judge = crate::signals::harness_judge::for_point(
+                crate::signals::harness_judge::Point::Done(open.id),
+                &st.session,
+                &repo.common_dir,
+                &repo.top,
+                &st.capabilities,
+                adapter::parse_harness(st.harness.as_ref())?,
+                replies,
+            );
+            let reply = match judge {
+                Some(judge) => match judge.ask(
+                    &question.packet,
+                    "The architecture tour question",
+                    "the core then publishes no tour.",
+                )? {
+                    crate::signals::harness_judge::Asked::Reply(reply) => Some(reply),
+                    crate::signals::harness_judge::Asked::Missing => None,
+                },
+                None => None,
+            };
+            let tour =
+                crate::pull_request_step::tour::record_verdict(&dir, &question, reply.as_deref());
+            // A done without text would run the check and finish the run before the tour.
+            if tour && obj.get("text").is_none_or(Value::is_null) {
+                let mut packet = self.packet(st, repo)?;
+                packet["notice"] = json!(
+                    "The judge asks for an architecture tour of this change. Follow the architecture tour line of the instruction, then call done again."
+                );
+                return Ok(packet);
+            }
+        }
         // At pull-request, `text` is the description: the core checks it and saves the body
         // file, and adds no try (contract §6, "`pull-request`: the body file").
         // A JSON object with `items` is the list for the issue comment, not a description

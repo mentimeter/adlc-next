@@ -7,6 +7,7 @@
 //! publishes it by hand. The core never edits the pull request description for an artifact.
 use super::PullRequests;
 use crate::refusal::Refusal;
+use crate::settings::ArtifactsLevel;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -15,25 +16,52 @@ pub(crate) const DIR: &str = "artifacts";
 /// The artifact type of an HTML page.
 const HTML: &str = "embedded_html";
 
-/// Whether the run in `dir` publishes artifacts: the personal value, else the run base's.
-pub(crate) fn enabled(
+/// The state field that holds the level that `start` set for one run.
+pub(crate) const RUN_LEVEL_FIELD: &str = "pullRequestArtifacts";
+
+/// The artifacts level of the run in `dir`: the level that `start` set for the run, else the
+/// personal value, else the run base's (contract §6, "`pull-request`: artifacts").
+pub(crate) fn level(
     top: &Path,
     dir: &Path,
-    personal: Option<bool>,
+    personal: Option<ArtifactsLevel>,
     eval: bool,
-) -> Result<bool, Refusal> {
+) -> Result<ArtifactsLevel, Refusal> {
     if eval {
-        return Ok(false);
-    }
-    if personal.is_some() {
-        return crate::settings::run_artifacts(personal, eval, None);
+        return Ok(ArtifactsLevel::Off);
     }
     let state: Value = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or(Value::Null);
+    let run = state[RUN_LEVEL_FIELD]
+        .as_str()
+        .and_then(ArtifactsLevel::parse);
+    if run.is_some() || personal.is_some() {
+        return crate::settings::run_artifacts(run, personal, eval, None);
+    }
     let base = super::run_base_config(top, dir, &state)?;
-    crate::settings::run_artifacts(personal, eval, base.as_ref())
+    crate::settings::run_artifacts(None, None, eval, base.as_ref())
+}
+
+/// Whether the run in `dir` publishes any artifact: its level is not `off`.
+pub(crate) fn enabled(
+    top: &Path,
+    dir: &Path,
+    personal: Option<ArtifactsLevel>,
+    eval: bool,
+) -> Result<bool, Refusal> {
+    Ok(level(top, dir, personal, eval)? != ArtifactsLevel::Off)
+}
+
+/// Whether a run at `level` publishes `report`: `every` always does, `complex` and `most`
+/// only when the report shows an exception.
+pub(crate) fn wants_run_report(level: ArtifactsLevel, report: &super::run_report::Report) -> bool {
+    match level {
+        ArtifactsLevel::Off => false,
+        ArtifactsLevel::Complex | ArtifactsLevel::Most => !report.exceptions().is_empty(),
+        ArtifactsLevel::Every => true,
+    }
 }
 
 /// The HTTP status in a GitHub client error, such as 404, when it names one.
@@ -109,18 +137,22 @@ pub(crate) fn publish(
     record
 }
 
-/// Publish each artifact of the run in `dir` at `commit` on pull request `pull`: the run
-/// report, and the visual diff when the run's visual check found a shot that is not `same`.
-/// Returns the record of each attempt.
+/// Publish each artifact of the run in `dir` at `commit` on pull request `pull`, at `level`:
+/// the run report when the level wants it, the visual diff when the run's visual check found a
+/// shot that is not `same`, and the tour that the run keeps for the commit. Returns the record
+/// of each attempt.
 pub(crate) fn publish_all(
     top: &Path,
     dir: &Path,
     run: &str,
+    level: ArtifactsLevel,
     host: &dyn PullRequests,
     pull: (u64, &str),
     commit: &str,
 ) -> Vec<Value> {
-    let mut records = vec![publish_run_report(top, dir, run, host, pull, commit)];
+    let mut records: Vec<Value> = publish_run_report(top, dir, run, level, host, pull, commit)
+        .into_iter()
+        .collect();
     if let Some(page) = super::visual_report::VisualPage::read(top, dir, run) {
         records.push(publish(
             dir,
@@ -144,24 +176,33 @@ pub(crate) fn publish_all(
     records
 }
 
-/// Publish the run report of the run in `dir` at `commit` on pull request `pull`.
+/// Publish the run report of the run in `dir` at `commit` on pull request `pull`, when `level`
+/// wants it. `None` when it does not: the run had no exception and the level is not `every`.
 pub(crate) fn publish_run_report(
     top: &Path,
     dir: &Path,
     run: &str,
+    level: ArtifactsLevel,
     host: &dyn PullRequests,
     pull: (u64, &str),
     commit: &str,
-) -> Value {
-    let html = super::run_report::Report::read(top, dir, run, commit).render();
-    publish(
+) -> Option<Value> {
+    let report = super::run_report::Report::read(top, dir, run, commit);
+    if !wants_run_report(level, &report) {
+        let _ = crate::state::append_log(
+            dir,
+            &json!({"event": "pull-request-artifact", "name": super::run_report::NAME, "status": "skipped", "level": level.as_str()}),
+        );
+        return None;
+    }
+    Some(publish(
         dir,
         host,
         pull,
         super::run_report::NAME,
-        &html,
+        &report.render(),
         Some(commit),
-    )
+    ))
 }
 
 /// The pull request that is already open on the run's branch before `pull-request`: the
@@ -264,32 +305,107 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_reads_personal_then_base_and_never_runs_in_eval() {
+    fn the_level_reads_the_run_then_personal_then_base_and_never_runs_in_eval() {
+        use ArtifactsLevel::{Complex, Every, Most, Off};
         let top = crate::testutil::temp_repo("artifacts-setting");
         let dir = top.join(".git/no-run");
-        for (name, personal, eval, expected) in [
-            ("default", None, false, false),
-            ("personal on", Some(true), false, true),
-            ("personal off", Some(false), false, false),
-            ("eval", Some(true), true, false),
+        std::fs::create_dir_all(&dir).unwrap();
+        // (name, run level in state, personal, eval, expected)
+        for (name, run, personal, eval, expected) in [
+            ("default", None, None, false, Off),
+            ("personal complex", None, Some(Complex), false, Complex),
+            ("personal off", None, Some(Off), false, Off),
+            ("run wins", Some("every"), Some(Off), false, Every),
+            ("run alone", Some("most"), None, false, Most),
+            ("eval", Some("every"), Some(Every), true, Off),
         ] {
+            let state = run.map_or(json!({}), |level| json!({RUN_LEVEL_FIELD: level}));
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+            assert_eq!(
+                level(&top, &dir, personal, eval).unwrap(),
+                expected,
+                "{name}"
+            );
             assert_eq!(
                 enabled(&top, &dir, personal, eval).unwrap(),
-                expected,
+                expected != Off,
                 "{name}"
             );
         }
         for (name, personal, base, expected) in [
-            ("base on", None, Some(true), true),
-            ("personal wins", Some(false), Some(true), false),
-            ("base off", None, Some(false), false),
+            ("base most", None, Some("most"), Most),
+            ("personal wins", Some(Off), Some("every"), Off),
+            ("base off", None, Some("off"), Off),
+            ("no base", None, None, Off),
         ] {
-            let config = base.map(|on| json!({"pullRequest": {"artifacts": on}}));
+            let config = base.map(|level| json!({"pullRequest": {"artifacts": level}}));
             assert_eq!(
-                crate::settings::run_artifacts(personal, false, config.as_ref()).unwrap(),
+                crate::settings::run_artifacts(None, personal, false, config.as_ref()).unwrap(),
                 expected,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn the_run_report_waits_for_an_exception_below_every() {
+        use super::super::run_report::{ChangedFile, Report};
+        use ArtifactsLevel::{Complex, Every, Most, Off};
+        let file = |planned| ChangedFile {
+            path: "src/a.rs".into(),
+            lines: Some((1, 0)),
+            planned,
+        };
+        let plain = Report {
+            files: vec![file(true)],
+            steps: vec![("build".into(), "pass".into())],
+            findings: Some(json!({"followUps": [{"id": "R1"}]})),
+            ..Report::default()
+        };
+        // (name, change to the plain report, published at off, complex, most, every)
+        for (name, change, wanted) in [
+            (
+                "plain",
+                Box::new(|_: &mut Report| {}) as Box<dyn Fn(&mut Report)>,
+                [false, false, false, true],
+            ),
+            (
+                "unplanned file",
+                Box::new(|r: &mut Report| r.files.push(file(false))),
+                [false, true, true, true],
+            ),
+            (
+                "step not passed",
+                Box::new(|r: &mut Report| {
+                    r.steps.push(("mutation".into(), "needs attention".into()))
+                }),
+                [false, true, true, true],
+            ),
+            (
+                "caveat",
+                Box::new(|r: &mut Report| r.caveats.push("The visual check did not run.".into())),
+                [false, true, true, true],
+            ),
+            (
+                "unfixed finding",
+                Box::new(|r: &mut Report| r.findings = Some(json!({"notFixed": [{"id": "R2"}]}))),
+                [false, true, true, true],
+            ),
+            (
+                "disputed finding",
+                Box::new(|r: &mut Report| r.findings = Some(json!({"disputed": [{"id": "R3"}]}))),
+                [false, true, true, true],
+            ),
+            (
+                "surviving mutant",
+                Box::new(|r: &mut Report| r.mutants.push(json!({"path": "src/a.rs", "line": 1}))),
+                [false, true, true, true],
+            ),
+        ] {
+            let mut report = plain.clone();
+            change(&mut report);
+            let found = [Off, Complex, Most, Every].map(|level| wants_run_report(level, &report));
+            assert_eq!(found, wanted, "{name}");
         }
     }
 }

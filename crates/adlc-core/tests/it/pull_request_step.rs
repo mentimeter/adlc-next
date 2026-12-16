@@ -1190,3 +1190,122 @@ fn done_with_text_checks_the_description_and_saves_the_body_file() {
         None
     );
 }
+
+/// At `complex`, the first `done` of `pull-request` asks the judge through the harness whether
+/// a change across modules wants an architecture tour, once per tree. A usable answer above
+/// the threshold asks for the tour; any other answer, or none, publishes no tour.
+#[test]
+fn the_judge_decides_the_tour_at_the_first_done_of_pull_request() {
+    use adlc_core::{engine::Engine, git::discover, state, steps};
+    use serde_json::json;
+    let yes = |confidence: f64| json!({"answer": "yes", "confidence": confidence}).to_string();
+    // (name, level for the run, judge reply, judge asked, tour asked)
+    for (name, level, reply, asked, tour) in [
+        ("complex, sure yes", "complex", Some(yes(0.95)), true, true),
+        (
+            "complex, unsure yes",
+            "complex",
+            Some(yes(0.7)),
+            true,
+            false,
+        ),
+        ("most, unsure yes", "most", Some(yes(0.7)), true, true),
+        (
+            "complex, no reply",
+            "complex",
+            Some(String::new()),
+            true,
+            false,
+        ),
+        ("every asks no judge", "every", None, false, true),
+        ("off asks no judge", "off", None, false, false),
+    ] {
+        let fixture = Repo::new();
+        let top = fixture.0.clone();
+        commit_file(
+            &fixture,
+            "src/billing/invoice.ts",
+            "export const total = (n: number) => n;\n",
+        );
+        let repo = discover(&top).unwrap();
+        let builtin = steps::builtin();
+        let minimal = builtin.steps().iter().find(|s| s.id == "minimal").unwrap();
+        let table = steps::StepTable::new(vec![
+            adlc_core::pull_request_step::step(),
+            steps::Step { ..*minimal },
+        ])
+        .unwrap();
+        let engine = Engine::new(top.clone(), table).with_settings(None);
+        let start = engine.handle(
+            &json!({"session":"tour","op":"start","request":"Round invoice totals",
+            "artifacts": level, "capabilities": {"judgeDispatch": true}}),
+        );
+        assert_eq!(start["ok"], true, "{name}: {start}");
+        let run = start["run"].as_str().unwrap().to_owned();
+        // The change adds a call from billing to a new money module.
+        commit_file(
+            &fixture,
+            "src/money/round.ts",
+            "export const round = (n: number) => Math.round(n);\n",
+        );
+        commit_file(
+            &fixture,
+            "src/billing/invoice.ts",
+            "import { round } from \"../money/round\";\nexport const total = (n: number) => round(n);\n",
+        );
+        let first = engine.handle(&json!({"session":"tour","op":"done"}));
+        assert_eq!(
+            first["refusal"]["code"] == "judge-dispatch",
+            asked,
+            "{name}: {first}"
+        );
+        let after = if asked {
+            let brief = first["refusal"]["dispatch"]["brief"].as_str().unwrap();
+            let path = brief
+                .split("Read the file ")
+                .nth(1)
+                .and_then(|rest| rest.split(" and follow it.").next())
+                .unwrap();
+            let packet = std::fs::read_to_string(path).unwrap();
+            assert!(packet.contains("Architecture tour question"), "{name}");
+            assert!(packet.contains("src/money/round.ts"), "{name}");
+            assert!(packet.contains("import { round }"), "{name}");
+            // The packet file is named by its id.
+            let id = std::path::Path::new(path)
+                .file_stem()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_owned();
+            let answered = engine.handle(&json!({"session":"tour","op":"done",
+                "judgeReplies": {id: reply.clone().unwrap()}}));
+            // The judge is asked once per tree.
+            let again = engine.handle(&json!({"session":"tour","op":"next"}));
+            assert_ne!(
+                again["refusal"]["code"], "judge-dispatch",
+                "{name}: {again}"
+            );
+            answered
+        } else {
+            first
+        };
+        let st = state::load(&repo.common_dir, &run).unwrap();
+        let instruction = engine.packet(&st, &repo).unwrap()["instruction"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            instruction.contains("Architecture tour:"),
+            tour,
+            "{name}: {instruction}"
+        );
+        if asked && tour {
+            assert!(
+                after["notice"]
+                    .as_str()
+                    .is_some_and(|n| n.contains("asks for an architecture tour")),
+                "{name}: {after}"
+            );
+        }
+    }
+}

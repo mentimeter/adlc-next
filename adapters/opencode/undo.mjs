@@ -568,7 +568,7 @@ function agentTool(ctx, { ask, checking, look, calls, undo, titles, tasks, reque
         items: { type: "array", items: text() },
         params: { type: "object" },
         judgeReplies: { type: "object", additionalProperties: text() },
-        kind: text(), reason: text(),
+        kind: text(), reason: text(), artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
       },
       required: ["action"],
       additionalProperties: false,
