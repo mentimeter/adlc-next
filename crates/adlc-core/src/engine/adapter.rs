@@ -2177,7 +2177,7 @@ mod done_running_tests {
             "{}-sibling",
             top.path.file_name().unwrap().to_string_lossy()
         ));
-        let added = std::process::Command::new("git")
+        let added = adlc_conformance::test_env::git()
             .current_dir(&top)
             .args(["worktree", "add", "-b", "sibling"])
             .arg(&sibling)
@@ -2207,7 +2207,7 @@ mod done_running_tests {
         }
         drop(lock);
         assert_eq!(nudges(&dir, &run), (0, 0));
-        let _ = std::process::Command::new("git")
+        let _ = adlc_conformance::test_env::git()
             .current_dir(&top)
             .args(["worktree", "remove", "--force"])
             .arg(&sibling)
