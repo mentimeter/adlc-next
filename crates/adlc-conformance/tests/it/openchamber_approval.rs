@@ -137,7 +137,8 @@ fn openchamber_run_shows_the_plan_once_and_the_one_line_prompt_approves() {
     assert!(line.contains("Keep exported rows readable."), "{line}");
     assert!(line.contains("Done when:\n- "), "{line}");
     let spec = packet["openSpec"]["path"].as_str().unwrap();
-    assert!(spec.ends_with(&format!("{run}/spec.md")), "{packet}");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    assert!(spec.ends_with(&format!("{run_folder}/spec.md")), "{packet}");
     assert!(
         line.contains(&format!("[See full spec]({spec})"))
             || line.contains(&format!("[See full spec](<{spec}>)")),
