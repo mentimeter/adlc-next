@@ -2510,22 +2510,35 @@ fn mutation_check(
     // a mutant in it, and no later call reads it.
     parallel::clean(&state)
         .map_err(|e| error(format!("Cannot remove the mutant worker copies: {e}.")))?;
-    let built = changes::load_built(ctx.run_dir)?;
+    let built = changes::load_built_in(ctx.top, ctx.run_dir)?;
     let before = changes::snapshot(ctx.top, ctx.run_dir)?;
     let notes = format!(".adlc/changes/{}/mutation.json", ctx.folder);
     let base = changes::base(ctx.run_dir)?;
     let differences = changes::differ(&built, &before);
+    let mut refused = Vec::new();
     for file in &differences {
         if file != &notes
             && (changes::existed_at_base(ctx.top, &base, file)?
                 || !test_or_data(file)
                 || !ctx.top.join(file).is_file())
         {
-            return Err(PackError::new(
-                "Restore the implementation; in this step only tests that this run wrote, new test files and mutation.json may change.",
-                "Restore the changed implementation files and the tests that existed at the run base, then add tests to new test files or to test files that this run wrote, or explain each survivor in mutation.json.",
-            ).with_cause("code-changed"));
+            refused.push(file.as_str());
         }
+    }
+    if !refused.is_empty() {
+        let mut named = refused
+            .iter()
+            .take(CODE_CHANGED_SHOWN)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if refused.len() > CODE_CHANGED_SHOWN {
+            named.push_str(&format!(" and {} more", refused.len() - CODE_CHANGED_SHOWN));
+        }
+        return Err(PackError::new(
+            format!("Restore the implementation; in this step only tests that this run wrote, new test files and mutation.json may change. Changed since build: {named}."),
+            "Restore the changed implementation files and the tests that existed at the run base, then add tests to new test files or to test files that this run wrote, or explain each survivor in mutation.json.",
+        ).with_cause("code-changed"));
     }
     let new_tests = differences
         .iter()
@@ -3364,6 +3377,8 @@ fn mutation_check(
 
 /// The most changed lines that a not-run reason names one by one.
 const NO_MUTANT_LINES_SHOWN: usize = 20;
+/// The most paths that a `code-changed` refusal of `mutation` names.
+const CODE_CHANGED_SHOWN: usize = 20;
 
 /// The not-run reason when changed executable code produced no mutant at all.
 /// Comment, blank, attribute, import and declaration-only changes hold no code, so they give no reason.
