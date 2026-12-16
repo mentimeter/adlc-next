@@ -235,16 +235,25 @@ fn builder_wait_packet_does_not_wait_after_handing_back() {
 
 #[cfg(unix)]
 fn check_scenario_plan(s: &Scenario) -> adlc_core::steps::Outcome {
-    let ticket_path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let ticket_path = s.top.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&s.run, None)
+    ));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     ticket["decisions"] = json!([]);
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
-    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &s.top,
+        &adlc_evidence::run_folder::name(&s.run, None),
+        &s.state(),
+    )
+    .unwrap();
     let state = s.state();
     let ctx = adlc_core::steps::CheckCtx {
         eval: None,
         top: &s.top,
         run: &s.run,
+        folder: &adlc_evidence::run_folder::name(&s.run, None),
         state_dir: &state,
         answers: &[],
         on_done: true,
@@ -708,6 +717,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
         eval: None,
         top,
         run: "T-00000000000000000000000000",
+        folder: "T-00000000000000000000000000",
         state_dir: top,
         answers: &[],
         on_done: false,
@@ -718,6 +728,7 @@ fn commit_packets_name_the_scoped_commit_forms() {
         if let Some(dispatch) = step.dispatch {
             texts.push(dispatch(&ctx).unwrap().brief_for(
                 ctx.run,
+                ctx.folder,
                 "Synthetic change",
                 &top.join("request.md"),
             ));
@@ -751,6 +762,7 @@ fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
         eval: None,
         top,
         run: "T-00000000000000000000000000",
+        folder: "T-00000000000000000000000000",
         state_dir: top,
         answers: &[],
         on_done: false,
@@ -759,7 +771,12 @@ fn dispatch_briefs_name_the_ticket_and_config_kept_after_test_first() {
     for id in ["test-first", "build"] {
         let step = table.steps().iter().find(|step| step.id == id).unwrap();
         let dispatch = step.dispatch.unwrap()(&ctx).unwrap();
-        let brief = dispatch.brief_for(ctx.run, "Synthetic change", &top.join("request.md"));
+        let brief = dispatch.brief_for(
+            ctx.run,
+            ctx.folder,
+            "Synthetic change",
+            &top.join("request.md"),
+        );
         assert!(
             adlc_core::steps::word_count(&brief) <= adlc_core::steps::MAX_INSTRUCTION_WORDS,
             "{brief}"
@@ -892,13 +909,21 @@ fn build_runs_every_done_when_check_itself_and_skip_needs_a_reason() {
             .unwrap()
             .contains("tests.skipReason")
     );
-    let ticket_path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let ticket_path = s.top.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&s.run, None)
+    ));
     let mut ticket: Value =
         serde_json::from_str(&std::fs::read_to_string(&ticket_path).unwrap()).unwrap();
     ticket["tests"]["skipReason"] = json!("Documentation only");
     std::fs::write(ticket_path, ticket.to_string()).unwrap();
     // This isolated build table starts after approval; approve the repaired plan.
-    adlc_packs::test_record::accept_planner_ticket(&s.top, &s.run, &s.state()).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &s.top,
+        &adlc_evidence::run_folder::name(&s.run, None),
+        &s.state(),
+    )
+    .unwrap();
     assert_eq!(s.done()["step"], "build");
     assert!(s.state().join("ticket-lock.json").exists());
     s.ask("next", json!({}));

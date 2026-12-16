@@ -6,7 +6,7 @@ use adlc_ticket::{plan, program::Lookup};
 const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
 
 fn problems(top: &Scratch) -> Vec<adlc_ticket::Problem> {
-    plan::check_plan(top, RUN, &Lookup::from_env(top))
+    plan::check_plan(top, RUN, RUN, &Lookup::from_env(top))
         .err()
         .unwrap()
 }

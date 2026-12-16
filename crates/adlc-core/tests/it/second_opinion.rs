@@ -88,10 +88,19 @@ fn run_from(
     let started = engine
         .handle(&json!({"session":"second-fixture","op":"start","request":"Synthetic change"}));
     let run = started["run"].as_str().unwrap().to_string();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, &run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(&run, None),
+        &dir,
+    )
+    .unwrap();
     let common = repo.top.join(".git");
     let mut state = adlc_core::state::load(&common, &run).unwrap();
     state.signal_base = Some(adlc_core::state::SignalBase {
@@ -152,6 +161,7 @@ fn commit(repo: &Repo) {
     );
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state: Value =
         serde_json::from_slice(&std::fs::read(dir.join("second-opinion.json")).unwrap()).unwrap();
@@ -163,7 +173,7 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
         .map(|f| json!({"id":f["id"],"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f["path"]],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
     repo.write(
-        &format!(".adlc/changes/{run}/second-opinion-verdicts.json"),
+        &format!(".adlc/changes/{run_folder}/second-opinion-verdicts.json"),
         &json!({"verdicts":verdicts}).to_string(),
     );
     commit(repo);
@@ -264,9 +274,10 @@ fn second_opinion_waits_without_redispatching_a_running_verifier() {
 #[test]
 fn second_opinion_waits_for_a_new_verdict_each_round() {
     let (repo, engine, run, _eval) = run(until_good, "sensitive-code");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     // The branch already holds a verdict file from an earlier round.
     repo.write(
-        &format!(".adlc/changes/{run}/second-opinion-verdicts.json"),
+        &format!(".adlc/changes/{run_folder}/second-opinion-verdicts.json"),
         "{\"verdicts\":[]}",
     );
     commit(&repo);

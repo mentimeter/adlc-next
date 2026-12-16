@@ -115,8 +115,8 @@ pub(crate) fn changed_paths(
 /// Paths under a `.adlc` folder that differ between the two bases. The root config is not
 /// listed: [`crate::signals::rederive_at`] derives the run's signals and steps from it again.
 /// The run folders of other runs are not listed either.
-pub(crate) fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String> {
-    let own = format!(".adlc/changes/{run}/");
+pub(crate) fn changed_rules(changed: &[(char, String)], folder: &str) -> Vec<String> {
+    let own = format!(".adlc/changes/{folder}/");
     changed
         .iter()
         .map(|(_, path)| path)
@@ -132,7 +132,7 @@ pub(crate) fn changed_rules(changed: &[(char, String)], run: &str) -> Vec<String
 /// `scope` entry of `ticket.json`, or a word in backticks in `spec.md` or `questions.json`.
 pub(crate) fn lost_plan_paths(
     top: &Path,
-    run: &str,
+    folder: &str,
     to: &str,
     changed: &[(char, String)],
 ) -> Result<Vec<String>, Refusal> {
@@ -144,7 +144,7 @@ pub(crate) fn lost_plan_paths(
     if deleted.is_empty() {
         return Ok(vec![]);
     }
-    let folder = top.join(".adlc/changes").join(run);
+    let folder = top.join(".adlc/changes").join(folder);
     let mut words: Vec<String> = Vec::new();
     if let Ok(bytes) = std::fs::read(folder.join("ticket.json"))
         && let Ok(ticket) = serde_json::from_slice::<Value>(&bytes)
@@ -305,7 +305,7 @@ pub(crate) fn rebase(
             "Call next to continue the run on its base.",
         ));
     };
-    let folder = format!(".adlc/changes/{}", st.run);
+    let folder = format!(".adlc/changes/{}", st.folder());
     crate::statements::require_clean_outside(
         repo,
         "rebase",
@@ -343,7 +343,7 @@ pub(crate) fn rebase(
         ));
     }
     let changed = changed_paths(&repo.top, &from, &to)?;
-    let rules = changed_rules(&changed, &st.run);
+    let rules = changed_rules(&changed, st.folder());
     if !rules.is_empty() {
         let listed: Vec<&str> = rules.iter().map(String::as_str).collect();
         return Err(Refusal::new(
@@ -357,7 +357,7 @@ pub(crate) fn rebase(
     }
     let (signals, steps_changed) =
         crate::signals::rederive_at(&repo.top, dir, st, table, mode, &from, &to)?;
-    let lost = lost_plan_paths(&repo.top, &st.run, &to, &changed)?;
+    let lost = lost_plan_paths(&repo.top, st.folder(), &to, &changed)?;
     if !lost.is_empty() {
         let listed: Vec<&str> = lost.iter().map(String::as_str).collect();
         return Err(Refusal::new(

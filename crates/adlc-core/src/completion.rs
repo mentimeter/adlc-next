@@ -268,9 +268,15 @@ impl Sources for Disk<'_> {
                         .map(|entry| entry.file_name().to_string_lossy().into_owned())
                         .filter(|name| crate::ids::is_ticket_id(name))
                         .collect();
-                // Ids sort by creation time; show the newest first.
+                // Ids sort by creation time; show the newest first. A run with a readable
+                // folder also offers that name.
                 runs.sort_by(|a, b| b.cmp(a));
-                runs
+                runs.into_iter()
+                    .flat_map(|id| {
+                        let folder = crate::state::folder_of(&repo.common_dir, &id);
+                        (folder != id).then_some(folder).into_iter().chain([id])
+                    })
+                    .collect()
             }
             Values::Steps => steps(),
             Values::Questions => run()

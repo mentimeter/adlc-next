@@ -117,16 +117,21 @@ impl Fixture {
     fn approval(&mut self) -> (String, Value) {
         let reply = self.start_existing(json!({"request":"  Also support yearly exports  ","capabilities":{"approvalPrompt":true}}));
         let run = reply["run"].as_str().unwrap().to_owned();
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         assert_eq!(self.ask("done", json!({}))["dispatch"]["role"], "planner");
         support::planning::write_plan(&self.repo, &run);
-        let spec = self.repo.join(format!(".adlc/changes/{run}/spec.md"));
+        let spec = self
+            .repo
+            .join(format!(".adlc/changes/{run_folder}/spec.md"));
         let text = std::fs::read_to_string(&spec).unwrap();
         std::fs::write(spec, text.replace("\n---", "\n## Known gaps\nNone.\n\n---")).unwrap();
-        let path = self.repo.join(format!(".adlc/changes/{run}/ticket.json"));
+        let path = self
+            .repo
+            .join(format!(".adlc/changes/{run_folder}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] = json!({"text":self.state(&run)["request"],"source":{"kind":"existing-work","ref":null}});
         std::fs::write(path, ticket.to_string()).unwrap();
-        support::planning::commit(&self.repo, &format!(".adlc/changes/{run}"));
+        support::planning::commit(&self.repo, &format!(".adlc/changes/{run_folder}"));
         for expected in ["questions", "plan-approval"] {
             let mut reply = self.ask("done", json!({}));
             if support::planning::commit_after_refusal(&self.repo, &reply) {
@@ -146,9 +151,10 @@ fn existing_work_plan_names_changed_tests_before_approval() {
     let mut f = Fixture::with_existing_test("existing-test-in-plan", true);
     let started = f.start_existing(json!({"request":"Expect two results"}));
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     assert_eq!(f.ask("done", json!({}))["dispatch"]["role"], "planner");
     support::planning::write_plan(&f.repo, &run);
-    let folder = format!(".adlc/changes/{run}");
+    let folder = format!(".adlc/changes/{run_folder}");
     let ticket = f.repo.join(&folder).join("ticket.json");
     let mut value: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
     value["request"] =
@@ -292,11 +298,13 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
     assert!(!brief.contains("## Outside states"));
     assert!(!brief.contains("outside-dependency"));
     let run = reply["run"].as_str().unwrap().to_owned();
+    let folder = reply["folder"].as_str().unwrap().to_owned();
     reply.as_object_mut().unwrap().remove("id");
     let normalized = reply
         .to_string()
         .replace(f.repo.to_str().unwrap(), "{repo}")
-        .replace(&run, "{run}");
+        .replace(&run, "{run}")
+        .replace(&folder, "{folder}");
     let mut expected: Value =
         serde_json::from_str(include_str!("../support/normal_start_packet.json")).unwrap();
     expected["dispatch"]["title"] = json!("P1 Plan · Write the plan");
@@ -362,7 +370,7 @@ fn start_without_request_on_default_branch_is_refused_with_switch_command() {
     let reply = f.ask("start", json!({}));
     assert_eq!(
         reply["refusal"],
-        json!({"code":"existing-work-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c <name>`, then call start again.","audience":"agent"})
+        json!({"code":"existing-work-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c plan-files`, then call start again.","audience":"agent"})
     );
     assert!(!f.repo.join(".git/adlc-next/runs").exists());
     let reply = f.ask("next", json!({}));
@@ -376,10 +384,15 @@ fn start_without_request_on_default_branch_is_refused_with_switch_command() {
 fn intent_source_request_is_bound_by_approval() {
     let mut f = Fixture::new("existing-request-approval");
     let (run, reply) = f.approval();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     let prompt = reply["questions"][0]["text"].as_str().unwrap();
     assert!(prompt.contains("Intent: from your request."), "{prompt}");
     let ticket: Value = serde_json::from_slice(
-        &std::fs::read(f.repo.join(format!(".adlc/changes/{run}/ticket.json"))).unwrap(),
+        &std::fs::read(
+            f.repo
+                .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+        )
+        .unwrap(),
     )
     .unwrap();
     let spec = adlc_ticket::spec::parse(support::planning::SPEC).unwrap();
@@ -415,7 +428,10 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     let prove = run.prove();
     assert_eq!(prove["step"], "build");
     assert_eq!(prove["dispatch"]["role"], "builder", "{prove}");
-    let spec = format!(".adlc/changes/{}/spec.md", run.id);
+    let spec = format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&run.id, None)
+    );
     for brief in [&prove["instruction"], &prove["dispatch"]["brief"]] {
         let brief = brief.as_str().unwrap();
         assert!(brief.starts_with("Call done. Only change code to make a failing check pass."));

@@ -30,7 +30,10 @@ fn prepared_with_files(label: &str, files: &[(&str, &str)]) -> Scenario {
 }
 
 fn flip_tests_required(s: &Scenario) -> (std::path::PathBuf, Vec<u8>) {
-    let path = s.top.join(format!(".adlc/changes/{}/ticket.json", s.run));
+    let path = s.top.join(format!(
+        ".adlc/changes/{}/ticket.json",
+        adlc_evidence::run_folder::name(&s.run, None)
+    ));
     let original = std::fs::read(&path).unwrap();
     let mut ticket: Value = serde_json::from_slice(&original).unwrap();
     ticket["tests"] = json!({"required":false,"skipReason":"Attempted late skip"});
@@ -39,12 +42,13 @@ fn flip_tests_required(s: &Scenario) -> (std::path::PathBuf, Vec<u8>) {
 }
 
 fn assert_ticket_frozen(reply: &Value, run: &str) {
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     assert_refusal(reply, "not-ready");
     assert!(
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains(&format!(".adlc/changes/{run}/ticket.json")),
+            .contains(&format!(".adlc/changes/{run_folder}/ticket.json")),
         "{reply}"
     );
     assert!(
@@ -109,7 +113,10 @@ fn a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try() {
 fn handover_after_invalid_notes_names_the_fix_and_retry_grants_fresh_tries() {
     let mut s = prepared("mutation-invalid-notes-handover");
     std::fs::write(
-        s.top.join(format!(".adlc/changes/{}/mutation.json", s.run)),
+        s.top.join(format!(
+            ".adlc/changes/{}/mutation.json",
+            adlc_evidence::run_folder::name(&s.run, None)
+        )),
         json!({"survivors":[{"location":"x","reason":"y"}]}).to_string(),
     )
     .unwrap();
@@ -249,7 +256,10 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
     assert!(survivors.iter().any(|m| m["rule"] == "integer-plus-one"
         && m["original"] == "0"
         && m["replacement"] == "1"));
-    let notes = s.top.join(format!(".adlc/changes/{}/mutation.json", s.run));
+    let notes = s.top.join(format!(
+        ".adlc/changes/{}/mutation.json",
+        adlc_evidence::run_folder::name(&s.run, None)
+    ));
     let explanations = |reason: &str| json!({"schema":"adlc.mutation-notes/1","explanations":survivors.iter().map(|m|json!({"mutant":m["id"],"reason":reason})).collect::<Vec<_>>()});
     std::fs::write(&notes, explanations("  ").to_string()).unwrap();
     assert_refusal(&s.done(), "not-ready");

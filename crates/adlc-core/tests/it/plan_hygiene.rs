@@ -25,7 +25,8 @@ fn done_refuses_committed_untracked_and_ignored_extras_then_can_resume() {
     ));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let dir = model.repo.join(&folder);
     support::planning::write_plan(&model.repo, run);
     fs::write(dir.join("questions.json"), "[]").unwrap();
@@ -94,7 +95,8 @@ fn done_accepts_real_run_artifacts_and_separate_core_state() {
         serde_json::json!({"request":"Export rows"}),
     ));
     let run = started["run"].as_str().unwrap();
-    let dir = model.repo.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let dir = model.repo.join(format!(".adlc/changes/{run_folder}"));
     support::planning::write_plan(&model.repo, run);
     for (name, text) in [
         ("questions.json", "[]"),
@@ -105,7 +107,7 @@ fn done_accepts_real_run_artifacts_and_separate_core_state() {
     ] {
         fs::write(dir.join(name), text).unwrap();
     }
-    let folder = format!(".adlc/changes/{run}");
+    let folder = format!(".adlc/changes/{run_folder}");
     support::planning::commit(&model.repo, &folder);
     let state = model.repo.join(format!(".git/adlc-next/runs/{run}"));
     assert!(state.join("request.txt").exists());

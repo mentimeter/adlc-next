@@ -67,10 +67,12 @@ fn scenario_files(
         body: "Synthetic change".into(),
     }];
     edit(&repo, &mut pulls);
+    let ctx_folder = adlc_evidence::run_folder::name(run, None);
     let ctx = CheckCtx {
         eval: None,
         top: &repo.0,
         run,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -259,6 +261,7 @@ fn held_passes_without_host() {
         eval: None,
         top: &repo.0,
         run: "unused",
+        folder: "unused",
         state_dir: &repo.0,
         answers: &[],
         on_done: true,
@@ -282,6 +285,7 @@ fn probe_does_not_call_host() {
         eval: None,
         top: &repo.0,
         run: "unused",
+        folder: "unused",
         state_dir: &repo.0,
         answers: &[],
         on_done: false,
@@ -847,6 +851,7 @@ fn repeated_check_logs_one_pull_request_event() {
         eval: None,
         top: &repo.0,
         run: "T-0000000000000000000000000A",
+        folder: "T-0000000000000000000000000A",
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -896,6 +901,7 @@ fn hold_set_while_the_step_is_open_passes_without_host() {
         eval: None,
         top: &repo.0,
         run: "T-0000000000000000000000000A",
+        folder: "T-0000000000000000000000000A",
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -1075,7 +1081,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     ]});
     commit_file(
         &repo,
-        &adlc_core::decision_record::path(run),
+        &adlc_core::decision_record::path(start["folder"].as_str().unwrap()),
         &json!({"schema": adlc_core::decision_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
     );
     let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});

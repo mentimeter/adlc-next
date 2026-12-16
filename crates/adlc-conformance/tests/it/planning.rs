@@ -68,7 +68,8 @@ pub fn recommendation_rule_and_status(bin: &Path) {
             json!({"request":"Export synthetic rows"}),
         );
         let run = started["run"].as_str().unwrap();
-        let folder = format!(".adlc/changes/{run}");
+        let run_folder = adlc_evidence::run_folder::name(run, None);
+        let folder = format!(".adlc/changes/{run_folder}");
         let change = repo.0.join(&folder);
         std::fs::create_dir_all(&change).unwrap();
         let mut ticket: Value = serde_json::from_str(include_str!(
@@ -154,7 +155,8 @@ fn duplicate_ticket_keys_are_refused_before_sealing() {
             json!({"request":"Export synthetic rows"}),
         );
         let run = started["run"].as_str().unwrap();
-        let folder = format!(".adlc/changes/{run}");
+        let run_folder = adlc_evidence::run_folder::name(run, None);
+        let folder = format!(".adlc/changes/{run_folder}");
         std::fs::create_dir_all(repo.0.join(&folder)).unwrap();
         repo.commit(&format!("{folder}/ticket.json"), bytes);
         let state = repo.0.join(format!(".git/adlc-next/runs/{run}"));
@@ -288,7 +290,8 @@ fn planning_dirty_handover_contract() {
         json!({"request":"Export synthetic rows"}),
     );
     let run = started["run"].as_str().unwrap();
-    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let change = repo.0.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -382,7 +385,8 @@ fn plan_packet_commit_command_contract() {
     );
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let instruction = started["instruction"].as_str().unwrap();
     let packet_command = instruction
         .split("For the whole run folder, that command is `")
@@ -468,7 +472,8 @@ fn plan_brief_commit_order_contract() {
     );
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let brief = started["dispatch"]["brief"].as_str().unwrap();
     assert!(
         brief.contains("Return uncommitted; coordinator commits, calls done."),
@@ -544,7 +549,8 @@ fn new_plan_problems_add_no_try_contract() {
         json!({"request":"Export synthetic rows"}),
     );
     let run = started["run"].as_str().unwrap();
-    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let change = repo.0.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -626,7 +632,8 @@ fn planning_dirty_turn_handover_contract() {
         json!({"request":"Export synthetic rows"}),
     );
     let run = started["run"].as_str().unwrap();
-    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let change = repo.0.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -1004,7 +1011,8 @@ fn numbered_and_unclear_answers_contract() {
         json!({"request":"Export synthetic rows"}),
     );
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -1112,7 +1120,8 @@ fn question_prompt_contract() {
         json!({"request":"Export synthetic rows","capabilities":{"questions":true}}),
     );
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -1216,7 +1225,8 @@ fn question_page_contract() {
         json!({"request":"Export synthetic rows","capabilities":{"questions":true,"approvalPage":true}}),
     );
     let run = started["run"].as_str().unwrap();
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let change = repo.0.join(&folder);
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(

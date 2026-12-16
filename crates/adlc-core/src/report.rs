@@ -162,7 +162,10 @@ fn display_field(scrubbed: &str, limit: usize) -> String {
 }
 
 fn title(top: &Path, run: &RunState, known: &[&str]) -> String {
-    let ticket = top.join(".adlc/changes").join(&run.run).join("ticket.json");
+    let ticket = top
+        .join(".adlc/changes")
+        .join(run.folder())
+        .join("ticket.json");
     let ticket = fs::read(ticket)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());

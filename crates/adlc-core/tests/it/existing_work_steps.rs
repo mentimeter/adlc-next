@@ -275,7 +275,10 @@ fn config_only_proof_rechecks_approval_and_history_after_freeze() {
     }
     let stale = Run::open_config_only(true);
     assert_eq!(stale.call(&["done"])["step"], "build");
-    let path = format!(".adlc/changes/{}/spec.md", stale.id);
+    let path = format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&stale.id, None)
+    );
     let text = std::fs::read_to_string(stale.repo.0.join(&path)).unwrap();
     stale.repo.commit(
         &path,
@@ -317,7 +320,10 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
     );
 
     let stale = Run::open_config_only(true);
-    let path = format!(".adlc/changes/{}/spec.md", stale.id);
+    let path = format!(
+        ".adlc/changes/{}/spec.md",
+        adlc_evidence::run_folder::name(&stale.id, None)
+    );
     let text = std::fs::read_to_string(stale.repo.0.join(&path)).unwrap();
     stale.repo.commit(
         &path,

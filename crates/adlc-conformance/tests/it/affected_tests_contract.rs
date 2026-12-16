@@ -101,7 +101,8 @@ fn start_with(bin: &Path, extra: &[(String, String)]) -> (fixture::Repo, Serve, 
     );
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap().to_string();
-    let change = repo.0.join(format!(".adlc/changes/{run}"));
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let change = repo.0.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&change).unwrap();
     let mut ticket: Value = serde_json::from_str(include_str!(
         "../../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -118,7 +119,8 @@ fn write_spec(repo: &fixture::Repo, run: &str, changed: &str, unchanged: &str) {
 }
 
 fn write_spec_text(repo: &fixture::Repo, run: &str, text: &str, changed: &str, unchanged: &str) {
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     let spec = text
         .replace("{changed}", changed)
         .replace("{unchanged}", unchanged);
@@ -127,7 +129,8 @@ fn write_spec_text(repo: &fixture::Repo, run: &str, text: &str, changed: &str, u
 }
 
 fn commit(repo: &fixture::Repo, run: &str) {
-    let folder = format!(".adlc/changes/{run}");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    let folder = format!(".adlc/changes/{run_folder}");
     fixture::git(&repo.0, &["add", "--", &folder]);
     fixture::git(&repo.0, &["commit", "-qm", "Synthetic plan", "--", &folder]);
 }
@@ -153,6 +156,7 @@ fn affected_tests_contract() {
 pub fn run_affected_tests_contract(bin: &Path) {
     // The spec removes a flag that an existing test sets, and does not name that test.
     let (repo, mut serve, run, _stub) = start(bin);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     write_spec(&repo, &run, "", "");
     let refused = done(&mut serve, &repo, &run);
     assert_eq!(refused["ok"], false, "{refused}");
@@ -180,7 +184,7 @@ pub fn run_affected_tests_contract(bin: &Path) {
     let edit = ask(
         &mut serve,
         "tool-before",
-        json!({"tool":"write","args":{"filePath":format!(".adlc/changes/{run}/spec.md")}}),
+        json!({"tool":"write","args":{"filePath":format!(".adlc/changes/{run_folder}/spec.md")}}),
     );
     assert_eq!(edit["decision"], "allow", "{edit}");
 

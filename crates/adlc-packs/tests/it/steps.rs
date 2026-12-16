@@ -178,6 +178,7 @@ impl Scenario {
         Ctx {
             top: &self.top,
             run: RUN,
+            folder: RUN,
             run_dir: &self.state,
             deadline: Instant::now() + budget,
             tests_required: self.required,

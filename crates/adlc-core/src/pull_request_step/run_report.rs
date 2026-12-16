@@ -27,6 +27,8 @@ pub(crate) struct ChangedFile {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Report {
     pub run: String,
+    /// The run's readable handle, such as `ABC-12`. The page title starts with it.
+    pub handle: Option<String>,
     pub title: String,
     /// The commit that the page describes.
     pub commit: String,
@@ -52,8 +54,8 @@ pub(crate) struct Report {
 
 /// Whether `path` is planned: the run's own folder, or a file that a `scope` entry names. An
 /// entry is a path, a folder or a glob; `.` names the whole repository.
-pub(crate) fn planned(path: &str, scope: &[String], run: &str) -> bool {
-    if path.starts_with(&format!(".adlc/changes/{run}/")) {
+pub(crate) fn planned(path: &str, scope: &[String], folder: &str) -> bool {
+    if path.starts_with(&format!(".adlc/changes/{folder}/")) {
         return true;
     }
     scope.iter().any(|entry| {
@@ -109,19 +111,21 @@ fn changed_files(top: &Path, base: &str, commit: &str) -> Option<Vec<(String, Li
 impl Report {
     /// Read the page of the run in `dir` at `commit`. A part that cannot be read stays empty.
     pub(crate) fn read(top: &Path, dir: &Path, run: &str, commit: &str) -> Self {
+        let folder = crate::state::folder_in_dir(dir, run);
         let show = |name: &str| {
             git(
                 top,
-                &["show", &format!("{commit}:.adlc/changes/{run}/{name}")],
+                &["show", &format!("{commit}:.adlc/changes/{folder}/{name}")],
             )
             .and_then(|bytes| String::from_utf8(bytes).ok())
         };
         let mut report = Self {
             run: run.into(),
+            handle: crate::state::readable_handle_in_dir(dir, run),
             commit: commit.into(),
             ..Self::default()
         };
-        let spec_path = super::guide::spec_path(run);
+        let spec_path = super::guide::spec_path(&folder);
         if super::commit_has(top, commit, &spec_path) {
             report.spec_url = super::blob_url(top, commit, &spec_path);
         }
@@ -187,7 +191,7 @@ impl Report {
                 report.files = files
                     .into_iter()
                     .map(|(path, lines)| ChangedFile {
-                        planned: planned(&path, &report.scope, run),
+                        planned: planned(&path, &report.scope, &folder),
                         path,
                         lines,
                     })
@@ -230,6 +234,10 @@ impl Report {
             "Run report".to_owned()
         } else {
             self.title.clone()
+        };
+        let title = match &self.handle {
+            Some(handle) => format!("{handle} · {title}"),
+            None => title,
         };
         let _ = write!(
             out,
@@ -539,6 +547,7 @@ mod tests {
         let secret = ["ghp", "_", &"a".repeat(36)].concat();
         let report = Report {
             run: "T-1".into(),
+            handle: Some("ABC-12".into()),
             title: hostile.into(),
             commit: "a".repeat(40),
             intent: Some(format!("{hostile} {secret}")),
@@ -577,6 +586,8 @@ mod tests {
             ..Report::default()
         };
         let html = report.render();
+        assert!(html.contains("<title>ABC-12 · "), "missing handle in title");
+        assert!(html.contains("<h1>ABC-12 · "), "missing handle in heading");
         assert!(!html.contains("<script"), "raw markup leaked");
         assert!(!html.contains(&secret), "a credential-shaped value leaked");
         assert!(html.contains("&lt;script&gt;"));

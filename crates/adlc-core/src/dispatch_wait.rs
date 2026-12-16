@@ -59,8 +59,9 @@ pub(crate) enum State {
 }
 
 /// The output file a step's subagent writes, when the core knows it.
-fn output_for(step: &str, run: &str) -> Option<String> {
-    (step == "premortem").then(|| crate::premortem_step::answer_path(run))
+fn output_for(dir: &Path, step: &str, run: &str) -> Option<String> {
+    (step == "premortem")
+        .then(|| crate::premortem_step::answer_path(&crate::state::folder_in_dir(dir, run)))
 }
 
 fn read(dir: &Path) -> Option<Wait> {
@@ -112,7 +113,7 @@ pub(crate) fn record_offer(
             open,
             role: role.into(),
             holder: holder.into(),
-            output: output_for(step, run),
+            output: output_for(dir, step, run),
             issued_at: None,
             told: false,
             returned: false,
@@ -179,7 +180,7 @@ pub(crate) fn record_refusal_fix(
             open,
             role: same.map_or_else(|| "subagent".into(), |old| old.role.clone()),
             holder: holder.into(),
-            output: output_for(step, run),
+            output: output_for(dir, step, run),
             issued_at: Some(now),
             told: false,
             returned: false,

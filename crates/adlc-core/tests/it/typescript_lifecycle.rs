@@ -113,6 +113,7 @@ fn at_test_first_with_models(
     ));
     assert_eq!(started["step"], "plan", "{started}");
     let run = started["run"].as_str().unwrap().to_owned();
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     // Like support::scenario, this fixed table has no live signal classifier.
     // Seed the test requirement as verified evidence, not mutable ticket data.
     adlc_evidence::not_run(&adlc_evidence::NotRun {
@@ -134,10 +135,10 @@ fn at_test_first_with_models(
     let spec = "# Shipping\n\n## Intent\nCharge freight at weight 30.\n\n## Done when\nFreight starts at 30.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `node --test --test-name-pattern=freight test/new.test.ts`\n";
     model.replay(vec![
         Call::write(
-            format!(".adlc/changes/{run}/ticket.json"),
+            format!(".adlc/changes/{run_folder}/ticket.json"),
             ticket.to_string(),
         ),
-        Call::write(format!(".adlc/changes/{run}/spec.md"), spec),
+        Call::write(format!(".adlc/changes/{run_folder}/spec.md"), spec),
     ]);
     let planned = model.one(Call::send("done"));
     assert_eq!(planned["step"], "questions", "{planned}");
@@ -516,7 +517,8 @@ fn scripted_typescript_plan_red_build_static_mutation_and_explanations() {
         .collect();
     assert!(!survivors.is_empty());
     let notes = |reason: &str| json!({"schema":"adlc.mutation-notes/1","explanations":survivors.iter().map(|m|json!({"mutant":m["id"],"reason":reason})).collect::<Vec<_>>()});
-    let path = format!(".adlc/changes/{run}/mutation.json");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    let path = format!(".adlc/changes/{run_folder}/mutation.json");
     model.replay(vec![Call::write(&path, notes(" ").to_string())]);
     assert_refusal(&model.one(Call::send("done")), "not-ready");
     model.replay(vec![Call::write(&path, notes("This synthetic scenario checks only the fee at weight 30; other boundaries are out of scope.").to_string())]);

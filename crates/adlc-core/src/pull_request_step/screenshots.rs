@@ -60,7 +60,10 @@ impl Screenshot {
     ) -> Result<Self, Refusal> {
         let request = std::fs::read_to_string(dir.join("request.txt")).unwrap_or_default();
         let spec = super::certified_commit(top, run)
-            .and_then(|commit| show(top, &commit, &guide::spec_path(run)))
+            .and_then(|commit| {
+                let folder = crate::state::folder_in_dir(dir, run);
+                show(top, &commit, &guide::spec_path(&folder))
+            })
             .unwrap_or_default();
         Self::decide(&request, &spec, base)
     }

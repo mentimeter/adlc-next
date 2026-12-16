@@ -8,7 +8,9 @@ pub(crate) fn check(
     head: &str,
     mode: Option<&crate::eval::EvalMode>,
 ) -> Result<(), Refusal> {
-    let path = repo.top.join(format!(".adlc/changes/{}/spec.md", st.run));
+    let path = repo
+        .top
+        .join(format!(".adlc/changes/{}/spec.md", st.folder()));
     let section = Section::OutsideStates;
     // Runs without this optional section keep their existing test-first checks.
     let Ok(text) = std::fs::read_to_string(path) else {
@@ -20,8 +22,13 @@ pub(crate) fn check(
     {
         return Ok(());
     }
-    let plan = plan::check_plan(&repo.top, &st.run, &Lookup::from_env(&repo.top))
-        .map_err(planning::problems)?;
+    let plan = plan::check_plan(
+        &repo.top,
+        &st.run,
+        st.folder(),
+        &Lookup::from_env(&repo.top),
+    )
+    .map_err(planning::problems)?;
     if plan.spec.section(section).is_none() {
         return Ok(());
     }

@@ -37,17 +37,22 @@ fn ask(engine: &Engine, op: &str) -> Value {
 fn start(repo: &Repo, engine: &Engine) -> String {
     let reply = ask(engine, "start");
     let run = reply["run"].as_str().unwrap().to_owned();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
-        &run,
+        &adlc_evidence::run_folder::name(&run, None),
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
     )
     .unwrap();
     run
 }
 fn verdict(repo: &Repo, run: &str, outcome: &str) {
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     let state = adlc_review::state::load(&dir).unwrap().unwrap();
     let verdicts = state
@@ -55,7 +60,7 @@ fn verdict(repo: &Repo, run: &str, outcome: &str) {
         .iter()
         .map(|f| json!({"id":f.id,"verdict":outcome,"reason":"Checked synthetic behavior","checked":{"paths":[f.path],"commands":[{"command":"cargo test","exit":0}]}}))
         .collect::<Vec<_>>();
-    let changes = repo.top.join(format!(".adlc/changes/{run}"));
+    let changes = repo.top.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&changes).unwrap();
     std::fs::write(
         changes.join("review-verdicts.json"),
@@ -91,6 +96,7 @@ fn changed_tests_review_packet(case: &str) -> Value {
     let started = ask(&engine, "start");
     assert_eq!(started["step"], "review", "{started}");
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     review_signals(&repo, run, &["review"]);
     let mut ticket: Value = serde_json::from_str(include_str!(
@@ -100,11 +106,16 @@ fn changed_tests_review_packet(case: &str) -> Value {
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
     repo.write(
-        &format!(".adlc/changes/{run}/ticket.json"),
+        &format!(".adlc/changes/{run_folder}/ticket.json"),
         &ticket.to_string(),
     );
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
-    let spec_path = format!(".adlc/changes/{run}/spec.md");
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
+    let spec_path = format!(".adlc/changes/{run_folder}/spec.md");
     let spec = "# Ready\n\n## Intent\nRename a check.\n\n## Done when\nThe check keeps its behavior.\n\n## Out of scope\n- Other changes.\n\n## Changed tests\n- `tests/z.rs`: Rename the check.\n- `tests/a.rs`: Update the default.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
     let spec = if case == "long-approved" {
         spec.replace(
@@ -153,12 +164,14 @@ fn changed_tests_review_packet(case: &str) -> Value {
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     if case == "broken-approval" {
+        let ctx_folder = adlc_evidence::run_folder::name(run, None);
         // Isolate the optional review lookup from the engine's mandatory chain checks.
         let outcome = adlc_core::review_step::check_with_provider(
             &CheckCtx {
                 eval: None,
                 top: &repo.top,
                 run,
+                folder: &ctx_folder,
                 state_dir: &dir,
                 answers: &[],
                 on_done: true,
@@ -228,6 +241,7 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
     );
     let started = ask(&engine, "start");
     let run = started["run"].as_str().unwrap();
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
     review_signals(&repo, run, &["review"]);
     let mut signals: Value =
@@ -243,12 +257,17 @@ fn why_and_review_select_tests_for_an_approved_fixture_edit() {
     ticket["id"] = json!(run);
     ticket["decisions"] = json!([]);
     repo.write(
-        &format!(".adlc/changes/{run}/ticket.json"),
+        &format!(".adlc/changes/{run_folder}/ticket.json"),
         &ticket.to_string(),
     );
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     let spec = "# Change\n\n## Intent\nChange fixture.\n\n## Done when\nFixture is ready.\n\n## Out of scope\n- Other work.\n\n## Changed tests\n- `__tests__/cases.txt`: Add a case.\n\n---\n\n## Appendix\n### Checks\nCheck 1: `git --version`\n";
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), spec);
+    repo.write(&format!(".adlc/changes/{run_folder}/spec.md"), spec);
     commit(&repo);
     let covered = adlc_core::planning::covered_plan(&repo.top, run).unwrap();
     let statement = adlc_core::planning::approval_statement(&repo.top, run, &covered).unwrap();
@@ -301,21 +320,27 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
     let report = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":true},"harness":{"modelNaming":"gateway","agents":["general"],"defaultAgent":"general"}}));
     assert_eq!(report["ok"], true, "{report}");
     let run = report["run"].as_str().unwrap();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
-        run,
+        &adlc_evidence::run_folder::name(run, None),
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
     )
     .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
+    let ctx_folder = adlc_evidence::run_folder::name(run, None);
     let ctx = CheckCtx {
         eval: None,
         top: &repo.top,
         run,
+        folder: &ctx_folder,
         state_dir: &dir,
         answers: &[],
         on_done: true,
@@ -389,7 +414,7 @@ fn keyless_reviewer_dispatch_uses_family_rule_model() {
         reply["mayWrite"],
         json!(
             ["correctness", "security", "tests"]
-                .map(|id| format!(".adlc/changes/{run}/review-r1-{id}.json"))
+                .map(|id| format!(".adlc/changes/{run_folder}/review-r1-{id}.json"))
         )
     );
 }
@@ -411,11 +436,15 @@ fn pinned_same_family_reviewer_dispatch_shows_advisory_note() {
     });
     assert_eq!(report["ok"], true, "{report}");
     let run = report["run"].as_str().unwrap();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     adlc_packs::test_record::accept_planner_ticket(
         &repo.top,
-        run,
+        &adlc_evidence::run_folder::name(run, None),
         &repo.top.join(format!(".git/adlc-next/runs/{run}")),
     )
     .unwrap();
@@ -446,10 +475,19 @@ fn assert_harness_model_evidence(model_per_dispatch: bool, harness: Value, expec
     let started = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"modelPerDispatch":model_per_dispatch},"harness":harness}));
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -537,10 +575,19 @@ fn reviewer_variant_keeps_the_gateway_model_in_evidence() {
     }));
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -574,10 +621,19 @@ fn keyless_answer_needs_the_holders_subagent_call_where_the_harness_reports_it()
     let started = engine.handle(&json!({"session":"review-fixture","op":"start","request":"Synthetic change","capabilities":{"toolHook":true,"subagents":true}}));
     assert_eq!(started["ok"], true, "{started}");
     let run = started["run"].as_str().unwrap();
-    repo.write(&format!(".adlc/changes/{run}/spec.md"), "Synthetic spec\n");
-    repo.write(&format!(".adlc/changes/{run}/ticket.json"), "{}\n");
+    let run_folder = adlc_evidence::run_folder::name(run, None);
+    repo.write(
+        &format!(".adlc/changes/{run_folder}/spec.md"),
+        "Synthetic spec\n",
+    );
+    repo.write(&format!(".adlc/changes/{run_folder}/ticket.json"), "{}\n");
     let dir = repo.top.join(format!(".git/adlc-next/runs/{run}"));
-    adlc_packs::test_record::accept_planner_ticket(&repo.top, run, &dir).unwrap();
+    adlc_packs::test_record::accept_planner_ticket(
+        &repo.top,
+        &adlc_evidence::run_folder::name(run, None),
+        &dir,
+    )
+    .unwrap();
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let reply = adlc_models::stub::without_provider_env(|| ask(&engine, "done"));
@@ -648,13 +704,14 @@ fn verifier_and_fixer_may_write_and_commit_round_answers_through_the_guard() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
     let root = adlc_core::git::discover(&repo.top).unwrap().top;
     for phase in ["verifier", "fixer"] {
         for round in [1, 2] {
-            let path = format!(".adlc/changes/{run}/review-r{round}-correctness.json");
+            let path = format!(".adlc/changes/{run_folder}/review-r{round}-correctness.json");
             // Reviewers and the fixer may write any file; `done` checks what the round wrote.
             let decision = write_decision(&engine, &repo, &path);
             assert_eq!(decision["decision"], "allow", "{phase}: {decision}");
@@ -985,8 +1042,12 @@ fn a_fix_that_fails_its_checks_is_reverted() {
             Some(pending) => (pending.reviewed.clone(), pending.snapshot.clone()),
             None => (state.to.clone(), state.snapshot_commit.clone().unwrap()),
         };
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
         if protected {
-            repo.write(&format!(".adlc/changes/{run}/spec.md"), "Changed spec\n");
+            repo.write(
+                &format!(".adlc/changes/{run_folder}/spec.md"),
+                "Changed spec\n",
+            );
             commit(&repo);
         }
         let mut reply = Value::Null;
@@ -1006,9 +1067,10 @@ fn a_fix_that_fails_its_checks_is_reverted() {
                 "{name}: {reply}"
             );
             let text = status["handover"].as_str().unwrap();
+            let run_folder = adlc_evidence::run_folder::name(&run, None);
             assert!(
                 text.contains(&format!(
-                    "git restore --source={} --staged --worktree -- .adlc/changes/{run}/spec.md src/a.rs",
+                    "git restore --source={} --staged --worktree -- .adlc/changes/{run_folder}/spec.md src/a.rs",
                     snapshot
                 )) && text.contains(MESSAGE),
                 "{name}: {text}"
@@ -1176,11 +1238,12 @@ fn a_waiting_verifier_keeps_an_earlier_count() {
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
 
-    let path = format!(".adlc/changes/{run}/review-verdicts.json");
+    let path = format!(".adlc/changes/{run_folder}/review-verdicts.json");
     let invalid = || {
         repo.write(&path, "{");
         commit(&repo);
@@ -1246,8 +1309,9 @@ fn a_builder_done_while_the_verifier_runs_hands_back_without_a_try() {
 
 /// Commit a verdict file from an earlier round before the review starts.
 fn stale_verdicts(repo: &Repo, run: &str) {
+    let run_folder = adlc_evidence::run_folder::name(run, None);
     repo.write(
-        &format!(".adlc/changes/{run}/review-verdicts.json"),
+        &format!(".adlc/changes/{run_folder}/review-verdicts.json"),
         "{\"verdicts\":[]}",
     );
     commit(repo);
@@ -1936,13 +2000,14 @@ fn review_packets_name_the_answer_files_and_the_guard_lets_reviewers_write_any_f
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     let verifying = ask(&engine, "done");
     let discovered = adlc_core::git::discover(&repo.top).unwrap();
     let table = StepTable::new(vec![adlc_core::review_step::step()]).unwrap();
     let lookup = adlc_core::lookup::StoreLookup::new(&discovered, &table, "review-fixture", None);
-    let response = format!(".adlc/changes/{run}/review-verdicts.json");
+    let response = format!(".adlc/changes/{run_folder}/review-verdicts.json");
     assert_eq!(verifying["mayWrite"], json!([response]));
     assert_eq!(
         lookup.step_of("review-fixture").unwrap().may_write,
@@ -1958,7 +2023,7 @@ fn review_packets_name_the_answer_files_and_the_guard_lets_reviewers_write_any_f
     verdict(&repo, &run, "confirmed");
     let fixing = ask(&engine, "done");
     assert_eq!(fixing["mayWrite"], json!(["**"]));
-    let spec = format!(".adlc/changes/{run}/spec.md");
+    let spec = format!(".adlc/changes/{run_folder}/spec.md");
     for path in ["src/a.rs", spec.as_str(), ".adlc/config.json"] {
         assert_eq!(
             write_decision(&engine, &repo, path)["decision"],
@@ -1979,6 +2044,7 @@ fn review_write_decisions_read_windows_separators_and_keep_the_git_folder_closed
     let repo = Repo::default();
     let engine = engine(&repo);
     let run = start(&repo, &engine);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     repo.write("src/a.rs", "changed\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
@@ -1988,7 +2054,7 @@ fn review_write_decisions_read_windows_separators_and_keep_the_git_folder_closed
     let mut context = lookup.step_of("review-fixture").unwrap();
     // Synthetic Windows roots use the same text-only resolver on every host.
     context.root = r"C:\Users\Fixture User\repo".into();
-    let response = format!(".adlc/changes/{run}/review-verdicts.json");
+    let response = format!(".adlc/changes/{run_folder}/review-verdicts.json");
     let decision = |path: &str| {
         decide(
             &context,
@@ -2041,6 +2107,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
         eval: None,
         top: &repo.top,
         run: support::RUN,
+        folder: support::RUN,
         state_dir: &repo.dir,
         answers: &[],
         on_done: true,
@@ -2066,6 +2133,7 @@ fn reviewer_failure_exposes_scrubbed_reason_and_oversize_names_split_action() {
         eval: None,
         top: &repo.top,
         run: support::RUN,
+        folder: support::RUN,
         state_dir: &repo.dir,
         answers: &[],
         on_done: true,
@@ -2395,6 +2463,7 @@ fn a_mixed_round_fixes_the_confirmed_finding_and_keeps_the_disputed_id_after_the
         .unwrap(),
     );
     let run = start(&repo, &engine);
+    let run_folder = adlc_evidence::run_folder::name(&run, None);
     repo.write("src/a.rs", "first change\nsecond change\n");
     commit(&repo);
     assert_eq!(ask(&engine, "done")["dispatch"]["role"], "verifier");
@@ -2410,7 +2479,7 @@ fn a_mixed_round_fixes_the_confirmed_finding_and_keeps_the_disputed_id_after_the
         })
         .collect::<Vec<_>>();
     repo.write(
-        &format!(".adlc/changes/{run}/review-verdicts.json"),
+        &format!(".adlc/changes/{run_folder}/review-verdicts.json"),
         &json!({"verdicts":verdicts}).to_string(),
     );
     commit(&repo);
