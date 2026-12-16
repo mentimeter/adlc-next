@@ -30,7 +30,7 @@ fn git_cmd(repo: &Path, args: &[&str]) -> String {
 }
 
 fn config(gates: Option<Value>) -> String {
-    let mut config = json!({"signing":{"mode":"unsigned","emailDomain":"example.org"},"test":{"command":"npm test"}});
+    let mut config = json!({"signing":{"mode":"unsigned","emailDomain":"example.org"},"worktree":{"mode":"off"},"test":{"command":"npm test"}});
     if let Some(gates) = gates {
         config["humanGates"] = gates;
     }

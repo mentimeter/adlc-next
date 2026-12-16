@@ -607,6 +607,8 @@ mod tests {
                 "merge-base",
                 "diff",
                 "ls-tree",
+                "ls-tree",
+                "cat-file",
                 "diff",
                 "patch-id"
             ],
@@ -616,7 +618,7 @@ mod tests {
             let diff = subcommands(|| {
                 crate::run_data::change_diff(&repo.0, &head, change).unwrap();
             });
-            assert_eq!(diff.len(), 6);
+            assert_eq!(diff.len(), 8);
             let shared = subcommands(|| {
                 assert_eq!(
                     super::subject(&repo.0, &head, Some(change)).unwrap(),
@@ -636,7 +638,7 @@ mod tests {
         let outside = subcommands(|| {
             crate::run_data::change_diff(&repo.0, &head, change).unwrap();
         });
-        assert_eq!(outside.len(), 6, "a new request builds the diff again");
+        assert_eq!(outside.len(), 8, "a new request builds the diff again");
     }
 
     #[test]

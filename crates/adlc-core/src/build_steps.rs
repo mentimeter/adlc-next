@@ -1718,7 +1718,8 @@ mod tests {
             signals.as_bytes(),
         )));
         crate::state::save_atomic(&dir, &state).unwrap();
-        let changes = top.join(format!(".adlc/changes/{}", state.folder()));
+        let folder = state.folder().to_owned();
+        let changes = top.join(format!(".adlc/changes/{folder}"));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
             "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -1740,14 +1741,14 @@ mod tests {
         std::fs::write(top.join(".git/red-b"), "green").unwrap();
         std::fs::create_dir_all(top.join("tests")).unwrap();
         std::fs::write(top.join("tests/new.rs"), "// frozen test\n").unwrap();
-        adlc_packs::test_record::accept_planner_ticket(&top, run, &dir).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&top, &folder, &dir).unwrap();
         crate::testutil::git(&top, &["add", "."]).unwrap();
         crate::testutil::git(&top, &["commit", "--quiet", "-m", "Synthetic tests"]).unwrap();
         let ctx = CheckCtx {
             eval: None,
             top: &top,
             run,
-            folder: run,
+            folder: &folder,
             state_dir: &dir,
             answers: &[],
             on_done: true,
@@ -1932,7 +1933,8 @@ mod tests {
         });
         state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         crate::state::save_atomic(&dir, &state).unwrap();
-        let changes = top.join(format!(".adlc/changes/{}", state.folder()));
+        let folder = state.folder().to_owned();
+        let changes = top.join(format!(".adlc/changes/{folder}"));
         std::fs::create_dir_all(&changes).unwrap();
         let mut ticket: serde_json::Value = serde_json::from_str(include_str!(
             "../../adlc-ticket/tests/fixtures/tickets/good/basic.json"
@@ -1942,12 +1944,12 @@ mod tests {
         ticket["tests"] = json!({"required":false,"skipReason":"trust me"});
         let edited = ticket.to_string();
         std::fs::write(changes.join("ticket.json"), &edited).unwrap();
-        adlc_packs::test_record::accept_planner_ticket(&top, run, &dir).unwrap();
+        adlc_packs::test_record::accept_planner_ticket(&top, &folder, &dir).unwrap();
         let ctx = CheckCtx {
             eval: None,
             top: &top,
             run,
-            folder: run,
+            folder: &folder,
             state_dir: &dir,
             answers: &[],
             on_done: true,

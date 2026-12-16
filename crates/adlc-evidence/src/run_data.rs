@@ -557,9 +557,11 @@ mod tests {
             let paths: Vec<&str> = files.iter().map(|(p, _)| *p).collect();
             let mut add = vec!["add", "--"];
             add.extend(paths);
-            crate::git::text(&repo.0, &add, &[]).unwrap();
-            crate::git::text(&repo.0, &["commit", "-qm", "Synthetic"], &[]).unwrap();
-            crate::git::text(&repo.0, &["rev-parse", "HEAD"], &[]).unwrap()
+            // The fixture git ignores the global git config, which may ignore these files.
+            let git = |args: &[&str]| crate::git::fixtures::git(&repo.0, args);
+            git(&add);
+            git(&["commit", "-q", "--no-gpg-sign", "-m", "Synthetic"]);
+            git(&["rev-parse", "HEAD"])
         };
         let code_head = commit_files(&[("code.rs", "pub fn answer() -> u32 { 42 }\n")]);
         let change = Change { base: &base, run };

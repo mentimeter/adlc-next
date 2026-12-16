@@ -535,9 +535,57 @@ impl Engine {
         // owner question must leave the branch and its unchecked work alone.
         let mut screened_work = None;
         let mut relation_work_frame = false;
-        let work = crate::existing_work::local::gather(repo);
         let mut merged_here = false;
         let mut worktree_notice = None;
+        let host = worktree::Host::detect();
+        let move_failed = host == worktree::Host::OpenChamber
+            && obj
+                .get("params")
+                .and_then(|params| params.get(worktree::MOVE_FAILED))
+                .and_then(Value::as_bool)
+                == Some(true);
+        if approved_work.is_none()
+            && let Some(text) = request.as_deref()
+            && self.eval.is_none()
+            && !move_failed
+            && worktree::is_default_branch_checkout(repo, branch)
+        {
+            match crate::settings::effective_worktree_mode(&repo.top) {
+                Ok(mode)
+                    if matches!(
+                        mode,
+                        crate::settings::WorktreeMode::Reuse | crate::settings::WorktreeMode::New
+                    ) =>
+                {
+                    if phased {
+                        check_start_git_deadline(phased)?;
+                        announce(ReplyBudget::Staged(
+                            worktree::FETCH_LIMIT + Duration::from_secs(10),
+                            "git",
+                        ));
+                    }
+                    match worktree::hand_off_default_branch(
+                        host,
+                        repo,
+                        branch,
+                        mode,
+                        worktree::now_secs(),
+                    ) {
+                        worktree::Decision::Here(_, notice) => worktree_notice = notice,
+                        decision => {
+                            return Ok(Self::decision_reply(decision, text));
+                        }
+                    }
+                    if phased {
+                        check_start_git_deadline(phased)?;
+                        announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
+                    }
+                }
+                Ok(_) => {}
+                Err(refusal) => worktree_notice = Some(refusal.message),
+            }
+        }
+        let work = crate::existing_work::local::gather(repo);
         if approved_work.is_none()
             && let Ok(work) = &work
         {
@@ -561,13 +609,6 @@ impl Engine {
                     return Err(stale_existing_work_choice());
                 }
                 crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
-                let host = worktree::Host::detect();
-                let move_failed = host == worktree::Host::OpenChamber
-                    && obj
-                        .get("params")
-                        .and_then(|params| params.get(worktree::MOVE_FAILED))
-                        .and_then(Value::as_bool)
-                        == Some(true);
                 if self.eval.is_none() && !move_failed {
                     match crate::settings::effective_worktree_mode(&repo.top) {
                         Ok(mode) => match worktree::hand_off_merged(
