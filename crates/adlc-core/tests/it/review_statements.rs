@@ -108,7 +108,8 @@ impl Run {
                 "refs/remotes/origin/main",
             ],
         );
-        let engine = Engine::new(
+        // Signed scenarios stop at certification, as the binary's do.
+        let engine = support::held_engine(
             repo.top.clone(),
             StepTable::new(vec![Step {
                 check,
@@ -282,7 +283,7 @@ impl Run {
         });
         let table = adlc_core::steps::builtin();
         table.bind(&dir).unwrap();
-        self.engine = Engine::new(self.repo.top.clone(), table);
+        self.engine = support::held_engine(self.repo.top.clone(), table);
         let bytes = json!({"base":self.base,"startHead":self.base,"signals":[],"steps":steps,"notRun":[],"reviewers":[],"size":"small"}).to_string();
         state.signals_sha256 = Some(adlc_evidence::lower_hex(&Sha256::digest(bytes.as_bytes())));
         std::fs::write(dir.join("signals.json"), bytes).unwrap();
@@ -340,7 +341,7 @@ impl Run {
         ])
         .unwrap();
         table.bind(&self.dir()).unwrap();
-        self.engine = Engine::new(self.repo.top.clone(), table);
+        self.engine = support::held_engine(self.repo.top.clone(), table);
     }
 }
 
