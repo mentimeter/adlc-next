@@ -3610,7 +3610,22 @@ A workspace option selects the script's folder too. The core reads the workspace
 | `npm -w <dir> <script>`, `npm --workspace <dir> <script>`, `npm --workspace=<dir> <script>` | `<dir>`, when it is the folder of exactly one workspace that the root `package.json` `workspaces` lists, as an array or as `{"packages": [...]}` | `npm -w <dir> exec --no --` |
 | `pnpm --filter <name> <script>`, `pnpm -F <name> <script>`, `pnpm --filter=<name> <script>` | The one package whose `package.json` `name` is `<name>`, or ends in `/<name>` after a scope. The packages are the root package and the folders that the `pnpm-workspace.yaml` `packages` list selects. | `pnpm --dir <folder> exec` |
 | `pnpm --filter ./<dir> <script>` | `<dir>`, when it is the folder of exactly one of those packages | `pnpm --dir <dir> exec` |
+| `pnpm --filter "[<ref>]" <script>`, `pnpm --filter=[<ref>] <script>` | The one package with files that changed since `<ref>`, as the rules below give | `pnpm --dir <folder> exec` |
 | `yarn workspace <name> <script>`, `yarn workspace <name> run <script>` | The one workspace whose `package.json` `name` is `<name>`, the whole name. The workspaces are the folders that the root `package.json` `workspaces` lists, as for npm. The root package must not have that name. For Yarn 2 or later, `workspaces` must be an array. | `yarn workspace <name> exec -- --` for Yarn 1, `yarn workspace <name> exec` for Yarn 2 or later |
+
+A pnpm command can also name `--filter "!{.}"` or `--filter=!{.}`. This filter leaves out the root package. It goes
+with one other filter, which must not select the root package. Alone, it runs the script in every other package.
+
+A git range filter, `[<ref>]`, selects each package with a file that changed since `<ref>`. The core finds that package
+as follows:
+
+1. It resolves `<ref>` to a commit with git. The ref must be plain: no spaces, `..`, `:`, `{`, `}` or leading `-`.
+2. It reads the changed files: the output of `git diff --name-only <commit>`, with each old path of a rename, and the
+   untracked files that git does not ignore.
+3. It gives each changed file to the package with the deepest folder that holds it. A file in no other package is a
+   file of the root package. With `!{.}`, the files of the root package do not count.
+4. The files from `git diff` must be in exactly one package, and the untracked files must be in no other package.
+   That package must not be the root package.
 
 Yarn 1 and Yarn 2 or later give the same words different behaviour. So the core uses a yarn form only when it is certain
 of the Yarn major version:
@@ -3626,8 +3641,13 @@ The core uses the folder only when the match is certain. These cases run the sel
 
 - The value matches no package or more than one. npm also matches the value as a package name, and a folder also selects
   each package below it. An npm value must be the folder of the one match.
-- A pnpm filter is a selector, not a plain name or `./<dir>`: for example `...`, `^`, `[<ref>]`, `{<dir>}`, `!` or a glob.
-- The command names more than one workspace, or names a folder option and a workspace.
+- A pnpm filter is a selector, not a plain name, `./<dir>`, `[<ref>]` or `!{.}`: for example `...`, `^`, `{<dir>}`,
+  another `!` filter or a glob.
+- The command names more than one workspace, or names a folder option and a workspace. `!{.}` does not count as a
+  workspace.
+- A git range filter does not resolve to one package by the rules above, or git cannot resolve its ref. The core also
+  stops when `.npmrc` sets `changed-files-ignore-pattern` or `pnpm-workspace.yaml` sets `changedFilesIgnorePattern`,
+  because pnpm then leaves out some changed files.
 - The command runs the script in more than one package or in the root: `-r`, `--recursive`, `--workspaces`, `-ws`,
   `--include-workspace-root` or `--workspace-root`, or `-w` for pnpm. For yarn, `yarn workspaces` with any words, such
   as `yarn workspaces foreach` or `yarn workspaces run`.
