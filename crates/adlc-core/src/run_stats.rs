@@ -13,8 +13,6 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// What the section covers: the steps up to the finish of the run.
-pub(crate) const COVERED_UNTIL: &str = "finish";
 /// The title of the folded block in the description.
 pub(crate) const BLOCK_TITLE: &str = "ADLC run stats";
 /// The most paths that one repeat approval lists.
@@ -23,6 +21,44 @@ const MAX_PATHS: usize = 20;
 const LAST_PHASE: u8 = 5;
 
 const TOKEN_KINDS: [&str; 5] = ["input", "output", "reasoning", "cacheRead", "cacheWrite"];
+
+/// A usage entry with its defaults left out (contract §7.2, "Run stats"): `source` only for
+/// `core`, `model` as the alias, `costUsd` as a number when it is complete, no
+/// `tokensComplete` when it is true, and no token count that is zero or unknown.
+fn usage_entry(
+    role: &str,
+    core: bool,
+    alias: Option<&str>,
+    cost: (Option<f64>, bool),
+    tokens: Map<String, Value>,
+    tokens_complete: bool,
+) -> Value {
+    let mut entry = Map::new();
+    entry.insert("role".into(), json!(role));
+    if core {
+        entry.insert("source".into(), json!("core"));
+    }
+    if let Some(alias) = alias {
+        entry.insert("model".into(), json!(alias));
+    }
+    match cost {
+        (Some(value), true) => {
+            entry.insert("costUsd".into(), json!(value));
+        }
+        (value, _) => {
+            entry.insert("costUsd".into(), json!({"value": value, "complete": false}));
+        }
+    }
+    let tokens: Map<String, Value> = tokens
+        .into_iter()
+        .filter(|(_, count)| count.as_u64().is_some_and(|count| count > 0))
+        .collect();
+    entry.insert("tokens".into(), Value::Object(tokens));
+    if !tokens_complete {
+        entry.insert("tokensComplete".into(), json!(false));
+    }
+    Value::Object(entry)
+}
 
 /// The usage entries of one step: harness roles first, then the core's billed calls.
 /// `step` is the step's entry of the harness summary.
@@ -37,33 +73,105 @@ fn step_usage(step: &Value, calls: &[(&CallKey, &Totals)]) -> Vec<Value> {
             .filter_map(|dispatch| dispatch["model"].as_str())
             .collect();
         // Two aliases for one role cannot be told apart in the totals, so the model is unknown.
-        let alias = (aliases.len() == 1)
-            .then(|| aliases.iter().next().copied())
-            .flatten();
+        // A role with no dispatch, such as the main session, takes the one model that its
+        // messages name.
+        let named: Vec<&str> = totals["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let alias = match (aliases.len(), named.as_slice()) {
+            (1, _) => aliases.iter().next().copied(),
+            (0, [model]) => Some(*model),
+            _ => None,
+        };
         let mut tokens = Map::new();
         for kind in TOKEN_KINDS {
             tokens.insert(kind.into(), totals[kind]["value"].clone());
         }
-        entries.push(json!({
-            "role": role,
-            "source": "harness",
-            "model": {"alias": alias, "resolved": null},
-            "tokens": tokens,
-            "tokensComplete": TOKEN_KINDS.iter().all(|kind| totals[*kind]["complete"] == true),
-            "costUsd": totals["costUsd"],
-        }));
+        entries.push(usage_entry(
+            role,
+            false,
+            alias,
+            (
+                totals["costUsd"]["value"].as_f64(),
+                totals["costUsd"]["complete"] == true,
+            ),
+            tokens,
+            TOKEN_KINDS
+                .iter()
+                .all(|kind| totals[*kind]["complete"] == true),
+        ));
     }
     for ((_, role, model), totals) in calls {
-        entries.push(json!({
-            "role": role,
-            "source": "core",
-            "model": {"alias": (!model.is_empty()).then_some(model), "resolved": null},
-            "tokens": {"input": totals.tokens_in, "output": totals.tokens_out, "reasoning": null, "cacheRead": null, "cacheWrite": null},
-            "tokensComplete": true,
-            "costUsd": {"value": totals.cost_usd, "complete": totals.cost_complete},
-        }));
+        let mut tokens = Map::new();
+        tokens.insert("input".into(), json!(totals.tokens_in));
+        tokens.insert("output".into(), json!(totals.tokens_out));
+        entries.push(usage_entry(
+            role,
+            true,
+            (!model.is_empty()).then_some(model.as_str()),
+            (Some(totals.cost_usd), totals.cost_complete),
+            tokens,
+            true,
+        ));
     }
     entries
+}
+
+/// Readers of the `stats` section. Each one reads a record that the core wrote before it left
+/// out the defaults, and a slim record (contract §7.2, "Run stats").
+pub(crate) mod read {
+    use serde_json::Value;
+
+    /// The cost of a usage entry and whether it is complete: a number, or `{value, complete}`.
+    pub(crate) fn cost(entry: &Value) -> (f64, bool) {
+        match &entry["costUsd"] {
+            Value::Number(value) => (value.as_f64().unwrap_or(0.0), true),
+            other => (
+                other["value"].as_f64().unwrap_or(0.0),
+                other["complete"] == true,
+            ),
+        }
+    }
+
+    /// The model alias of a usage entry: a string, or `{alias, resolved}`.
+    pub(crate) fn alias(entry: &Value) -> Option<&str> {
+        entry["model"]
+            .as_str()
+            .or_else(|| entry["model"]["alias"].as_str())
+    }
+
+    /// Whether every token count of a usage entry is known. A slim entry leaves out `true`.
+    pub(crate) fn tokens_complete(entry: &Value) -> bool {
+        entry
+            .get("tokensComplete")
+            .is_none_or(|value| value == true)
+    }
+
+    /// The owner wait of a step. A slim step leaves out zero.
+    pub(crate) fn owner_wait(step: &Value) -> Option<u64> {
+        match step.get("ownerWaitMs") {
+            None => Some(0),
+            Some(value) => value.as_u64(),
+        }
+    }
+
+    /// The number of rounds of a step. A slim step with one round has no `rounds`.
+    pub(crate) fn rounds(step: &Value) -> u64 {
+        step["rounds"]
+            .as_array()
+            .map_or(1, |rounds| rounds.len() as u64)
+    }
+
+    /// The usage status of a section. A slim section leaves out `recorded`.
+    pub(crate) fn usage_status(stats: &Value) -> &str {
+        match stats.get("usageStatus") {
+            None => "recorded",
+            Some(value) => value.as_str().unwrap_or("unreadable"),
+        }
+    }
 }
 
 /// The repeat plan approvals that the log records, each with its cause and paths.
@@ -95,38 +203,52 @@ fn usage_status(usage: &Value) -> &'static str {
     }
 }
 
-/// One step of the section. `usage` is the run's usage summary, as `status` gives it.
+/// One step of the section, with its defaults left out. `usage` is the run's usage summary, as
+/// `status` gives it.
 fn step_json(
     stats: &StepStats,
     phase: u8,
     usage: &Value,
     core: Option<&BTreeMap<CallKey, Totals>>,
 ) -> Value {
-    let agent = stats.wall_ms.zip(stats.core_ms).map(|(wall, core)| {
-        wall.saturating_sub(stats.owner_wait_ms)
-            .saturating_sub(core)
-    });
     let calls: Vec<_> = core
         .into_iter()
         .flatten()
         .filter(|((step, _, _), _)| *step == stats.step)
         .collect();
-    let entries = if usage.is_null() {
-        Value::Null
-    } else {
-        json!(step_usage(&usage["harness"]["byStep"][&stats.step], &calls))
-    };
-    json!({
-        "step": stats.step,
-        "phase": phase,
-        "wallMs": stats.wall_ms,
-        "ownerWaitMs": stats.owner_wait_ms,
-        "agentMs": agent,
-        "coreMs": stats.core_ms,
-        "refusals": stats.refusals,
-        "rounds": stats.rounds.iter().map(|round| json!({"startedAt": round.started_at, "wallMs": round.wall_ms})).collect::<Vec<_>>(),
-        "usage": entries,
-    })
+    let mut step = Map::new();
+    step.insert("step".into(), json!(stats.step));
+    step.insert("phase".into(), json!(phase));
+    if let [round] = stats.rounds.as_slice() {
+        step.insert("startedAt".into(), json!(round.started_at));
+    }
+    step.insert("wallMs".into(), json!(stats.wall_ms));
+    if stats.owner_wait_ms > 0 {
+        step.insert("ownerWaitMs".into(), json!(stats.owner_wait_ms));
+    }
+    step.insert("coreMs".into(), json!(stats.core_ms));
+    if !stats.refusals.is_empty() {
+        step.insert("refusals".into(), json!(stats.refusals));
+    }
+    if stats.rounds.len() > 1 {
+        step.insert(
+            "rounds".into(),
+            stats
+                .rounds
+                .iter()
+                .map(|round| json!({"startedAt": round.started_at, "wallMs": round.wall_ms}))
+                .collect(),
+        );
+    }
+    step.insert(
+        "usage".into(),
+        if usage.is_null() {
+            Value::Null
+        } else {
+            json!(step_usage(&usage["harness"]["byStep"][&stats.step], &calls))
+        },
+    );
+    Value::Object(step)
 }
 
 /// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
@@ -144,12 +266,19 @@ pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<V
     if steps.is_empty() {
         return None;
     }
-    Some(json!({
-        "coveredUntil": COVERED_UNTIL,
-        "usageStatus": usage_status(&usage),
-        "steps": steps,
-        "reapprovals": reapprovals(entries),
-    }))
+    // The section leaves out `coveredUntil: "finish"`, `usageStatus: "recorded"` and empty
+    // `reapprovals`.
+    let mut section = Map::new();
+    let status = usage_status(&usage);
+    if status != "recorded" {
+        section.insert("usageStatus".into(), json!(status));
+    }
+    section.insert("steps".into(), json!(steps));
+    let reapprovals = reapprovals(entries);
+    if !reapprovals.is_empty() {
+        section.insert("reapprovals".into(), json!(reapprovals));
+    }
+    Some(Value::Object(section))
 }
 
 /// Takes the section into `st`, for the record. The core takes it once. After a feedback round
@@ -234,7 +363,7 @@ struct Row {
 impl Row {
     fn add(&mut self, step: &Value, status: &str) {
         self.wall.add(step["wallMs"].as_u64());
-        self.owner.add(step["ownerWaitMs"].as_u64());
+        self.owner.add(read::owner_wait(step));
         self.core.add(step["coreMs"].as_u64());
         // Without the harness usage, or with an unreadable file, the sums are partial.
         if status != "recorded" {
@@ -248,7 +377,7 @@ impl Row {
         for entry in entries {
             self.has_usage = true;
             let token = |kind: &&str| entry["tokens"][*kind].as_u64().unwrap_or(0);
-            let complete = entry["tokensComplete"] == true;
+            let complete = read::tokens_complete(entry);
             let sums: [(&mut Sum, &[&str]); 2] = [
                 (&mut self.input, &["input", "cacheRead", "cacheWrite"]),
                 (&mut self.output, &["output", "reasoning"]),
@@ -257,9 +386,10 @@ impl Row {
                 sum.value = sum.value.saturating_add(kinds.iter().map(token).sum());
                 sum.partial |= !complete;
             }
-            self.cost += entry["costUsd"]["value"].as_f64().unwrap_or(0.0);
-            self.cost_partial |= entry["costUsd"]["complete"] != true;
-            match entry["model"]["alias"].as_str() {
+            let (cost, cost_complete) = read::cost(entry);
+            self.cost += cost;
+            self.cost_partial |= !cost_complete;
+            match read::alias(entry) {
                 Some(alias) => {
                     self.models.insert(alias.to_owned());
                 }
@@ -302,7 +432,7 @@ impl Row {
 /// The folded block for the description: one row per phase, no total, partial values marked.
 /// Empty when the record has no section. `stats` is the record's `stats` value.
 pub fn block(stats: &Value) -> String {
-    let status = stats["usageStatus"].as_str().unwrap_or("unreadable");
+    let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
     for step in stats["steps"].as_array().into_iter().flatten() {
         let Some(phase) = step["phase"].as_u64() else {

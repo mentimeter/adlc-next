@@ -6,6 +6,7 @@
 //! newest record that has a section. It does not read run folders.
 
 use crate::refusal::Refusal;
+use crate::run_stats::read;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -99,11 +100,9 @@ impl Row {
 
     fn add_times(&mut self, run: &str, step: &Value) {
         self.runs.insert(run.to_owned());
-        self.rounds += step["rounds"]
-            .as_array()
-            .map_or(0, |rounds| rounds.len() as u64);
+        self.rounds += read::rounds(step);
         self.wall.add(step["wallMs"].as_u64());
-        self.owner.add(step["ownerWaitMs"].as_u64());
+        self.owner.add(read::owner_wait(step));
         self.core.add(step["coreMs"].as_u64());
         self.refusals += step["refusals"]
             .as_object()
@@ -116,13 +115,14 @@ impl Row {
     fn add_usage(&mut self, run: &str, entry: &Value) {
         self.runs.insert(run.to_owned());
         let token = |kind: &str| entry["tokens"][kind].as_u64().unwrap_or(0);
-        let complete = entry["tokensComplete"] == true;
+        let complete = read::tokens_complete(entry);
         let input = token("input") + token("cacheRead") + token("cacheWrite");
         let output = token("output") + token("reasoning");
         self.input.add(Some(input).filter(|_| complete));
         self.output.add(Some(output).filter(|_| complete));
-        self.cost += entry["costUsd"]["value"].as_f64().unwrap_or(0.0);
-        self.cost_complete &= entry["costUsd"]["complete"] == true;
+        let (cost, complete) = read::cost(entry);
+        self.cost += cost;
+        self.cost_complete &= complete;
     }
 
     fn to_json(&self, key: &str) -> Value {
@@ -276,7 +276,7 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
                 }
                 By::Model => {
                     for entry in usage {
-                        let alias = entry["model"]["alias"].as_str().unwrap_or("unknown");
+                        let alias = read::alias(entry).unwrap_or("unknown");
                         let row = rows
                             .entry(alias.to_owned())
                             .or_insert_with(|| Row::new(false));
