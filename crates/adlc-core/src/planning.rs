@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact; scopeOnly:true if only scope; single-answer: don't ask."
     };
 }
 pub(crate) use standard_questions;
@@ -72,7 +72,7 @@ pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow:
     // chosen question threshold. Keep the checks and the question format.
     let brief = brief.replace(
         standard_questions!(),
-        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives, recommend one safe option verbatim with one-line reason; options:[]: suggest free-text answer.",
+        "check conflicts, relied-on behavior changes, safety, hidden scope/risk; per question: name file/behavior, offer 2–3 alternatives as {label,effect} (effect: what it does for users), recommend one safe option verbatim with one-line reason, scopeOnly:true if only for scope; options:[]: suggest free-text answer.",
     );
     format!("{brief}\n{guidance}").into()
 }
@@ -88,7 +88,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(
             request_check_plan!(),
             // Not format!: the test edit text holds the `{testFiles}` placeholder.
-            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; 2–3 choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
+            &concat!("Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope. {threshold} Name file/behavior; 2–3 {label,effect} choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.", predict_test_edits!()).replacen("{threshold}", threshold, 1),
             1,
         )
         .replacen(
@@ -106,7 +106,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read the full request verbatim in `{requestFile}` before planning; this brief does not copy it.
-Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options,recommended,reason}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
+Write .adlc/changes/{run}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -364,7 +364,7 @@ pub(crate) fn approval_commit_next(run: &str, state_dir: &std::path::Path) -> St
 }
 
 /// The `questions` step instruction, which relays planner questions to the owner.
-pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. When the planner returns, or without a dispatch, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
+pub(crate) const QUESTIONS_INSTRUCTION: &str = "Relay the core's questions, each option's effect, the recommended answer and reason. Submit what each owner's answer means with answer, with their own words in reply. Put any condition the owner adds into answer too. If the packet has a dispatch, dispatch the planner to link each answer to a changed specSection, to an unchanged specSection that already holds the answer's words with confirms: true, or noChange: true. Without a dispatch, each answer is already linked: do not dispatch a planner. When the planner returns, or without a dispatch, commit the changed plan files from the repository root with `git add -- <paths> && git commit -m \"chore(plan): update plan files\" -- <paths>`, then call done. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, follow its commit instructions, then call done again.";
 
 pub fn table() -> StepTable {
     StepTable::new(vec![
@@ -728,18 +728,43 @@ fn check_with_ticket_write(
                     },
                     id: q.id,
                     options: q.options,
+                    effects: q.effects,
                     recommended: q.recommended,
                     reason: q.reason,
+                    scope_only: q.scope_only,
                 })
                 .chain(link_questions)
                 .collect(),
         },
         Err(problems) => {
             adlc_packs::trace::cause("plan-rules");
-            let (message, next) = refusal_text(&problems);
+            let (message, mut next) = refusal_text(&problems);
+            if let Some(hint) = owner_word_hint(ctx.top, ctx.run) {
+                next.push(' ');
+                next.push_str(&hint);
+            }
             Outcome::NotReady { message, next }
         }
     }
+}
+
+/// A soft hint for a plan refusal: the internal words in the text that the owner reads, the
+/// spec above `---` and the planner's questions, with the plain phrase for each (contract §4,
+/// "Plain words for the owner"). It rides on a refusal that happens anyway, so it never adds a
+/// round.
+fn owner_word_hint(top: &std::path::Path, run: &str) -> Option<String> {
+    let dir = top.join(".adlc").join("changes").join(run);
+    let spec = std::fs::read_to_string(dir.join("spec.md")).unwrap_or_default();
+    let questions = std::fs::read_to_string(dir.join("questions.json"))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let questions = adlc_ticket::owner_words::question_texts(&questions);
+    let hints = adlc_ticket::owner_words::hints(
+        std::iter::once(adlc_ticket::owner_words::spec_owner_text(&spec))
+            .chain(questions.iter().map(String::as_str)),
+    );
+    adlc_ticket::owner_words::hint_line(&hints)
 }
 
 /// The most problems that one plan refusal lists. The message counts the rest.
@@ -950,12 +975,19 @@ pub(crate) fn check_shown_questions(
             if entry["text"].as_str() != Some(question.text.as_str()) {
                 return Err(changed_question(id, "question text", "questions.json"));
             }
-            let options: Option<Vec<&str>> = entry["options"]
-                .as_array()
-                .map(|options| options.iter().map(|o| o.as_str()).collect())
-                .and_then(|options: Vec<Option<&str>>| options.into_iter().collect());
+            // Each option is `{label, effect}`. A record from before effects keeps labels only.
+            let field = |key: &str| -> Option<Vec<&str>> {
+                entry["options"]
+                    .as_array()?
+                    .iter()
+                    .map(|option| option[key].as_str())
+                    .collect()
+            };
             let expected: Vec<&str> = question.options.iter().map(String::as_str).collect();
-            if options.as_ref() != Some(&expected) {
+            let effects: Vec<&str> = question.effects.iter().map(String::as_str).collect();
+            if field("label").as_ref() != Some(&expected)
+                || (!effects.is_empty() && field("effect").as_ref() != Some(&effects))
+            {
                 return Err(changed_question(id, "options", "questions.json"));
             }
         }
@@ -1046,6 +1078,20 @@ fn approval_reply_text(ctx: &CheckCtx, body: &str, notices: &str) -> String {
         "{heading}{body}{notices}\n\n{NO_BUTTONS_LINE}\n\n{}",
         crate::approve::link("See full spec", &spec)
     )
+}
+
+/// The planner brief's line on file links (contract §4, "File links in the spec"): each
+/// repository file that the spec names links to its view at the run base, at the lines that
+/// matter. Empty when origin names no host or the run has no base.
+pub(crate) fn file_link_line(top: &std::path::Path, state_dir: &std::path::Path) -> String {
+    adlc_packs::changes::base(state_dir)
+        .ok()
+        .and_then(|base| crate::pull_request_step::blob_url(top, &base, ""))
+        .map_or_else(String::new, |url| {
+            format!(
+                "Link each repo file you name in spec.md: [`<path>`]({url}<path>#L<a>-L<b>) at the lines that change or matter; Markdown adds ?plain=1 before #; a new file stays `<path>`."
+            )
+        })
 }
 
 /// The built-in packs' testFiles globs: the only places where test-first may write new tests.
@@ -1308,6 +1354,38 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     const RUN: &str = "T-01M9ZK3V7Q4X8N2B6D0R5WJ1YH";
+
+    #[test]
+    fn the_file_link_line_names_the_run_base_view() {
+        use crate::testutil::git;
+        let repo = crate::testutil::temp_repo("file-link-line");
+        git(
+            &repo,
+            &["commit", "--allow-empty", "--no-gpg-sign", "-m", "Base"],
+        )
+        .unwrap();
+        let state = repo.join(".git/run");
+        std::fs::create_dir_all(&state).unwrap();
+        // Without origin, the brief says nothing about links.
+        adlc_packs::changes::record_base(&repo, &state).unwrap();
+        assert_eq!(file_link_line(&repo, &state), "");
+        git(
+            &repo,
+            &["remote", "add", "origin", "git@github.com:acme/app.git"],
+        )
+        .unwrap();
+        let base = adlc_packs::changes::base(&state).unwrap();
+        let line = file_link_line(&repo, &state);
+        assert!(
+            line.contains(&format!(
+                "(https://github.com/acme/app/blob/{base}/<path>#L<a>-L<b>)"
+            )),
+            "{line}"
+        );
+        assert!(line.contains("?plain=1"), "{line}");
+        // A run without a base gets no line.
+        assert_eq!(file_link_line(&repo, &repo.join(".git/none")), "");
+    }
 
     /// The uncommitted-changes refusal of a planning step gives one command for its paths,
     /// and the guard of that step allows it.
@@ -1794,7 +1872,7 @@ pub(crate) mod tests {
         std::fs::write(change.join("ticket.json"), &draft).unwrap();
         std::fs::write(
             change.join("questions.json"),
-            json!([{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
+            json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string(),
         )
         .unwrap();
         let answers = [crate::state::Answer {

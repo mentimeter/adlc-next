@@ -24,6 +24,7 @@ fn inject(repo: &std::path::Path, run: &str, id: &str, options: &[&str]) {
         options: options.iter().map(|s| (*s).into()).collect(),
         recommended: None,
         reason: None,
+        ..Default::default()
     });
     st.waiting_for = state::WaitingFor::Owner;
     state::save_atomic(&dir, &st).unwrap();

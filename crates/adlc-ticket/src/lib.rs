@@ -2,6 +2,7 @@
 pub mod approval;
 mod diff;
 pub mod json;
+pub mod owner_words;
 mod pattern;
 pub mod plan;
 pub mod program;

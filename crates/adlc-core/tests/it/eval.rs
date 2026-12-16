@@ -501,6 +501,7 @@ fn question(_: &CheckCtx) -> Outcome {
             options: vec!["CSV".into()],
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
+            ..Default::default()
         }],
     }
 }
@@ -630,6 +631,7 @@ fn all_other_owner_moments_stop_before_status_replies() {
             options: vec!["stop".into()],
             recommended: None,
             reason: None,
+            ..Default::default()
         });
         st.waiting_for = state::WaitingFor::Owner;
         state::save_atomic(&state::run_dir(&repo.common_dir, &st.run), &st).unwrap();
@@ -1363,6 +1365,7 @@ fn inject(repo: &Path, run: &str, id: &str, options: &[&str], recommended: Optio
         options: options.iter().map(|s| (*s).into()).collect(),
         recommended: recommended.map(Into::into),
         reason: recommended.map(|_| "Portable.".into()),
+        ..Default::default()
     });
     st.waiting_for = state::WaitingFor::Owner;
     state::save_atomic(&state::run_dir(&discovered.common_dir, run), &st).unwrap();
@@ -1374,9 +1377,9 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
         "id": "D1",
         "text": "In src/rows.rs, empty input returns None, and tests/rows.rs checks that. What should empty input return?",
         "options": [
-            "Keep returning None",
-            "Return zero for empty input",
-            "Keep returning None and show zero only in the display"
+            {"label": "Keep returning None", "effect": "Callers still see no count for empty input."},
+            {"label": "Return zero for empty input", "effect": "Callers see a count of zero."},
+            {"label": "Keep returning None and show zero only in the display", "effect": "Only the display shows zero."}
         ],
         "recommended": "Keep returning None",
         "reason": "Keeping None preserves the behavior the test pins."
@@ -1444,7 +1447,11 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             assert_eq!(answers[0].by, state::AnswerBy::Eval);
         } else {
             assert_eq!(reply["waitingFor"], "owner", "{reply}");
+            // The packet keeps the labels as options and the effects beside them.
             let mut expected = question.clone();
+            let options = question["options"].as_array().unwrap();
+            expected["options"] = options.iter().map(|o| o["label"].clone()).collect();
+            expected["effects"] = options.iter().map(|o| o["effect"].clone()).collect();
             expected["dispatch"] =
                 json!({"title":"P1 Plan · Ask: In src/rows.rs, empty input returns None,"});
             assert_eq!(reply["questions"], json!([expected]), "{reply}");
@@ -2172,6 +2179,7 @@ fn successive_questions(ctx: &CheckCtx) -> Outcome {
             options: vec![],
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
+            ..Default::default()
         }],
     }
 }
@@ -2370,7 +2378,7 @@ fn eval_run_ignores_owner_away() {
     let started = cli("start");
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&repo, run);
-    let q = json!({"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Portable."});
+    let q = json!({"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."});
     std::fs::write(
         repo.join(format!(".adlc/changes/{run}/questions.json")),
         json!([q]).to_string(),
@@ -2392,7 +2400,10 @@ fn eval_run_ignores_owner_away() {
         .iter()
         .position(|s| s == "questions")
         .unwrap();
-    st.questions.push(serde_json::from_value(q).unwrap());
+    // Run state keeps the option labels; questions.json holds `{label, effect}`.
+    let mut shown = q.clone();
+    shown["options"] = json!(["CSV", "TSV"]);
+    st.questions.push(serde_json::from_value(shown).unwrap());
     st.asked.insert("D1".into(), 0);
     st.waiting_for = state::WaitingFor::Owner;
     state::save_atomic(&dir, &st).unwrap();

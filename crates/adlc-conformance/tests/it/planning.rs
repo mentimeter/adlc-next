@@ -16,25 +16,31 @@ fn ask(serve: &mut Serve, id: &mut u32, op: &str, mut extra: Value) -> Value {
 
 pub fn recommendation_rule_and_status(bin: &Path) {
     let cases = [
-        (json!({"options":["CSV"]}), Some("recommended is missing")),
         (
-            json!({"options":["CSV","TSV"],"recommended":["CSV","TSV"]}),
+            json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}]}),
+            Some("recommended is missing"),
+        ),
+        (
+            json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":["CSV","TSV"]}),
             Some("more than one"),
         ),
         (
-            json!({"options":["CSV","CSV"],"recommended":"CSV"}),
+            json!({"options":[{"label":"CSV","effect":"Rows use commas."},{"label":"CSV","effect":"Rows use commas too."}],"recommended":"CSV"}),
             Some("must match exactly one option"),
         ),
         (
-            json!({"options":["CSV","TSV"],"recommended":"JSON"}),
+            json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"JSON"}),
             Some("must match exactly one option"),
         ),
         (json!({"options":[]}), Some("recommended is missing")),
         (
-            json!({"options":["CSV"],"recommended":"CSV","reason":"first\nsecond"}),
+            json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"first\nsecond"}),
             Some("reason must be one non-empty line"),
         ),
-        (json!({"options":["CSV","TSV"],"recommended":"CSV"}), None),
+        (
+            json!({"options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV"}),
+            None,
+        ),
     ];
     for (mut question, refusal) in cases {
         let repo = fixture::Repo::new();
@@ -1014,8 +1020,8 @@ fn numbered_and_unclear_answers_contract() {
     )
     .unwrap();
     let questions = json!([
-        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},
-        {"id":"D2","text":"Add a header row?","options":["Add a header row","No header row"],"recommended":"Add a header row","reason":"Names each column."}
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D2","text":"Add a header row?","options":[{"label":"Add a header row","effect":"Each column gets a name."},{"label":"No header row","effect":"Rows start with data."}],"recommended":"Add a header row","reason":"Names each column."}
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
@@ -1122,7 +1128,7 @@ fn question_prompt_contract() {
     )
     .unwrap();
     let questions = json!([
-        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
     fixture::git(&repo.0, &["add", "--", &folder]);
@@ -1142,8 +1148,8 @@ fn question_prompt_contract() {
         json!({"tool":"question","args":{"questions":[{
             "question":"Which format?","header":"D1","multiple":false,
             "options":[
-                {"label":"CSV","description":"Option 1, recommended: Keeps rows portable."},
-                {"label":"TSV","description":"Option 2"}
+                {"label":"CSV","description":"Option 1, recommended: Rows open in any spreadsheet. Why: Keeps rows portable."},
+                {"label":"TSV","description":"Option 2: Rows keep commas inside cells."}
             ]
         }]}}),
         "{reply}"
@@ -1226,7 +1232,7 @@ fn question_page_contract() {
     )
     .unwrap();
     let questions = json!([
-        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."},
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."},
         {"id":"D2","text":"Which file name?","options":[],"recommended":"rows.csv","reason":"Matches the export."}
     ]);
     std::fs::write(change.join("questions.json"), questions.to_string()).unwrap();
@@ -1248,7 +1254,7 @@ fn question_page_contract() {
     assert_eq!(page["parameters"]["awaitAnswer"], true);
     let ui = page["parameters"]["ui"].as_str().unwrap();
     let choice = ui
-        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Keeps rows portable."}, {label: "TSV", description: "Option 2"}]"#)
+        .find(r#"Choice("D1", [{label: "CSV", description: "Option 1, recommended: Rows open in any spreadsheet. Why: Keeps rows portable."}, {label: "TSV", description: "Option 2: Rows keep commas inside cells."}]"#)
         .unwrap_or_else(|| panic!("{ui}"));
     let input = ui
         .find(r#"Input("D2", "Your answer", "rows.csv", true)"#)

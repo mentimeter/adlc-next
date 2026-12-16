@@ -73,6 +73,7 @@ pub(crate) fn handover(id: &str, text: String) -> Outcome {
             options,
             recommended: None,
             reason: None,
+            ..Default::default()
         }],
     }
 }
@@ -171,6 +172,7 @@ pub fn check_with_provider(ctx: &CheckCtx, provider: Option<&dyn Provider>) -> O
                     options: vec!["continue".into(), "stop".into()],
                     recommended: None,
                     reason: None,
+                    ..Default::default()
                 }],
             }
         }

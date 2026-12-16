@@ -298,7 +298,7 @@ impl Engine {
         if step == "questions" && !st.questions.is_empty() {
             const REPLY: &str = "The owner may answer in their own words: an option's text or number, several questions at once such as `D1 2, D2 1`, an option with additions, or agreement such as `let's do it`, which means the recommended answer. This holds for typed form answers too. Work out what they mean; do not ask again about an answer you can read. For each question it answers, call answer with text set to the option they mean, byte for byte, or to their meaning in short words when they add to an option or no option fits, and reply set to the owner's own words. Ask again only when you cannot tell what they mean. Then follow the next packet.";
             const SURFACE: &str = QUESTION_SURFACE;
-            const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
+            const CHAT: &str = "Show the questions, recommended answer and reason, with each question's options numbered from 1 in the packet's order and each option's effect. After asking in chat, end your turn. When away answers are on, prefer chat or a page that lets the turn end.";
             const PAGE: &str = "To use the packet's page, call the tool whose name ends in openchamber_render with questionPage exactly. Each page value belongs to the question id that names its field; submit it with answer, and pass the page note in reply as the owner's own words. The page answers no approval and no confirmation.";
             const FORM: &str = "To use the packet's form, call questionPrompt with its args exactly. Each form answer belongs to the question id in its header.";
             const FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the questions in chat and end your turn.";
@@ -581,6 +581,19 @@ impl Engine {
             } else {
                 d.brief.into()
             };
+            // The plan briefs also say how to link files, from the run's origin and base.
+            let template: std::borrow::Cow<'_, str> =
+                if template.contains(crate::steps::TEXT_LIMITS) && d.role == "planner" {
+                    let links = crate::planning::file_link_line(&repo.top, &state_dir);
+                    template
+                        .replace(
+                            crate::steps::TEXT_LIMITS,
+                            format!("{} {links}", adlc_ticket::spec::text_limits()).trim_end(),
+                        )
+                        .into()
+                } else {
+                    template
+                };
             let template = if template.contains("{testFiles}") {
                 template.replace(
                     "{testFiles}",

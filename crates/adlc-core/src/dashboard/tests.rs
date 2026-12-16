@@ -15,6 +15,7 @@ fn remaining_question_wait_does_not_move_with_refused_done() {
         options: vec![],
         recommended: None,
         reason: None,
+        ..Default::default()
     });
     let entries = vec![
         json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true,"questions":[{"id":"A"},{"id":"B"}]}}),
@@ -42,6 +43,7 @@ fn question_saved_by_refused_call_has_a_fixed_wait_fallback() {
         options: vec![],
         recommended: None,
         reason: None,
+        ..Default::default()
     });
     let mut entries = vec![
         json!({"ts":10,"request":{"op":"start"},"reply":{"ok":true}}),

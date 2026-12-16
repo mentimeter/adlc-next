@@ -118,6 +118,7 @@ pub(crate) fn run(ctx: &CheckCtx, client: &Client) -> Result<Outcome, Refusal> {
                     options: vec!["accept".into(), "stop".into()],
                     recommended: None,
                     reason: None,
+                    ..Default::default()
                 })
                 .collect(),
         }),

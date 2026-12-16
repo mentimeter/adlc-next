@@ -116,6 +116,7 @@ pub(crate) fn question(
         options: vec![SETTLE.into(), GO_ON.into()],
         recommended: Some(SETTLE.into()),
         reason: Some("One change that settles every open point costs one more review round, not one for each point.".into()),
+        ..Default::default()
     })
 }
 

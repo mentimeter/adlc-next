@@ -711,7 +711,7 @@ fn turn_ended_reports_the_wake_time_and_takes_due_answers() {
     let run = started["run"].as_str().unwrap();
     support::planning::write_plan(&model.repo, run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")),
-        json!([{"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
+        json!([{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Keeps rows portable."}]).to_string()).unwrap();
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
     let reply = model.one(Call::send("turn-ended"));
     assert!(reply["nudge"].is_null(), "{reply}");
@@ -1031,8 +1031,8 @@ fn away_turn_end_keeps_and_reports_a_partial_take() {
     let run = start["run"].as_str().unwrap();
     support::planning::write_plan(&model.repo, run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
-        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Portable."},
-        {"id":"D2","text":"Which header?","options":["Yes","No"],"recommended":"Yes","reason":"Readable."}
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
+        {"id":"D2","text":"Which header?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Readable."}
     ]).to_string()).unwrap();
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
@@ -1184,8 +1184,8 @@ fn away_partial_failure_notifies_a_new_wait() {
     let run = start["run"].as_str().unwrap();
     support::planning::write_plan(&model.repo, run);
     std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
-        {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Portable."},
-        {"id":"D2","text":"Which header?","options":["Yes","No"],"recommended":"Yes","reason":"Readable."}
+        {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
+        {"id":"D2","text":"Which header?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Readable."}
     ]).to_string()).unwrap();
     assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
     let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));
@@ -1264,8 +1264,8 @@ fn away_partial_take_stays_saved_for_next_done_answer_and_status() {
         let run = start["run"].as_str().unwrap();
         support::planning::write_plan(&model.repo, run);
         std::fs::write(model.repo.join(format!(".adlc/changes/{run}/questions.json")), json!([
-            {"id":"D1","text":"Which format?","options":["CSV","TSV"],"recommended":"CSV","reason":"Portable."},
-            {"id":"D2","text":"Which header?","options":["Yes","No"],"recommended":"Yes","reason":"Readable."}
+            {"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas inside cells."}],"recommended":"CSV","reason":"Portable."},
+            {"id":"D2","text":"Which header?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Readable."}
         ]).to_string()).unwrap();
         assert_eq!(model.one(Call::send("done"))["waitingFor"], "owner");
         let dir = model.repo.join(format!(".git/adlc-next/runs/{run}"));

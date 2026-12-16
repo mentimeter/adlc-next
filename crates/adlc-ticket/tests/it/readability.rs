@@ -160,7 +160,7 @@ fn answer_recording_revokes_readability_exemption_when_digest_changes() {
     let text = include_str!("../fixtures/specs/listed.md")
         .replace("Keep exported rows readable.", &format!("{}.", words(33)));
     std::fs::write(dir.join("spec.md"), &text).unwrap();
-    std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":["CSV"],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
+    std::fs::write(dir.join("questions.json"), r#"[{"id":"D1","text":"Which format?","options":[{"label":"CSV","effect":"Rows open in any spreadsheet."},{"label":"TSV","effect":"Rows keep commas in cells."}],"recommended":"CSV","reason":"Portable."}]"#).unwrap();
     let digest = approval::covered_ticket(&spec::parse(&text).unwrap(), &ticket).hash();
     let result = plan::check_step_with_coverage(
         &top,

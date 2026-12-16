@@ -1370,7 +1370,7 @@ mod tests {
         let shown = std::fs::read_to_string(&questions).unwrap();
         std::fs::write(
             &questions,
-            r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Add a header row?","options":["Yes","No"],"recommended":"Yes","reason":"Names the columns."}]"#,
+            r#"[{"id":"D1","text":"Which format?","options":[],"recommended":"CSV","reason":"Keeps rows portable."},{"id":"D2","text":"Add a header row?","options":[{"label":"Yes","effect":"The run does it."},{"label":"No","effect":"The run leaves it out."}],"recommended":"Yes","reason":"Names the columns."}]"#,
         )
         .unwrap();
         assert!(
@@ -1594,6 +1594,7 @@ mod tests {
             options: vec![],
             recommended: None,
             reason: None,
+            ..Default::default()
         };
         st.questions = vec![question("decided"), question("D1")];
         st.waiting_for = state::WaitingFor::Owner;
@@ -2325,6 +2326,7 @@ mod tests {
                 options: vec!["CSV".into(), "JSON".into()],
                 recommended: Some("CSV".into()),
                 reason: None,
+                ..Default::default()
             }];
             st.waiting_for = state::WaitingFor::Owner;
             let engine = Engine::new(repo.top.clone(), crate::steps::stubs());

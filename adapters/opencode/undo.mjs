@@ -491,7 +491,8 @@ function agentTool(ctx, { ask, look, calls, undo, titles, tasks, requests, nonce
     name: "adlc_next",
     options: { codemode: false },
     description: "Use only for owner /adlc-next requests or runs already open in this session. "
-      + "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately.",
+      + "Follow the core's step packet. Relay owner questions/refusals verbatim; fix agent ones privately. "
+      + "End a turn that waits on the owner with one concrete next step they can answer in a word.",
     input: {
       type: "object",
       properties: {

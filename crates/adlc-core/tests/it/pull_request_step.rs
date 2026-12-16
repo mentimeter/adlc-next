@@ -806,6 +806,7 @@ fn merged_pull_request_stop_stops_the_run() {
                     options: vec!["stop".into()],
                     recommended: None,
                     reason: None,
+                    ..Default::default()
                 }],
             },
             dispatch: None,
