@@ -8271,7 +8271,7 @@ For requests other than a pull request link selected above, `start` also hands o
 in the main checkout when it has a request and `worktree.mode` is `reuse` or `new`. That hand-off runs before the
 clean-tree check, so uncommitted changes or locally excluded linked worktrees in the main checkout do not stop it.
 When `worktree.mode` is `off` or `ask`, in eval mode, without a request, or when preparing a worktree fails, `start`
-stays here.
+stays here. When preparing a worktree fails and the clean-tree check then refuses, the refusal names the failure.
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
 Its clean-tree check still applies. If the core cannot prepare a worktree, or is in eval mode, a request starts here
@@ -8338,8 +8338,9 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
   The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
   For a merged branch, the move uses the checked commit when `origin/<default>` still points to an older commit.
   If a move fails and there is a request, the agent calls `start` here with the same request and
-  `params.worktreeMoveFailed: true`. The core then skips the hand-off and starts here (checking the merge again for a
-  merged branch).
+  `params.worktreeMoveFailed: true`. On origin's default branch in the main checkout, with `reuse` or `new`, a checkout
+  with uncommitted changes gets a managed worktree, as in "Hand-off of new work". That reply asks for no move. In every
+  other case, the core skips the hand-off and starts here (checking the merge again for a merged branch).
 - **This branch.** The core takes the lock and refuses as in step 1 of "Continuing this branch". It lists the changed
   files: tracked changes, deleted files and untracked files that are not ignored. It records the branch, the commit,
   the request and the time in `adlc-next/moves.json` in the shared git folder. Then it detaches HEAD in the session

@@ -1182,17 +1182,27 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
     assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
 
-    // Fallback paths stay here and reach the clean check instead of looping.
+    // A failed move from a dirty checkout gets a managed worktree, not a clean-check refusal.
+    // The reply asks for no second move, so it cannot loop.
     let failed_move = serve_with(
         &f.main,
         &settings,
         json!({"id":"s-3","session":"s-3","op":"start","request":request,"params":{"worktreeMoveFailed":true}}),
         &[("OPENCHAMBER_RUNTIME", "desktop")],
     );
-    assert_eq!(
-        failed_move["refusal"]["code"], "uncommitted-changes",
+    assert_eq!(failed_move["ok"], true, "{failed_move}");
+    assert!(failed_move["worktree"]["move"].is_null(), "{failed_move}");
+    let path = failed_move["worktree"]["path"].as_str().unwrap_or_default();
+    assert!(
+        std::path::Path::new(path).starts_with(f.main.with_file_name("main.worktrees")),
         "{failed_move}"
     );
+    assert_eq!(
+        failed_move["worktree"]["base"],
+        json!(latest),
+        "{failed_move}"
+    );
+    assert!(!f.common().join("adlc-next/runs").exists(), "{failed_move}");
 
     for mode in ["off", "ask"] {
         std::fs::write(&settings, format!(r#"{{"worktree":{{"mode":"{mode}"}}}}"#)).unwrap();
@@ -1242,6 +1252,45 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     assert_eq!(
         eval_reply["refusal"]["code"], "uncommitted-changes",
         "{eval_reply}"
+    );
+
+    // When the managed worktree cannot be made, the clean-check refusal names why.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(&settings, r#"{"worktree":{"mode":"new"}}"#).unwrap();
+        let hook = f.common().join("hooks/post-checkout");
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let failed = serve(
+            &f.main,
+            &settings,
+            json!({"id":"s-6","session":"s-6","op":"start","request":request}),
+        );
+        assert_eq!(failed["refusal"]["code"], "uncommitted-changes", "{failed}");
+        assert!(
+            failed["refusal"]["message"]
+                .as_str()
+                .is_some_and(|text| text.contains("could not prepare a worktree")),
+            "{failed}"
+        );
+        std::fs::remove_file(&hook).unwrap();
+        std::fs::remove_file(&settings).unwrap();
+    }
+
+    // A failed move from a clean checkout starts here, as before.
+    std::fs::remove_file(f.main.join("notes.txt")).unwrap();
+    let clean_move = serve_with(
+        &f.main,
+        &settings,
+        json!({"id":"s-7","session":"s-7","op":"start","request":request,"params":{"worktreeMoveFailed":true}}),
+        &[("OPENCHAMBER_RUNTIME", "desktop")],
+    );
+    assert!(clean_move["worktree"].is_null(), "{clean_move}");
+    assert_ne!(
+        clean_move["refusal"]["code"], "uncommitted-changes",
+        "{clean_move}"
     );
 
     #[cfg(unix)]
