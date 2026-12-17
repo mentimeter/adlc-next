@@ -1798,7 +1798,7 @@ fn spec_paths_ignore_appendix_and_run_folder() {
         .replace("\n---\n", "\n--- \n")
         .replace(
             "Add a text writer.",
-            "Read `AGENTS.md`, `.adlc/config.json` and `auth/README.md`.",
+            "Read `AGENTS.md`, `.adlc/config.json` and `auth/README.md`. No check: read only.",
         );
     std::fs::write(
         r.repo.join(format!(".adlc/changes/{id_folder}/spec.md")),
