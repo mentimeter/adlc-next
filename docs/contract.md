@@ -3605,8 +3605,8 @@ one pack in one call:
   every generated mutant. The mutation step always selects.
 
 The shipped Rust pack selects. It drops the relational flips that cross the boundary (such as `lt-to-gte` and
-`lt-to-gt`), `integer-minus-one` and `integer-to-zero`. It prunes a negated condition that has a kept equality twin,
-keeps one mutant per line and runs at most 10 mutants. The shipped TypeScript pack does not select. The
+`lt-to-gt`), `integer-minus-one` and `integer-to-zero`. It prunes a negated condition that has a kept equality twin
+and keeps one mutant per line, with no cap. The shipped TypeScript pack does not select. The
 [`select` vectors](../conformance/vectors/mutator/select.jsonl) pin the steps.
 
 #### Mutation: related tests

@@ -8,8 +8,7 @@
   "select": {
     "drop": ["lt-to-gte","lte-to-gt","gt-to-lte","gte-to-lt","lt-to-gt","lte-to-gte","gt-to-lt","gte-to-lte","integer-minus-one","integer-to-zero"],
     "twins": {"rule":"negate-condition","same":["remove-not"],"inside":["lt-to-gte","lte-to-gt","gt-to-lte","gte-to-lt","eq-to-ne","ne-to-eq"],"split":["&&","||"]},
-    "perLine": true,
-    "cap": 10
+    "perLine": true
   },
   "rules": [
     {"name":"lt-to-lte","query":"(binary_expression operator: \"<\" @target) @wrap","replacement":"<=","switch":"expression","tier":1},
