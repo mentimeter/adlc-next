@@ -399,7 +399,7 @@ fn definitions() -> Vec<Definition> {
             ..text(
                 "session.titleRule",
                 "🏷️ Session title",
-                "Type a label template for the session title, using {label}, {request}, {repo} or {run}, for example \"{repo}: {label}\". An empty answer turns automatic session titles off.",
+                "Type a label template for the session title, using {label}, {request}, {repo} or {run}, for example \"{repo}: {label}\". An empty answer turns off automatic session titles.",
             )
         },
         Definition {
