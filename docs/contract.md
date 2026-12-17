@@ -23731,9 +23731,12 @@ The built-in model settings equal the settings that `init` writes. Both use one 
 are checked offline against the saved gateway catalogue. An existing `models` section keeps its own roles and strengths;
 new built-in role pins do not override it. The `judge` keeps its preferred endpoint and gateway discovery rules.
 
-The requested DeepSeek defaults for the `correctness` and `contract` reviewers are not active. These roles use the existing
-strength and family rules. The direct-call privacy setting does not establish the provider's data handling or protect all
-harness routes (§7.4).
+The built-in settings and new configurations use `deepseek/deepseek-v4.1-flash-1214` for the `correctness` and `contract`
+reviewers and the `verifier`. Each reviewer has `openai/gpt-6.2-sol` as its named fallback. The family and fallback
+rules still apply (§7.4).
+
+Using the same model for a reviewer and the finding checker weakens their independence. The direct-call privacy setting
+does not protect harness calls or establish the provider's data handling (§7.4).
 
 The eval-only `eval-owner` is not a configurable role. Its model and brief come only from the process-start eval
 config (§7.5). No repository strength or effort override applies to it.
