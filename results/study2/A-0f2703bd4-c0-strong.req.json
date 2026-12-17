@@ -1,0 +1,1 @@
+{"repo": "/home/user/study", "pack": "rust", "testCommand": "cargo test --offline -p adlc-ticket", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "crates/adlc-ticket/src/lib.rs", "lines": [117, 118, 119, 120, 121, 122, 123]}], "id": "A-0f2703bd4-c0-strong"}

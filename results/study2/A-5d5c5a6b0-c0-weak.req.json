@@ -1,0 +1,1 @@
+{"repo": "/home/user/study", "pack": "rust", "testCommand": "cargo test --offline -p adlc-ticket", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "crates/adlc-ticket/src/approval.rs", "lines": [96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107]}], "id": "A-5d5c5a6b0-c0-weak"}
