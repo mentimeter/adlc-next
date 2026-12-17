@@ -251,6 +251,36 @@ pub fn mark_generated(top: &Path, base: &str, diff: &mut Diff) {
     }
 }
 
+/// The paths of `paths` that the run's base marks `linguist-generated` or `linguist-vendored`.
+/// Unlike [`generated_paths`], a mark counts whatever else the diff changes. `None` when the
+/// marks cannot be read.
+pub fn generated_or_vendored(
+    top: &Path,
+    base: &str,
+    paths: &[String],
+) -> Option<std::collections::BTreeSet<String>> {
+    if paths.is_empty() {
+        return Some(Default::default());
+    }
+    let reader = Git::new(top).ok()?;
+    let rules = CommittedRules::new(&reader, base).ok()?;
+    let mut input = vec![];
+    for path in paths {
+        input.extend_from_slice(path.as_bytes());
+        input.push(0);
+    }
+    let marked = rules
+        .marked(&input, &["linguist-generated", "linguist-vendored"])
+        .ok()?;
+    Some(
+        paths
+            .iter()
+            .filter(|path| marked.contains(path.as_bytes()))
+            .cloned()
+            .collect(),
+    )
+}
+
 /// The folders that hold a package manifest in the base or in the diff, for `wide-change`.
 /// `None` when the base tree cannot be read.
 pub fn manifests(
@@ -693,16 +723,15 @@ impl CommittedRules {
 
     /// Paths the base marks `linguist-generated`, from the base's own attribute files.
     fn generated(&self, paths: &[u8]) -> io::Result<HashSet<Vec<u8>>> {
-        let output = self.git.run_input(
-            &[
-                "check-attr",
-                "--cached",
-                "--stdin",
-                "-z",
-                "linguist-generated",
-            ],
-            Some(paths),
-        )?;
+        self.marked(paths, &["linguist-generated"])
+    }
+
+    /// Paths the base marks with any of `attributes`, from the base's own attribute files.
+    /// A `.gitattributes` file is never marked.
+    fn marked(&self, paths: &[u8], attributes: &[&str]) -> io::Result<HashSet<Vec<u8>>> {
+        let mut args = vec!["check-attr", "--cached", "--stdin", "-z"];
+        args.extend_from_slice(attributes);
+        let output = self.git.run_input(&args, Some(paths))?;
         let fields: Vec<_> = output.split(|b| *b == 0).collect();
         Ok(fields[..fields.len().saturating_sub(1)]
             .chunks_exact(3)

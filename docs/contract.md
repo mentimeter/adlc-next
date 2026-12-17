@@ -5121,13 +5121,14 @@ Each finding is in one group:
 
 | Group | Name | Holds |
 | --- | --- | --- |
-| `notFixed` | Not fixed | Confirmed findings that the run did not fix. |
+| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner. |
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
 Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
-"Review: a fix that fails its checks"). In each group, `review` comes first, then `second-opinion`, each in id order.
+"Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
+`needs-owner: <detail>` (see "Review: fixes"). In each group, `review` comes first, then `second-opinion`, each in id order.
 
 | Where | What it shows |
 | --- | --- |
@@ -5615,6 +5616,52 @@ after a quick test rerun that ran it. See "Build after the quick test rerun".
 
 Review reopens only for code that changes after the step passed, such as a feedback round. It reviews only that new
 diff, once, by the same rules. A change after the review passed stays on the same pull request.
+
+No reviewer reads a fix, so a fix stays inside the finding. The fixer brief
+([fix.rs](../crates/adlc-review/src/fix.rs)) tells the fixer to fix only what each finding needs, inside the approved
+plan. A fix that needs behavior that the plan does not cover goes to the owner:
+
+- The fixer does not make that fix. It writes `review-fixes.json` (`second-opinion-fixes.json` for `second-opinion`)
+  in the run folder: `{"notFixed":[{"id":"<finding id>","reason":"needs-owner","detail":"<what the fix needs>"}]}`.
+  The same holds for a fix that needs `.adlc/config.json`, `spec.md` or `ticket.json`.
+- The file is run data (§9.2). The core reads it only when the fix wrote or changed it.
+- Each entry names one confirmed finding of the round, once. `needs-owner` is the only reason, and the detail is not
+  empty. Any other reply refuses, names the entry by its position and keeps the fixer open.
+- Each finding in the reply becomes not fixed, with the reason `needs-owner: <detail>` (see "Review: findings the run
+  does not fix"). The pull request lists it in the not-fixed section.
+- A reply that leaves every confirmed finding, with no other change, passes the step with no fix and no `fix-review`
+  mark. A reply that leaves only some findings, with no other change, refuses as a fix with no change.
+- A revert of a fix makes only the findings of the fix not fixed. A finding that the fixer left keeps its reason.
+
+The cases are the vectors in [`fixer-replies.jsonl`](../conformance/vectors/review/fixer-replies.jsonl), run by
+`fixer_reply_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+
+#### Review: large files that grow
+
+A change can make a source file longer that is already very large. The core shows this as an advisory note. The note
+never blocks a step, and no check refuses on it.
+
+- A file counts when the run base holds it over the limit, and the change gives it more lines. Both sides are regular
+  files, and the file is not renamed.
+- The core counts **non-blank lines**: lines that hold a character other than white space.
+- The limit is `review.largeFileLines` in the run base's `.adlc/config.json`, an integer from 1 to 1000000. Without it,
+  the limit is 1000. The branch never changes it.
+- Only a source file of a known code type counts (the code types of
+  [removal.rs](../crates/adlc-signals/src/rules/removal.rs)). So lockfiles, prose and data files never count.
+- A path that the run base marks `linguist-generated` or `linguist-vendored` never counts. Unlike "Generated files"
+  (§5), the mark counts whatever else the diff changes. A mark that only the branch adds does not count.
+- A side that is a real Git LFS pointer skips the file. A pointer is the LFS version line, then `key value` lines with
+  a `sha256` oid and a size. The core measures a file that only looks like a pointer.
+- A side that is not text, with a NUL byte or bytes that are not UTF-8, skips the file.
+- If git cannot read a part, that part adds nothing.
+
+| Where | What it shows |
+|---|---|
+| The review packet | `largeFiles`: the note, the limit, and each file with its non-blank lines `before` and `after`, for the diff that the round reviews. Absent when no file counts. |
+| The run report | A "Large files that grew" section for the diff from the run base, and one exception line (§6, "`pull-request`: artifacts"). |
+
+The cases are the vectors in [`large-files.jsonl`](../conformance/vectors/review/large-files.jsonl), run by
+`large_file_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
 
 #### Review: a fix that fails its checks
 
@@ -6104,7 +6151,8 @@ The core publishes `adlc-run-report`. Below `every`, it publishes the report onl
 - a step whose statement is not a pass;
 - a caveat;
 - a review finding that the run did not fix, or that is disputed;
-- a mutant that survived.
+- a mutant that survived;
+- a large source file that the change makes longer (§6, "Review: large files that grow").
 
 A skipped report logs a `pull-request-artifact` event with `status: skipped` and the level. The core renders the
 report from run data only, and no model writes any of it:
@@ -6118,6 +6166,7 @@ report from run data only, and no model writes any of it:
 | Steps | The statements of the certificate chain, with their results |
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file") |
 | Review findings and explained mutants | The records that the description lists |
+| Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
 
 The report links the spec and never copies a section of it. Unplanned files come first, and the totals show how many
 there are. So growth beyond the plan shows at a glance.
@@ -18412,7 +18461,8 @@ holds this run's id and whose code matches, or the folder named by the run id), 
 digits and hyphens only. Two or more folders for the run leave out nothing. `<file>` is one of:
 
 - `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
-  `second-opinion-verdicts.json`, `premortem.json` or `premortem-cover.json`.
+  `second-opinion-verdicts.json`, `review-fixes.json`, `second-opinion-fixes.json`, `premortem.json` or
+  `premortem-cover.json`.
 - `review-r<round>-<id>.json`, where:
   - `<round>` is 1 through 255. This is the range of the `u8` round counter, which an owner's granted rounds can
     reach. Round numbers use canonical decimal, with no sign and no leading zero.
@@ -22993,6 +23043,8 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - These keys do not change `review.rounds`. That key stays valid, but it does not change a run (§6, "Review: rounds").
 - `review.autofix` is the team default of the autofix level: `high`, `medium` or `low` (§6, "Review: rounds", and §12,
   "Repository defaults and organisation locks"). An unknown `review` key refuses with the key and its next action.
+- `review.largeFileLines` is the limit of the large-file note: an integer from 1 to 1000000 (§6, "Review: large files
+  that grow"). The core reads it from the run base only.
 
 #### Repository `pullRequest.skipTokens`
 

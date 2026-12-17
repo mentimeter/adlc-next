@@ -549,13 +549,21 @@ mod tests {
                 None,
                 None,
             ),
+            // A finding that the fixer left for the owner joins the other not-fixed findings.
+            entry(
+                "R7",
+                "not-fixed",
+                finding("g", "high", "src/gone.rs", 4, "Retry the call."),
+                Some("needs-owner: The fix needs a retry setting that the plan does not cover."),
+                Some(&tree),
+            ),
         ];
         let dir = crate::testutil::temp_dir("follow-up-sections-run");
         let state = json!({
             "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": tree,
             "documents_from": tree, "reviewers": ["review"], "may_write": [], "frozen": [],
             "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
-            "evidence": [], "unfixed": unfixed, "last_id": 6,
+            "evidence": [], "unfixed": unfixed, "last_id": 7,
         });
         std::fs::write(dir.join("review.json"), state.to_string()).unwrap();
 
@@ -564,7 +572,7 @@ mod tests {
             format!("<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>")
         };
         let want = format!(
-            "## ADLC: not fixed\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (🟡 low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (🟡 low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (🟡 low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
+            "## ADLC: not fixed\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n- **R7** (🔴 high) src/gone.rs:4 (not in the certified commit): Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (🟡 low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (🟡 low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (🟡 low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
             hint("R3"),
             hint("R2"),
             hint("R1"),

@@ -539,6 +539,197 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
         .to_string();
     assert!(!manifest.contains("diff --git"));
 }
+/// Contract §6, "Review: fixes": the fixer fixes only what a finding needs, inside the plan.
+/// Its reply leaves a finding for the owner with the reason `needs-owner`, and the finding
+/// becomes not fixed with that reason. Each row of `fixer-replies.jsonl` is one case.
+#[test]
+fn fixer_reply_vectors_pass() {
+    let vectors = include_str!("../../../../conformance/vectors/review/fixer-replies.jsonl");
+    for line in vectors.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = v["id"].as_str().unwrap();
+        let repo = Repo::default();
+        repo.write("src/a.rs", "first change\n");
+        let provider = StandIn {
+            finding: true,
+            ..Default::default()
+        };
+        let advance = || {
+            step::advance_with_tests(
+                &Context {
+                    top: &repo.top,
+                    run_dir: &repo.dir,
+                    run: RUN,
+                    folder: RUN,
+                    base: &repo.base,
+                    reviewers: vec!["correctness".into(), "tests".into()],
+                    may_write: vec!["src/**".into()],
+                    frozen: vec![],
+                    changed_checks: vec![],
+                    signals: vec!["behavior-change".into()],
+                    config: &ModelsConfig::builtin(),
+                    provider: Some(&provider),
+                    autofix: Default::default(),
+                },
+                step::Kind::Review,
+                true,
+                &|_, _| Ok(()),
+            )
+        };
+        assert_eq!(advance(), Ok(Action::Continue), "{id}");
+        support::confirm(&repo, "confirmed");
+        assert_eq!(advance(), Ok(Action::Continue), "{id}");
+        let fixer = step::dispatch(&repo.dir).unwrap().unwrap();
+        assert_eq!(fixer.role, "fixer", "{id}");
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        let finding = state.confirmed[0].id.clone();
+        if let Some(path) = v["fix"].as_str() {
+            repo.write(path, "fixed change\n");
+        }
+        if let Some(reply) = v.get("reply") {
+            repo.write(
+                &format!(".adlc/changes/{RUN}/review-fixes.json"),
+                &reply.to_string().replace("{finding}", &finding),
+            );
+        }
+        let result = advance();
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        if let Some(error) = v["expect"]["error"].as_str() {
+            let message = result.unwrap_err();
+            assert!(message.contains(error), "{id}: {message}");
+            assert_eq!(
+                state.phase,
+                adlc_review::state::Phase::Fixing,
+                "{id}: a refused reply leaves the fixer open"
+            );
+            continue;
+        }
+        assert_eq!(result, Ok(Action::Pass), "{id}");
+        let not_fixed: Vec<String> = state
+            .unfixed
+            .iter()
+            .filter(|u| u.group == adlc_review::state::Group::NotFixed)
+            .map(|u| u.reason.clone().unwrap_or_default())
+            .collect();
+        let expected: Vec<String> = v["expect"]["notFixed"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(not_fixed, expected, "{id}");
+        // A finding left for the owner is never part of the fix that the core may revert.
+        if let Some(pending) = &state.pending_fix {
+            assert!(
+                pending
+                    .findings
+                    .iter()
+                    .all(|f| !state.unfixed.iter().any(|u| u.finding.id == f.id)),
+                "{id}"
+            );
+        }
+        let statement = step::terminal(&repo.dir).unwrap().unwrap();
+        assert_eq!(
+            statement
+                .missing_capabilities
+                .iter()
+                .any(|value| value == step::FIX_REVIEW),
+            v["expect"]["marked"] == true,
+            "{id}"
+        );
+    }
+}
+
+/// Contract §6, "Review: large files that grow". Each row of `large-files.jsonl` is one file.
+/// The packet case then reads the marks and the limit from a run base in git.
+#[test]
+fn large_file_vectors_pass() {
+    let text = |side: &serde_json::Value| -> Vec<u8> {
+        if side["lfsPointer"] == true {
+            // Built at run time, so no committed file holds a hash-shaped string.
+            let oid: String = std::iter::repeat_n("0123456789abcdef", 4).collect();
+            return format!(
+                "version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 12345\n"
+            )
+            .into_bytes();
+        }
+        if let Some(text) = side["text"].as_str() {
+            return text.as_bytes().to_vec();
+        }
+        let times = side["times"].as_u64().unwrap();
+        let mut out: String = (0..times).map(|n| format!("let x{n} = {n};\n")).collect();
+        out.push_str(&"\n".repeat(side["blank"].as_u64().unwrap_or(0) as usize));
+        out.into_bytes()
+    };
+    let vectors = include_str!("../../../../conformance/vectors/review/large-files.jsonl");
+    for line in vectors.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = v["id"].as_str().unwrap();
+        let grown = adlc_review::large_files::grown(
+            v["path"].as_str().unwrap(),
+            &text(&v["old"]),
+            &text(&v["new"]),
+            v["marked"] == true,
+            v["limit"]
+                .as_u64()
+                .unwrap_or(adlc_review::large_files::LINES),
+        );
+        let expected = (v["expect"]["advisory"] == true).then(|| adlc_review::large_files::Grown {
+            path: v["path"].as_str().unwrap().into(),
+            before: v["expect"]["before"].as_u64().unwrap(),
+            after: v["expect"]["after"].as_u64().unwrap(),
+        });
+        assert_eq!(grown, expected, "{id}");
+    }
+
+    // The packet reads the limit and the marks from the run base, never from the branch.
+    let repo = Repo::default();
+    let lines = |n: usize| {
+        (0..n)
+            .map(|i| format!("let x{i} = {i};\n"))
+            .collect::<String>()
+    };
+    repo.write(
+        ".adlc/config.json",
+        r#"{"signing":{"mode":"unsigned"},"review":{"largeFileLines":3}}"#,
+    );
+    repo.write(
+        ".gitattributes",
+        "gen/** linguist-generated\nthird/** linguist-vendored\n",
+    );
+    for path in ["src/big.rs", "src/later.rs", "gen/big.rs", "third/big.rs"] {
+        repo.write(path, &lines(4));
+    }
+    support::git(&repo.top, &["add", "."]);
+    support::git(
+        &repo.top,
+        &["-c", "commit.gpgsign=false", "commit", "-qm", "Large base"],
+    );
+    let base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+    for path in ["src/big.rs", "gen/big.rs", "third/big.rs"] {
+        repo.write(path, &lines(5));
+    }
+    // A mark that only the branch adds does not count.
+    repo.write(
+        ".gitattributes",
+        "gen/** linguist-generated\nthird/** linguist-vendored\nsrc/** linguist-generated\n",
+    );
+    let packet = Packet::build(&repo.top, &base, &base, RUN, 1).unwrap();
+    assert_eq!(
+        packet
+            .large_files
+            .map(|advisory| (advisory.limit, advisory.files)),
+        Some((
+            3,
+            vec![adlc_review::large_files::Grown {
+                path: "src/big.rs".into(),
+                before: 4,
+                after: 5,
+            }]
+        ))
+    );
+}
+
 /// Contract §6, "Review: rounds": the run's `review.autofix` level decides which findings
 /// the verifier checks and the fixer fixes. Findings below it become follow-ups.
 #[test]

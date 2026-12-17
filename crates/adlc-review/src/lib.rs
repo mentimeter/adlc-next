@@ -8,6 +8,7 @@ pub mod eval_harness;
 pub mod external;
 pub mod findings;
 pub mod fix;
+pub mod large_files;
 pub mod packet;
 pub mod pre_review;
 pub mod revert;
