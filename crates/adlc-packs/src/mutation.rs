@@ -1098,7 +1098,7 @@ pub fn mutate_reply(input: &Value) -> Value {
             .iter()
             .find(|p| p.id == id)
             .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
-        // The copy of a switched build lists the checkout with trusted git, which refuses a
+        // The copy of a switched build lists the checkout with the vetted git, which refuses a
         // working directory outside a clone. Refuse at once, before any baseline runs.
         if input["switched"] == true {
             adlc_evidence::git_read_command(top).map_err(|e| {
