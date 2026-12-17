@@ -1353,7 +1353,7 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         "steps.existing-work-base-proof-unavailable",
         &["correctness", "spec-diff", "tests"],
     ),
-    ("steps.dependency-change-builds-without-tests", &[]),
+    ("steps.dependency-change-takes-the-minimal-path", &[]),
     ("steps.dependency-change-advisory-check-not-built", &[]),
     (
         "steps.dependency-change-with-behavior",
@@ -1374,6 +1374,14 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     (
         "steps.test-setup-change-keeps-every-step",
         &["correctness", "tests"],
+    ),
+    (
+        "steps.dependency-change-with-outside-dependency-stays-minimal",
+        &["tests"],
+    ),
+    (
+        "steps.dependency-change-with-lint-ignore-plans",
+        &["correctness", "security"],
     ),
 ];
 
