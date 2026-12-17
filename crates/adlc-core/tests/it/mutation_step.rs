@@ -21,7 +21,9 @@ fn prepared_with_files(label: &str, files: &[(&str, &str)]) -> Scenario {
     let file = s.top.join("src/lib.rs");
     let source = std::fs::read_to_string(&file).unwrap().replace(
         "    if weight_kg > 30 {",
-        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+        // The Rust pack runs the first-ranked mutant of each line. On the literal line that is
+        // `0` to `1`, which the loose `free.rs` test lets survive.
+        "    let free = 0;\n    if weight_kg == 0 {\n        return free;\n    }\n    if weight_kg > 30 {",
     );
     std::fs::write(file, source).unwrap();
     assert_eq!(s.done()["step"], "static-checks");
@@ -178,7 +180,9 @@ fn tests_required_flip_during_build_cannot_bypass_mutation() {
     let file = s.top.join("src/lib.rs");
     let source = std::fs::read_to_string(&file).unwrap().replace(
         "    if weight_kg > 30 {",
-        "    if weight_kg == 0 {\n        return 0;\n    }\n    if weight_kg > 30 {",
+        // The Rust pack runs the first-ranked mutant of each line. On the literal line that is
+        // `0` to `1`, which the loose `free.rs` test lets survive.
+        "    let free = 0;\n    if weight_kg == 0 {\n        return free;\n    }\n    if weight_kg > 30 {",
     );
     std::fs::write(file, source).unwrap();
     let (path, original) = flip_tests_required(&s);
