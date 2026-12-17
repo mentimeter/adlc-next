@@ -15,7 +15,7 @@ function object(value: unknown, context: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function listTests(json: string): Counts {
+export function listTests(json: string): Counts {
   let parsed: unknown;
   try { parsed = JSON.parse(json); } catch { throw new Error("Invalid nextest list JSON."); }
   const suites = object(object(parsed, "root")["rust-suites"], "rust-suites");
@@ -57,7 +57,8 @@ function unescapeXml(value: string): string {
 // Each shard also writes a testsuite named "@setup-script:<name>" for every setup script
 // that it ran. A setup script is not a test, so it is not counted; a failed one still fails.
 const SETUP_SCRIPT = "@setup-script:";
-function junitTests(xml: string): Counts {
+// When times is given, it also collects each test's time attribute in seconds.
+export function junitTests(xml: string, times?: Map<string, number>): Counts {
   const counts: Counts = new Map();
   const stack: { name: string; suite?: string }[] = [];
   let rootSeen = false;
@@ -106,7 +107,17 @@ function junitTests(xml: string): Counts {
     }
     if (name === "testcase") {
       if (parent?.name !== "testsuite" || !suite || !attrs.name) throw new Error("Invalid JUnit XML testcase.");
-      if (!suite.startsWith(SETUP_SCRIPT)) add(counts, `${suite} ${attrs.name}`);
+      if (!suite.startsWith(SETUP_SCRIPT)) {
+        const identity = `${suite} ${attrs.name}`;
+        add(counts, identity);
+        if (times) {
+          const seconds = Number(attrs.time);
+          if (attrs.time === undefined || !Number.isFinite(seconds) || seconds < 0) {
+            throw new Error(`JUnit testcase ${identity} has no valid time attribute.`);
+          }
+          times.set(identity, (times.get(identity) ?? 0) + seconds);
+        }
+      }
     }
     if (["failure", "error", "skipped"].includes(name) && parent?.name === "testcase") {
       throw new Error(`JUnit testcase has a ${name} element.`);

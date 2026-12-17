@@ -112,10 +112,31 @@ jobs:
       - name: Archive the tests
         run: cargo nextest archive --locked --workspace --profile ci --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst"
 
+      # Each shard plans its tests from this list and these timings, so every shard plans the
+      # same split. The binaries are built already, so the list compiles nothing.
+      - name: List the tests
+        run: |
+          mkdir -p "$RUNNER_TEMP/shard-plan"
+          cargo nextest list --locked --workspace --profile ci --message-format json > "$RUNNER_TEMP/shard-plan/list.json"
+
+      # The test times of the latest main run, which the rust job saves. A pull request reads the
+      # cache of main. The key of this run never exists, so restore-keys picks the newest entry.
+      # Without timings, the shards split the tests by count, and shard-plan.ts warns.
+      - name: Restore the test timings
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/shard-plan/timings.json
+          key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-timings-
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-archive
-          path: ${{ runner.temp }}/nextest-archive.tar.zst
+          # The common folder of these paths is the runner's temp folder, so the shards download
+          # them to the same paths there.
+          path: |
+            ${{ runner.temp }}/nextest-archive.tar.zst
+            ${{ runner.temp }}/shard-plan/
           if-no-files-found: error
           # The archive is zstd already, so compressing it again only costs time.
           compression-level: 0
@@ -129,7 +150,9 @@ jobs:
       fail-fast: false
       matrix:
         # This list is the single source for the number of shards.
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+        # Shards split the tests by time, so a shard takes about the total test time divided by
+        # this count, but never less than the longest test. More shards past that point gain nothing.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     needs: [changes, rust-build]
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
@@ -146,22 +169,6 @@ jobs:
       - uses: ./.github/actions/rust-setup
         with:
           cache: 'false'
-
-      # The heavy test group in .config/nextest.toml holds the tests that take a minute or more.
-      # Sliced by count with the others, they made a few shards finish minutes after the rest. So
-      # the last shard runs only that group, and the other shards slice every other test between them.
-      - name: Pick the shard's tests
-        env:
-          SHARD: ${{ matrix.shard }}
-          SHARDS: ${{ strategy.job-total }}
-        run: |
-          if [ "$SHARD" -eq "$SHARDS" ]; then
-            echo "SHARD_FILTER=group(heavy)" >> "$GITHUB_ENV"
-            echo "SHARD_PARTITION=slice:1/1" >> "$GITHUB_ENV"
-          else
-            echo "SHARD_FILTER=not group(heavy)" >> "$GITHUB_ENV"
-            echo "SHARD_PARTITION=slice:$SHARD/$((SHARDS - 1))" >> "$GITHUB_ENV"
-          fi
 
       # A shard compiles nothing, so the free disk of the hosted image holds the archive and the
       # scratch folders of the tests. Record the free disk every 5 s in the background, so the
@@ -192,6 +199,17 @@ jobs:
           name: nextest-archive
           path: ${{ runner.temp }}
 
+      # Splits the tests by their time on main, longest first, so the shards finish together. Each
+      # shard computes the same split from the same list and timings. The rust job checks that
+      # every test ran exactly once. The assignment keeps the exit status of the script.
+      - name: Pick the shard's tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: |
+          filter=$(node .github/scripts/shard-plan.ts filter "$RUNNER_TEMP/shard-plan/list.json" "$RUNNER_TEMP/shard-plan/timings.json" "$SHARD" "$SHARDS")
+          echo "SHARD_FILTER=$filter" >> "$GITHUB_ENV"
+
       # Tests make their scratch folders under CARGO_TARGET_TMPDIR, which cargo makes at build
       # time. The archive does not hold it.
       - name: Make the scratch folder
@@ -204,7 +222,7 @@ jobs:
       - name: cargo nextest
         env:
           ADLC_TEST_REQUIRE_GIT_ISOLATION: 1
-        run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci --partition "$SHARD_PARTITION" -E "$SHARD_FILTER"
+        run: cargo nextest run --archive-file "$RUNNER_TEMP/nextest-archive.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --profile ci -E "$SHARD_FILTER"
 
       # Record the disk use after the tests and the lowest free disk during them, so a log shows
       # how close a shard came to full.
@@ -288,6 +306,41 @@ jobs:
         env:
           SHARDS: ${{ needs.rust-tests.outputs.shards }}
         run: node .github/scripts/shard-coverage.ts shard-artifacts "$SHARDS"
+
+  # Each push to main saves the test times of its run, and later runs split their shards by them.
+  # A failure here only leaves older timings in the cache, so it never fails the run.
+  test-timings:
+    name: test timings
+    needs: rust-tests
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.rust-tests.result == 'success'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nextest-shard-*
+          path: shard-artifacts
+
+      - name: Write the test timings
+        env:
+          SHARDS: ${{ needs.rust-tests.outputs.shards }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/shard-plan"
+          node .github/scripts/shard-plan.ts timings shard-artifacts "$SHARDS" > "$RUNNER_TEMP/shard-plan/timings.json"
+
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/shard-plan/timings.json
+          key: test-timings-${{ github.run_id }}-${{ github.run_attempt }}
 
   # The TypeScript scripts under .github/scripts. Node runs them as they are;
   # TypeScript only type-checks them.
