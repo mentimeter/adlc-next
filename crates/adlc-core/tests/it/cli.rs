@@ -712,6 +712,42 @@ fn conformance_glob_answers_each_line() {
     assert_eq!(replies[2], serde_json::json!({"id":"last", "match":false}));
 }
 
+/// A switched one-off mutation reply from a working directory outside every clone refuses at
+/// once, before any baseline, and names the next action (contract, "Mutation: switched build").
+#[test]
+fn conformance_mutate_switched_outside_a_clone_refuses_at_once() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let repo = scratch_repo("conformance-switched-repo");
+    let outside = adlc_conformance::fixture::outside_git_scratch("conformance-switched-cwd");
+    let input = json!({"id":"outside","pack":"rust","switched":true,"coverage":false,
+        "reuseBaselines":false,"repo":repo.path,"testCommand":"cargo test",
+        "changed":[{"file":"src/lib.rs","lines":null}]});
+    let mut child = support::command()
+        .args(["conformance", "mutate"])
+        .current_dir(&outside)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["id"], "outside", "{reply}");
+    assert!(reply["mutants"].is_null(), "{reply}");
+    let error = reply["error"].as_str().unwrap_or_default();
+    assert!(
+        error.contains("The switched build cannot copy the source")
+            && error.contains("The working directory is not inside a git clone."),
+        "{reply}"
+    );
+    assert_eq!(
+        reply["next"], "Run from the clone, or from a directory inside it, then retry.",
+        "{reply}"
+    );
+}
+
 #[test]
 fn conformance_usage_errors_exit_2() {
     let dir = adlc_conformance::target_scratch!("conformance-usage");
