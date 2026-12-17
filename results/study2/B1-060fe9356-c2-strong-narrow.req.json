@@ -1,0 +1,1 @@
+{"repo": "/home/user/study", "pack": "rust", "testCommand": "cargo test --offline -p adlc-models --test it -- gateway::", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "crates/adlc-models/src/gateway.rs", "lines": [99, 100, 101, 102, 363, 364, 365, 366, 367, 368]}], "id": "B1-060fe9356-c2-strong-narrow"}

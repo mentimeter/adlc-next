@@ -34,3 +34,8 @@
 {"id": "A-1a48cc222-c1-strong", "op": "mutate", "wallMs": 5575, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480248.942928, "status": "ok"}
 {"id": "A-1a48cc222-c2-weak", "op": "mutate", "wallMs": 52103, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480254.5708141, "status": "ok"}
 {"id": "A-1a48cc222-c2-strong", "op": "mutate", "wallMs": 29501, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480306.7088807, "status": "ok"}
+{"id": "B1-060fe9356-c0-strong-narrow", "op": "mutate", "wallMs": 49534, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480457.6173007, "status": "ok"}
+{"id": "B1-060fe9356-c1-strong-narrow", "op": "mutate", "wallMs": 19906, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480507.1796665, "status": "ok"}
+{"id": "B1-060fe9356-c2-strong-narrow", "op": "mutate", "wallMs": 19417, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480527.115924, "status": "ok"}
+{"id": "B1-a4d531b39-c0-strong-narrow", "op": "mutate", "wallMs": 43504, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480546.8164203, "status": "ok"}
+{"id": "B1-269feb1c0-c0-strong-narrow", "op": "mutate", "wallMs": 4767, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480590.487156, "status": "ok"}
