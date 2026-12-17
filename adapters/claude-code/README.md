@@ -327,6 +327,19 @@ See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact ru
 | `/adlc-next <request>` | Starts a run for the request. |
 | `/adlc-next` | Continues the run on this branch. |
 
+## The dashboard
+
+`adlc-next dashboard` shows Claude Code runs beside OpenCode runs. For a Claude Code run:
+
+- `o` opens the session again with `claude --resume <session-id>` in the run's worktree. A cloud session has no open
+  command, because it runs in a container that your computer cannot open.
+- The session name, the cost and the token total come from the session's transcript. Without a transcript, the row
+  shows the session as gone.
+- The hooks stamp each tool call and each turn end. The row shows the session as busy when its last tool call is newer
+  than its last turn end.
+
+See [the dashboard](../../docs/contract.md#dashboard) for the exact rules.
+
 ## The `adlc_next` tool
 
 The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` through the `adlc_next` MCP tool.

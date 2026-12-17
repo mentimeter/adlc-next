@@ -42,12 +42,14 @@ fn row(n: usize, state: State) -> Row {
         running_check: None,
         mutant_leftover: None,
         handover: None,
+        harness: Some("opencode"),
         session: Session {
             holder: format!("session-{n}"),
             open: format!("session-{n}"),
             gone: None,
             busy: None,
             cost: None,
+            ..Session::default()
         },
         folder: Some(PathBuf::from("/example")),
         open: Some(Open {
@@ -1010,6 +1012,12 @@ fn open_command_rejects_invalid_session_commands() {
         vec!["opencode", "--session", "session\u{202e}value"],
         vec!["opencode", "--session", "session\u{200f}value"],
         vec!["opencode", "--session", too_long.as_str()],
+        // A Claude Code session id is a plain id of 128 characters at most.
+        vec!["claude", "--session", "session-1"],
+        vec!["claude", "--resume", "-invalid"],
+        vec!["claude", "--resume", "café"],
+        vec!["claude", "--resume", "s:agent"],
+        vec!["claude", "--resume", &too_long[..129]],
     ] {
         let mut candidate = row(1, State::Working);
         let open = candidate.open.as_mut().unwrap();
@@ -1023,9 +1031,23 @@ fn open_command_rejects_invalid_session_commands() {
             "{args:?}: {error}"
         );
     }
-    let mut accepted = row(1, State::Working);
-    accepted.open.as_mut().unwrap().command[2] = "s".repeat(512);
-    assert!(live::open_command(&accepted).is_some());
+    for args in [
+        vec!["opencode".to_string(), "--session".into(), "s".repeat(512)],
+        vec!["claude".into(), "--resume".into(), "s".repeat(128)],
+        vec![
+            "claude".into(),
+            "--resume".into(),
+            "0b9f1c2e-1d2a-4c55-9a77-6f3c2a1b0e9d".into(),
+        ],
+    ] {
+        let mut accepted = row(1, State::Working);
+        accepted.open.as_mut().unwrap().command = args.clone();
+        let command = live::open_command(&accepted);
+        assert!(
+            command.is_some_and(|c| c.contains(&format!("'{}' '{}'", args[0], args[1]))),
+            "{args:?}"
+        );
+    }
 }
 
 #[test]

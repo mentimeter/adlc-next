@@ -8917,19 +8917,21 @@ does not guess a link from the branch name. JSON does not carry the page.
    "step":{"index":1,"label":"P4 (Build)","id":"build"},"progress":{"done":1,"total":3},
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
-   "questions":[],"handover":null,
+   "questions":[],"handover":null,"harness":"opencode",
    "session":{"holder":"child","open":"root","gone":null,"busy":null,"cost":null},
    "folder":"/sample","open":{"command":["opencode","--session","root"],"cwd":"/sample"}}]}
 ```
 
 All times and thresholds are milliseconds since the Unix epoch, or elapsed milliseconds. Thresholds are inclusive.
 
-A row has two more fields that appear only when they apply:
+A row has more fields that appear only when they apply:
 
 - `mutantLeftover` is the same field that `status` gives (§7.2). It shows a mutant that a stopped or crashed
   mutation step left in a source file.
 - `runningCheck` is the same field that `status` gives (§7.2, "`status`: a running check"). It shows what a running
   `done` call checks now.
+- `session.title` and `session.tokens` are the name and the token total of a Claude Code session ("Claude Code
+  session name, cost, tokens and activity" below).
 
 | Threshold | Value |
 |---|---|
@@ -8949,11 +8951,41 @@ The fields follow these rules:
 - A done run uses the last step and full progress. Other states keep the saved open step and completed-step count.
 - `questions` entries contain only `id` and `text`.
 - `handover` is the text of the open handover question, or null.
-- `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session.
+- `harness` is the harness that started the run: `claude-code` or `opencode`. `start` records it in `state.json` as
+  `harness_name`. It is `claude-code` when the session has a session-start record (§8), and `opencode` for any other
+  start with a harness report. A run file from an older core has none. Then the row is `claude-code` when the holder
+  session has a session-start record, else `opencode`. An unreadable `state.json` gives null.
+- `session.open` follows the holder's recorded parents. It stops at 32 links or at a repeated session. For a Claude
+  Code run, a child session `<session_id>:<agent_id>` then becomes `<session_id>`.
 - `folder` is the worktree whose branch matches the run.
-- `open` is null without that folder or without a holder session.
-- `cost`, `gone` and `busy` come from a running OpenCode server. Without one, they are null. Each one is about the
-  session that `--open` opens.
+- `open` is null without that folder or without a holder session. For an OpenCode run, the command is
+  `opencode --session <session.open>`. For a Claude Code run, it is `claude --resume <session.open>`. It is also null
+  for a Claude Code run whose session id is not 1 to 128 ASCII letters, digits, `_` and `-`, or starts with `-`, and
+  for a Claude Code cloud session, which runs in a container that this computer cannot open.
+- For an OpenCode run, `cost`, `gone` and `busy` come from a running OpenCode server. Without one, they are null. For
+  a Claude Code run, they come from the session's own files. Each one is about the session that `--open` opens.
+
+**Claude Code session name, cost, tokens and activity.** The dashboard reads the files of the Claude Code session that
+`--open` opens. It never asks the OpenCode server about it. Every failure leaves the field null.
+
+- The session-start record names the transcript (§8, "The session model under Claude Code"). With no record, or a
+  record that names no transcript, `gone` is null. A transcript that does not exist makes `gone` true and `busy`
+  false. A transcript that exists makes `gone` false.
+- The transcript is read only when it has the shape that the session model needs, is a regular file and is at most
+  64 MiB. The dashboard reads it again only when its size or its change time changes.
+- Each complete line is one JSON object. A line that is not one, a last line without a line end and a line whose
+  `sessionId` names another session are skipped.
+- `session.title` is the last `customTitle` of a `custom-title` line, which the person gave. Without one, it is the
+  last `aiTitle` of an `ai-title` line or `summary` of a `summary` line. The ends are trimmed. An empty name counts as
+  unknown. The live view shows it as it shows an OpenCode session name.
+- `cost` is the last `totalCostUSD` of a `cost-state` line, as a number or as decimal text, when it is finite and zero
+  or more.
+- `session.tokens` is the sum of `input_tokens`, `cache_creation_input_tokens`, `cache_read_input_tokens` and
+  `output_tokens` of the `message.usage` of each main-thread `assistant` line. A line with `isSidechain: true` belongs
+  to a subagent and does not count. The parts of one message share `message.id`, and only the last part counts. The
+  live view shows the total under Where.
+- `busy` comes from the hook stamps (§8, "Claude Code activity stamps"). It is true when the last tool call is newer
+  than the last turn end and at most 30 minutes old. Otherwise it is false. With no stamp, it is null.
 
 **OpenCode session cost, name and activity.** Every failure leaves `cost`, `gone` and `busy` null and the name
 unknown. The dashboard then works as without a server.
@@ -14806,6 +14838,8 @@ prints the core's output unchanged. The core holds the mapping:
 
 - The session is `session_id`. A call with `agent_id` belongs to the child session `<session_id>:<agent_id>`, with
   `session_id` as its parent. A stop with `agent_id` sends nothing.
+- The `pre-tool-use`, `post-tool-use` and `stop` hooks also write the activity stamps that the dashboard reads ("The
+  launch environment under Claude Code", "Claude Code activity stamps").
 - `tool-before` carries `harness: "claude-code"`. The core accepts `opencode` and `claude-code` there and refuses any
   other value. The field picks the message tools ("Message tools") and the tool names in denials.
 - When the hook input has a non-empty `scratchpad_dir` text, `tool-before` carries it as `scratchpad`. A
@@ -15974,7 +16008,18 @@ session to `<git common dir>/adlc-next/claude-code/`. The record holds:
 - the SHA-256 of the `ADLC_NEXT_EVAL` value, or null;
 - the path that `CLAUDE_ENV_FILE` names;
 - under `routes`, the route variables that are set, as "Route variables" below holds them;
-- under `harness`, `claude-code`, and under `project`, the folder that the hook names in `ADLC_NEXT_PROJECT`.
+- under `harness`, `claude-code`, and under `project`, the folder that the hook names in `ADLC_NEXT_PROJECT`;
+- under `transcript`, the transcript path ("The session model under Claude Code");
+- under `remote`, whether `CLAUDE_CODE_REMOTE` is `true` or `1`, so the session runs in a Claude Code cloud container.
+  The dashboard then offers no command that opens the session.
+
+A record from an older core has no `remote`. It counts as false.
+
+**Claude Code activity stamps.** The `pre-tool-use` and `post-tool-use` hooks stamp the time of the session's last tool
+call. The `stop` hook stamps the time of its last turn end. The stamps are in `<record>.activity.json` beside the
+session-start record, as `tool` and `stop` in Unix milliseconds. A child session `<session_id>:<agent_id>` stamps
+`<session_id>`. Only the dashboard reads the stamps. They never change a gate decision, and a failed write changes
+nothing else.
 
 A later session-start of the same session replaces the record. With `ADLC_NEXT_HARNESS=claude-code`, the command line
 checks the record before it reads a grant or an eval config:

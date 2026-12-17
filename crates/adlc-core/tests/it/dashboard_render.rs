@@ -89,12 +89,14 @@ fn snapshot() -> Dashboard {
                 running_check: None,
                 mutant_leftover: None,
                 handover: None,
+                harness: Some("opencode"),
                 session: Session {
                     holder: "s".into(),
                     open: "s".into(),
                     gone: None,
                     busy: None,
                     cost: None,
+                    ..Session::default()
                 },
                 folder: None,
                 open: None,

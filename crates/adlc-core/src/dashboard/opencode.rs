@@ -16,10 +16,13 @@ const MAX_REPLY: u64 = 1024 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_millis(500);
 const TOTAL_BUDGET: Duration = Duration::from_millis(1500);
 
-/// The distinct `session.open` ids of `rows` that are safe in a URL path.
+/// The distinct `session.open` ids of the OpenCode rows of `rows` that are safe in a URL path.
 pub fn session_ids(rows: &[Row]) -> Vec<String> {
     let mut ids: Vec<String> = Vec::new();
-    for row in rows {
+    for row in rows
+        .iter()
+        .filter(|row| row.harness != Some(crate::claude_code::HARNESS))
+    {
         let id = &row.session.open;
         let plain = id.len() <= 512
             && !id.starts_with('-')

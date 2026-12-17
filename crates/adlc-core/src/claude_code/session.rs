@@ -102,6 +102,16 @@ pub fn cli_harness(get: impl Fn(&str) -> Option<String>) -> Result<Option<CliHar
     }
 }
 
+/// Whether Claude Code started `session`: the session-start hook recorded it. A subagent's
+/// child session `<session_id>:<agent_id>` shares the record of `<session_id>`.
+pub fn started_by_claude_code(common_dir: &Path, session: &str) -> bool {
+    let base = super::activity::stamped_session(session);
+    matches!(
+        crate::launch_env::read_record(common_dir, base),
+        Ok(Some(_))
+    )
+}
+
 /// Claude Code sets this variable to `1` in the shell of every Bash tool call.
 pub const CLAUDE_CODE_ENV: &str = "CLAUDECODE";
 /// The id of the Claude Code session, which recent Claude Code versions set in the shell.

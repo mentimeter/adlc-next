@@ -602,9 +602,42 @@ fn under_claude_code_the_project_must_be_the_one_the_hook_recorded() {
             "{output:?}"
         );
     }
-    // The project that the hook named passes.
+    // The project that the hook named passes, and the run records its harness.
     let output = bed.run_in(&bed.repo, &["start", "Export rows"], &claude_env(&bed.repo));
-    assert_eq!(reply(&output)["ok"], true, "{output:?}");
+    let started = reply(&output);
+    assert_eq!(started["ok"], true, "{output:?}");
+    let common = adlc_core::git::discover(&bed.repo).unwrap().common_dir;
+    let run = adlc_core::state::run_dir(&common, started["run"].as_str().unwrap());
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(run.join("state.json")).unwrap()).unwrap();
+    assert_eq!(saved["harness_name"], "claude-code", "{saved}");
+    // The stop hook stamps the turn end that the dashboard reads.
+    assert_eq!(
+        adlc_core::claude_code::activity::busy(&common, "s-project", 0),
+        None
+    );
+    let mut hook = Command::new(support::BIN)
+        .args(["hook", "stop"])
+        .env_clear()
+        .env("HOME", &bed.home)
+        .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+        .env("CLAUDE_PROJECT_DIR", &bed.repo)
+        .current_dir(&bed.repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"session_id":"s-project","hook_event_name":"Stop"}"#)
+        .unwrap();
+    hook.wait_with_output().unwrap();
+    assert_eq!(
+        adlc_core::claude_code::activity::busy(&common, "s-project", u64::MAX),
+        Some(false)
+    );
 }
 
 #[test]

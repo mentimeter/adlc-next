@@ -1970,6 +1970,7 @@ fn hook_stdio(
     if event == "session-start" {
         record_launch(&input);
     }
+    stamp_activity(event, &input, folder.as_deref());
     let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
     let mut env_file = env_path.as_deref().map(crate::claude_code::ClaudeEnvFile);
     // The merged learnings of the default branch, for the session-start context only.
@@ -2064,6 +2065,30 @@ fn stop_with_parent() {
 
 #[cfg(not(unix))]
 fn stop_with_parent() {}
+
+/// Stamps the session's last tool call or turn end for the dashboard
+/// ([`crate::claude_code::activity`]). A failure changes nothing.
+fn stamp_activity(event: &str, input: &str, folder: Option<&std::path::Path>) {
+    let Some(stamp) = crate::claude_code::activity::Stamp::of_event(event) else {
+        return;
+    };
+    let Some(session) = serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|input| input["session_id"].as_str().map(str::to_string))
+        .filter(|session| !session.trim().is_empty())
+    else {
+        return;
+    };
+    let Some(repo) = folder.and_then(|folder| crate::git::discover(folder).ok()) else {
+        return;
+    };
+    crate::claude_code::activity::stamp(
+        &repo.common_dir,
+        &session,
+        stamp,
+        crate::engine::now_millis(),
+    );
+}
 
 /// Records what the session-start hook sees in Claude Code's launch environment. Without a
 /// record, the command line accepts no launch grant and no eval mode, so a failure only warns.
