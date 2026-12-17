@@ -8977,8 +8977,18 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   not fit.
 - Piped output uses computed cell widths.
 
-**The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
+**The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
 `5% · P4 (Build)`. A stopped run shows `stopped`.
+
+The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
+
+- The part is `elapsed / (elapsed + typical)`. It is a half at the typical time and stays below a whole until the
+  step closes. [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it.
+- `elapsed` is the time since the open step started. The clock runs while the run is working or waiting. In any other
+  state it stops at the last event.
+- `typical` is the median wall time of the step in the repository's run logs, as `stats` gives it. Without such a
+  time it is 10 minutes. The dashboard reads the logs again at most once a minute.
+- A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 [`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:

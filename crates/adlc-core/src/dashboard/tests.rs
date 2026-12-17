@@ -74,3 +74,37 @@ fn line_height_skips_hyperlink_escapes() {
     // BEL also ends an OSC sequence.
     assert_eq!(view::line_height(&format!("\x1b]8;;{url}\x07ab"), 2), 1);
 }
+
+#[test]
+fn the_open_step_fills_with_its_time_and_never_closes_itself() {
+    let min = 60 * 1000;
+    let times = |step_since, last_event| Times {
+        started: 1,
+        last_event,
+        step_since,
+        waiting_since: None,
+        finished: None,
+    };
+    // (state, step_since, last_event, now, typical, part)
+    for (state, since, last, now, typical, part) in [
+        (State::Working, 1, 1, 1, None, 0),
+        (State::Working, 1, 1, 1 + 5 * min, None, 333),
+        (State::Working, 1, 1, 1 + 10 * min, None, 500),
+        (State::Waiting, 1, 1, 1 + 30 * min, None, 750),
+        (State::Working, 1, 1, 1 + 2 * min, Some(2 * min), 500),
+        (State::Working, 1, 1, 1 + 3 * min, Some(min), 750),
+        (State::Working, 1, 1, u64::MAX, Some(1), 999),
+        (State::Working, 1, 1, 1 + 5 * min, Some(0), 333),
+        (State::Working, 0, 1, 1 + 5 * min, None, 0),
+        (State::Stalled, 1, 1 + 10 * min, 1 + 99 * min, None, 500),
+        (State::Failed, 1, 1 + 10 * min, 1 + 99 * min, None, 500),
+        (State::Idle, 1, 1 + 10 * min, 1 + 14 * min, None, 500),
+    ] {
+        let elapsed = step_elapsed(state, &times(since, last), now);
+        assert_eq!(
+            step_part(elapsed, typical),
+            part,
+            "{state:?} since {since} last {last} now {now} typical {typical:?}"
+        );
+    }
+}
