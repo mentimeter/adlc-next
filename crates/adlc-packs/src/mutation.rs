@@ -1160,10 +1160,15 @@ pub fn mutate_reply(input: &Value) -> Value {
             .zip(inputs.as_deref())
             .map(|(state, inputs)| saved_baselines::load(state, inputs, command))
             .unwrap_or_default();
-        // The syntax check runs in every reply, before any baseline.
-        let syntax_started = Instant::now();
-        baseline_syntax(top, deadline, &syntax_packs)?;
-        stages.syntax = syntax_started.elapsed();
+        // The syntax check runs before any baseline, unless it passed under the same inputs.
+        let syntax_passed = !syntax_packs.is_empty();
+        if saved.syntax && syntax_passed {
+            stages.syntax_reused = true;
+        } else {
+            let syntax_started = Instant::now();
+            baseline_syntax(top, deadline, &syntax_packs)?;
+            stages.syntax = syntax_started.elapsed();
+        }
         // The selected baseline: saved, run now, or owed until a classic verdict needs it. It
         // waits only for a switched build that no coverage measurement comes before.
         let defer = input["switched"] == true && input["coverage"] != true;
@@ -1227,6 +1232,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                     command,
                     classic.map(|baseline| (baseline.took, baseline.passed.as_deref())),
                     &related_baselines,
+                    syntax_passed,
                 );
             }
         };
@@ -1437,8 +1443,10 @@ pub fn mutate_reply(input: &Value) -> Value {
 /// The wall time of each stage of a one-off reply.
 #[derive(Debug, Default)]
 struct StageTimes {
-    /// The baseline syntax check on the unmutated tree.
+    /// The baseline syntax check on the unmutated tree. Zero when the reply reused it.
     syntax: Duration,
+    /// Whether the reply reused a saved passing baseline syntax check instead of running it.
+    syntax_reused: bool,
     /// The selected test command on the unmutated tree. Zero when the reply reused it.
     baseline: Duration,
     /// Whether the reply reused the saved selected baseline instead of running it.
@@ -1471,6 +1479,7 @@ impl StageTimes {
         let ms = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         json!({
             "syntaxMs": ms(self.syntax),
+            "syntaxReused": self.syntax_reused,
             "baselineMs": ms(self.baseline),
             "baselineReused": self.baseline_reused,
             "baselineRan": self.baseline_ran,
@@ -2947,7 +2956,16 @@ fn mutation_check(
             }
             saved => saved,
         };
-        {
+        // A call of the same key reuses the baseline syntax check that passed under it: the key
+        // holds every input of it (contract, "Mutation: the per-mutant limit and the cache").
+        // A call with no time left still runs it, so it refuses before it saves anything.
+        let syntax_saved = reuse
+            && Instant::now() < ctx.deadline
+            && cached
+                .as_ref()
+                .is_some_and(|saved| saved["syntaxPassed"] == true);
+        let mut syntax_passed = syntax_saved;
+        if !syntax_saved {
             let syntax_packs = packs
                 .iter()
                 .filter_map(|pack| {
@@ -2970,6 +2988,7 @@ fn mutation_check(
                         "The baseline syntaxCheck changed files. Restore them and stop the command from editing files.",
                     ).with_cause("code-changed"));
                 }
+                syntax_passed = true;
             }
         }
         let (carry, carry_kills) = if reuse {
@@ -3134,7 +3153,8 @@ fn mutation_check(
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
-            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first
+            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first,
+            "syntaxPassed":syntax_passed
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.

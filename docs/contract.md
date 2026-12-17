@@ -3238,7 +3238,8 @@ the agent reduces the load or asks the owner to stop the run.
 
 When no mutant received time, the refusal says no time was left after the baseline and `syntaxCheck`. Its next action
 says to call done. The next call reuses the saved baseline and gives mutants nearly the whole budget. The refusal does
-not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
+not suggest that a mutant hung. A passing syntax check is saved under the key too, so the next call does not run it
+again. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
 #### Mutation: runaway pause
@@ -3348,6 +3349,19 @@ path decides (see "Mutation: switched build"). The switched build never uses the
   `"classicNeeded": true`, and the next call runs the classic baseline after the stages, before the mutants. A call that
   finished no mutant refuses and names the cut baseline. Its next action says to call done.
 
+**The baseline syntax check runs once per cache key.**
+
+- A call that runs it and sees it pass saves `"syntaxPassed": true` in `result.json`.
+- A later call of the same key skips it only when the saved result holds that value. Any other value, a result of
+  another key and a failed check run it again. A call with no time left runs it too, so it refuses before it saves
+  anything.
+- The key holds every input of the check: the source snapshot with the tests, the pack assets with `syntaxCheck`, and
+  the binary. So a call after an added test runs it again.
+- A per-mutant `syntaxCheck` still runs for each mutant that it classifies.
+
+`resumed_mutation_reuses_only_a_syntax_baseline_that_passed_under_the_key` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
+
 So a call whose switched build decides every mutant runs no classic baseline. The pinning tests are
 `mutation_with_no_mutants_runs_no_test_command` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
@@ -3385,12 +3399,15 @@ runs the selected test command, and a related baseline runs a related command.
   is left out of the file. So a later reply runs each of them again.
 - The reply saves the file only when the tree after the baselines has the same digest as before them. A baseline that
   changes the tree is not saved. A reply whose file cannot be saved goes on.
-- The syntax check before the selected baseline runs in every reply.
+- The baseline syntax check runs before the selected baseline. A reply skips it only when the file holds
+  `"syntax": {"passed": true}` under the same `inputs`. The inputs choose the mutants, so they also choose the files
+  of the check. A failed syntax check ends the reply, so it is never saved.
 - A reused selected baseline gives its saved `baselineMs` to the per-mutant limit, so each mutant gets the same limit
   as with the run that it saved. A reused related baseline gives its saved passed tests. So the verdicts are the same
   with and without the saved baselines.
 - The stage times of the reply say what it reused: `baselineReused` is `true` when it reused the selected baseline,
-  and `relatedReused` counts the related baselines that it reused. `baselineMs` is the time of the selected baseline
+  `syntaxReused` is `true` when it reused the syntax check, and `relatedReused` counts the related baselines that it
+  reused. `syntaxMs` is `0` when the reply reused the syntax check. `baselineMs` is the time of the selected baseline
   in this reply, so it is `0` when the reply reused it.
 - The selected baseline is the classic baseline of "Mutation: the per-mutant limit and the cache". A reply with
   `"switched": true` and without `"coverage": true` runs it only when a classic verdict needs it, by the same rules.
@@ -21445,7 +21462,8 @@ together, the core reports both and counts the try.
 
 #### Mutation
 
-- For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts.
+- For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts. A pass
+  saved under the same cache key counts (see "Mutation: the per-mutant limit and the cache").
 - A mutant's test command can fail without a reported test failure (§6). Then the `syntaxCheck` of the owning pack
   classifies the mutant as `killed` or `unviable`. A reported test failure skips this extra check.
 - `syntaxCheck` commands run without a shell. For the baseline, `{files}` expands to the mutation-target files of

@@ -1241,7 +1241,7 @@ fn mutation_stall_after_mutants_leaves_the_step_pending() {
 }
 
 #[test]
-fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
+fn resumed_mutation_reuses_only_a_syntax_baseline_that_passed_under_the_key() {
     let scenario = Scenario::new(true);
     let top = &scenario.scratch.path;
     let mut pack = manifest::builtin()
@@ -1262,22 +1262,43 @@ fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
     };
     assert!(matches!(check(), Verdict::NotReady { .. }));
     let mut report = scenario.report();
+    assert_eq!(report["syntaxPassed"], true, "{report}");
     for mutant in report["mutants"].as_array_mut().unwrap() {
         mutant["outcome"] = json!("pending");
     }
     let result_path = scenario.state.join("mutation/result.json");
-    fs::write(&result_path, report.to_string()).unwrap();
+    // The syntax checker is unavailable now. Only a pass saved under the same key skips it.
     fs::remove_file(top.join(".git/syntax-ready")).unwrap();
-    let Verdict::NotReady { message, next } = check() else {
-        panic!("resume must refuse an unavailable syntax checker");
-    };
-    assert!(message.contains("baseline syntaxCheck"), "{message}");
-    assert!(next.contains("install"), "{next}");
-    assert_eq!(
-        scenario.report(),
-        report,
-        "do not classify any pending mutant"
-    );
+    type Edit = fn(&mut Value);
+    let cases: [(&str, Edit, bool); 4] = [
+        ("no saved pass", |v| v["syntaxPassed"] = Value::Null, true),
+        (
+            "a failed record",
+            |v| v["syntaxPassed"] = json!("true"),
+            true,
+        ),
+        ("another key", |v| v["key"] = json!("sha256:other"), true),
+        ("a pass under the key", |_| {}, false),
+    ];
+    for (case, edit, runs) in cases {
+        let mut saved = report.clone();
+        edit(&mut saved);
+        fs::write(&result_path, saved.to_string()).unwrap();
+        let verdict = check();
+        let ran = matches!(&verdict, Verdict::NotReady { message, .. } if message.contains("baseline syntaxCheck"));
+        assert_eq!(ran, runs, "{case}: {verdict:?}");
+        if runs {
+            let Verdict::NotReady { next, .. } = &verdict else {
+                unreachable!()
+            };
+            assert!(next.contains("install"), "{case}: {next}");
+            assert_eq!(
+                scenario.report(),
+                saved,
+                "{case}: do not classify any pending mutant"
+            );
+        }
+    }
 }
 
 // The call's budget starts when its first test command is about to start, and that
