@@ -19,3 +19,6 @@
   - The 26 rejection records moved to commits-envfail.jsonl and their run-tests records to requests-envfail.jsonl; those commits were requeued. Their rt reply files are overwritten by the re-run. No mutate request was affected.
   - Kept before the fix: 060fe9356, 269feb1c0, a4d531b39 (live 5.4 min).
   - The parent pushed the same fix (c938bb6, with `--locked`); merged and took theirs. The run already in flight uses the equivalent fetch without `--locked`.
+- Corpus A finished (max 5 commits): kept 060fe9356, 269feb1c0, a4d531b39, 394cd9ac7, 1a48cc222; 18 mutate requests, all ok, no idMismatch, 8.5 live min.
+  - Re-qualified after fix but still rejected (weak run-tests passed=false): b4177abab (0.7 s), 1e57c6700, 776de0a6b, 5c914938d (14.5 s). Not investigated further to keep the clone and CPU free.
+  - 269feb1c0 c0 and 1a48cc222 c0/c1 produced 0 mutants on both trees.

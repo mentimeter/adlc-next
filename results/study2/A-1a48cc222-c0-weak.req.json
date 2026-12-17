@@ -1,0 +1,1 @@
+{"repo": "/home/user/study", "pack": "rust", "testCommand": "cargo test --offline -p adlc-mutator", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "crates/adlc-mutator/src/generate.rs", "lines": [185]}, {"file": "crates/adlc-mutator/src/lib.rs", "lines": [93, 94, 95, 96, 193, 194, 195, 196, 197, 198, 199]}], "id": "A-1a48cc222-c0-weak"}

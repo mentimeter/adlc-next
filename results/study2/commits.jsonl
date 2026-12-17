@@ -2,3 +2,8 @@
 {"sha": "269feb1c02a43afc18d7d2ee24a95335e7d44706", "crate": "adlc-models", "rank": 9, "warmBuildS": 5, "rt2Ms": 6424, "passed": [true, true], "kept": true}
 {"sha": "a4d531b3921b2fcbbb84e02f86ea97a65e2a1687", "crate": "adlc-ticket", "rank": 13, "warmBuildS": 5, "rt2Ms": 208, "passed": [true, true], "kept": true}
 {"sha": "b4177abab3611572c7c787471c29788866696589", "crate": "adlc-ticket", "rank": 1, "warmBuildS": 5, "rt2Ms": 708, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "1e57c6700568643de7cfa7a4276e557053ecc853", "crate": "adlc-lint", "rank": 5, "warmBuildS": 51, "rt2Ms": 810, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "776de0a6b2debe3cf055767926e4e5eb9561e282", "crate": "adlc-ticket", "rank": 7, "warmBuildS": 5, "rt2Ms": 206, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "5c914938dea688cfc7060c56e042f1472d7fb90f", "crate": "adlc-lint", "rank": 11, "warmBuildS": 4, "rt2Ms": 14525, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "394cd9ac7a736a00751666d13fd9a97d72acafe9", "crate": "adlc-models", "rank": 15, "warmBuildS": 7, "rt2Ms": 15093, "passed": [true, true], "kept": true}
+{"sha": "1a48cc222f4611d969e172bf9c5522eab114e250", "crate": "adlc-mutator", "rank": 17, "warmBuildS": 9, "rt2Ms": 4922, "passed": [true, true], "kept": true}
