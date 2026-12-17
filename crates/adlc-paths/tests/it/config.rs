@@ -279,23 +279,47 @@ fn title_pattern_takes_one_line_of_at_most_200_characters() {
 }
 
 #[test]
-fn pull_request_artifacts_takes_a_boolean() {
-    use adlc_paths::config::pull_request_artifacts;
+fn pull_request_artifacts_takes_a_level() {
+    use adlc_paths::config::{ArtifactsLevel, pull_request_artifacts};
     use serde_json::json;
     for (name, config, expected) in [
         ("absent", json!({}), Ok(None)),
         ("no key", json!({"pullRequest":{}}), Ok(None)),
         (
-            "on",
-            json!({"pullRequest":{"artifacts":true}}),
-            Ok(Some(true)),
+            "off",
+            json!({"pullRequest":{"artifacts":"off"}}),
+            Ok(Some(ArtifactsLevel::Off)),
         ),
         (
-            "off",
-            json!({"pullRequest":{"artifacts":false}}),
-            Ok(Some(false)),
+            "complex",
+            json!({"pullRequest":{"artifacts":"complex"}}),
+            Ok(Some(ArtifactsLevel::Complex)),
         ),
-        ("text", json!({"pullRequest":{"artifacts":"true"}}), Err(())),
+        (
+            "most",
+            json!({"pullRequest":{"artifacts":"most"}}),
+            Ok(Some(ArtifactsLevel::Most)),
+        ),
+        (
+            "every",
+            json!({"pullRequest":{"artifacts":"every"}}),
+            Ok(Some(ArtifactsLevel::Every)),
+        ),
+        (
+            "boolean",
+            json!({"pullRequest":{"artifacts":true}}),
+            Err(()),
+        ),
+        (
+            "other word",
+            json!({"pullRequest":{"artifacts":"all"}}),
+            Err(()),
+        ),
+        (
+            "upper case",
+            json!({"pullRequest":{"artifacts":"Every"}}),
+            Err(()),
+        ),
         ("null", json!({"pullRequest":{"artifacts":null}}), Err(())),
     ] {
         let found = pull_request_artifacts(&config);
@@ -307,6 +331,10 @@ fn pull_request_artifacts_takes_a_boolean() {
             ),
         }
     }
+    // The levels are ordered, and each one shows its meter.
+    let meters: Vec<_> = ArtifactsLevel::ALL.iter().map(|l| l.meter()).collect();
+    assert_eq!(meters, ["○○○", "●○○", "●●○", "●●●"]);
+    assert!(ArtifactsLevel::ALL.windows(2).all(|pair| pair[0] < pair[1]));
 }
 
 #[test]

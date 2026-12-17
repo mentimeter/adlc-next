@@ -91,15 +91,65 @@ pub fn pull_request_title_pattern(config: &Value) -> Result<Option<String>, Conf
     }
 }
 
-/// `pullRequest.artifacts`: whether the repository publishes the run's pull request
+/// How often a run publishes pull request artifacts: the value of `pullRequest.artifacts`.
+/// The levels are ordered: each one publishes at least what the one before it publishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum ArtifactsLevel {
+    /// No artifact.
+    #[default]
+    Off,
+    /// The run report only on an exception, and the tour only for a complex change.
+    Complex,
+    /// The run report only on an exception, and the tour for a change of medium complexity or more.
+    Most,
+    /// The run report on every run, and the tour on every code change.
+    Every,
+}
+
+impl ArtifactsLevel {
+    /// Every level, in order.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Complex, Self::Most, Self::Every];
+
+    /// The level that `text` names, or `None`.
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.as_str() == text)
+    }
+
+    /// The setting value of the level.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Complex => "complex",
+            Self::Most => "most",
+            Self::Every => "every",
+        }
+    }
+
+    /// The meter of the level: one filled dot for each step above `off`.
+    pub fn meter(self) -> &'static str {
+        match self {
+            Self::Off => "○○○",
+            Self::Complex => "●○○",
+            Self::Most => "●●○",
+            Self::Every => "●●●",
+        }
+    }
+}
+
+/// The fix that a value of `pullRequest.artifacts` that is not a level names.
+const ARTIFACTS_FIX: &str =
+    "set pullRequest.artifacts to off, complex, most or every, or remove it.";
+
+/// `pullRequest.artifacts`: how often the repository publishes the run's pull request
 /// artifacts, or `None` when the config does not say.
-pub fn pull_request_artifacts(config: &Value) -> Result<Option<bool>, ConfigError> {
+pub fn pull_request_artifacts(config: &Value) -> Result<Option<ArtifactsLevel>, ConfigError> {
     // The section's other keys and its shape are checked with the skip tokens.
     pull_request_skip_tokens(config)?;
     Ok(config
         .get("pullRequest")
         .and_then(|section| section.get("artifacts"))
-        .and_then(Value::as_bool))
+        .and_then(Value::as_str)
+        .and_then(ArtifactsLevel::parse))
 }
 
 /// The most characters of `screenshots.comment`.
@@ -156,10 +206,8 @@ pub fn pull_request_skip_tokens(config: &Value) -> Result<Vec<String>, ConfigErr
             continue;
         }
         if key == "artifacts" {
-            if !value.is_boolean() {
-                return Err(error(format!(
-                    "{FILE}: set pullRequest.artifacts to true or false, or remove it."
-                )));
+            if value.as_str().and_then(ArtifactsLevel::parse).is_none() {
+                return Err(error(format!("{FILE}: {ARTIFACTS_FIX}")));
             }
             continue;
         }

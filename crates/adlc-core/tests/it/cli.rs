@@ -188,6 +188,7 @@ fn usage_errors_exit_2() {
         &[][..],
         &["frobnicate"],
         &["start", "--grant"],
+        &["start", "--artifacts"],
         &["answer", "q"],
         &["answer", "q", "--reply"],
         &["answer", "q", "text", "--reply", "words"],
@@ -210,7 +211,11 @@ fn usage_errors_exit_2() {
 #[test]
 fn start_without_a_request_reaches_the_core() {
     let repo = scratch_repo("cli-start-empty");
-    for args in [&["start"][..], &["start", "--grant", "grant-0123456789ab"]] {
+    for args in [
+        &["start"][..],
+        &["start", "--grant", "grant-0123456789ab"],
+        &["start", "--artifacts", "every"],
+    ] {
         let (code, reply) = run(&repo, args);
         assert_eq!(code, 1, "{args:?}: {reply}");
         assert_eq!(
@@ -399,6 +404,25 @@ fn grant_needs_a_terminal_and_start_refuses_a_missing_grant() {
     );
     assert_eq!(code, 1, "{reply}");
     assert_eq!(reply["refusal"]["code"], "grant", "{reply}");
+}
+
+/// `start --artifacts` sets the pull request artifacts level of one run; a word that is not a
+/// level refuses the start.
+#[test]
+fn start_sets_the_artifacts_level_of_one_run() {
+    let repo = scratch_repo("cli-start-artifacts");
+    let (code, refused) = run(&repo, &["start", "--artifacts", "all", "Add a note"]);
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    assert!(!repo.join(".adlc/changes").exists());
+    let (code, started) = run(&repo, &["start", "--artifacts", "most", "Add a note"]);
+    assert_eq!(code, 0, "{started}");
+    let run_id = started["run"].as_str().unwrap();
+    let state: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["pullRequestArtifacts"], "most", "{state}");
 }
 
 #[test]

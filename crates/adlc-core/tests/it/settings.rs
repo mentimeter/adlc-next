@@ -85,10 +85,10 @@ fn new_personal_settings_round_trip_and_refuse_invalid_values() {
         ),
         (
             "pullRequest.artifacts",
-            json!(false),
+            json!("off"),
+            "complex",
+            json!("complex"),
             "true",
-            json!(true),
-            "yes",
         ),
         (
             "pullRequest.description",
