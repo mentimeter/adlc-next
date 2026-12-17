@@ -54,10 +54,12 @@ pub fn away_off() -> bool {
 }
 
 /// The prompt entry for `q`, or `None` when the tool cannot ask it unchanged:
-/// fewer than two or more than four options, an empty option, or an id that
-/// fits no header.
+/// fewer than two or more than four options, a question over the core's form
+/// limits, an empty option, or an id that fits no header. A `multiple` planner
+/// question lets the owner pick more than one option.
 pub fn entry(q: &Question) -> Option<Value> {
     if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&q.options.len())
+        || q.in_chat
         || q.options.iter().any(|option| option.trim().is_empty())
         || q.text.trim().is_empty()
     {
@@ -76,7 +78,7 @@ pub fn entry(q: &Question) -> Option<Value> {
             "question": q.text,
             "header": header,
             "options": crate::engine::question_options(q),
-            "multiSelect": false,
+            "multiSelect": q.multiple,
         }));
     }
     // The client shows the question as a headline: a handover keeps its first paragraph,

@@ -901,6 +901,24 @@ Each option says what it does, so that the owner can decide from the question al
 - `scopeOnly: true` says that the planner recommends the option only because it has the smallest scope. The
   prompt then names the recommendation `smallest scope` instead of `recommended`. Only a question with options sets
   it.
+- `multiple: true` says that the owner may pick more than one option. Only a question with options sets it. The answer
+  is then a list: the chosen labels in option order, one per line.
+
+A label is plain words on one line. The core refuses these labels on a planner-written question:
+
+| Label | Next action |
+|---|---|
+| Holds a recommendation marker, such as `(Recommended)` or `[recommended]` | Remove the marker; every form adds its own. |
+| Is a key or code: text in backticks, one word with `_` or `::`, or a lowercase word with `.` or `/` between letters, such as `reviewer.contract` | Put the plain words in the label and the key in the effect. |
+| Holds a line break | Write the label on one line and put details in the effect. |
+
+One option limit and one label limit fit the tightest native form, Claude Code's `AskUserQuestion`:
+
+- at most 4 options ([`MAX_OPTIONS`](../crates/adlc-ticket/src/plan.rs));
+- at most 5 words in each label ([`MAX_LABEL_WORDS`](../crates/adlc-ticket/src/plan.rs)).
+
+The planner brief states both limits. The core accepts a question over a limit, but no form shows it: the packet
+marks it `inChat: true` and the agent asks it in chat (§7.2, "Packet field: `questions`").
 
 The planner recommends existing behavior unless the request explicitly changes it. It never recommends following an
 unsafe request as written. Eval mode takes the recommended option for eligible unmarked questions.
@@ -916,12 +934,18 @@ does not trust that answer: a decision in `ticket.json` needs an answer that the
 decision for that question. The agent hands the question to the core instead:
 
 - It adds the question to `questions.json` as a planner question, with its options, and sets `askedByAgent: true`.
-- If the reported choice matches an option, `recommended` holds it. For free text, `recommended` holds the words
-  the agent reports.
-- If the reported choice is not an option, `earlierAnswer` holds the words the agent reports. Keep `recommended` as
-  one valid original option, and give its `reason`. The core does not verify the earlier answer; it is a suggestion
-  until the owner confirms it.
+- `recommended` holds the planner's own advice, with its `reason`, as on any planner question. It never holds the
+  owner's choice.
+- `earlierAnswer` holds the owner's reported choice: one option label, or a list of labels on a question with
+  `multiple: true`. On a free-text question it holds the words the agent reports. When the owner gave their own words
+  on a question with options, the planner adds them as an option with its effect.
+- The core does not verify the earlier answer; it is a suggestion until the owner confirms it.
 - It commits the file with the plan files and calls `done`.
+
+A harness question tool can ask the agent to mark its advice in a label, such as `CSV (Recommended)`. On a question
+with `askedByAgent: true`, the core removes such markers from labels, `recommended` and `earlierAnswer` before it
+checks them. When exactly one option had a marker and `recommended` is absent, that option is the recommendation. The
+other label rules of "Concerns about the request" apply.
 
 For a question marked `askedByAgent: true`, only the core's `agent-question` confirmation page records an answer.
 The earlier answer that the agent reported is selected on the page. The page and confirmation prompt label it
@@ -936,9 +960,13 @@ answers and policy answers cannot answer it. Eval does not answer it or confirm 
 - A clicked option records its exact label, not a number interpreted as another option. The page can also send an
   `Other answer`. The core appends confirmed conditions and page notes to the answer. A note without a confirmation
   click records nothing.
-- `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer`, when present, must be a
-  non-empty string on a question with `askedByAgent: true`. It takes precedence over `recommended` for the page.
-  When it does not match an option, the page selects `Other answer` and fills it with those exact words. When it
+- `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer` needs
+  `askedByAgent: true`. With options, it is one label as a string, or, with `multiple: true`, a non-empty array of
+  different labels. The core keeps a list as the labels in option order, one per line. On a free-text question it is a
+  non-empty string. Anything else refuses the question.
+- `earlierAnswer` takes precedence over `recommended` for the page. On a free-text question, the page fills the text
+  field with its exact words. On a `multiple` question, the page shows check boxes, with each earlier label checked;
+  a click sends the checked options, and the core records them as a list. When it
   differs from `recommended`, the page names the planner's recommendation separately with its reason. With
   `scopeOnly: true`, it names that recommendation `Smallest scope`. A free-text answer may have multiple lines.
   The page escapes line breaks and hidden characters in displayed question text.
@@ -11293,6 +11321,15 @@ For a planner question, `answer` records any non-empty `text` as sent. It also a
 - A lead-in that ends in `:` may come before the items.
 - A number records the option's text as the answer. Without `reply`, the state keeps the submitted words as `reply`.
 
+A `multiple` question also takes a list of picks, such as `1, 3`, `CSV and JSON` or one label per line:
+
+- Each pick is an option's text, in any letter case, or its number. The longest matching text wins, so a label that
+  holds a comma still matches.
+- Picks are joined by `,`, `;`, `&`, `and` or a new line.
+- The core records the picked labels in option order, one per line, and keeps the submitted words as `reply`.
+- A reply with any other part, or a number with no option, is not a list of picks. The core records it as sent, as for
+  any planner question.
+
 The core refuses these replies to a planner question and keeps the question open:
 
 | Code | When |
@@ -12332,14 +12369,20 @@ owner ends with one next step that the owner can answer in a word.
 #### Packet field: `questions`
 
 `questions`, when present, is a list of
-`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, askedByAgent?, earlierAnswer?, dispatch? }`.
+`{ id, text, options, effects?, recommended?, reason?, scopeOnly?, multiple?, inChat?, askedByAgent?, earlierAnswer?, dispatch? }`.
 
 - `options` holds the option labels. `effects` holds what each option does for users, in option order. Only planner
   questions have it. `scopeOnly` is present and `true` when the planner recommends the option only for its scope
   (§4, "Concerns about the request"). `askedByAgent` is present and `true` when the agent asked the question outside
-  the core. `earlierAnswer`, when present, holds the earlier words the agent reports (§4, "Questions the agent asked").
+  the core. `earlierAnswer`, when present, holds the earlier choice the agent reports: one label, a list of labels
+  one per line, or free text (§4, "Questions the agent asked").
+- `multiple` is present and `true` when the owner may pick more than one option. The recorded answer is then the
+  chosen labels in option order, one per line, in the state and in the ticket's decision.
+- `inChat` is present and `true` when the question has more than 4 options or a label of more than 5 words (§4,
+  "Concerns about the request"). `questionPrompt`, `questionPage` and `nativeQuestion` leave it out, and the
+  instruction says to ask it in chat.
 - Planner entries in `questions.json` write each option as `{label, effect}`.
-- Planner entries in `questions.json` require `recommended`, one non-empty string.
+- Planner entries in `questions.json` require `recommended`, one non-empty string. It is the planner's own advice.
 - Planner entries also require `reason`, one non-empty line.
 - With options, the recommendation must match exactly one label, byte for byte. Labels cannot repeat.
 - With `options: []`, the recommendation is a suggested free-text answer.
@@ -12348,7 +12391,9 @@ owner ends with one next step that the owner can answer in a word.
 - Core-written question prose should use short lines. A 120-character line is a guide, not a general check. Embedded
   plan text, diagnostics, paths and commands stay intact.
 
-For unmarked questions, the agent shows each option's effect, recommendation and reason. It submits answers with
+For unmarked questions, the agent shows each option's effect, recommendation and reason. In chat, it ends the
+numbered options of a `multiple` question with `pick one or more: 1, 3`, and submits all the owner's picks in one
+answer. It submits answers with
 `answer`, except for plan approval, which it relays with `approve` (§7.1). Marked agent-asked questions use the
 confirmation page instead (§4, "Questions the agent asked").
 
@@ -12369,9 +12414,11 @@ without options or code, such as `P1 Plan · Ask: which test runner?`. It fits 3
 An open handover or approval question leaves it out.
 
 Its shape is
-`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple": false}]}}`.
+`{"tool": "question", "args": {"questions": [{"question", "header", "options", "multiple"}]}}`.
 
-- It has one entry per open unmarked question, in packet order.
+- It has one entry per open unmarked question without `inChat`, in packet order. Without such a question, the packet
+  leaves the field out.
+- `multiple` is the question's `multiple`, `false` when absent.
 - The header is the question id, never `Plan approval`.
 - Each option's label is the option text, byte for byte.
 - Each option's description is `Option <n>: <effect>`, or `Option <n>` without an effect.
@@ -12410,8 +12457,10 @@ It holds `render.page` arguments: the title `Planner questions`, a `ui` program 
 
 - It has one card per open unmarked question, in packet order. The card shows the question, the recommended answer and
   the reason. With `scopeOnly`, the card names the recommendation `Smallest scope` instead of `Recommended`.
-- A question with options has one `Choice` field. A free-text question has one `Input` field, with the
-  recommendation as its placeholder.
+- It has no card for a question with `inChat`. Without any other card, the packet leaves the field out.
+- A question with options has one `Choice` field. Its last argument is the question's `multiple`, so a `multiple`
+  question takes more than one pick. A free-text question has one `Input` field, with the recommendation as its
+  placeholder.
 - The field name is the question id.
 - Each option's label is the option text, byte for byte. Each option's description is as in `questionPrompt`.
 - One `Send answers` button sends the values.
@@ -12460,11 +12509,15 @@ because no person may have answered the prompt.
 
 `tool` names the harness tool, and `args` follows that tool's input shape. The one shape today is the shape of Claude
 Code's `AskUserQuestion`, so `tool` is `AskUserQuestion`. `args` is
-`{"questions": [{"question", "header", "options", "multiSelect": false}]}`. It has one entry per question, in packet
+`{"questions": [{"question", "header", "options", "multiSelect"}]}`. It has one entry per question, in packet
 order, within the tool's limits:
 
 - It has at most 4 entries. Later questions wait for the next packet.
-- A question needs 2 to 4 options, none empty. Other questions go to `chat`. Free-text questions are among them.
+- A question needs 2 to 4 options, none empty, and no `inChat`. Other questions go to `chat`. Free-text questions are
+  among them.
+- `multiSelect` is the planner question's `multiple`, `false` when absent. A handover has `false`. The tool returns the
+  picks of a `multiSelect` question joined by `, `; the core reads them as [Reading an answer](#reading-an-answer)
+  says.
 - The tool keys answers by question text. A question whose text repeats an earlier entry goes to `chat`.
 - The header is the question id when the id has at most 12 characters. A longer handover id gets the header
   `Handover`.

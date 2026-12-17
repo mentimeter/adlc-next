@@ -67,6 +67,7 @@ fn question<'a>(repo: &Repo, st: &'a RunState, id: &str) -> Result<&'a Question,
             && p.earlier_answer == q.earlier_answer
             && p.reason == q.reason
             && p.scope_only == q.scope_only
+            && p.multiple == q.multiple
             && p.asked_by_agent
     }) {
         return Err(stale());
@@ -115,7 +116,17 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
         .as_deref()
         .or(q.recommended.as_deref())
         .unwrap_or_default();
-    let earlier_is_option = q.options.iter().any(|option| option == earlier);
+    // On a `multiple` question the earlier answer can be a list: one label per line.
+    let earlier_labels: Vec<&str> = if q.multiple {
+        earlier.lines().collect()
+    } else {
+        vec![earlier]
+    };
+    let earlier_is_option = !earlier_labels.is_empty()
+        && earlier_labels
+            .iter()
+            .all(|label| q.options.iter().any(|option| option == label));
+    let kind = if q.multiple { "checkbox" } else { "radio" };
     let shown = |text: &str| html_escape(&crate::remote_run::one_line(text));
     let reason = shown(q.reason.as_deref().unwrap_or_default());
     let rationale = if q.earlier_answer.is_some() && q.recommended.as_deref() != Some(earlier) {
@@ -136,9 +147,9 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
     } else {
         let mut controls = q.options.iter().enumerate().map(|(i, option)| {
             let effect = q.effects.get(i).map_or("", String::as_str);
-            format!("<label><input type=\"radio\" name=\"answer\" value=\"{i}\"{} aria-label=\"{}\"> {} <span>{}</span></label>", if option == earlier { " checked" } else { "" }, shown(option), shown(option), shown(effect))
+            format!("<label><input type=\"{kind}\" name=\"answer\" value=\"{i}\"{} aria-label=\"{}\"> {} <span>{}</span></label>", if earlier_is_option && earlier_labels.contains(&option.as_str()) { " checked" } else { "" }, shown(option), shown(option), shown(effect))
         }).collect::<Vec<_>>().join("");
-        controls.push_str(&format!("<label><input type=\"radio\" name=\"answer\" value=\"other\"{} aria-label=\"Other answer\"> Other answer</label><label>Other answer <textarea id=\"answer\" aria-label=\"Other answer\" rows=\"3\"></textarea></label>", if earlier_is_option { "" } else { " checked" }));
+        controls.push_str(&format!("<label><input type=\"{kind}\" name=\"answer\" value=\"other\"{} aria-label=\"Other answer\"> Other answer</label><label>Other answer <textarea id=\"answer\" aria-label=\"Other answer\" rows=\"3\"></textarea></label>", if earlier_is_option { "" } else { " checked" }));
         controls
     };
     let initial = script_string(if earlier_is_option { "" } else { earlier });
@@ -151,7 +162,7 @@ Question {}: {}
 
 {}: {}
 {}
-Only the answer and conditions you confirm here are recorded.</pre>{}<label>Conditions or notes <textarea id="condition" aria-label="Conditions or notes" rows="3"></textarea></label><button id="confirm">{}</button><button id="cancel">{}</button><script>const initial={};const input=document.getElementById('answer');input.value=initial;const other=document.querySelector('input[name=answer][value=other]');let edited=false;input.addEventListener('input',()=>{{edited=true;if(other)other.checked=true}});for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{let data={{button:button.textContent}};if(button.id==='confirm'){{const selected=document.querySelector('input[name=answer]:checked');data.condition=document.getElementById('condition').value;if(selected&&selected.value!=='other'){{data.choice='option';data.index=selected.value}}else{{data.choice='text';data.answer=edited?input.value:initial}}}}await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
+Only the answer and conditions you confirm here are recorded.</pre>{}<label>Conditions or notes <textarea id="condition" aria-label="Conditions or notes" rows="3"></textarea></label><button id="confirm">{}</button><button id="cancel">{}</button><script>const initial={};const input=document.getElementById('answer');input.value=initial;const other=document.querySelector('input[name=answer][value=other]');let edited=false;input.addEventListener('input',()=>{{edited=true;if(other)other.checked=true}});for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{let data={{button:button.textContent}};if(button.id==='confirm'){{const selected=[...document.querySelectorAll('input[name=answer]:checked')];data.condition=document.getElementById('condition').value;if(selected.length&&!selected.some(s=>s.value==='other')){{data.choice='option';data.index=selected.map(s=>s.value).join(',')}}else{{data.choice='text';data.answer=edited?input.value:initial}}}}await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
         MARKER,
         html_escape(nonce),
         HEADING,
@@ -198,14 +209,30 @@ fn submission(
     }) {
         return Err(invalid_answer());
     }
+    let listed: String;
     let answer = match data.get("choice") {
         Some(Value::String(choice)) if choice == "option" && data.get("answer").is_none() => {
             let raw = data["index"].as_str().ok_or_else(invalid_answer)?;
-            let index = raw.parse::<usize>().map_err(|_| invalid_answer())?;
-            if index.to_string() != raw {
-                return Err(invalid_answer());
+            // A `multiple` question sends its picks as `0,2`; the answer lists them in
+            // option order, one per line.
+            let parts: Vec<&str> = if q.multiple {
+                raw.split(',').collect()
+            } else {
+                vec![raw]
+            };
+            let mut picked = std::collections::BTreeSet::new();
+            for part in parts {
+                let index = part.parse::<usize>().map_err(|_| invalid_answer())?;
+                if index.to_string() != part || index >= q.options.len() || !picked.insert(index) {
+                    return Err(invalid_answer());
+                }
             }
-            q.options.get(index).ok_or_else(invalid_answer)?.as_str()
+            listed = picked
+                .iter()
+                .map(|&i| q.options[i].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            listed.as_str()
         }
         Some(Value::String(choice)) if choice == "text" && data.get("index").is_none() => {
             data["answer"].as_str().ok_or_else(invalid_answer)?

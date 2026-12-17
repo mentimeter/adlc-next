@@ -348,6 +348,7 @@ impl Engine {
                 ),
                 (false, false) => format!("{SURFACE} {CHAT} {REPLY}"),
             };
+            instruction.push_str(&crate::engine::chat_notes(&relay_state.questions));
         }
         // `unclear-request` can schedule `questions` with nothing to ask or link.
         let nothing_to_relay = step == "questions"
