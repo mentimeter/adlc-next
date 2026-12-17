@@ -223,6 +223,7 @@ test("each example change on the home page takes the steps that the core's rules
   const cases: Array<[string, string[], string[]]> = [
     // [example, steps it takes, steps it skips]
     ["typo", ["minimal", "pull-request"], ["plan", "test-first", "plan-approval", "review"]],
+    ["dependency", ["minimal", "advisory-check", "pull-request"], ["plan", "build", "test-first", "plan-approval", "review"]],
     ["feature", ["plan", "test-first", "build", "mutation", "review", "pull-request"], ["plan-approval", "second-opinion"]],
     ["payments", ["plan", "plan-approval", "test-first", "review", "second-opinion"], ["minimal"]],
     ["ci", ["plan", "plan-approval", "build", "second-opinion"], ["test-first", "mutation"]],
@@ -236,10 +237,10 @@ test("each example change on the home page takes the steps that the core's rules
 
 test("the step rules fail with the next action when the core's source changes shape", () => {
   assert.throws(() => readStepRules("pub const ORDER: &[&str] = &[\"plan\"];"), /has no added_by match\. Update readStepRules/);
-  const rules = { order: ["plan", "build"], built: ["plan", "build"], tail: ["pull-request"], addedBy: {} };
+  const rules = { order: ["plan", "build"], built: ["plan", "build"], tail: ["pull-request"], afterMinimal: [], addedBy: {} };
   assert.throws(() => stepsFor(rules, ["no-such-signal"]), /is not a signal in .*Fix the example/);
   // A step that this version does not build stays off the diagram, as the core leaves it out of a run.
-  const partial = { order: ["plan", "mutation", "build"], built: ["plan", "build"], tail: ["pull-request"], addedBy: { change: ["mutation"] } };
+  const partial = { order: ["plan", "mutation", "build"], built: ["plan", "build"], tail: ["pull-request"], afterMinimal: [], addedBy: { change: ["mutation"] } };
   assert.deepEqual(stepsFor(partial, ["change"]), ["plan", "build", "pull-request"]);
 });
 

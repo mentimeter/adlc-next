@@ -30,7 +30,7 @@ pub fn tool() -> Value {
     let text = |description: &str| json!({"type": "string", "description": description});
     let mut tool = json!({
         "name": MCP_TOOL,
-        "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. End a turn that waits on the owner with one concrete next step they can answer in a word. When the owner says in their own chat message that they want to stop the run, use the action chat-stop. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
+        "description": "Use only for owner /adlc-next requests or runs already open in this session. Follow the core's step packet. Relay owner questions and refusals word for word; fix agent ones privately. After plan approval, ask the owner no question of your own; the core asks when it needs them. End a turn that waits on the owner with one concrete next step they can answer in a word. When the owner says in their own chat message that they want to stop the run, use the action chat-stop. Set `session` to the session id that the adlc-next session context names. A subagent uses its own id, which a denial names.",
     });
     let mut schema = json!({
         "type": "object",

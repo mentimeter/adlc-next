@@ -100,9 +100,14 @@ impl InFlight {
     pub(crate) fn waiting_packet(&self, packet: &mut Value) {
         packet["dispatch"] = Value::Null;
         packet["waitingFor"] = json!("subagent");
+        // Nothing changed since the dispatch, so the agent tells the owner nothing (contract
+        // §7.2, "Packet field: `quiet`").
+        packet["quiet"] = json!(true);
         packet["instruction"] = json!(format!(
-            "A {} is already running for {}. Do not dispatch it again. Wait for it to return, then call next.",
-            self.role, self.step
+            "A {} is already running for {}. Do not dispatch it again. {} Wait for it to return, then call next.",
+            self.role,
+            self.step,
+            crate::next_step::QUIET
         ));
     }
 
@@ -618,8 +623,8 @@ mod tests {
         assert_eq!(
             packet,
             json!({
-                "dispatch":null,"waitingFor":"subagent","step":"build",
-                "instruction":"A builder is already running for build. Do not dispatch it again. Wait for it to return, then call next."
+                "dispatch":null,"waitingFor":"subagent","step":"build","quiet":true,
+                "instruction":"A builder is already running for build. Do not dispatch it again. Nothing changed for the owner, so write no message to the owner about it, unless they asked you something. Wait for it to return, then call next."
             })
         );
         record_turn_end(&dir, "holder").unwrap();

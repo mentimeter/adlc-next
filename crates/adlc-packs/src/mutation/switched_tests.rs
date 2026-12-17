@@ -711,9 +711,17 @@ fn a_build_that_is_cut_too_often_runs_the_classic_way() {
     world.set("slow-build");
     let mut record = Value::Null;
     for call in 1..=MAX_CUTS {
-        let stages = world.prepare(KEY, &mut record, Duration::from_millis(300));
+        // The first call also makes and checks the copy. On a loaded runner that can use up a
+        // short budget before the build starts, and a cut before the build does not count.
+        // The build sleeps for 4 seconds, so a 2-second budget still cuts it.
+        let budget = Duration::from_millis(if call == 1 { 2000 } else { 300 });
+        let stages = world.prepare(KEY, &mut record, budget);
         assert!(
             matches!(stages, Stages::Cut { .. }),
+            "call {call}: {record}"
+        );
+        assert_eq!(
+            record["commands"][RELATED]["cuts"], call,
             "call {call}: {record}"
         );
     }

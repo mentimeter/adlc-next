@@ -16,4 +16,4 @@ Keep exported rows readable.
 ## Appendix
 ### Checks
 Check 1: `cargo test`
-Check 2: `cargo test`
+Check 2: `EMPTY_INPUT=1 cargo test`

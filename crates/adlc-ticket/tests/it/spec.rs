@@ -27,21 +27,33 @@ fn good_spec_passes() {
 #[test]
 fn check_lines_accept_plain_and_bulleted_forms() {
     for (first, second) in [
-        ("Check 1: `cargo test`", "Check 2: `cargo test`"),
-        ("- Check 1: `cargo test`", "- Check 2: `cargo test`"),
-        ("Check 1: `cargo test`", "- Check 2: `cargo test`"),
-        ("- Check 1: `cargo test`", "Check 2: `cargo test`"),
+        (
+            "Check 1: `cargo test`",
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+        ),
+        (
+            "- Check 1: `cargo test`",
+            "- Check 2: `EMPTY_INPUT=1 cargo test`",
+        ),
+        (
+            "Check 1: `cargo test`",
+            "- Check 2: `EMPTY_INPUT=1 cargo test`",
+        ),
+        (
+            "- Check 1: `cargo test`",
+            "Check 2: `EMPTY_INPUT=1 cargo test`",
+        ),
     ] {
         let text = fixture("good")
             .replace("Check 1: `cargo test`", first)
-            .replace("Check 2: `cargo test`", second);
+            .replace("Check 2: `EMPTY_INPUT=1 cargo test`", second);
         let spec = spec::parse(&text).unwrap();
         let checks = spec.checks();
         assert_eq!(checks.len(), 2, "{first}, {second}: {checks:?}");
         assert_eq!((checks[0].number, checks[0].line), (1, 30));
         assert_eq!((checks[1].number, checks[1].line), (2, 31));
         assert_eq!(checks[0].command, "cargo test");
-        assert_eq!(checks[1].command, "cargo test");
+        assert_eq!(checks[1].command, "EMPTY_INPUT=1 cargo test");
         let problems = spec.check(&lookup(Path::new(".")));
         assert!(problems.is_empty(), "{first}, {second}: {problems:?}");
     }
@@ -65,8 +77,8 @@ fn check_lines_keep_scope_and_validate_bulleted_commands() {
 #[test]
 fn check_lines_refuse_duplicates_and_show_the_form() {
     let text = fixture("good").replace(
-        "Check 2: `cargo test`",
-        "Check 2: `cargo test`\n- Check 2: `cargo test`",
+        "Check 2: `EMPTY_INPUT=1 cargo test`",
+        "Check 2: `EMPTY_INPUT=1 cargo test`\n- Check 2: `EMPTY_INPUT=1 cargo test`",
     );
     let problems = spec::parse(&text).unwrap().check(&lookup(Path::new(".")));
     assert_eq!(problems.len(), 1, "{problems:?}");

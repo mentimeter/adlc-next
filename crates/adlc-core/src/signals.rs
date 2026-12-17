@@ -3202,7 +3202,7 @@ pub(crate) fn after_with_eval(
     // Raise the config's ordinary diff signals before approval, even when the
     // commit that settled the question was not found. Build still sees the full diff.
     if step == "plan"
-        && (crate::test_command::answered(st) || crate::test_scopes::committed(st))
+        && crate::test_command::answered(st)
         && let Some(head) = head(&repo.top)?
     {
         let start = adlc_packs::changes::base(&dir)

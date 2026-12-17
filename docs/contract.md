@@ -328,6 +328,35 @@ The rule does not recognize other ways to prove absence, such as a repository sc
 The refusal names the check and says: "Check N only proves that something is gone. Add a Done-when outcome for the
 behavior that stays, with a check that runs it." The planner brief says the same.
 
+#### Repeated checks
+
+At `plan`, `questions` and `plan-approval`, the core refuses a check that runs the same command as a check with another
+number. One command proves one Done-when outcome. So two outcomes with the same check are one outcome, or one of them
+has no check.
+
+- The core compares the words of the two commands, as [How the core splits a check](#how-the-core-splits-a-check) gives
+  them. So `cargo test 'rows'` and `cargo  test rows` are the same command. A leading `NAME=value` word is a word too.
+- The refusal names the later check and the earlier check that it repeats.
+- The planner brief asks for distinct check commands.
+
+#### Changed files and their checks
+
+At the same steps, the core refuses a file under `### Changes` that no check covers. An entry of `### Changes` is a line
+that starts at the left edge, with the indented lines below it, as in `## Done when`.
+
+A file in an entry is a code span, also inside a link, that holds no space and no code characters, such as `(`, `<` or
+`::`. It must also hold a `/`, or end in a common file extension, such as `Cargo.toml`. So `self.rows` and `--export`
+are not files. The core drops a trailing line reference, such as `:12` in `spec.rs:12`.
+
+A file is covered when one of these is true:
+
+- Its entry names `Check N`, and the spec has a `Check N:` line.
+- Its entry holds `No check:` and a reason after it, such as `No check: docs only`.
+- A word of a check command is the file, with or without a leading `./`, or ends in `=` and the file.
+
+The refusal names the file and asks for `Check N` or `No check: <reason>` on its entry. The planner brief says the same.
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases of both rules.
+
 #### Hidden characters above the line
 
 At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line above the `---` line holds a hidden
@@ -351,7 +380,8 @@ covers each group.
 #### Docs changes
 
 Docs changes need no test. The planner brief says not to test the wording of docs text. So a spec lists a docs change
-without a Done-when check of its wording.
+without a Done-when check of its wording, with `No check: <reason>` on its `### Changes` entry (see
+[Changed files and their checks](#changed-files-and-their-checks)).
 
 The `tests` reviewer flags a new test that only checks docs or copy text.
 
@@ -974,6 +1004,8 @@ for each of them.
 
 - [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) holds the internal words and the plain phrase for each.
 - The planner brief names the words to avoid.
+- The planner brief asks the planner to name a role by its config name, such as `verifier`, or to link the glossary. A
+  new name for a role is not in the glossary, so the reader cannot look it up.
 - The check is soft. It never refuses a plan and never adds a round. When a plan refusal happens for another reason,
   its next action ends with a hint. The hint names each internal word in the spec above `---` and in
   `questions.json`, outside code, with its plain phrase.
@@ -1030,7 +1062,7 @@ The starting list of signals:
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
 | `unclear-request` | `questions`, `plan-approval` |
-| `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
+| `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `review` with reviewer `tests` |
@@ -1435,16 +1467,30 @@ Such a file is one of these:
   The version part of `packageManager` counts too: the text after the first `@`, so `pnpm@9.1.0` to `pnpm@9.2.0`.
   So do the string values of `engines`. A new tool name, a new `engines` key, a missing `@`, or a nested `engines`
   value is not a version change.
+  Entries of `resolutions`, `overrides` and `pnpm.overrides` can also be added or removed. An override pins a package
+  that is already in the tree, so it changes a version, not the packages that the code calls. Each value in these
+  maps must be a string or a map of strings.
 - A modified `Cargo.toml` whose only change is to `version` strings, or to `name = "<version>"` lines. These must be in
   `dependencies`, `dev-dependencies` or `build-dependencies` tables, including their `workspace.` and `target.` forms.
+- A modified `pnpm-workspace.yaml` whose only change is in the top-level `catalog`, `catalogs` and `overrides`
+  sections. Every other top-level section stays byte for byte.
+  - In `catalog` and `catalogs`, each line keeps its place and its key. Only the value of a `name: version` line
+    changes. A new or removed catalog entry is not a version change.
+  - `overrides` is a flat map of `name: version` lines. Its entries can be added or removed, and the section itself
+    can come or go.
+  - A flow map (`{...}`), a list item, an anchor, an alias, a tag or a block value in these sections is not a version
+    change. Neither is a changed comment in a catalog.
 
 Other rules:
 
-- A major version bump is not a special case. The test command still runs in `build`.
+- `dependency-change` alone keeps the run on the `minimal` path, as a change with no signal does. The steps are
+  `minimal`, `static-checks` and `advisory-check`. No `plan`, `build` or failing test runs, and the run closes with a
+  `certificate` (§9.2). A `minimal` run whose diff raises it only adds `advisory-check`.
+- A major version bump is not a special case. Static checks still run on the changed tree.
 - Any other edit, a rename, a binary file, or a mode or symlink change follows the normal rules.
 - Code in the same diff still raises `behavior-change`.
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
-  versions.
+  versions. A request to bump, pin or override a dependency version is a dependency version change.
 
 #### `advisory-check`
 
@@ -1842,12 +1888,13 @@ Every step has the same shape:
 - what the agent may write during the step,
 - a check that **the core runs itself** before it moves on.
 
-When a run has no signal, it gets the `minimal` step. A signal can switch on a step that this version lacks. That step
+When a run has no signal, it gets the `minimal` step. So does a run whose signals add no step other than
+`advisory-check`, such as a dependency bump. A signal can switch on a step that this version lacks. That step
 gets a `not-run` statement with its reason, and the run asks a person.
 
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
-| `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal |
+| `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
@@ -2022,33 +2069,6 @@ On an existing-work run, a commit may touch the config before approval only when
 
 - the commit changes test settings,
 - the core has already asked this question.
-
-#### The test scopes question at `plan`
-
-After `test-command` is resolved, `done plan` checks workspace test scopes when the derived run includes `test-first`,
-`base-proof` or `build`, and `test-scopes` has no answer yet.
-
-The core asks `test-scopes` only when all of these hold:
-
-- `.adlc/config.json` configures `test.command` and leaves `test.scopes` unset or empty;
-- `test.command` does not already limit itself to affected packages or related tests (`--affected`, `--filter "[...]"`,
-  `nx affected`, `vitest related` or `--findRelatedTests`);
-- workspace layout inspection (`pnpm-workspace.yaml`, `package.json` `workspaces` or Cargo workspace members) finds at
-  least one non-root workspace package scope.
-
-The question summarizes the proposed scopes, notes `test.broadTests: "ci"` when `.github/workflows` has workflow files
-and `test.broadTests` is unset, and offers three options:
-
-- `Add in this PR` (recommended): validates and writes `test.scopes` into `.adlc/config.json`, commits only that file on
-  the run branch as `chore(adlc): add test.scopes`, and writes `approved-scopes.json` in the run folder with the
-  committed file's SHA-256 digest so this run uses those scopes without forcing `test.command`.
-- `Use for this run (separate PR later)`: writes `approved-scopes.json` (without a config digest) and
-  `proposed-scopes.json` in the run folder, leaves `.adlc/config.json` unchanged, and tells the owner they can open a
-  separate config pull request.
-- `Skip`: leaves `.adlc/config.json` unchanged. Core-derived scopes still apply for uncovered workspace files.
-
-Any other reply refuses `not-an-answer` and keeps the question open. Away mode does not answer this core question. Eval
-uses its `questions` policy.
 
 #### Who settles `plan-approval`
 
@@ -2668,6 +2688,10 @@ The run's checks read the test commands and the checks from `.adlc/config.json` 
 - A later change to the config in the change has no effect on the run's checks. Such a change raises
   `trust-root-change`, because the trust root covers `.adlc/**` (§5). The living specs under `.adlc/specs/` are not
   config (§5, "Living specs").
+- The builder briefs tell the builder to keep `.adlc/config.json` unchanged. The one exception is the `build` brief of
+  a plan whose ticket `scope` lists `.adlc/config.json`. That plan's approval covers the edit ("Rules for the scope
+  scan"), so its brief lets the builder change the file as `spec.md` says. The brief reads the sealed ticket, or the
+  planned ticket before the seal.
 
 #### A test of test-first is wrong
 
@@ -12325,7 +12349,8 @@ The core records each planner or builder offer apart from run state. An offer al
 - An allowed `task` or `subagent` call from the holder marks the offer started.
 - A tool call from the holder's child also marks it started.
 - While the offer is started and live, a packet that would dispatch that role has `dispatch: null` and
-  `waitingFor: subagent` instead. The packet tells the agent to wait.
+  `waitingFor: subagent` instead. The packet tells the agent to wait, and it has `quiet: true` (see "Packet field:
+  `quiet`" below).
 - A child's turn end, or a change of open step, clears the record.
 - If no child was recorded, the holder's turn end clears a started offer.
 - After ten minutes without a tool call, the next dispatch says to make sure the earlier agent has stopped. Then the
@@ -12357,6 +12382,38 @@ When the session that asks is the run's builder, the packet has `dispatch: null`
 At any other step, with open questions, or while the run waits for the owner, the builder's packet has
 `dispatch: null`. It tells the builder to return to the agent. A refusal of the builder's `done` that opens a handover
 or finds the run waiting for the owner, CI, or an engineer also tells the builder to return to the main agent.
+
+#### Packet field: `quiet`
+
+`quiet: true` marks a packet that reports no change in the run's state. Such a packet asks for no owner text.
+
+- The packet of a running planner or builder (`waitingFor: subagent`) has it. The agent can get that packet many times
+  while the child works, for example at each wake.
+- Its instruction says that nothing changed for the owner. The agent writes no message to the owner about it, unless
+  the owner asked something.
+- A scheduled wake whose `turn-ended` reply has no nudge also asks for no owner text (§8, "Turn ended and nudges").
+
+#### Packet field: `nextStep`
+
+`nextStep` is the core's one-line question to the owner. A packet has it when all of these hold:
+
+- the run is open, outside eval mode, and waits for the owner (`waitingFor: owner`);
+- at least one question is open.
+
+The line starts with `Next step` and names how the owner answers the first open question:
+
+| First open question | Line |
+| --- | --- |
+| Has options | ``Next step: reply `retry` or `stop`.`` The options are in order. |
+| Has options, and the line would be longer than 120 characters | `Next step: reply with one of its 3 options.` |
+| Has no options | `Next step: reply with your answer.` |
+| Waits for the confirmation page (§4, "Questions the agent asked") | `Next step: confirm it on its confirmation page.` |
+
+With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
+`Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
+
+The instruction ends with `End your turn with this line, word for word:` and the line. So a turn that waits on the
+owner ends with one next step that the owner can answer in a word.
 
 #### Packet field: `questions`
 
@@ -12801,6 +12858,9 @@ A **refusal** always names the next action and its audience:
 
 - `audience: agent` means the agent follows the next action without relaying the refusal. It may still need to ask the
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
+- After plan approval, the agent asks the owner no question of its own about an `audience: agent` refusal. A failed
+  check stays with the agent until the tries run out. The core then asks the owner with the handover question ("Rules
+  for `done`: tries and handover").
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
@@ -12878,7 +12938,7 @@ Each step gets at most three end-of-turn nudges, then the handover.
 - Another hook can run at the same turn end, such as a Stop hook of a cloud environment that asks the agent to commit
   and push untracked files. In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says
   that such a hook does not change the step's order. The agent commits only what the step's instruction or the reply
-  of `done` names, does not push, and ends its turn.
+  of `done` names, does not push, and ends its turn. It writes nothing about this rule to the owner.
 - That nudge also names the commit that the step allows. It says that the core puts the run branch on origin after
   `done` and at the certificate step (§9.1, "The run branch at done").
 - A subagent that the holder dispatched for the open step can still edit the working tree at a Claude Code stop. Then
@@ -18325,7 +18385,8 @@ The chain has one statement for each checked step that the gate needs:
 - `plan-approval`, `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`.
 - Then `certificate`, which closes the run.
 
-A change with no signal gets one statement of step `minimal`.
+A change with no signal gets one statement of step `minimal`. A run on the `minimal` path that has a signal, such as
+`dependency-change`, closes with a `certificate` instead.
 
 A person's `adlc-next move` (§7.1) adds a `base-move` statement. It marks a boundary in the chain:
 
@@ -18500,8 +18561,7 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
 
 - Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
   `scopes`, a list of `{command, paths}` in config order. Core-derived entries also carry `"derived": true`.
-- The core rebuilds it from the run config, any `approved-scopes.json` overlay and the changed files, not from a saved
-  choice.
+- The core rebuilds it from the run config and the changed files, not from a saved choice.
 - The core gives a notice naming the step and each command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
@@ -19562,6 +19622,8 @@ A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exem
   certificate stays the last statement.
 - A `test-first` statement with `no-test-proof` evidence adds a status comment line: `test-first passed without a
   failing test:` and its reason. The run report marks the step `pass, no failing test needed`.
+- A run with a signal needs a certificate and no `minimal` statement, also when its signals keep the `minimal` path,
+  as `dependency-change` does.
 - A run whose ticket records `build` needs a certificate and no `minimal` statement, also when its signals derive no
   step. This is a run whose planner retracted every judgment signal (§5). The ticket's checked steps are still
   required. [`required_steps`](../crates/adlc-gate/src/checks.rs) holds the rule.
@@ -21321,16 +21383,15 @@ Limits:
 
 #### Scoped test commands
 
-Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. A run's `approved-scopes.json` overlay
-in the run folder adds owner-approved `{paths, command}` entries on top of the run base's `test.scopes` for that run.
-Each step picks its test commands from its checked tree:
+Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. The core never asks the owner to add
+`test.scopes`. Rule 7 derives scopes for the changed files at each step and saves nothing. Each step picks its test
+commands from its checked tree:
 
 1. Read the changed files with the packs' changed-file reader. Include deleted and renamed-away paths.
 2. Drop the run data that §5 exempts.
 3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it. Exception: when the working-tree
-   `.adlc/config.json` matches the recorded SHA-256 digest in `approved-scopes.json` (when set) and differs from the run
-   base only by those approved `test.scopes` (and any `test.command` repair when the base had no `test.command`), drop
-   `.adlc/config.json` from the changed list instead.
+   `.adlc/config.json` differs from the run base only by a `test.command` repair, and the base had no `test.command`,
+   drop `.adlc/config.json` from the changed list instead.
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
 5. When several entries each cover every remaining file, run `test.command`.
 6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a

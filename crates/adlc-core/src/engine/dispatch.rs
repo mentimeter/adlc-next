@@ -1383,12 +1383,9 @@ impl Engine {
             st.counted_refusal = None;
         }
         // The answer's Git commit cannot roll back with a failed packet.
-        let committed_test_answer = (crate::test_command::pending(&original)
+        let committed_test_answer = crate::test_command::pending(&original)
             && crate::test_command::answered(&st)
-            && !crate::test_command::pending(&st))
-            || (crate::test_scopes::pending(&original)
-                && crate::test_scopes::answered(&st)
-                && !crate::test_scopes::pending(&st));
+            && !crate::test_command::pending(&st);
         if !settled
             && !policy_settled
             && !committed_test_answer

@@ -209,7 +209,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["planner-questions", "eval-answered"]),
+                Ty::OneOf(&["planner-questions", "eval-answered", "planner-running"]),
             ),
             req("expect", Ty::Obj),
         ],
@@ -217,16 +217,32 @@ pub const SPECS: &[Spec] = &[
             check_fields(
                 &v["expect"],
                 &[
-                    req("waitingFor", Ty::OneOf(&["owner", "agent"])),
+                    req("waitingFor", Ty::OneOf(&["owner", "agent", "subagent"])),
                     // `none` means no planner dispatch; `planner` means one.
                     req("dispatch", Ty::OneOf(&["none", "planner"])),
                     req("instructionIncludes", Ty::StrList),
                     req("instructionExcludes", Ty::StrList),
+                    // `true` asks for no owner text; `false` means the field is absent.
+                    req("quiet", Ty::Bool),
+                    // The packet's one-line question, or null when the packet has none.
+                    req("nextStep", Ty::NonEmptyStrOrNull),
+                    // `planner-running` only: the wake before `next` has no nudge.
+                    opt("silentWake", Ty::Bool),
                 ],
                 "expect",
             )?;
-            if v["expect"]["waitingFor"] == "owner" && v["expect"]["dispatch"] != "none" {
-                return Err("no planner dispatch while waitingFor is owner: use none".into());
+            let expect = &v["expect"];
+            if expect["waitingFor"] != "agent" && expect["dispatch"] != "none" {
+                return Err("no planner dispatch while the packet waits: use none".into());
+            }
+            if (expect["waitingFor"] == "owner") != expect["nextStep"].is_string() {
+                return Err("nextStep is a string exactly when waitingFor is owner".into());
+            }
+            if (expect["waitingFor"] == "subagent") != (expect["quiet"] == true) {
+                return Err("quiet is true exactly when waitingFor is subagent".into());
+            }
+            if (v["scenario"] == "planner-running") != expect.get("silentWake").is_some() {
+                return Err("silentWake is for planner-running only".into());
             }
             Ok(())
         },
@@ -383,16 +399,26 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The text under `### Checks` in a spec with two Done-when outcomes.
             req("checks", Ty::Str),
-            req("expect", Ty::OneOf(&["accept", "missing"])),
-            // The outcome that has no usable check line.
+            // The text under `### Changes`. Without it, that part names no file.
+            opt("changes", Ty::Str),
+            req(
+                "expect",
+                Ty::OneOf(&["accept", "missing", "repeated", "uncovered"]),
+            ),
+            // The outcome that has no usable check line, or the check that repeats a command.
             opt("outcome", Ty::Count),
+            // The file under `### Changes` that no check covers.
+            opt("path", Ty::NonEmptyStr),
         ],
         check: |v| {
-            let missing = v["expect"] == "missing";
-            match v.get("outcome").and_then(Value::as_u64) {
-                Some(1 | 2) if missing => Ok(()),
-                None if !missing => Ok(()),
-                _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
+            let expect = v["expect"].as_str().unwrap_or_default();
+            let outcome = v.get("outcome").and_then(Value::as_u64);
+            let path = v.get("path").is_some();
+            match (expect, outcome, path) {
+                ("missing" | "repeated", Some(1 | 2), false)
+                | ("uncovered", None, true)
+                | ("accept", None, false) => Ok(()),
+                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered file names its path; an acceptance names neither".into()),
             }
         },
     },

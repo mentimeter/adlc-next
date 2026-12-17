@@ -1421,15 +1421,12 @@ impl Engine {
         recorded
     }
 
-    /// Puts back the state from before a failed answer. A committed test command or test scopes stays:
+    /// Puts back the state from before a failed answer. A committed test command stays:
     /// its Git commit cannot roll back. The request file gets its earlier text again.
     fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
-        if (crate::test_command::pending(&before)
+        if crate::test_command::pending(&before)
             && crate::test_command::answered(st)
-            && !crate::test_command::pending(st))
-            || (crate::test_scopes::pending(&before)
-                && crate::test_scopes::answered(st)
-                && !crate::test_scopes::pending(st))
+            && !crate::test_command::pending(st)
         {
             return;
         }
@@ -1451,13 +1448,6 @@ impl Engine {
             crate::test_command::validate_answer(text)?;
             return Ok(crate::answer_choice::Chosen {
                 text: text.to_string(),
-                reply: None,
-            });
-        }
-        if question.id == crate::test_scopes::QUESTION {
-            let choice = crate::test_scopes::validate_answer(text)?;
-            return Ok(crate::answer_choice::Chosen {
-                text: choice.as_str().to_string(),
                 reply: None,
             });
         }
@@ -1520,11 +1510,6 @@ impl Engine {
         if id == crate::test_command::QUESTION {
             crate::test_command::answer(repo, st, text)?;
         }
-        let scopes_notice = if id == crate::test_scopes::QUESTION {
-            crate::test_scopes::answer(repo, st, text)?
-        } else {
-            None
-        };
         if crate::test_command::is_legacy_handover(&question) && choice == "retry" {
             st.test_command_recovery = true;
         }
@@ -1611,9 +1596,6 @@ impl Engine {
         if id == crate::test_command::QUESTION {
             crate::test_command::persist(repo, st)?;
         }
-        if id == crate::test_scopes::QUESTION {
-            crate::test_scopes::persist(repo, st)?;
-        }
         // Check the tentative answer's dispatch before the probe records it in ticket.json.
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
@@ -1630,11 +1612,7 @@ impl Engine {
             crate::away::write_answer(repo, st, &question, text, by, false)?;
         }
         self.probe(st, repo);
-        let mut reply = self.packet(st, repo)?;
-        if let Some(notice) = scopes_notice {
-            reply["notice"] = json!(notice);
-        }
-        Ok(reply)
+        self.packet(st, repo)
     }
 
     /// Retry the issue read, or add the owner's description to the request.
@@ -1726,7 +1704,6 @@ impl Engine {
         for question in questions {
             if question.recommended.is_some()
                 && question.id != crate::test_command::QUESTION
-                && question.id != crate::test_scopes::QUESTION
                 && question.id != crate::settle_question::QUESTION
             {
                 st.planning_questions

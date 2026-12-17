@@ -60,6 +60,7 @@ mod mutant_leftover;
 mod mutation_explanations;
 mod named_issue;
 mod native_question;
+mod next_step;
 pub mod node_version;
 pub mod owner_page;
 mod path_text;
@@ -149,4 +150,3 @@ mod tests {
 pub mod eval;
 pub mod signals;
 mod test_command;
-mod test_scopes;

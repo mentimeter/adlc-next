@@ -377,7 +377,7 @@ pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
         undecided: vec![
             Undecided {
                 id: SignalId::BehaviorChange,
-                question: "Does the request change behavior rather than only docs, formatting, copy or dependency versions?",
+                question: "Does the request change behavior rather than only docs, formatting, copy or dependency versions? A request to bump, pin or override a dependency version only changes versions.",
                 files: vec![],
             },
             Undecided {

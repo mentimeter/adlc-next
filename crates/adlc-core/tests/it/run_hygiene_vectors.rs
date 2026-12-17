@@ -336,10 +336,10 @@ fn spec_readability_vectors_run_at_planning_stages() {
         // A vector with more outcomes names one check per outcome.
         if let Some(count) = case.value.get("checks").and_then(Value::as_u64) {
             let checks: Vec<_> = (1..=count)
-                .map(|n| format!("Check {n}: `cargo test`"))
+                .map(|n| format!("Check {n}: `cargo test case_{n}`"))
                 .collect();
             spec = spec.replace(
-                "Check 1: `cargo test`\nCheck 2: `cargo test`",
+                "Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`",
                 &checks.join("\n"),
             );
         }
@@ -392,11 +392,21 @@ fn check_line_vectors_run_at_planning_stages() {
         support::planning::write_plan(&repo.0, run);
         let dir = repo.0.join(".adlc/changes").join(run);
         fs::write(dir.join("questions.json"), "[]").unwrap();
-        let listed = "Check 1: `cargo test`\nCheck 2: `cargo test`";
+        let listed = "Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`";
         assert!(support::planning::SPEC.contains(listed));
-        let spec = support::planning::SPEC.replace(listed, case.str("checks"));
+        let mut spec = support::planning::SPEC.replace(listed, case.str("checks"));
+        if let Some(changes) = case.value.get("changes").and_then(Value::as_str) {
+            let written = "### Changes\nAdd a text writer.\n";
+            assert!(spec.contains(written));
+            spec = spec.replace(written, &format!("### Changes\n{changes}\n"));
+        }
         fs::write(dir.join("spec.md"), spec).unwrap();
-        let missing = |n: u64| format!("Done-when line {n} (");
+        // The start of each refusal that a vector expects.
+        let expected = |k: u64| match case.str("expect") {
+            "missing" => format!("Done-when line {k} ("),
+            "repeated" => format!("Check {k} runs the same command as Check "),
+            _ => format!("### Changes names `{}`,", case.str("path")),
+        };
         for (name, stage) in [
             ("plan", Stage::Plan),
             ("questions", Stage::Questions),
@@ -412,11 +422,22 @@ fn check_line_vectors_run_at_planning_stages() {
                 &mut |_| Ok(None),
             );
             let outcome = case.value.get("outcome").and_then(Value::as_u64);
-            let passed = match (outcome, &result) {
-                (None, Ok(_)) => true,
-                (Some(n), Err(CheckError::Problems(problems))) => {
+            let passed = match (case.str("expect"), outcome, &result) {
+                ("accept", _, Ok(_)) => true,
+                ("uncovered", _, Err(CheckError::Problems(problems))) => {
+                    let named = problems
+                        .iter()
+                        .filter(|p| p.message.starts_with("### Changes names "))
+                        .collect::<Vec<_>>();
+                    named.len() == 1 && named[0].message.starts_with(&expected(0))
+                }
+                (_, Some(n), Err(CheckError::Problems(problems))) => {
                     let named: Vec<_> = (1..=2)
-                        .filter(|k| problems.iter().any(|p| p.message.starts_with(&missing(*k))))
+                        .filter(|k| {
+                            problems
+                                .iter()
+                                .any(|p| p.message.starts_with(&expected(*k)))
+                        })
                         .collect();
                     named == [n]
                 }

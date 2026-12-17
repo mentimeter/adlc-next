@@ -131,11 +131,12 @@ impl Fixture {
 
     fn waiting(&self, reply: &Value, role: &str) {
         assert_eq!(reply["waitingFor"], "subagent", "{reply}");
+        assert_eq!(reply["quiet"], true, "{reply}");
         assert!(reply["dispatch"].is_null(), "{reply}");
         assert_eq!(
             reply["instruction"],
             format!(
-                "A {role} is already running for {}. Do not dispatch it again. Wait for it to return, then call next.",
+                "A {role} is already running for {}. Do not dispatch it again. Nothing changed for the owner, so write no message to the owner about it, unless they asked you something. Wait for it to return, then call next.",
                 self.step
             )
         );
