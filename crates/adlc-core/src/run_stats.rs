@@ -278,7 +278,66 @@ pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<V
     if !reapprovals.is_empty() {
         section.insert("reapprovals".into(), json!(reapprovals));
     }
+    let slow = slow_settings(entries);
+    if !slow.is_empty() {
+        section.insert("slowSettings".into(), json!(slow));
+    }
     Some(Value::Object(section))
+}
+
+/// The log event that names the settings that can add time to the run.
+pub(crate) const SLOW_SETTINGS_EVENT: &str = "slow-settings";
+
+/// The settings that can add time to a run and were on for it, from the last
+/// `slow-settings` line of the log. Each has `key` and `level`.
+fn slow_settings(entries: &[Value]) -> Vec<Value> {
+    entries
+        .iter()
+        .rev()
+        .find(|entry| entry["event"] == SLOW_SETTINGS_EVENT)
+        .and_then(|entry| entry["settings"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|setting| setting["key"].is_string() && setting["level"].is_string())
+        .map(|setting| json!({"key": setting["key"], "level": setting["level"]}))
+        .collect()
+}
+
+/// The settings that can add time to the run in `dir`, with the level that the run used:
+/// `planReview.diagram` and `pullRequest.artifacts` when they are not `off`.
+pub(crate) fn enabled_slow_settings(
+    repo: &crate::git::Repo,
+    st: &RunState,
+    dir: &Path,
+) -> Vec<Value> {
+    use crate::settings::ArtifactsLevel;
+    let diagram = crate::plan_diagram::level(repo, st);
+    let personal = crate::settings::Settings::load_for_run(st.eval)
+        .ok()
+        .and_then(|settings| settings.pull_request_artifacts);
+    let artifacts = crate::pull_request_step::artifacts::level(&repo.top, dir, personal, st.eval)
+        .unwrap_or_default();
+    [
+        ("planReview.diagram", diagram),
+        ("pullRequest.artifacts", artifacts),
+    ]
+    .into_iter()
+    .filter(|(_, level)| *level != ArtifactsLevel::Off)
+    .map(|(key, level)| json!({"key": key, "level": level.as_str()}))
+    .collect()
+}
+
+/// Logs the settings that can add time to the run, so `stats` keeps them. Logs nothing when
+/// none is on.
+pub(crate) fn log_slow_settings(repo: &crate::git::Repo, st: &RunState, dir: &Path) {
+    let settings = enabled_slow_settings(repo, st, dir);
+    if settings.is_empty() {
+        return;
+    }
+    let _ = crate::state::append_log(
+        dir,
+        &json!({"ts": crate::engine::now_millis(), "event": SLOW_SETTINGS_EVENT, "settings": settings}),
+    );
 }
 
 /// Takes the section into `st`, for the record. The core takes it once. After a feedback round
@@ -457,6 +516,25 @@ pub fn block(stats: &Value) -> String {
         let [wall, owner, core, models, tokens, cost] = row.cells();
         text.push_str(&format!(
             "| {label} | {wall} | {owner} | {core} | {models} | {tokens} | {cost} |\n"
+        ));
+    }
+    let slow: Vec<String> = stats["slowSettings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|setting| {
+            let key = setting["key"].as_str()?;
+            let level = setting["level"].as_str()?;
+            let meter = crate::settings::ArtifactsLevel::parse(level)
+                .map(|level| format!("{} ", level.meter()))
+                .unwrap_or_default();
+            Some(format!("`{key}` {meter}{level}"))
+        })
+        .collect();
+    if !slow.is_empty() {
+        text.push_str(&format!(
+            "\nSettings on that can add time: {}.\n",
+            slow.join(", ")
         ));
     }
     text.push_str(

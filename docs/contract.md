@@ -11375,7 +11375,8 @@ each step on one line.
   "steps": [
     {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
   ],
-  "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}]
+  "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}],
+  "slowSettings": [{"key": "planReview.diagram", "level": "most"}]
 }
 ```
 
@@ -11384,6 +11385,7 @@ each step on one line.
 | `coveredUntil` | It is `finish`, its only value |
 | `usageStatus` | It is `recorded` |
 | `reapprovals` | It is empty |
+| `slowSettings` | No setting that can add time is on for the run |
 | `ownerWaitMs` of a step | It is 0 |
 | `refusals` of a step | It is empty |
 | `rounds` of a step | The step has one round. The step then has `startedAt` |
@@ -11434,6 +11436,11 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   `gate-lapsed`, and `paths`, the changed paths that raised the signal. It holds at most 20 paths for each approval.
   The core logs one `approval-reopened` line for each cause when a signal that the last approval does not record
   reopens `plan-approval`. The section reads these lines.
+- `slowSettings` lists each setting that can add time to the run and was on for it, with `key` and `level`:
+  `planReview.diagram` (§7.2, "Packet field: `planDiagram`") and `pullRequest.artifacts` (§6, "`pull-request`:
+  artifacts"), each when its level is not `off`. Before it takes the section, the finishing `done` logs one
+  `slow-settings` line with the levels of the run. The section reads the last such line. The description block names
+  them under the table, with the meter of each level.
 
 How the core takes the section:
 
