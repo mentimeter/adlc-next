@@ -1,3 +1,4 @@
 {"sha": "060fe9356b28d733e1c3271e5446f7731aa4f0b3", "crate": "adlc-models", "rank": 3, "warmBuildS": 6, "rt2Ms": 6425, "passed": [true, true], "kept": true}
 {"sha": "269feb1c02a43afc18d7d2ee24a95335e7d44706", "crate": "adlc-models", "rank": 9, "warmBuildS": 5, "rt2Ms": 6424, "passed": [true, true], "kept": true}
 {"sha": "a4d531b3921b2fcbbb84e02f86ea97a65e2a1687", "crate": "adlc-ticket", "rank": 13, "warmBuildS": 5, "rt2Ms": 208, "passed": [true, true], "kept": true}
+{"sha": "b4177abab3611572c7c787471c29788866696589", "crate": "adlc-ticket", "rank": 1, "warmBuildS": 5, "rt2Ms": 708, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}

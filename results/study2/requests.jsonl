@@ -14,3 +14,5 @@
 {"id": "A-a4d531b39-weak-rt2", "op": "run-tests", "wallMs": 208, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479772.9470549, "status": "ok"}
 {"id": "A-a4d531b39-c0-weak", "op": "mutate", "wallMs": 39650, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479773.470171, "status": "ok"}
 {"id": "A-a4d531b39-c0-strong", "op": "mutate", "wallMs": 10745, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479813.1546826, "status": "ok"}
+{"id": "A-b4177abab-weak-rt1", "op": "run-tests", "wallMs": 709, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479994.438591, "status": "ok"}
+{"id": "A-b4177abab-weak-rt2", "op": "run-tests", "wallMs": 708, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479995.2115564, "status": "ok"}

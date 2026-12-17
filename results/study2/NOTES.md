@@ -18,3 +18,4 @@
   - Fix (real bug, documented here): study.py now runs `cargo fetch` (not timed, setup) before the `--no-run` warm build of each candidate.
   - The 26 rejection records moved to commits-envfail.jsonl and their run-tests records to requests-envfail.jsonl; those commits were requeued. Their rt reply files are overwritten by the re-run. No mutate request was affected.
   - Kept before the fix: 060fe9356, 269feb1c0, a4d531b39 (live 5.4 min).
+  - The parent pushed the same fix (c938bb6, with `--locked`); merged and took theirs. The run already in flight uses the equivalent fetch without `--locked`.
