@@ -1268,7 +1268,7 @@ pub fn chat(repo: &Repo, request: &Value) -> Value {
                 .any(|q| q["header"] == "Owner confirmation")
         })
     {
-        return json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."});
+        return crate::confirm::chat(repo, request);
     }
     if request["input"]["action"] == "render.page"
         || request["tool"]

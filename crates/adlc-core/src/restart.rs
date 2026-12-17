@@ -55,7 +55,7 @@ pub(crate) fn refusal(id: &str, folder: &str) -> Refusal {
             "This branch holds the folder of stopped run {id}, `{folder}/`. A stopped run cannot resume, and a new run cannot check the earlier commits while that folder is in the diff."
         ),
         format!(
-            "Ask the owner. To check the earlier work with a new run, call confirm with kind remove-stopped-run, params.run `{id}` and a short reason, and show the page unchanged. After the owner's click, the core removes only that folder in one commit. Then call start again with the same request, or none. The new run checks every commit since the merge-base. Without the page, the owner removes the folder in a commit: `git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {id}\" -- {folder}`."
+            "Ask the owner. To check the earlier work with a new run, call confirm with kind remove-stopped-run, params.run `{id}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. Then call start again with the same request, or none. The new run checks every commit since the merge-base. Without the page, the owner removes the folder in a commit: `git rm -r -- {folder}`, then `git commit -m \"chore: remove stopped run {id}\" -- {folder}`."
         ),
     )
 }

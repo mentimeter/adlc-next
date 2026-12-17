@@ -639,14 +639,12 @@ fn chat_team_review_skip_is_bound_to_the_covered_plan() {
             .unwrap();
         serde_json::from_slice::<Value>(&child.wait_with_output().unwrap().stdout).unwrap()
     };
+    // A form answer without the forwarded nonce confirms nothing.
     let typed = send(
         json!({"session":"s-1","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, skip this team review"]]}),
     );
     let text = typed["text"].as_str().unwrap_or_default().to_lowercase();
-    assert!(
-        text.contains("nothing") && text.contains("page") && text.contains("terminal"),
-        "{typed}"
-    );
+    assert!(text.contains("nothing was signed or confirmed"), "{typed}");
     let pending_state: Value = serde_json::from_slice(
         &std::fs::read(
             model

@@ -35,7 +35,7 @@ pub const CONFIRM_KIND: &str = "review-handover";
 /// The next action when an agent tries to accept or restart a review wait.
 pub(crate) fn owner_only_next(step: &str) -> String {
     format!(
-        "Only the owner can accept or restart {step}. Call confirm with kind `{CONFIRM_KIND}` and params `{{\"answer\":\"accept\"}}` or `{{\"answer\":\"restart\"}}`, then show confirmPage unchanged. Otherwise relay the open question's options to the owner."
+        "Only the owner can accept or restart {step}. Call confirm with kind `{CONFIRM_KIND}` and params `{{\"answer\":\"accept\"}}` or `{{\"answer\":\"restart\"}}`, then follow the reply's instruction to ask the owner. Otherwise relay the open question's options to the owner."
     )
 }
 

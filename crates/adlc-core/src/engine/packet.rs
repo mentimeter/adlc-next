@@ -338,7 +338,7 @@ impl Engine {
             const FALLBACK: &str = "Ask in chat only if the owner dismisses the form or replies in chat instead; then show the questions in chat and end your turn.";
             instruction = match (question_page.is_some(), question_prompt.is_some()) {
                 (true, true) => format!(
-                    "Ask the owner through questionPage first. Only if that tool is not available, use questionPrompt; only if neither is, use any available ask tool or form. {PAGE} {FORM} {FALLBACK} {CHAT} {REPLY}"
+                    "Ask the owner through questionPrompt first. Only if that tool is not available, use questionPage; only if neither is, use any available ask tool or form. {FORM} {PAGE} {FALLBACK} {CHAT} {REPLY}"
                 ),
                 (true, false) => format!(
                     "Ask the owner through questionPage. Only if that tool is not available, use any available ask tool or form. {PAGE} {FALLBACK} {CHAT} {REPLY}"

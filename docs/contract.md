@@ -7171,8 +7171,8 @@ Linux. It reads releases and commits through `gh`, so it needs the GitHub sign-i
 
 The agent may run `adlc-next update` in its shell (§8, "Updating the core"). The owner can also install a release, a
 build of `main` or another branch, a pull request of this repository or a local clone from chat. They type
-`/adlc-next-update` ("The chat command"), and the core's confirmation page shows the exact target (`confirm` kind
-`update-core`, §7.2). Only their click on that page installs it. Running OpenCode sessions with a plugin that reloads
+`/adlc-next-update` ("The chat command"), and the core's confirmation form shows the exact target (`confirm` kind
+`update-core`, §7.2). Only their choice on that form, or on the core's page, installs it. Running OpenCode sessions with a plugin that reloads
 then switch to the new core at their next request ("Restart", below). From another
 machine, the owner can sign the install of a release for the machine that holds a run, on the core's page in a chat
 on their own clone (§7.2, "Remote decisions from chat") or with `adlc-next update --remote` (§7.1, "Act on a run from
@@ -8709,8 +8709,10 @@ The adapter sends only the answer text for a prompt. So the core treats the exac
 plan. The agent tells the owner that nothing was signed. If the owner approves in chat outside the prompt, the agent
 relays that approval with `approve`. Otherwise it can show the prompt again or use the change flow.
 
-**Owner confirmations.** A question form cannot prove a click, so an answer to a question form does not itself
-confirm an action. The exact button on the current core-rendered confirmation page confirms it. The agent can also
+**Owner confirmations.** The exact option of the core's current question form (`confirmPrompt`) confirms an action,
+as the exact `Approve` option signs a plan: the adapter forwards the answer with the nonce that the core issued
+before the form opened. The exact button on the current core-rendered confirmation page confirms it too. A form
+answer without a matching nonce confirms nothing. Only the page answers a question marked `askedByAgent`. The agent can also
 relay the owner's go-ahead in chat for `stop`, `archive` and `skip-team-review` (§7.2), and the owner's words that
 reopen a finished run (§7.2, "Feedback rounds from the owner's words"). Eval runs and eval processes
 cannot use chat approval or confirmations.
@@ -10157,7 +10159,7 @@ names the chat, prompt or page route first. Two decisions need a terminal; the b
 - Claude Code's `adlc_next` tool has no `confirm` action. A Claude Code owner uses the chat routes of the table, the
   native prompt, or a page from an OpenCode chat of the repository.
 - A chat route trusts the agent to relay the owner's own words, as "Agent-relayed approval" says. A page route needs
-  the owner's click on the core's page. Each route keeps the checks of its own section.
+  the owner's choice on the core's question form or page. Each route keeps the checks of its own section.
 - Two decisions need a terminal. A signed waiver of a step that did not run is one: the answer `continue` is a
   different decision, which signs nothing. Stopping an eval run is the other (§7.5, "Stops").
 
@@ -10200,20 +10202,22 @@ Prompts and records:
 - An expired page refuses `confirmation-expired`. Once the core removes the record, the page refuses
   `confirmation-stale`.
 - A page confirmation requires the exact current page, and its result must name the render tool.
-- An answered question form confirms nothing by itself. For the supported kinds, the agent can relay the owner's
-  go-ahead received in chat.
+- The reply's instruction asks the agent to show `confirmPrompt` with the harness question tool, and `confirmPage`
+  only when it has no question tool. The exact yes or no option of the current form acts as the page's button does,
+  with the forwarded nonce. Kind `agent-question` needs the page. For the supported kinds, the agent can also relay
+  the owner's go-ahead received in chat.
 - Both paths require a current, unexpired confirmation and can act only once. They check session ancestry and action
   freshness before acting. Away answers must be off except for kind `agent-question`. Eval runs and eval processes
   cannot confirm.
 
 Nonces:
 
-- Approval prompts, approval pages and confirmation pages require a matching forwarded nonce.
+- Approval prompts, approval pages, confirmation forms and confirmation pages require a matching forwarded nonce.
 - The core stores only the nonce's hash. It replaces the nonce when it sends a new prompt.
 - For an approval prompt or page, the core checks the nonce before it evaluates the answer.
 - For an approval prompt or page, the core consumes the nonce under the run lock, immediately before signing.
 - Prompt and page answers that do not sign leave the nonce available. The agent-relayed `approve` action uses no nonce.
-- A confirmation page consumes its nonce before it acts. A relayed confirmation uses no nonce.
+- A confirmation form or page consumes its nonce before it acts. A relayed confirmation uses no nonce.
 - Directory sync after consuming is best effort.
 - Without a match, the prompt or page signs nothing and confirms nothing.
 - Replies of CLI verbs other than `serve` never carry `forward`. A `serve` reply for a run whose adapter reports
@@ -10999,7 +11003,7 @@ Asking:
 
 - The packet may offer the core's page in `questionPage` and the harness form in `questionPrompt`. See the step packet
   below.
-- With either one, the instruction names one surface in order: `questionPage`, then `questionPrompt`, then any
+- With either one, the instruction names one surface in order: `questionPrompt`, then `questionPage`, then any
   available ask tool or form. Chat is the fallback only when the owner dismisses the surface or replies in chat.
 - Without either one, the agent may ask through any available ask tool or form, or in chat.
 - After the agent asks in chat, it ends its turn.
