@@ -280,7 +280,7 @@ esac
         fs::write(folder.join("ticket.json"), ticket.to_string()).unwrap();
         fs::write(
             folder.join("spec.md"),
-            SPEC.replace("`cargo test`", "`test -d .`"),
+            SPEC.replace("cargo test`", "test -d .`"),
         )
         .unwrap();
         let reply = fx.ask("done", "");
@@ -2435,7 +2435,10 @@ fn plan_with_check(label: &str, check: &str) -> Value {
         "spec.md",
         &SPEC
             .replace("Check 1: `cargo test`", &format!("Check 1: `{check}`"))
-            .replace("Check 2: `cargo test`", "Check 2: `cargo fmt --check`"),
+            .replace(
+                "Check 2: `EMPTY_INPUT=1 cargo test`",
+                "Check 2: `cargo fmt --check`",
+            ),
     );
     model.one(Call::send("done"))
 }
@@ -2476,7 +2479,7 @@ fn removal_plan_needs_a_check_that_runs_retained_behavior() {
             "The old output is gone.",
         )
         .replace(
-            "Check 1: `cargo test`\nCheck 2: `cargo test`",
+            "Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`",
             "Check 1: `grep -L old src/output.txt`",
         );
     write(&mut model, &run, "spec.md", &removal);
@@ -3491,7 +3494,7 @@ fn plan_refuses_done_when_without_check() {
         &mut model,
         &run,
         "spec.md",
-        &SPEC.replace("Check 2: `cargo test`", ""),
+        &SPEC.replace("Check 2: `EMPTY_INPUT=1 cargo test`", ""),
     );
     let reply = model.one(Call::send("done"));
     assert_refusal(&reply, "not-ready");

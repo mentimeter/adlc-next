@@ -328,6 +328,35 @@ The rule does not recognize other ways to prove absence, such as a repository sc
 The refusal names the check and says: "Check N only proves that something is gone. Add a Done-when outcome for the
 behavior that stays, with a check that runs it." The planner brief says the same.
 
+#### Repeated checks
+
+At `plan`, `questions` and `plan-approval`, the core refuses a check that runs the same command as a check with another
+number. One command proves one Done-when outcome. So two outcomes with the same check are one outcome, or one of them
+has no check.
+
+- The core compares the words of the two commands, as [How the core splits a check](#how-the-core-splits-a-check) gives
+  them. So `cargo test 'rows'` and `cargo  test rows` are the same command. A leading `NAME=value` word is a word too.
+- The refusal names the later check and the earlier check that it repeats.
+- The planner brief asks for distinct check commands.
+
+#### Changed files and their checks
+
+At the same steps, the core refuses a file under `### Changes` that no check covers. An entry of `### Changes` is a line
+that starts at the left edge, with the indented lines below it, as in `## Done when`.
+
+A file in an entry is a code span, also inside a link, that holds no space and no code characters, such as `(`, `<` or
+`::`. It must also hold a `/`, or end in a common file extension, such as `Cargo.toml`. So `self.rows` and `--export`
+are not files. The core drops a trailing line reference, such as `:12` in `spec.rs:12`.
+
+A file is covered when one of these is true:
+
+- Its entry names `Check N`, and the spec has a `Check N:` line.
+- Its entry holds `No check:` and a reason after it, such as `No check: docs only`.
+- A word of a check command is the file, with or without a leading `./`, or ends in `=` and the file.
+
+The refusal names the file and asks for `Check N` or `No check: <reason>` on its entry. The planner brief says the same.
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases of both rules.
+
 #### Hidden characters above the line
 
 At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line above the `---` line holds a hidden
@@ -351,7 +380,8 @@ covers each group.
 #### Docs changes
 
 Docs changes need no test. The planner brief says not to test the wording of docs text. So a spec lists a docs change
-without a Done-when check of its wording.
+without a Done-when check of its wording, with `No check: <reason>` on its `### Changes` entry (see
+[Changed files and their checks](#changed-files-and-their-checks)).
 
 The `tests` reviewer flags a new test that only checks docs or copy text.
 
@@ -944,6 +974,8 @@ for each of them.
 
 - [`owner_words.rs`](../crates/adlc-ticket/src/owner_words.rs) holds the internal words and the plain phrase for each.
 - The planner brief names the words to avoid.
+- The planner brief asks the planner to name a role by its config name, such as `verifier`, or to link the glossary. A
+  new name for a role is not in the glossary, so the reader cannot look it up.
 - The check is soft. It never refuses a plan and never adds a round. When a plan refusal happens for another reason,
   its next action ends with a hint. The hint names each internal word in the spec above `---` and in
   `questions.json`, outside code, with its plain phrase.

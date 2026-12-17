@@ -383,16 +383,26 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             // The text under `### Checks` in a spec with two Done-when outcomes.
             req("checks", Ty::Str),
-            req("expect", Ty::OneOf(&["accept", "missing"])),
-            // The outcome that has no usable check line.
+            // The text under `### Changes`. Without it, that part names no file.
+            opt("changes", Ty::Str),
+            req(
+                "expect",
+                Ty::OneOf(&["accept", "missing", "repeated", "uncovered"]),
+            ),
+            // The outcome that has no usable check line, or the check that repeats a command.
             opt("outcome", Ty::Count),
+            // The file under `### Changes` that no check covers.
+            opt("path", Ty::NonEmptyStr),
         ],
         check: |v| {
-            let missing = v["expect"] == "missing";
-            match v.get("outcome").and_then(Value::as_u64) {
-                Some(1 | 2) if missing => Ok(()),
-                None if !missing => Ok(()),
-                _ => Err("a missing check names outcome 1 or 2; an acceptance names none".into()),
+            let expect = v["expect"].as_str().unwrap_or_default();
+            let outcome = v.get("outcome").and_then(Value::as_u64);
+            let path = v.get("path").is_some();
+            match (expect, outcome, path) {
+                ("missing" | "repeated", Some(1 | 2), false)
+                | ("uncovered", None, true)
+                | ("accept", None, false) => Ok(()),
+                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered file names its path; an acceptance names neither".into()),
             }
         },
     },

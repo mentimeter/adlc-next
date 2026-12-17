@@ -60,6 +60,7 @@ const PARTS: [&str; 5] = [
     "Test plan",
     "Checks",
 ];
+const CHANGES: usize = 1;
 const CHECKS: usize = 4;
 const ORDER: &str = "Use Intent, Done when, optional Behavior choices, Out of scope, Known gaps for existing work, optional Changed tests, optional Outside states, a --- line, then Appendix, in that order.";
 
@@ -82,6 +83,8 @@ pub struct Spec {
     divider: Option<usize>,
     checks: String,
     checks_start: usize,
+    changes: String,
+    changes_start: usize,
 }
 
 pub(crate) fn problem(line: Option<usize>, message: String, next: String) -> Problem {
@@ -153,6 +156,8 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
         divider: None,
         checks: String::new(),
         checks_start: 0,
+        changes: String::new(),
+        changes_start: 0,
     };
     let mut errors = Vec::new();
     let mut current: Option<Section> = None;
@@ -233,6 +238,9 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
                         if k == CHECKS {
                             spec.checks_start = i + 2;
                         }
+                        if k == CHANGES {
+                            spec.changes_start = i + 2;
+                        }
                     }
                     _ => errors.push(problem(Some(i + 1), format!("Heading `### {name}` in the Appendix is unknown, repeated or out of order."), "Use optional ### Links, ### Changes, ### Implementation choices and ### Test plan, then ### Checks last.".into())),
                 }
@@ -259,6 +267,10 @@ pub(crate) fn parse_partial(text: &str) -> (Spec, Vec<Problem>) {
             if section == Section::Appendix && part == Some(CHECKS) {
                 spec.checks.push_str(raw);
                 spec.checks.push('\n');
+            }
+            if section == Section::Appendix && part == Some(CHANGES) {
+                spec.changes.push_str(raw);
+                spec.changes.push('\n');
             }
         }
     }
@@ -893,6 +905,151 @@ impl Spec {
             "Update spec.md, then call done.".into(),
         )).collect()
     }
+
+    /// Refuses a check that runs the same command as an earlier check with another number
+    /// (contract §4, "Repeated checks"). Two outcomes that one command proves are one outcome.
+    pub(crate) fn check_repeated(&self) -> Vec<Problem> {
+        let checks = self.checks();
+        checks
+            .iter()
+            .enumerate()
+            .filter_map(|(k, check)| {
+                let first = checks[..k].iter().find(|earlier| {
+                    earlier.number != check.number && same_command(&earlier.command, &check.command)
+                })?;
+                Some(problem(
+                    Some(check.line),
+                    format!(
+                        "Check {} runs the same command as Check {}: `{}`. One command proves one Done-when outcome.",
+                        check.number, first.number, check.command
+                    ),
+                    format!(
+                        "Give Check {} a command that proves Done-when line {}, or merge the two outcomes into one. Then call done.",
+                        check.number, check.number
+                    ),
+                ))
+            })
+            .collect()
+    }
+
+    /// Refuses a file under `### Changes` that no check covers and no `No check:` line
+    /// explains (contract §4, "Changed files and their checks").
+    pub(crate) fn check_changed_files(&self) -> Vec<Problem> {
+        let checks = self.checks();
+        let numbers: Vec<usize> = checks.iter().map(|check| check.number).collect();
+        let run_words: Vec<String> = checks
+            .iter()
+            .filter_map(|check| program::words(&check.command).ok())
+            .flatten()
+            .map(|word| word.text)
+            .collect();
+        let mut problems = Vec::new();
+        for (offset, entry) in items(&self.changes) {
+            if no_check_reason(&entry) || names_check(&entry, &numbers) {
+                continue;
+            }
+            for path in changed_paths(&entry) {
+                if run_words.iter().any(|word| word_names_path(word, path)) {
+                    continue;
+                }
+                problems.push(problem(
+                    Some(self.changes_start + offset),
+                    format!("### Changes names `{path}`, but no Done-when outcome or check covers it."),
+                    format!(
+                        "On the ### Changes line for `{path}`, name the check that covers it as Check N, or add `No check: <reason>`, such as a docs-only change. Then call done."
+                    ),
+                ));
+            }
+        }
+        problems
+    }
+}
+
+/// Two commands are the same when they split into the same words. A command that does not
+/// split is compared as written; another rule refuses it.
+fn same_command(a: &str, b: &str) -> bool {
+    let texts = |command: &str| {
+        program::words(command)
+            .map(|words| words.into_iter().map(|word| word.text).collect::<Vec<_>>())
+    };
+    match (texts(a), texts(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.trim() == b.trim(),
+    }
+}
+
+/// An entry with `No check:` and a reason after it.
+fn no_check_reason(entry: &str) -> bool {
+    entry
+        .split("No check:")
+        .skip(1)
+        .any(|reason| !reason.trim().is_empty())
+}
+
+/// An entry that names `Check N` for one of the spec's checks.
+fn names_check(entry: &str, numbers: &[usize]) -> bool {
+    entry.split("Check ").skip(1).any(|rest| {
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse().is_ok_and(|n: usize| numbers.contains(&n))
+    })
+}
+
+/// The repository paths in the code spans of a `### Changes` entry, with a link's code span
+/// included. A path has no spaces and holds a `/`, or ends in one of [`FILE_EXTENSIONS`],
+/// such as `Cargo.toml`. Code such as `Spec::check()`, `self.rows` or `--flag` is not a path.
+fn changed_paths(entry: &str) -> Vec<&str> {
+    let mut paths: Vec<&str> = Vec::new();
+    for span in entry.split('`').skip(1).step_by(2) {
+        if let Some(path) = repository_path(span)
+            && !paths.contains(&path)
+        {
+            paths.push(path);
+        }
+    }
+    paths
+}
+
+fn repository_path(span: &str) -> Option<&str> {
+    let path = span.strip_prefix("./").unwrap_or(span);
+    // A trailing line reference, such as `spec.rs:12` or `spec.rs:12-20`.
+    let path = match path.rsplit_once(':') {
+        Some((file, lines))
+            if !lines.is_empty() && lines.chars().all(|c| c.is_ascii_digit() || c == '-') =>
+        {
+            file
+        }
+        _ => path,
+    };
+    if path.is_empty()
+        || path.starts_with('-')
+        || path.contains("://")
+        || path
+            .chars()
+            .any(|c| c.is_whitespace() || "()<>{}[]$*?|;,'\"=@:!&#~\\".contains(c))
+    {
+        return None;
+    }
+    let file_name = path
+        .rsplit_once('.')
+        .is_some_and(|(stem, extension)| !stem.is_empty() && FILE_EXTENSIONS.contains(&extension));
+    (path.contains('/') || file_name).then_some(path)
+}
+
+/// The extensions that make a name without `/` a file, such as `Cargo.toml`. Code such as
+/// `self.rows` has a dot too, so other names need a `/`.
+const FILE_EXTENSIONS: &[&str] = &[
+    "c", "cjs", "cpp", "cs", "css", "go", "h", "html", "java", "js", "json", "jsonl", "jsx", "kt",
+    "lock", "md", "mjs", "py", "rb", "rs", "scss", "sh", "sql", "svg", "swift", "toml", "ts",
+    "tsx", "txt", "yaml", "yml",
+];
+
+/// A check word that runs or names the path, such as `test/fee.test.mjs` or `--file=docs/a.md`.
+fn word_names_path(word: &str, path: &str) -> bool {
+    let word = word.strip_prefix("./").unwrap_or(word);
+    word == path
+        || word
+            .rsplit_once('=')
+            .is_some_and(|(_, value)| value.strip_prefix("./").unwrap_or(value) == path)
 }
 
 /// A character that the covered plan may not hold (contract §4, "Hidden characters above
@@ -1110,7 +1267,7 @@ mod absence_tests {
                 "Rows are exported.\nEmpty input works.",
                 "The old output is gone.",
             )
-            .replace("Check 2: `cargo test`\n", "");
+            .replace("Check 2: `EMPTY_INPUT=1 cargo test`\n", "");
         for (command, absent) in [
             ("grep -L pattern file", true),
             ("egrep --files-without-match pattern file", true),
