@@ -1,15 +1,12 @@
 //! Paths and edits that change no behavior by rule, or that only the judge can decide (contract
 //! §5, "Paths that change no behavior").
 use crate::{FileChange, RepoRules};
-use adlc_paths::glob::any_match;
 use serde_json::Value;
-use std::sync::OnceLock;
 
 /// The data of the `storybook` pack. Its `stories` list holds the default story globs.
 const STORYBOOK: &str = include_str!("../../../adlc-review/rule-packs/storybook.json");
-/// The manifest of the built-in TypeScript pack. Its `testSupport` list holds the globs of
-/// files that only tests use, such as mocks.
-const TYPESCRIPT: &str = include_str!("../../../../packs/typescript/pack.json");
+// `TEST_SUPPORT`: the `testSupport` globs of every built-in pack, from `build.rs`.
+include!(concat!(env!("OUT_DIR"), "/test_support.rs"));
 /// Image types whose bytes hold no code that a program runs.
 const IMAGES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "ico", "avif"];
 
@@ -51,20 +48,12 @@ pub(crate) fn storybook_config(path: &str) -> bool {
         .any(|part| part.eq_ignore_ascii_case(".storybook"))
 }
 
-fn test_support_globs() -> &'static [String] {
-    static GLOBS: OnceLock<Vec<String>> = OnceLock::new();
-    GLOBS.get_or_init(|| {
-        serde_json::from_str::<Value>(TYPESCRIPT)
-            .ok()
-            .and_then(|pack| strings(&pack["testSupport"]))
-            .unwrap_or_default()
-    })
-}
-
-/// Whether `path` is a test support file of the TypeScript pack, such as a mock or the test
-/// setup file: code that only tests run.
+/// Whether `path` is a test support file of a built-in pack, such as a mock or the test setup
+/// file: code that only tests run.
 pub fn test_support(path: &str) -> bool {
-    any_match(test_support_globs(), path)
+    TEST_SUPPORT
+        .iter()
+        .any(|glob| adlc_paths::glob::matches(glob, path))
 }
 
 /// Whether `path` is no production code by its path: a story or a test support file.

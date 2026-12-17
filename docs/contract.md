@@ -1746,7 +1746,7 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 | Change | `behavior-change` |
 |---|---|
 | A story of the `storybook` pack (§11.2) | None |
-| A test support file of the TypeScript pack | None |
+| A test support file of a built-in pack | None |
 | An image swap: a `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico` or `avif` file | The judge decides |
 | An SVG file whose text cannot run code on either side | The judge decides |
 | An SVG file whose text can run code on either side | Raised |
@@ -1763,8 +1763,8 @@ Stories:
 
 Test support files:
 
-- A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of the built-in
-  TypeScript pack match it: `**/__mocks__/**`, `**/__fixtures__/**` and `**/setupTests.*`.
+- A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of a built-in pack
+  match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**` and `**/setupTests.*`.
 
 Images and YAML:
 
@@ -20735,7 +20735,7 @@ The manifest:
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
   text appended to existing test files for these markers.
 - `testSupport` is an optional list of globs for code that only tests run, such as mocks. The signal rules and
-  mutation read the list of the built-in TypeScript pack (§5, "Paths that change no behavior").
+  mutation read the lists of the built-in packs (§5, "Paths that change no behavior").
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
 - The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
