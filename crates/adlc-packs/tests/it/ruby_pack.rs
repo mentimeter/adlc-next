@@ -125,7 +125,8 @@ fn the_syntax_check_fails_when_any_file_does_not_parse() {
         let mut words = adlc_packs::command::words(&command);
         let at = words.iter().position(|word| word == "{files}").unwrap();
         words.splice(at..=at, files.iter().map(|file| file.to_string()));
-        let output = std::process::Command::new(&words[0])
+        assert_eq!(words[0], "ruby", "the syntax check runs ruby");
+        let output = std::process::Command::new("ruby")
             .args(&words[1..])
             .current_dir(&scratch.path)
             .output()
