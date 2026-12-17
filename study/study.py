@@ -46,6 +46,9 @@ for e in rank:
     if live_ms() >= BUDGET: print("budget reached", flush=True); break
     sha, crate = e["sha"], e["crate"]
     if sha in prior and not prior[sha].get("kept"): continue
+    slow = {r["crate"] for r in prior.values() if r.get("passed") == [True, True] and r.get("rt2Ms", 0) > 20000}
+    if crate in slow and sha not in prior:
+        logc({"sha": sha, "crate": crate, "rank": e["rank"], "kept": False, "why": "crate warm baseline > 20 s on an earlier commit"}); continue
     s7 = sha[:9]; cmd = f"cargo test --offline -p {crate}"
     if sha not in prior:
         weak(sha, crate)
