@@ -2657,6 +2657,10 @@ The run's checks read the test commands and the checks from `.adlc/config.json` 
 - A later change to the config in the change has no effect on the run's checks. Such a change raises
   `trust-root-change`, because the trust root covers `.adlc/**` (§5). The living specs under `.adlc/specs/` are not
   config (§5, "Living specs").
+- The builder briefs tell the builder to keep `.adlc/config.json` unchanged. The one exception is the `build` brief of
+  a plan whose ticket `scope` lists `.adlc/config.json`. That plan's approval covers the edit ("Rules for the scope
+  scan"), so its brief lets the builder change the file as `spec.md` says. The brief reads the sealed ticket, or the
+  planned ticket before the seal.
 
 #### A test of test-first is wrong
 
@@ -12752,6 +12756,9 @@ A **refusal** always names the next action and its audience:
 
 - `audience: agent` means the agent follows the next action without relaying the refusal. It may still need to ask the
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
+- After plan approval, the agent asks the owner no question of its own about an `audience: agent` refusal. A failed
+  check stays with the agent until the tries run out. The core then asks the owner with the handover question ("Rules
+  for `done`: tries and handover").
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
