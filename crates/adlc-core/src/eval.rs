@@ -725,7 +725,6 @@ fn moment(q: &Question) -> &'static str {
     } else if q.id.starts_with("design-loop") {
         "design-loop"
     } else if q.id == crate::test_command::QUESTION
-        || q.id == crate::test_scopes::QUESTION
         || q.id
             .strip_prefix('D')
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

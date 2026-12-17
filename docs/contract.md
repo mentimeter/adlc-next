@@ -2007,33 +2007,6 @@ On an existing-work run, a commit may touch the config before approval only when
 - the commit changes test settings,
 - the core has already asked this question.
 
-#### The test scopes question at `plan`
-
-After `test-command` is resolved, `done plan` checks workspace test scopes when the derived run includes `test-first`,
-`base-proof` or `build`, and `test-scopes` has no answer yet.
-
-The core asks `test-scopes` only when all of these hold:
-
-- `.adlc/config.json` configures `test.command` and leaves `test.scopes` unset or empty;
-- `test.command` does not already limit itself to affected packages or related tests (`--affected`, `--filter "[...]"`,
-  `nx affected`, `vitest related` or `--findRelatedTests`);
-- workspace layout inspection (`pnpm-workspace.yaml`, `package.json` `workspaces` or Cargo workspace members) finds at
-  least one non-root workspace package scope.
-
-The question summarizes the proposed scopes, notes `test.broadTests: "ci"` when `.github/workflows` has workflow files
-and `test.broadTests` is unset, and offers three options:
-
-- `Add in this PR` (recommended): validates and writes `test.scopes` into `.adlc/config.json`, commits only that file on
-  the run branch as `chore(adlc): add test.scopes`, and writes `approved-scopes.json` in the run folder with the
-  committed file's SHA-256 digest so this run uses those scopes without forcing `test.command`.
-- `Use for this run (separate PR later)`: writes `approved-scopes.json` (without a config digest) and
-  `proposed-scopes.json` in the run folder, leaves `.adlc/config.json` unchanged, and tells the owner they can open a
-  separate config pull request.
-- `Skip`: leaves `.adlc/config.json` unchanged. Core-derived scopes still apply for uncovered workspace files.
-
-Any other reply refuses `not-an-answer` and keeps the question open. Away mode does not answer this core question. Eval
-uses its `questions` policy.
-
 #### Who settles `plan-approval`
 
 Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
@@ -18443,8 +18416,7 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
 
 - Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
   `scopes`, a list of `{command, paths}` in config order. Core-derived entries also carry `"derived": true`.
-- The core rebuilds it from the run config, any `approved-scopes.json` overlay and the changed files, not from a saved
-  choice.
+- The core rebuilds it from the run config and the changed files, not from a saved choice.
 - The core gives a notice naming the step and each command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
@@ -21266,16 +21238,15 @@ Limits:
 
 #### Scoped test commands
 
-Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. A run's `approved-scopes.json` overlay
-in the run folder adds owner-approved `{paths, command}` entries on top of the run base's `test.scopes` for that run.
-Each step picks its test commands from its checked tree:
+Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. The core never asks the owner to add
+`test.scopes`. Rule 7 derives scopes for the changed files at each step and saves nothing. Each step picks its test
+commands from its checked tree:
 
 1. Read the changed files with the packs' changed-file reader. Include deleted and renamed-away paths.
 2. Drop the run data that §5 exempts.
 3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it. Exception: when the working-tree
-   `.adlc/config.json` matches the recorded SHA-256 digest in `approved-scopes.json` (when set) and differs from the run
-   base only by those approved `test.scopes` (and any `test.command` repair when the base had no `test.command`), drop
-   `.adlc/config.json` from the changed list instead.
+   `.adlc/config.json` differs from the run base only by a `test.command` repair, and the base had no `test.command`,
+   drop `.adlc/config.json` from the changed list instead.
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
 5. When several entries each cover every remaining file, run `test.command`.
 6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a

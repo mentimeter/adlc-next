@@ -273,7 +273,6 @@ pub fn spec_path(repo: &Repo, folder: &str) -> std::path::PathBuf {
 pub(crate) fn preflight(repo: &Repo, st: &state::RunState) -> Result<(), Refusal> {
     check_plan_and_answers(repo, st)?;
     crate::test_command::require_clean_for_approval(repo, st)?;
-    crate::test_scopes::require_clean_for_approval(repo, st)?;
     prompt_notices(repo, st)?;
     signing::for_person(repo, st)?;
     Ok(())
@@ -517,7 +516,6 @@ fn approve_person(
     }
     let text = covered_text(&covered);
     crate::test_command::require_clean_for_approval(repo, &st)?;
-    crate::test_scopes::require_clean_for_approval(repo, &st)?;
     let notices = prompt_notices(repo, &st)?;
     let text = text + &notices;
     if !confirm.confirm(&text, &digest) {
@@ -542,7 +540,6 @@ fn approve_person(
     let current = recheck_open(repo, &st, &id, &digest, source)?;
     check_remote_plan(source, &current)?;
     crate::test_command::require_clean_for_approval(repo, &st)?;
-    crate::test_scopes::require_clean_for_approval(repo, &st)?;
     if crate::test_command::answered(&st) && prompt_notices(repo, &st)? != notices {
         return Err(prompt_mismatch());
     }

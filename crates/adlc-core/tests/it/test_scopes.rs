@@ -2,7 +2,6 @@ use crate::support;
 
 use adlc_core::{approve, engine::Engine, git, steps};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -146,17 +145,7 @@ impl MonorepoRun {
         })
     }
 
-    fn answer(&self, question: &str, text: &str) -> Value {
-        self.ask("answer", json!({"question": question, "text": text}))
-    }
-
-    fn run_dir(&self) -> PathBuf {
-        let repo = git::discover(&self.top).unwrap();
-        adlc_core::state::run_dir(&repo.common_dir, &self.id)
-    }
-
-    fn approve_plan(&self) {
-        let mut packet = self.done();
+    fn approve_plan(&self, mut packet: Value) {
         if packet["step"] == "questions" {
             packet = self.done();
         }
@@ -210,159 +199,11 @@ fn install_fake_pnpm(bin: &Path) {
     fs::set_permissions(&script, perms).unwrap();
 }
 
-#[cfg(unix)]
+/// The core never asks the owner about test scopes and never commits `test.scopes`.
 #[test]
-fn pnpm_monorepo_test_scopes_question_and_all_three_choices_run_only_web_tests() {
-    let bin_scratch = adlc_conformance::fixture::Scratch::temp("test-scopes-bin");
-    install_fake_pnpm(&bin_scratch.path);
-
-    for (case, choice, commits_config, writes_approved, writes_proposed) in [
-        ("add-in-pr", "Add in this PR", true, true, false),
-        (
-            "run-only",
-            "Use for this run (separate PR later)",
-            false,
-            true,
-            true,
-        ),
-        ("skip", "Skip", false, false, false),
-    ] {
-        let run = MonorepoRun::new(json!({"command": "pnpm test"}), true, true);
-        let original_config = fs::read_to_string(run.top.join(CONFIG)).unwrap();
-
-        let asked = run.done();
-        assert_eq!(asked["step"], "plan", "{case}: {asked}");
-        let head_before = run.git(&["rev-parse", "HEAD"]);
-        let question = &asked["questions"][0];
-        assert_eq!(question["id"], "test-scopes", "{case}: {asked}");
-        assert_eq!(question["recommended"], "Add in this PR", "{case}: {asked}");
-        assert_eq!(
-            question["options"],
-            json!([
-                "Add in this PR",
-                "Use for this run (separate PR later)",
-                "Skip"
-            ]),
-            "{case}: {asked}"
-        );
-        let text = question["text"].as_str().unwrap();
-        assert!(text.contains("apps/web/**"), "{case}: {text}");
-        assert!(text.contains("apps/admin/**"), "{case}: {text}");
-        assert!(text.contains("test.broadTests"), "{case}: {text}");
-
-        // Invalid answers refuse not-an-answer and leave the question open.
-        let invalid = run.answer("test-scopes", "yes please");
-        assert_eq!(
-            invalid["refusal"]["code"], "not-an-answer",
-            "{case}: {invalid}"
-        );
-        assert_eq!(
-            run.ask("next", json!({}))["questions"][0]["id"],
-            "test-scopes",
-            "{case}"
-        );
-
-        let reply = run.answer("test-scopes", choice);
-        assert_eq!(reply["ok"], true, "{case}: {reply}");
-        assert!(reply["questions"].is_null(), "{case}: {reply}");
-
-        let dir = run.run_dir();
-        let approved_path = dir.join(adlc_packs::config::APPROVED_SCOPES_FILE);
-        let proposed_path = dir.join("proposed-scopes.json");
-        assert_eq!(approved_path.exists(), writes_approved, "{case}");
-        assert_eq!(proposed_path.exists(), writes_proposed, "{case}");
-
-        if commits_config {
-            assert_ne!(run.git(&["rev-parse", "HEAD"]), head_before, "{case}");
-            assert_eq!(
-                run.git(&["log", "-1", "--format=%s"]),
-                "chore(adlc): add test.scopes",
-                "{case}"
-            );
-            let updated_bytes = fs::read(run.top.join(CONFIG)).unwrap();
-            let updated: Value = serde_json::from_slice(&updated_bytes).unwrap();
-            assert_eq!(updated["unrelated"]["keep"], true, "{case}: {updated}");
-            let scopes = updated["test"]["scopes"].as_array().unwrap();
-            assert_eq!(scopes.len(), 2, "{case}: {updated}");
-            let approved = adlc_packs::config::read_approved_scopes(&dir)
-                .unwrap()
-                .unwrap();
-            assert_eq!(
-                approved.config_sha256.as_deref(),
-                Some(adlc_evidence::lower_hex(&Sha256::digest(&updated_bytes)).as_str()),
-                "{case}"
-            );
-        } else {
-            assert_eq!(run.git(&["rev-parse", "HEAD"]), head_before, "{case}");
-            assert_eq!(
-                fs::read_to_string(run.top.join(CONFIG)).unwrap(),
-                original_config,
-                "{case}"
-            );
-            if writes_approved {
-                let approved = adlc_packs::config::read_approved_scopes(&dir)
-                    .unwrap()
-                    .unwrap();
-                assert!(approved.config_sha256.is_none(), "{case}");
-                assert_eq!(approved.scopes.len(), 2, "{case}");
-                assert!(
-                    reply["notice"]
-                        .as_str()
-                        .is_some_and(|n| n.contains("separate PR")),
-                    "{case}: {reply}"
-                );
-            }
-        }
-
-        // Advance through plan-approval into test-first and build on apps/web/** only.
-        run.approve_plan();
-        fs::write(
-            run.top.join("apps/web/src/widget.test.js"),
-            "// Synthetic web test\n",
-        )
-        .unwrap();
-        run.commit("apps/web/src/widget.test.js");
-        let after_test_first = run.done_with_bin(&bin_scratch.path);
-        assert_eq!(
-            after_test_first["step"], "build",
-            "{case}: {after_test_first}"
-        );
-        assert!(run.top.join(".git/web-ran").exists(), "{case}");
-        assert!(
-            !run.top.join(".git/admin-ran").exists(),
-            "{case}: apps/admin tests must never run"
-        );
-        assert!(
-            !run.top.join(".git/full-ran").exists(),
-            "{case}: full test.command must not run for apps/web/**"
-        );
-
-        fs::write(run.top.join("apps/web/src/ok.txt"), "ok\n").unwrap();
-        run.commit("apps/web/src/ok.txt");
-        let after_build = run.done_with_bin(&bin_scratch.path);
-        assert_eq!(
-            after_build["step"], "static-checks",
-            "{case}: {after_build}"
-        );
-        assert_eq!(
-            fs::read_to_string(run.top.join(".git/web-ran")).unwrap(),
-            "web\nweb\n",
-            "{case}"
-        );
-        assert!(
-            !run.top.join(".git/admin-ran").exists(),
-            "{case}: apps/admin tests must never run at build"
-        );
-        assert!(
-            !run.top.join(".git/full-ran").exists(),
-            "{case}: full test.command must not run at build"
-        );
-    }
-}
-
-#[test]
-fn test_scopes_question_skips_single_package_affected_and_configured_repos() {
+fn plan_asks_no_test_scopes_question() {
     for (case, test, with_workspace) in [
+        ("pnpm-workspace", json!({"command": "pnpm test"}), true),
         ("single-package", json!({"command": "pnpm test"}), false),
         (
             "affected-command",
@@ -378,35 +219,65 @@ fn test_scopes_question_skips_single_package_affected_and_configured_repos() {
             true,
         ),
     ] {
-        let run = MonorepoRun::new(test, with_workspace, false);
+        let run = MonorepoRun::new(test, with_workspace, true);
+        let config = fs::read_to_string(run.top.join(CONFIG)).unwrap();
+        let head = run.git(&["rev-parse", "HEAD"]);
         let packet = run.done();
-        assert_ne!(
-            packet["questions"][0]["id"], "test-scopes",
-            "{case}: {packet}"
-        );
         assert_ne!(packet["step"], "plan", "{case}: {packet}");
+        assert!(packet["questions"].is_null(), "{case}: {packet}");
+        assert_eq!(
+            run.git(&["log", "--format=%s", &format!("{head}..HEAD"), "--", CONFIG]),
+            "",
+            "{case}"
+        );
+        assert_eq!(
+            fs::read_to_string(run.top.join(CONFIG)).unwrap(),
+            config,
+            "{case}"
+        );
     }
+}
 
-    // Dirty .adlc/config.json refuses Add in this PR and keeps the question open.
-    let run = MonorepoRun::new(json!({"command": "pnpm test"}), true, false);
-    let asked = run.done();
-    assert_eq!(asked["questions"][0]["id"], "test-scopes");
-    assert!(
-        !asked["questions"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("test.broadTests"),
-        "without workflows, broadTests note is omitted"
-    );
+/// A change inside one workspace package runs that package's derived scope at
+/// `test-first` and `build`, never the other package or the full `test.command`.
+#[cfg(unix)]
+#[test]
+fn pnpm_monorepo_runs_only_the_changed_package_tests() {
+    let bin_scratch = adlc_conformance::fixture::Scratch::temp("test-scopes-bin");
+    install_fake_pnpm(&bin_scratch.path);
+
+    let run = MonorepoRun::new(json!({"command": "pnpm test"}), true, true);
+    let packet = run.done();
+    run.approve_plan(packet);
     fs::write(
-        run.top.join(CONFIG),
-        r#"{"signing":{"mode":"unsigned"},"test":{"command":"pnpm test"},"dirty":true}"#,
+        run.top.join("apps/web/src/widget.test.js"),
+        "// Synthetic web test\n",
     )
     .unwrap();
-    let dirty = run.answer("test-scopes", "Add in this PR");
-    assert_eq!(dirty["refusal"]["code"], "uncommitted-changes", "{dirty}");
+    run.commit("apps/web/src/widget.test.js");
+    let after_test_first = run.done_with_bin(&bin_scratch.path);
+    assert_eq!(after_test_first["step"], "build", "{after_test_first}");
+    assert!(run.top.join(".git/web-ran").exists());
+    assert!(
+        !run.top.join(".git/admin-ran").exists(),
+        "apps/admin tests ran"
+    );
+    assert!(!run.top.join(".git/full-ran").exists(), "test.command ran");
+
+    fs::write(run.top.join("apps/web/src/ok.txt"), "ok\n").unwrap();
+    run.commit("apps/web/src/ok.txt");
+    let after_build = run.done_with_bin(&bin_scratch.path);
+    assert_eq!(after_build["step"], "static-checks", "{after_build}");
     assert_eq!(
-        run.ask("next", json!({}))["questions"][0]["id"],
-        "test-scopes"
+        fs::read_to_string(run.top.join(".git/web-ran")).unwrap(),
+        "web\nweb\n"
+    );
+    assert!(
+        !run.top.join(".git/admin-ran").exists(),
+        "apps/admin tests ran at build"
+    );
+    assert!(
+        !run.top.join(".git/full-ran").exists(),
+        "test.command ran at build"
     );
 }

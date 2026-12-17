@@ -266,343 +266,13 @@ pub fn check_repo_test_settings(top: &Path) -> Result<(), PackError> {
     }
 }
 
-/// The run file holding scopes that the owner approved for this run.
-pub const APPROVED_SCOPES_FILE: &str = "approved-scopes.json";
-const APPROVED_SCOPES_SCHEMA: &str = "adlc.approved-scopes/1";
-
-/// One owner-approved scope entry for the current run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovedScope {
-    pub paths: Vec<String>,
-    pub command: String,
-    pub name: Option<String>,
-    pub dependents: Vec<String>,
-}
-
-/// Core-owned overlay of owner-approved test scopes for one run (`approved-scopes.json`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovedScopes {
-    /// Approved scope entries overlaid onto base `TestSettings` for this run.
-    pub scopes: Vec<ApprovedScope>,
-    /// Optional SHA-256 hex digest of `.adlc/config.json` when the owner approved a specific
-    /// `.adlc/config.json` edit containing these scopes.
-    pub config_sha256: Option<String>,
-}
-
-/// Write owner-approved scopes for this run to `run_dir/approved-scopes.json`.
-pub fn write_approved_scopes(run_dir: &Path, approved: &ApprovedScopes) -> Result<(), PackError> {
-    validate_approved_scopes(approved)?;
-    let scopes: Vec<Value> = approved
-        .scopes
-        .iter()
-        .map(|scope| {
-            let mut obj = serde_json::Map::new();
-            obj.insert("paths".into(), serde_json::json!(scope.paths));
-            obj.insert("command".into(), serde_json::json!(scope.command));
-            if let Some(name) = &scope.name {
-                obj.insert("name".into(), serde_json::json!(name));
-            }
-            if !scope.dependents.is_empty() {
-                obj.insert("dependents".into(), serde_json::json!(scope.dependents));
-            }
-            Value::Object(obj)
-        })
-        .collect();
-    let mut root = serde_json::Map::new();
-    root.insert("schema".into(), serde_json::json!(APPROVED_SCOPES_SCHEMA));
-    root.insert("scopes".into(), Value::Array(scopes));
-    if let Some(sha) = &approved.config_sha256 {
-        root.insert("configSha256".into(), serde_json::json!(sha));
-    }
-    let bytes = serde_json::to_vec_pretty(&Value::Object(root)).map_err(|e| {
-        PackError::new(
-            format!("Cannot encode {APPROVED_SCOPES_FILE}: {e}."),
-            "Retry approving scopes, then call done.",
-        )
-    })?;
-    std::fs::write(run_dir.join(APPROVED_SCOPES_FILE), bytes).map_err(|e| {
-        PackError::new(
-            format!("Cannot write {APPROVED_SCOPES_FILE}: {e}."),
-            "Make the run folder writable, then call done.",
-        )
-    })
-}
-
-/// Read owner-approved scopes for this run from `run_dir/approved-scopes.json`, or `None` when
-/// no overlay exists.
-pub fn read_approved_scopes(run_dir: &Path) -> Result<Option<ApprovedScopes>, PackError> {
-    let text = match adlc_paths::config::read_regular_to_string(&run_dir.join(APPROVED_SCOPES_FILE))
-    {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => {
-            return Err(PackError::new(
-                format!("{APPROVED_SCOPES_FILE}: Cannot read the file: {e}."),
-                "Make the run folder readable or restart the run, then call done.",
-            ));
-        }
-    };
-    let error = |message: String| {
-        PackError::new(
-            format!("{APPROVED_SCOPES_FILE}: {message}"),
-            "Rewrite or remove approved-scopes.json in the run folder, then call done.",
-        )
-    };
-    let value: Value =
-        serde_json::from_str(&text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
-    let object = value
-        .as_object()
-        .ok_or_else(|| error("Expected an object.".into()))?;
-    if object.get("schema").and_then(Value::as_str) != Some(APPROVED_SCOPES_SCHEMA) {
-        return Err(error(format!("schema must be `{APPROVED_SCOPES_SCHEMA}`.")));
-    }
-    let scopes_val = object
-        .get("scopes")
-        .ok_or_else(|| error("Missing scopes list.".into()))?;
-    let scopes = parse_approved_scope_list(scopes_val).map_err(|e| error(e.message))?;
-    let config_sha256 = match object.get("configSha256") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(sha)) => Some(sha.clone()),
-        Some(_) => return Err(error("configSha256 must be a SHA-256 hex string.".into())),
-    };
-    let approved = ApprovedScopes {
-        scopes,
-        config_sha256,
-    };
-    validate_approved_scopes(&approved)?;
-    Ok(Some(approved))
-}
-
-fn validate_approved_scopes(approved: &ApprovedScopes) -> Result<(), PackError> {
-    let error = |message: String| {
-        PackError::new(
-            format!("{APPROVED_SCOPES_FILE}: {message}"),
-            "Ensure every approved scope has valid relative path globs and a safe command, then call done.",
-        )
-    };
-    if let Some(sha) = &approved.config_sha256
-        && !(sha.len() == 64 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-    {
-        return Err(error(
-            "configSha256 must be 64 lowercase hex digits.".into(),
-        ));
-    }
-    let mut names: Vec<Option<String>> = Vec::new();
-    let mut scoped = Vec::new();
-    for (index, entry) in approved.scopes.iter().enumerate() {
-        let key = format!("scopes[{index}]");
-        if entry.paths.is_empty() {
-            return Err(error(format!("{key}.paths must be nonempty.")));
-        }
-        for path in &entry.paths {
-            adlc_paths::config::relative_pattern(path)
-                .map_err(|e| error(format!("{key}.paths: {e}")))?;
-        }
-        if entry.command.trim().is_empty() {
-            return Err(error(format!("{key}.command must be nonempty.")));
-        }
-        crate::command::parse(&entry.command)
-            .map_err(|e| error(format!("{key}.command: {}", e.message)))?;
-        if let Some(name) = &entry.name {
-            if name.trim().is_empty() {
-                return Err(error(format!("{key}.name must be nonempty.")));
-            }
-            if names.iter().flatten().any(|known| known == name) {
-                return Err(error(format!("{key}.name repeats `{name}`.")));
-            }
-        }
-        names.push(entry.name.clone());
-        scoped.push(ScopedCommand {
-            paths: entry.paths.clone(),
-            command: entry.command.clone(),
-            name: entry.name.clone(),
-            dependents: Vec::new(),
-        });
-    }
-    for (index, entry) in approved.scopes.iter().enumerate() {
-        for dependent in &entry.dependents {
-            if dependent.trim().is_empty() {
-                return Err(error(format!(
-                    "scopes[{index}].dependents must contain nonempty scope names."
-                )));
-            }
-            if let Some(target) = names
-                .iter()
-                .position(|name| name.as_deref() == Some(dependent.as_str()))
-                && !scoped[index].dependents.contains(&target)
-            {
-                scoped[index].dependents.push(target);
-            }
-        }
-    }
-    if dependents_cycle(&scoped).is_some() {
-        return Err(error("scopes dependents form a cycle.".into()));
-    }
-    Ok(())
-}
-
-fn parse_approved_scope_list(value: &Value) -> Result<Vec<ApprovedScope>, PackError> {
-    let scope_error = |message| {
-        PackError::new(
-            format!(".adlc/config.json: {message}"),
-            "Set test.scopes to a list of {paths, command} entries with relative path globs and a nonempty command, then call done.",
-        )
-    };
-    let list = value
-        .as_array()
-        .ok_or_else(|| scope_error("test.scopes must be a list.".into()))?;
-    let mut out = Vec::with_capacity(list.len());
-    for (index, value) in list.iter().enumerate() {
-        let key = format!("test.scopes[{index}]");
-        let entry = value
-            .as_object()
-            .ok_or_else(|| scope_error(format!("{key} must be an object.")))?;
-        if !entry.contains_key("paths")
-            || !entry.contains_key("command")
-            || entry
-                .keys()
-                .any(|field| !["paths", "command", "name", "dependents"].contains(&field.as_str()))
-        {
-            return Err(scope_error(format!(
-                "{key} accepts paths and command, and optionally name and dependents."
-            )));
-        }
-        let name = match entry.get("name") {
-            None => None,
-            Some(Value::String(name)) if !name.trim().is_empty() => Some(name.clone()),
-            Some(_) => {
-                return Err(dependents_error(format!(
-                    "{key}.name must be a nonempty string."
-                )));
-            }
-        };
-        let dependents = match entry.get("dependents") {
-            None => Vec::new(),
-            Some(Value::Array(list)) => list
-                .iter()
-                .map(|dependent| {
-                    dependent
-                        .as_str()
-                        .filter(|dependent| !dependent.trim().is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| {
-                            dependents_error(format!(
-                                "{key}.dependents must be a list of scope names."
-                            ))
-                        })
-                })
-                .collect::<Result<_, _>>()?,
-            Some(_) => {
-                return Err(dependents_error(format!(
-                    "{key}.dependents must be a list of scope names."
-                )));
-            }
-        };
-        let paths = entry["paths"]
-            .as_array()
-            .filter(|paths| !paths.is_empty())
-            .ok_or_else(|| {
-                scope_error(format!(
-                    "{key}.paths must be a nonempty list of relative path globs."
-                ))
-            })?;
-        let paths = paths
-            .iter()
-            .map(|path| {
-                let path = path.as_str().ok_or_else(|| {
-                    scope_error(format!("{key}.paths must contain relative path globs."))
-                })?;
-                adlc_paths::config::relative_pattern(path)
-                    .map_err(|e| scope_error(format!("{key}.paths: {e}")))?;
-                Ok(path.to_owned())
-            })
-            .collect::<Result<Vec<_>, PackError>>()?;
-        let command = entry["command"]
-            .as_str()
-            .filter(|command| !command.trim().is_empty())
-            .ok_or_else(|| scope_error(format!("{key}.command must be a nonempty string.")))?;
-        out.push(ApprovedScope {
-            paths,
-            command: command.to_owned(),
-            name,
-            dependents,
-        });
-    }
-    Ok(out)
-}
-
-fn overlay_approved_scopes(
-    test: &mut TestSettings,
-    approved: ApprovedScopes,
-) -> Result<(), PackError> {
-    let mut added_dependents: Vec<(usize, Vec<String>)> = Vec::new();
-    for entry in approved.scopes {
-        if test
-            .scopes
-            .iter()
-            .any(|existing| existing.paths == entry.paths && existing.command == entry.command)
-        {
-            continue;
-        }
-        let name = entry.name.filter(|name| {
-            !test
-                .scopes
-                .iter()
-                .any(|existing| existing.name.as_deref() == Some(name.as_str()))
-        });
-        let index = test.scopes.len();
-        test.scopes.push(ScopedCommand {
-            paths: entry.paths,
-            command: entry.command,
-            name,
-            dependents: Vec::new(),
-        });
-        if !entry.dependents.is_empty() {
-            added_dependents.push((index, entry.dependents));
-        }
-    }
-    for (index, dependents) in added_dependents {
-        for dependent in dependents {
-            if let Some(target) = test
-                .scopes
-                .iter()
-                .position(|scope| scope.name.as_deref() == Some(dependent.as_str()))
-                && !test.scopes[index].dependents.contains(&target)
-            {
-                test.scopes[index].dependents.push(target);
-            }
-        }
-    }
-    if dependents_cycle(&test.scopes).is_some() {
-        return Err(PackError::new(
-            format!("{APPROVED_SCOPES_FILE}: approved scopes dependents form a cycle."),
-            "Remove the cycle from approved-scopes.json, then call done.",
-        ));
-    }
-    Ok(())
-}
-
-/// Whether the working-tree `.adlc/config.json` differs from the run base ONLY by the
-/// recorded approved scopes (and/or a `test.command` repair when base had no `test.command`).
+/// Whether the working-tree `.adlc/config.json` differs from the run base ONLY by a
+/// `test.command` repair when the base had no `test.command`.
 fn is_approved_config_change(top: &Path, run_dir: &Path) -> bool {
-    use sha2::{Digest, Sha256};
-
     let Ok(work_text) = adlc_paths::config::read_regular_to_string(&top.join(".adlc/config.json"))
     else {
         return false;
     };
-    let Ok(approved) = read_approved_scopes(run_dir) else {
-        return false;
-    };
-    if let Some(expected_sha) = approved
-        .as_ref()
-        .and_then(|app| app.config_sha256.as_deref())
-    {
-        let actual_sha = adlc_evidence::lower_hex(&Sha256::digest(work_text.as_bytes()));
-        if actual_sha != expected_sha {
-            return false;
-        }
-    }
     let Ok(Value::Object(work_obj)) = serde_json::from_str::<Value>(&work_text) else {
         return false;
     };
@@ -642,43 +312,12 @@ fn is_approved_config_change(top: &Path, run_dir: &Path) -> bool {
         }
     }
 
-    // Allow `test.scopes` to match the recorded approved scopes (either overlaid onto base
-    // scopes or as the exact approved scope list).
-    if let Some(app) = approved.as_ref().filter(|app| !app.scopes.is_empty())
-        && let Some(work_scopes_val) = work_obj.get("test").and_then(|test| test.get("scopes"))
-        && let Ok(work_scopes) = parse_approved_scope_list(work_scopes_val)
-    {
-        let base_scopes = base_obj
-            .get("test")
-            .and_then(|test| test.get("scopes"))
-            .and_then(|val| parse_approved_scope_list(val).ok())
-            .unwrap_or_default();
-        let mut expected_merged = base_scopes;
-        for entry in &app.scopes {
-            if !expected_merged
-                .iter()
-                .any(|existing| existing.paths == entry.paths && existing.command == entry.command)
-            {
-                expected_merged.push(entry.clone());
-            }
-        }
-        if work_scopes == expected_merged || work_scopes == app.scopes {
-            let test_entry = base_obj
-                .entry("test".to_owned())
-                .or_insert_with(|| Value::Object(serde_json::Map::new()));
-            if let Some(test_obj) = test_entry.as_object_mut() {
-                test_obj.insert("scopes".into(), work_scopes_val.clone());
-            }
-        }
-    }
-
     work_obj == base_obj
 }
 
 struct ScopedCommand {
     paths: Vec<String>,
     command: String,
-    name: Option<String>,
     /// Indexes of the scopes that `dependents` names. Only review reruns read them.
     dependents: Vec<usize>,
 }
@@ -1053,13 +692,7 @@ fn test_config(top: &Path, at: At<'_>) -> Result<Option<TestSettings>, PackError
             ));
         }
     };
-    let mut parsed = parse_test_settings(&text)?;
-    if let (At::Run(run_dir), Some(settings)) = (at, parsed.as_mut())
-        && let Some(approved) = read_approved_scopes(run_dir)?
-    {
-        overlay_approved_scopes(settings, approved)?;
-    }
-    Ok(parsed)
+    parse_test_settings(&text)
 }
 
 fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
@@ -1210,7 +843,6 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             scopes.push(ScopedCommand {
                 paths,
                 command: command.to_owned(),
-                name: names.last().cloned().flatten(),
                 dependents: Vec::new(),
             });
         }

@@ -149,4 +149,3 @@ mod tests {
 pub mod eval;
 pub mod signals;
 mod test_command;
-mod test_scopes;
