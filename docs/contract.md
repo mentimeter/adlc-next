@@ -1738,6 +1738,46 @@ The pinning tests are `binary_bytes_do_not_hide_the_text_of_a_code_file` and
 `one_byte_that_is_not_utf8_does_not_hide_the_text_of_a_text_file` in
 [`git_diff.rs`](../crates/adlc-signals/tests/it/git_diff.rs).
 
+#### Paths that change no behavior
+
+Some changed paths cannot change what code does, or only the judge can tell. The `behavior-change` diff rule treats
+them as below. Other signals, such as `trust-root-change`, still apply to them.
+
+| Change | `behavior-change` |
+|---|---|
+| A story of the `storybook` pack (§11.2) | None |
+| A test support file of the TypeScript pack | None |
+| An image swap: a `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico` or `avif` file | The judge decides |
+| An SVG file whose text cannot run code on either side | The judge decides |
+| An SVG file whose text can run code on either side | Raised |
+| A YAML file whose change stays inside the text of block scalars or quoted strings | The judge decides |
+
+Stories:
+
+- A **story** is a path that the `stories` globs of the `storybook` pack match, when the pack is on. The globs are
+  `packs.storybook.stories`, or the pack defaults.
+- The rule reads the config of the run base and the current config. A path is a story only when both configs turn the
+  pack on and both glob lists match it. So a branch can narrow the stories, but never add one.
+- A path under a `.storybook` folder is Storybook config. It is never a story, so it stays code.
+- An organisation policy does not turn the pack on or off for this rule.
+
+Test support files:
+
+- A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of the built-in
+  TypeScript pack match it: `**/__mocks__/**`, `**/__fixtures__/**` and `**/setupTests.*`.
+
+Images and YAML:
+
+- An image type counts by the file extension, in any letter case. The content does not decide.
+- SVG text can run code when it holds `<script`, `javascript:`, `<foreignObject`, `<iframe`, `<embed`, `<object` or
+  an event handler attribute, such as `onload=`. The match ignores ASCII case.
+- A **block scalar** is a YAML value that starts with `|` or `>`. Its text is the lines below that are deeper than its
+  key. A change to a key, to the indicator or to any other line still raises the signal.
+
+These rules hold for every path of a rename. A mode change still raises the signal. For an image or an SVG file, a link
+and a binary SVG file raise it too. The `signals.np.*`, `signals.img.*` and `signals.yaml.*` vectors in
+[`rules.jsonl`](../conformance/vectors/signals/rules.jsonl) pin these rules.
+
 #### Run fields during planning
 
 During planning, a core ticket write compares against the last **core-owned** run fields. These are the signals and
@@ -1776,7 +1816,8 @@ that is already scheduled:
 
 - `contract` matches `**/migrations/**`, `**/migrate/**`, `**/openapi.*`, `**/swagger.*`, `**/*.proto`,
   `**/*.graphql`, `**/*.graphqls` and `**/*.avsc`, plus repository contract paths.
-- `accessibility` matches `**/*.tsx`, plus repository UI paths.
+- `accessibility` matches `**/*.tsx`, `**/*.jsx`, `**/*.css`, `**/*.scss`, `**/*.less`, `**/*.vue`, `**/*.svelte`
+  and `**/*.html`, plus repository UI paths.
 - Built-in patterns ignore ASCII case. Repository patterns keep case.
 
 `spec-diff` runs above 20 changed files or 3 top-level modules, unless repository limits select it sooner.
@@ -2491,7 +2532,8 @@ not count:
 - a file whose inline test modules alone changed (§11.1);
 - a file in the run's own folder.
 
-So docs, tests and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
+A story and a test support file raise no `behavior-change` (§5, "Paths that change no behavior"), so they do not
+count either. So docs, tests, stories and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
 holds the rule.
 
 When the run reschedules `test-first`, the core records HEAD, the build's commit, as the boundary. Only tests may change
@@ -4884,6 +4926,9 @@ of the switched build are pinned by `switched_workers_decide_the_same_verdicts_a
   [test module](#inline-test-modules). The rest of the file is mutated as usual.
 - **Generated files.** The core does not mutate a changed file that counts as generated under §5. `result.json` lists
   it under `skipped` with reason `generated`.
+- **Stories and test support files.** The core does not mutate a story or a test support file (§5, "Paths that change
+  no behavior"). It reads the stories from the config of the run base. `result.json` lists each such file under
+  `skipped` with reason `story` or `test support`.
 - **Test files that code uses.** A path that `testFiles` match can hold code that other code imports. The core does not
   mutate that file either, so no mutant checks its code. `result.json` lists it under `skipped` with reason `test file
   that code uses` and with `usedBy`, the first code file that uses it, in path order.
@@ -20662,6 +20707,7 @@ The manifest:
   "id": "typescript",
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
+  "testSupport": ["**/__mocks__/**", "**/__fixtures__/**", "**/setupTests.*"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
@@ -20688,6 +20734,8 @@ The manifest:
   JavaScript-only project therefore runs no TypeScript checks at `static-checks`.
 - `testFocusSkipMarkers` is an optional list of nonempty literal strings. It is empty by default. The core checks
   text appended to existing test files for these markers.
+- `testSupport` is an optional list of globs for code that only tests run, such as mocks. The signal rules and
+  mutation read the list of the built-in TypeScript pack (§5, "Paths that change no behavior").
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
 - The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
@@ -22301,6 +22349,8 @@ these checks:
 - The pack runs only at the final `static-checks`, also after review. It does not run at `test-first` or in the
   static checks of `mutation`.
 - Visual comparison of screenshots is part of the `visual-check` pack below.
+- With the pack on, a story is no production code: it raises no `behavior-change`, and mutation skips it (§5, "Paths
+  that change no behavior"). Files under `.storybook/` stay code.
 
 The pack scenarios are in [`storybook_step.rs`](../crates/adlc-packs/tests/support/storybook_step.rs). The config
 cases are in [`rule-packs.jsonl`](../conformance/vectors/packs/rule-packs.jsonl).

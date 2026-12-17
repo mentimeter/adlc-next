@@ -37,3 +37,12 @@
 {"id":"reviewers.aliases-without-virtual-families-share-one-family","section":"7.4","issue":654,"signals":[],"paths":["schema.proto"],"config":{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"}}},"expect":{"reviewers":["contract"],"models":{"contract":{"model":"virt/mid","sameFamily":true,"note":"Only one family is configured; the review uses the builder's family. Add another family to models.strengths or a role's pinned model in .adlc/config.json."}}}}
 {"id":"reviewers.same-virtual-alias-is-the-same-family","section":"7.4","issue":654,"signals":[],"paths":["schema.proto"],"config":{"models":{"strengths":{"cheap":"virt/frontier","mid":"virt/mid","frontier":"virt/frontier"},"virtualFamilies":["virt"],"roles":{"reviewer.contract":{"model":"virt/mid"}}}},"expect":{"reviewers":["contract"],"models":{"contract":{"model":"virt/mid","sameFamily":true,"note":"Kept pinned virt/mid, which shares the builder's family (virt/mid). The family rule advises another family: pin a model from another family, or use a strength, to follow it."}}}}
 {"id":"reviewers.virtual-families-invalid","section":"7.4","issue":654,"signals":[],"paths":["schema.proto"],"config":{"models":{"virtualFamilies":["virt/mid"]}},"expect":{"error":"config-invalid"}}
+{"id":"reviewers.jsx","section":"5","issue":1988,"signals":[],"paths":["web/view.jsx"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.css","section":"5","issue":1988,"signals":[],"paths":["web/view.css"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.scss","section":"5","issue":1988,"signals":[],"paths":["web/view.scss"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.less","section":"5","issue":1988,"signals":[],"paths":["web/view.less"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.vue","section":"5","issue":1988,"signals":[],"paths":["web/view.vue"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.svelte","section":"5","issue":1988,"signals":[],"paths":["web/view.svelte"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.html","section":"5","issue":1988,"signals":[],"paths":["web/view.html"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.ui-case-fold","section":"5","issue":1988,"signals":[],"paths":["web/Theme.SCSS"],"expect":{"reviewers":["accessibility"]}}
+{"id":"reviewers.no-ui-path","section":"5","issue":1988,"signals":[],"paths":["web/view.ts","web/data.json"],"expect":{"reviewers":[]}}

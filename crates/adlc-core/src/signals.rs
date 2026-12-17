@@ -666,7 +666,7 @@ fn has_non_test_change(
 /// Whether the commits from `before` to `after` change production code (contract §6, "`test-first`
 /// after `build`"). A pack test file, a file whose inline test modules alone changed and this run's
 /// folder do not count. Every other path counts when the diff rules raise `behavior-change` for it
-/// or cannot decide it, so docs alone do not count.
+/// or cannot decide it, so docs, stories and test support files alone do not count.
 pub(crate) fn production_change(
     top: &Path,
     folder: &str,
@@ -689,7 +689,13 @@ pub(crate) fn production_change(
                 !path.starts_with(&plan) && !packs.iter().any(|pack| pack.is_test(path))
             })
     });
-    let outcome = adlc_signals::diff_rules(&diff, &RepoRules::default());
+    // Stories count only when the configs on both sides turn the `storybook` pack on (§5). A
+    // config that cannot be read counts no story, so the change keeps its proof.
+    let rules = match (base_rules(top, Some(before)), base_rules(top, Some(after))) {
+        (Ok(before), Ok(after)) => before.union(after),
+        _ => RepoRules::default(),
+    };
+    let outcome = adlc_signals::diff_rules(&diff, &rules);
     Ok(outcome
         .raised
         .iter()

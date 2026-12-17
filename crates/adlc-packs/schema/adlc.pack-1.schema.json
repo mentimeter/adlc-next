@@ -32,6 +32,7 @@
         "modulePathAttribute": { "type": "string", "minLength": 1 }
       }
     },
+    "testSupport": { "$ref": "#/$defs/globs" },
     "testFocusSkipMarkers": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "mutation": {
       "type": "object",

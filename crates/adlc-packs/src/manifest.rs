@@ -411,6 +411,10 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             .map_err(|e| error(format!("/{field}: {e}")))?;
         Ok(strings(v))
     };
+    // The signal rules read `testSupport` (contract §5, "Paths that change no behavior").
+    if let Some(support) = value.get("testSupport") {
+        globs("testSupport", support)?;
+    }
     let word_list = |field: &str, v: &Value| -> Result<Vec<String>, PackError> {
         let words = strings(v);
         if words.iter().any(|word| word.contains(['\0', '\r', '\n'])) {

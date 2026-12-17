@@ -220,7 +220,8 @@ impl BasePolicy {
                 signing = signing_settings(&org.to_string())?;
                 delegated.push(signing.delegated_signers);
             }
-            // A run reads the floor of humanGates only from .adlc/config.json; so does the gate.
+            // A run reads the floor of humanGates and the storybook stories only from
+            // .adlc/config.json; so does the gate.
             rules = rules.union(
                 RepoRules::from_config_json(Some(&org.to_string()))
                     .map_err(|e| {
@@ -229,7 +230,8 @@ impl BasePolicy {
                             HISTORY_NEXT,
                         )
                     })?
-                    .without_human_gates(),
+                    .without_human_gates()
+                    .without_stories(),
             );
         }
         Ok(Self {

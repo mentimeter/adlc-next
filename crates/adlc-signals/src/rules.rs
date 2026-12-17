@@ -4,6 +4,7 @@ use adlc_paths::glob::matches;
 mod dependency;
 mod links;
 mod lint_ignore;
+pub(crate) mod non_production;
 mod outside;
 mod removal;
 mod test_setup;
@@ -842,8 +843,21 @@ fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
         })
         .collect()
 }
-fn behavior(file: &FileChange) -> Behavior {
-    if file.binary || file.mode_changed || file.status == Status::ModeOnly {
+fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
+    if file.mode_changed || file.status == Status::ModeOnly {
+        return Behavior::Add;
+    }
+    let paths = || std::iter::once(file.path.as_str()).chain(file.status.renamed_from());
+    if paths().all(|path| non_production::non_production(path, repo)) {
+        return Behavior::None;
+    }
+    if non_production::image_asset(file) {
+        return Behavior::Judge;
+    }
+    if non_production::svg_with_code(file) {
+        return Behavior::Add;
+    }
+    if file.binary {
         return Behavior::Add;
     }
     if shebang(&file.path, &file.old) || shebang(&file.path, &file.new) {
@@ -909,6 +923,13 @@ fn behavior(file: &FileChange) -> Behavior {
     }
     let strings = apostrophe_strings(&file.path);
     if mask(old, strings) == mask(new, strings) {
+        return Behavior::Judge;
+    }
+    // A YAML edit confined to the text of block scalars, such as prompt text, is for the judge.
+    if non_production::yaml(&file.path)
+        && mask(&non_production::without_block_text(old), strings)
+            == mask(&non_production::without_block_text(new), strings)
+    {
         Behavior::Judge
     } else {
         Behavior::Add
@@ -1022,7 +1043,7 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         if ignored(&f.path) {
             candidate.path = old_path.unwrap().into();
         }
-        match behavior(&candidate) {
+        match behavior(&candidate, repo) {
             Behavior::None => {}
             Behavior::Add => {
                 set.merge([signal(

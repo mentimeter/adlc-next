@@ -29,6 +29,7 @@ pub use diff::{
     WorkingFileError, diff_between, diff_between_matching, generated_paths, manifests,
     mark_generated,
 };
+pub use rules::non_production::{non_production, test_support};
 pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use rules::{
     ScopeFacts, config_unavailable, dependency_only, diff_rules, done_when_list, ignored,
@@ -212,6 +213,10 @@ pub struct RepoRules {
     pub floor: Vec<String>,
     /// The file that `policy` names, as written. It counts only with `human_gates`.
     pub policy: Vec<String>,
+    /// The story globs of the `storybook` pack, one list for each config read. An empty list
+    /// means that config does not turn the pack on. A path is a story only when every list
+    /// matches it, so a branch config can narrow the stories of its base but never widen them.
+    pub stories: Vec<Vec<String>>,
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -272,6 +277,7 @@ impl RepoRules {
             .filter(|path| adlc_paths::config::relative_pattern(path).is_ok())
             .map(String::from);
         Ok(Self {
+            stories: vec![rules::non_production::stories(value.as_ref())],
             human_gates: gates.is_some(),
             floor: gates.map(|gates| gates.floor_paths).unwrap_or_default(),
             policy: policy.into_iter().collect(),
@@ -301,7 +307,24 @@ impl RepoRules {
         self.human_gates |= other.human_gates;
         self.floor.extend(other.floor);
         self.policy.extend(other.policy);
+        self.stories.extend(other.stories);
         self
+    }
+    /// The rules without the story globs. The gate reads the `storybook` pack only from the
+    /// repository's config, as a run does, so an organisation policy neither turns it on nor off.
+    pub fn without_stories(mut self) -> Self {
+        self.stories.clear();
+        self
+    }
+    /// Whether `path` is a story of the `storybook` pack (contract §5, "Paths that change no
+    /// behavior"). A path under a `.storybook` folder is Storybook config, so it is never a story.
+    pub fn is_story(&self, path: &str) -> bool {
+        !self.stories.is_empty()
+            && !rules::non_production::storybook_config(path)
+            && self
+                .stories
+                .iter()
+                .all(|globs| adlc_paths::glob::any_match(globs, path))
     }
     /// The rules without the `humanGates` floor. The gate reads the floor only from the
     /// repository's config, as a run does, so both compute the same signals.

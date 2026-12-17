@@ -1013,6 +1013,16 @@ fn is_test(packs: &[Pack], file: &str) -> bool {
     test_pack(packs, file).is_some()
 }
 
+/// The signal rules of the run base's config, for the paths that are no production code
+/// (contract §5, "Paths that change no behavior"). When the config cannot be read, no file is a
+/// story, so story files are mutated as code.
+fn non_production_rules(top: &Path, base: &str) -> adlc_signals::RepoRules {
+    crate::team_rules::base_text(top, base, ".adlc/config.json")
+        .ok()
+        .and_then(|text| adlc_signals::RepoRules::from_config_json(text.as_deref()).ok())
+        .unwrap_or_default()
+}
+
 fn skipped_test(file: &str) -> Value {
     json!({"file":file,"reason":"test file"})
 }
@@ -2916,11 +2926,13 @@ fn mutation_check(
         }
         let paths = changed.paths.clone();
         let marked = adlc_signals::generated_paths(ctx.top, &base, &paths);
+        let support = non_production_rules(ctx.top, &base);
         let lines = paths
             .iter()
             .filter(|file| {
                 !is_test(packs, file)
                     && !marked.contains(*file)
+                    && !adlc_signals::non_production(file, &support)
                     && packs.iter().any(|pack| pack.owns(file))
             })
             .map(|file| Ok((file, changed.changed_lines(file)?)))
@@ -2942,6 +2954,10 @@ fn mutation_check(
                 Some(skipped_test(file))
             } else if marked.contains(file) {
                 Some(json!({"file":file,"reason":"generated"}))
+            } else if support.is_story(file) {
+                Some(json!({"file":file,"reason":"story"}))
+            } else if adlc_signals::test_support(file) {
+                Some(json!({"file":file,"reason":"test support"}))
             } else {
                 None
             }
