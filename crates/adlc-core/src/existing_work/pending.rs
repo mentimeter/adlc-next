@@ -409,7 +409,18 @@ fn lock_existing(dir: &Path) -> Result<crate::file_lock::Held, Refusal> {
         Ok(())
     };
     verify(&file)?;
-    file.lock().map_err(io_error)?;
+    if state::nonblocking_run_locks() {
+        file.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => Refusal::new(
+                "run-busy",
+                "The pending question is being updated.",
+                "Wait for that operation, then retry.",
+            ),
+            std::fs::TryLockError::Error(error) => io_error(error),
+        })?;
+    } else {
+        file.lock().map_err(io_error)?;
+    }
     let held = crate::file_lock::Held::new(file);
     verify(held.file())?;
     Ok(held)
@@ -696,6 +707,24 @@ mod tests {
         let before = fs::read(dir.join(FILE)).unwrap();
         assert!(exists(&repo, "s").unwrap());
         assert!(!exists(&repo, "other").unwrap());
+        for operation in ["exists", "peek"] {
+            let held = state::archive_lock(&dir).unwrap();
+            std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let repo = &repo;
+                scope.spawn(move || {
+                    let code = state::with_nonblocking_run_locks(|| match operation {
+                        "exists" => exists(repo, "s").err().map(|error| error.code),
+                        _ => peek(repo, "s").err().map(|error| error.code),
+                    });
+                    tx.send(code).unwrap();
+                });
+                let result = rx.recv_timeout(std::time::Duration::from_secs(20));
+                drop(held);
+                assert_eq!(result.unwrap(), Some("run-busy"), "{operation}");
+            });
+            assert_eq!(fs::read(dir.join(FILE)).unwrap(), before, "{operation}");
+        }
 
         testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
         assert_eq!(

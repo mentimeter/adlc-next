@@ -840,22 +840,94 @@ fn display_steps(dir: &Path) -> Option<Vec<Value>> {
     table["steps"].as_array().cloned()
 }
 
-/// Holds a run's exclusive state lock. The drop unlocks the file before it closes it, so the
-/// lock is free even while a forked child process still holds a copy of the file.
+/// Holds a run's exclusive state lock. The last guard unlocks the file before it closes it, so
+/// the lock is free even while a forked child process still holds a copy of the file.
 pub struct RunLock {
-    file: crate::file_lock::Held,
+    file: std::sync::Arc<crate::file_lock::Held>,
 }
 
 impl RunLock {
     fn held(file: File) -> Self {
         Self {
-            file: crate::file_lock::Held::new(file),
+            file: std::sync::Arc::new(crate::file_lock::Held::new(file)),
         }
     }
 }
 
+struct BorrowedRunLock {
+    dir: PathBuf,
+    file: std::sync::Weak<crate::file_lock::Held>,
+}
+
+thread_local! {
+    static NONBLOCKING_RUN_LOCKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BORROWED_RUN_LOCK: std::cell::RefCell<Option<BorrowedRunLock>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A weak token lets a synchronous helper reuse its caller's lock. It cannot keep the lock
+/// alive after its owner releases it, which matters when an archive moves the run folder.
+pub(crate) struct BorrowedRunLockToken(BorrowedRunLock);
+
+pub(crate) fn borrow_run_lock(dir: &Path, lock: &RunLock) -> BorrowedRunLockToken {
+    BorrowedRunLockToken(BorrowedRunLock {
+        dir: dir.to_path_buf(),
+        file: std::sync::Arc::downgrade(&lock.file),
+    })
+}
+
+pub(crate) fn with_borrowed_run_lock<T>(token: BorrowedRunLockToken, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<BorrowedRunLock>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BORROWED_RUN_LOCK.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = BORROWED_RUN_LOCK.with(|slot| slot.replace(Some(token.0)));
+    let _restore = Restore(previous);
+    f()
+}
+
+fn borrowed_run_lock(dir: &Path) -> Result<Option<RunLock>, Refusal> {
+    let lock = BORROWED_RUN_LOCK.with(|slot| {
+        let borrowed = slot.borrow();
+        let borrowed = borrowed
+            .as_ref()
+            .filter(|borrowed| borrowed.dir.as_path() == dir)?;
+        borrowed.file.upgrade().map(|file| RunLock { file })
+    });
+    if let Some(lock) = &lock {
+        archive_verify_open_file(lock.file.file(), &dir.join("state.lock"))
+            .map_err(|error| lock_error(dir, error))?;
+    }
+    Ok(lock)
+}
+
+/// Make nested run-lock acquisitions nonblocking for one read request. Restore the previous
+/// mode on every exit, including unwinding. Other requests and threads keep their own mode.
+pub(crate) fn with_nonblocking_run_locks<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            NONBLOCKING_RUN_LOCKS.with(|mode| mode.set(self.0));
+        }
+    }
+    let previous = NONBLOCKING_RUN_LOCKS.with(|mode| mode.replace(true));
+    let _restore = Restore(previous);
+    f()
+}
+
+pub(crate) fn nonblocking_run_locks() -> bool {
+    NONBLOCKING_RUN_LOCKS.with(|mode| mode.get())
+}
+
 /// Serializes run updates across terminal approval and engine processes.
 pub fn lock(dir: &Path) -> Result<RunLock, Refusal> {
+    if let Some(lock) = borrowed_run_lock(dir)? {
+        return Ok(lock);
+    }
+    if nonblocking_run_locks() {
+        return try_lock(dir);
+    }
     let file = open_lock(dir)?;
     file.lock().map_err(|error| lock_error(dir, error))?;
     let lock = RunLock::held(file);
@@ -1009,7 +1081,14 @@ pub(crate) fn archive_lock(dir: &Path) -> Result<RunLock, Refusal> {
         }
     };
     let file = archive_open_checked(&path, &mut options).map_err(checked_error)?;
-    file.lock().map_err(|error| lock_error(dir, error))?;
+    if nonblocking_run_locks() {
+        file.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => run_busy(),
+            std::fs::TryLockError::Error(error) => lock_error(dir, error),
+        })?;
+    } else {
+        file.lock().map_err(|error| lock_error(dir, error))?;
+    }
     let lock = RunLock::held(file);
     archive_verify_open_file(lock.file.file(), &path).map_err(checked_error)?;
     Ok(lock)
@@ -1017,18 +1096,42 @@ pub(crate) fn archive_lock(dir: &Path) -> Result<RunLock, Refusal> {
 
 /// Terminal approval refuses a busy run instead of waiting behind an operation.
 pub fn try_lock(dir: &Path) -> Result<RunLock, Refusal> {
+    if let Some(lock) = borrowed_run_lock(dir)? {
+        return Ok(lock);
+    }
     let file = open_lock(dir)?;
     file.try_lock().map_err(|error| match error {
-        std::fs::TryLockError::WouldBlock => Refusal::new(
-            "run-busy",
-            "another adlc-next operation is running on this run; retry when it finishes",
-            "Wait for the running operation to finish, then retry the approval.",
-        ),
+        std::fs::TryLockError::WouldBlock => run_busy(),
         std::fs::TryLockError::Error(error) => lock_error(dir, error),
     })?;
     let lock = RunLock::held(file);
     lock.refuse_archiving(dir)?;
     Ok(lock)
+}
+
+/// Like [`try_lock`], but `None` when another process holds the lock. An archive mark still
+/// refuses, so a caller never writes into a run folder that an archive is moving.
+pub(crate) fn try_lock_unless_held(dir: &Path) -> Result<Option<RunLock>, Refusal> {
+    if let Some(lock) = borrowed_run_lock(dir)? {
+        return Ok(Some(lock));
+    }
+    let file = open_lock(dir)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => return Err(lock_error(dir, error)),
+    }
+    let lock = RunLock::held(file);
+    lock.refuse_archiving(dir)?;
+    Ok(Some(lock))
+}
+
+fn run_busy() -> Refusal {
+    Refusal::new(
+        "run-busy",
+        "another adlc-next operation is running on this run; retry when it finishes",
+        "Wait for the running operation to finish, then retry the approval.",
+    )
 }
 
 fn open_lock(dir: &Path) -> Result<File, Refusal> {
@@ -1055,6 +1158,21 @@ pub fn load(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
 }
 
 pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    let (path, text) = read_state(dir, run)?;
+    parse_state(&path, run, &text)
+}
+
+/// A read-only snapshot must check the writer on the same bytes it interprets. Other readers,
+/// such as the guard, intentionally load readable newer state to provide their own warning.
+pub(crate) fn load_snapshot(common_dir: &Path, run: &str) -> Result<RunState, Refusal> {
+    let (path, text) = read_state(&run_dir(common_dir, run), run)?;
+    let raw: Value = serde_json::from_str(&text)
+        .map_err(|error| unreadable_state(&path, run, &error.to_string()))?;
+    crate::writer::check(&raw, run, &crate::writer::Writer::current())?;
+    parse_state(&path, run, &text)
+}
+
+fn read_state(dir: &Path, run: &str) -> Result<(PathBuf, String), Refusal> {
     if !crate::ids::is_ticket_id(run) {
         return Err(unknown_run(run));
     }
@@ -1066,7 +1184,7 @@ pub(crate) fn load_from_dir(dir: &Path, run: &str) -> Result<RunState, Refusal> 
             unreadable_state(&path, run, &error.to_string())
         }
     })?;
-    parse_state(&path, run, &text)
+    Ok((path, text))
 }
 
 /// The refusal for a run folder whose saved state does not load, if one exists.
@@ -1612,6 +1730,75 @@ mod tests {
             });
             drop(again);
             drop(copy);
+        }
+        // A view must not wait even when the lock becomes busy after its earlier probe.
+        for (name, take) in [
+            ("lock", lock as fn(&Path) -> Result<RunLock, Refusal>),
+            ("try-lock", try_lock),
+            ("archive-lock", archive_lock),
+            ("approval", crate::approve::lock_for_approval),
+        ] {
+            let dir = temp_dir(&format!("run-lock-view-{name}"));
+            let held = lock(&dir).unwrap();
+            std::thread::scope(|scope| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                let path = dir.to_path_buf();
+                scope.spawn(move || {
+                    let code =
+                        with_nonblocking_run_locks(|| take(&path).err().map(|error| error.code));
+                    tx.send(code).unwrap();
+                });
+                let result = rx.recv_timeout(std::time::Duration::from_secs(20));
+                drop(held);
+                assert_eq!(result.unwrap(), Some("run-busy"), "{name}");
+            });
+            assert!(!nonblocking_run_locks(), "{name}");
+            drop(with_nonblocking_run_locks(|| take(&dir)).unwrap());
+        }
+        let result = std::panic::catch_unwind(|| {
+            with_nonblocking_run_locks(|| panic!("test unwind"));
+        });
+        assert!(result.is_err());
+        assert!(!nonblocking_run_locks());
+
+        // A nested decision borrows this request's lock, but the weak token cannot keep it
+        // alive after the owner drops it. Other threads still see the lock as busy.
+        let dir = temp_dir("run-lock-borrowed");
+        let other = temp_dir("run-lock-borrowed-other");
+        let held = lock(&dir).unwrap();
+        let other_held = lock(&other).unwrap();
+        let token = borrow_run_lock(&dir, &held);
+        with_borrowed_run_lock(token, || {
+            let other_error = with_nonblocking_run_locks(|| lock(&other).err()).unwrap();
+            assert_eq!(other_error.code, "run-busy");
+            let nested = with_nonblocking_run_locks(|| lock(&dir)).unwrap();
+            drop(held);
+            std::thread::scope(|scope| {
+                let path = dir.to_path_buf();
+                let code = scope.spawn(move || try_lock(&path).err().map(|error| error.code));
+                assert_eq!(code.join().unwrap(), Some("run-busy"));
+            });
+            drop(nested);
+            drop(with_nonblocking_run_locks(|| try_lock(&dir)).unwrap());
+        });
+        drop(other_held);
+        let held = lock(&dir).unwrap();
+        let token = borrow_run_lock(&dir, &held);
+        let result = std::panic::catch_unwind(|| {
+            with_borrowed_run_lock(token, || panic!("test borrowed-lock unwind"));
+        });
+        assert!(result.is_err());
+        assert_eq!(try_lock(&dir).err().unwrap().code, "run-busy");
+        drop(held);
+        #[cfg(unix)]
+        {
+            let held = lock(&dir).unwrap();
+            let token = borrow_run_lock(&dir, &held);
+            std::fs::rename(dir.join("state.lock"), dir.join("old.lock")).unwrap();
+            std::fs::write(dir.join("state.lock"), "").unwrap();
+            let code = with_borrowed_run_lock(token, || lock(&dir).err().unwrap().code);
+            assert_eq!(code, "state-io");
+            drop(held);
         }
     }
 

@@ -1603,7 +1603,11 @@ impl Engine {
             crate::away::write_answer(repo, st, &question, text, by, false)?;
         }
         self.probe(st, repo);
-        self.packet(st, repo)
+        let mut reply = self.packet(st, repo)?;
+        if let Some(notice) = scopes_notice {
+            reply["notice"] = json!(notice);
+        }
+        Ok(reply)
     }
 
     /// Retry the issue read, or add the owner's description to the request.
@@ -1756,6 +1760,15 @@ impl Engine {
     }
 
     fn status(&self, st: &RunState, repo: &Repo) -> Value {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A core that does not know the check groups can end a run and leave
+        // their records: clear those whose core is dead (§13).
+        adlc_packs::command::end_recorded_groups(&dir);
+        self.status_snapshot(st, repo, false)
+    }
+
+    /// With `read_only`, skip fields whose construction can write run state.
+    fn status_snapshot(&self, st: &RunState, repo: &Repo, read_only: bool) -> Value {
         let step = self.open_step(st, repo);
         let count = step.map_or(0, |s| st.flail.get(s.id).copied().unwrap_or(0));
         let handover = st
@@ -1764,9 +1777,6 @@ impl Engine {
             .find(|q| q.id.starts_with(HANDOVER_PREFIX))
             .map(|q| q.text.clone());
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        // A core that does not know the check groups can end a run and leave
-        // their records: clear those whose core is dead (§13).
-        adlc_packs::command::end_recorded_groups(&dir);
         let log = std::fs::read_to_string(dir.join("log.jsonl"))
             .ok()
             .map(|log| {
@@ -1816,7 +1826,7 @@ impl Engine {
         }
         // The same commands as the packet, for an owner who asks for the run's state
         // (contract §7.2, "Packet field: `answerElsewhere`").
-        if let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
+        if !read_only && let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
             reply["answerElsewhere"] = elsewhere;
         }
         // The owner's command to install a release here from another machine (contract §7.2,
@@ -1837,7 +1847,7 @@ impl Engine {
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
-        if let Some(leftover) = crate::mutant_leftover::status(repo, st, &dir) {
+        if !read_only && let Some(leftover) = crate::mutant_leftover::status(repo, st, &dir) {
             reply["mutantLeftover"] = leftover;
         }
         if let Some(findings) = crate::review_findings::groups(&dir) {
@@ -3082,10 +3092,16 @@ mod tests {
         let groups = dir.join(adlc_packs::command::GROUPS_DIR);
 
         let group = left_group(&dir, "left-by-done");
+        drop(crate::done_running::Marker::begin(
+            &dir,
+            "s-1",
+            Some("build"),
+        ));
         let reply = ask(&engine, "done", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(ended(group), "done left the recorded group");
         assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+        assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
 
         let group = left_group(&dir, "left-by-stop");
         let mut st = state::load(&repo.common_dir, run).unwrap();
@@ -3118,10 +3134,17 @@ mod tests {
         let groups = dir.join(adlc_packs::command::GROUPS_DIR);
 
         let group = left_group(&dir, "left-by-status");
+        drop(crate::done_running::Marker::begin(
+            &dir,
+            "s-1",
+            Some("build"),
+        ));
         let reply = ask(&engine, "status", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["interruptedCheck"]["step"], "build", "{reply}");
         assert!(ended(group), "status left the recorded group");
         assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+        assert!(crate::done_running::interrupted(&dir).unwrap().is_some());
     }
 
     #[test]

@@ -691,6 +691,9 @@ fn check_team_review(
 }
 
 pub(crate) fn lock_for_approval(dir: &Path) -> Result<state::RunLock, Refusal> {
+    if state::nonblocking_run_locks() {
+        return state::try_lock(dir);
+    }
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         match state::try_lock(dir) {

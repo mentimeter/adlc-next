@@ -178,6 +178,9 @@ pub(crate) fn stop_confirmed(
                 "Wait for it to finish, then stop the run again.",
             ));
         }
+        Err(error) if error.code == "run-busy" && state::nonblocking_run_locks() => {
+            return Err(error);
+        }
         Err(error) if error.code == "run-busy" => {
             eprintln!("Waiting for the running operation to finish…");
             state::lock(dir)?
