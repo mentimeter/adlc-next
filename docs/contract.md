@@ -912,6 +912,8 @@ decision for that question. The agent hands the question to the core instead:
 - The core does not verify the earlier answer; it is a suggestion until the owner confirms it.
 - It commits the file with the plan files and calls `done`.
 
+A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context").
+
 A harness question tool can ask the agent to mark its advice in a label, such as `CSV (Recommended)`. On a question
 with `askedByAgent: true`, the core removes such markers from labels, `recommended` and `earlierAnswer` before it
 checks them. When exactly one option had a marker and `recommended` is absent, that option is the recommendation. The
@@ -11835,10 +11837,13 @@ Who reads it:
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
 | The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
 
-The planner brief also says what to do with a decision that the context lists with the owner's answer. The planner
-adds the question to `questions.json` with `askedByAgent: true` and the owner's answer in `earlierAnswer` (§4,
-"Questions the agent asked"). The core cannot verify the chat, so the owner still confirms each answer on the core's
-page. The planner does not ask the question again from the start.
+The planner brief also says what to do with a decision that the context lists with the owner's answer:
+
+- The planner adds the question to `questions.json` with `askedByAgent: true` (§4, "Questions the agent asked").
+- `recommended` holds the planner's own advice. `earlierAnswer` holds the owner's choice from the chat: one label, a
+  list of labels on a question with `multiple: true`, or the owner's words on a free-text question.
+- The core cannot verify the chat. So the owner still confirms each answer, on the core's page with the answer
+  selected. The planner does not ask the question again from the start.
 
 A **go-ahead request** only says to begin, such as `go` or `implement plan!`. It has at most six words, and each word
 is one of the words in [`start_context.rs`](../crates/adlc-core/src/start_context.rs). It names no change. When a
