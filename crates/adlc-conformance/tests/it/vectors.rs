@@ -130,6 +130,8 @@ fn test_repo_vectors_name_real_files_and_lines() {
         let repo = root.join(case.str("repo"));
         let manifest = if case.id().starts_with("typescript-") {
             "package.json"
+        } else if case.id().starts_with("ruby-") {
+            "Gemfile"
         } else {
             "Cargo.toml"
         };

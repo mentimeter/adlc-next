@@ -1,6 +1,6 @@
 ---
 name: adlc-next-report-issue
-description: Reports an adlc-next failure, wrong result, slow step, idea or question to the maintainers. Asks one question, files a new issue in mentimeter/adlc-next that links related issues, and posts a short summary to Slack only when the repository names a support channel. Use when someone runs /adlc-next bug-report, or says that something in adlc-next failed, was wrong, or should change, and wants to tell the maintainers.
+description: Reports an adlc-next failure, wrong result, slow step, idea or question to the maintainers. Asks one question, files a new issue in mentimeter/adlc-next that links related issues. Use when someone runs /adlc-next bug-report, or says that something in adlc-next failed, was wrong, or should change, and wants to tell the maintainers.
 ---
 
 # Report to adlc-next
@@ -61,21 +61,6 @@ and give the person the issue URL.
 If a tool call is refused, do not try another way. The adlc-next guard may refuse `gh issue create` in a session that
 holds a run step. Then show the exact command in a `bash` block for the person to run in their terminal, or tell them
 to run this skill in a new chat when the body file does not exist.
-
-## 6. Slack
-
-Post only when the repository names a support channel: the string at `next.slackSupportChannel` in
-`.adlc/config.json` at the repository root. It is a channel name, such as `adlc`, or a channel id, such as
-`C0123456789`.
-
-- No value, no `.adlc/config.json`, or no issue was filed: post nothing.
-- No Slack tool that sends a message: post nothing. Do not reach Slack another way.
-- Otherwise send one message to that channel, without asking and without a preview. For a name, find its id with the
-  Slack channel search first. Write one short paragraph or a short list in plain words: what went wrong or what is
-  wanted, then the issue URL. Leave out code, error text, paths, names, customer details and any diagnosis. If the
-  send fails, do not retry.
-
-In your last reply, say whether the post was sent, with its link, or why it was not.
 
 <!-- This repository is public. Do not paste secrets, private code or customer data. -->
 

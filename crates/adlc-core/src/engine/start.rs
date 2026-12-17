@@ -175,6 +175,19 @@ impl std::error::Error for StartLockReplaced {}
 
 /// Whether the start lock file that this start opened is gone or replaced, so
 /// the start opens the lock again instead of refusing.
+/// Names why the hand-off to a worktree failed, so a clean-tree refusal does not hide it.
+fn with_hand_off_reason(mut refusal: Refusal, why: Option<&str>) -> Refusal {
+    if refusal.code == "uncommitted-changes"
+        && let Some(why) = why
+    {
+        refusal.message = format!(
+            "{} adlc-next could not prepare a worktree for this request ({why}), so start checked this checkout.",
+            refusal.message
+        );
+    }
+    refusal
+}
+
 fn start_lock_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
         || error
@@ -653,9 +666,18 @@ impl Engine {
             && approved_work.is_none()
             && let Some(text) = request.as_deref()
             && self.eval.is_none()
-            && !move_failed
             && worktree::is_default_branch_checkout(repo, branch)
+            // After a failed OpenChamber move, a clean checkout starts here. A dirty one
+            // cannot, so the core creates a managed worktree in place of the move.
+            && (!move_failed
+                || crate::statements::require_clean_with_baseline(repo, "start", clean_next)
+                    .is_err())
         {
+            let host = if move_failed {
+                worktree::Host::Other
+            } else {
+                host
+            };
             match crate::settings::effective_worktree_mode(&repo.top) {
                 Ok(mode)
                     if matches!(
@@ -754,7 +776,10 @@ impl Engine {
                         return Err(stale_existing_work_choice());
                     }
                     if self.table.signal_driven() {
-                        crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
+                        crate::statements::require_clean_with_baseline(repo, "start", clean_next)
+                            .map_err(|refusal| {
+                            with_hand_off_reason(refusal, worktree_notice.as_deref())
+                        })?;
                     }
                     let relation = if let Some(approved) = approved_work {
                         if approved != &work {
@@ -846,7 +871,8 @@ impl Engine {
         } else if approved_work.is_some() {
             return Err(stale_existing_work_choice());
         }
-        let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)?;
+        let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)
+            .map_err(|refusal| with_hand_off_reason(refusal, worktree_notice.as_deref()))?;
         let report_repair = |mut refusal: Refusal| {
             if let Some(notice) = &repair_notice {
                 refusal.message = format!("{notice} {}", refusal.message);
@@ -855,9 +881,12 @@ impl Engine {
         };
         let mut ignore_baseline = None;
         if self.table.signal_driven() || request.is_none() || repair_notice.is_some() {
-            ignore_baseline =
-                crate::statements::require_clean_with_baseline(repo, "start", clean_next)
-                    .map_err(&report_repair)?;
+            ignore_baseline = crate::statements::require_clean_with_baseline(
+                repo, "start", clean_next,
+            )
+            .map_err(|refusal| {
+                report_repair(with_hand_off_reason(refusal, worktree_notice.as_deref()))
+            })?;
         }
         check_start_git_deadline(phased).map_err(&report_repair)?;
         if repair_notice.is_some() && !phased {

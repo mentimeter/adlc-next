@@ -2514,7 +2514,8 @@ usually broken, for example a `tsc` override that prints its usage text. The che
 
 #### `test-first`: lint
 
-The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`.
+The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`. The Ruby pack has no lint rules of
+its own, so only the common text rules run on Ruby tests.
 
 - A replaced lint check runs its replacement command for the changed tests. The always-on common rules still run in
   process.
@@ -3706,7 +3707,7 @@ which mutants run.
 
 The shipped Rust pack selects in shadow mode. Its steps drop the relational flips that cross the boundary (such as
 `lt-to-gte` and `lt-to-gt`), `integer-minus-one` and `integer-to-zero`. They prune a negated condition that has a kept
-equality twin and keep one mutant per line, with no cap. The shipped TypeScript pack does not select. The
+equality twin and keep one mutant per line, with no cap. The shipped TypeScript and Ruby packs do not select. The
 [`select` vectors](../conformance/vectors/mutator/select.jsonl) pin the steps in both modes.
 
 #### Mutation: related tests
@@ -4474,9 +4475,10 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
 - At least one test file was added.
 - No test file is a symbolic link or resolves outside the repository.
 - Each added file is named like a test. For a pack with `mutation.addedTestNames`, the name matches those globs, such as
-  the TypeScript pack's `*.test.*` and `*.spec.*`. For other packs, the pack's `testFiles` match the file.
+  the TypeScript pack's `*.test.*` and `*.spec.*`, and the Ruby pack's `*_spec.rb` and `*_test.rb`. For other packs, the
+  pack's `testFiles` match the file.
 - No added file sits under a folder that its pack lists in `mutation.addedTestForbiddenDirs`. The TypeScript pack lists
-  `__mocks__`.
+  `__mocks__`. The Ruby pack lists `support`, `factories`, `fixtures` and `helpers`.
 - No added file shares its path without the extension, ignoring ASCII case, with another file. A runner may load it in
   that file's place.
 
@@ -4626,7 +4628,8 @@ The repository setting `mutation.workers` in `.adlc/config.json` at the run base
 Workers in copies run only when all of these hold:
 
 - The setting gives at least 2 workers.
-- The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust pack does not.
+- The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust and Ruby packs do
+  not.
 - The mutant is `pending` and has no recheck plan and no covering tests.
 - At least two such mutants are pending, the machine has at least two cores, and it supports symbolic links.
 
@@ -4790,7 +4793,8 @@ in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
 A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
 and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
-function bodies. So changes only to comments, blank lines, attributes, imports, declarations or signatures hold no code.
+function bodies. The Ruby pack captures statements inside method and block bodies. So changes only to comments, blank
+lines, attributes, imports, declarations or signatures hold no code.
 
 When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
 reports `not-run`:
@@ -8271,7 +8275,7 @@ For requests other than a pull request link selected above, `start` also hands o
 in the main checkout when it has a request and `worktree.mode` is `reuse` or `new`. That hand-off runs before the
 clean-tree check, so uncommitted changes or locally excluded linked worktrees in the main checkout do not stop it.
 When `worktree.mode` is `off` or `ask`, in eval mode, without a request, or when preparing a worktree fails, `start`
-stays here.
+stays here. When preparing a worktree fails and the clean-tree check then refuses, the refusal names the failure.
 
 Except for a pull request link selected above, `start` also hands off a merged branch, with or without a request.
 Its clean-tree check still applies. If the core cannot prepare a worktree, or is in eval mode, a request starts here
@@ -8338,8 +8342,9 @@ it, OpenChamber creates the worktree, and the core creates no managed worktree:
   The move starts from `origin/<default>`. No file is carried; uncommitted changes stay in the session checkout.
   For a merged branch, the move uses the checked commit when `origin/<default>` still points to an older commit.
   If a move fails and there is a request, the agent calls `start` here with the same request and
-  `params.worktreeMoveFailed: true`. The core then skips the hand-off and starts here (checking the merge again for a
-  merged branch).
+  `params.worktreeMoveFailed: true`. On origin's default branch in the main checkout, with `reuse` or `new`, a checkout
+  with uncommitted changes gets a managed worktree, as in "Hand-off of new work". That reply asks for no move. In every
+  other case, the core skips the hand-off and starts here (checking the merge again for a merged branch).
 - **This branch.** The core takes the lock and refuses as in step 1 of "Continuing this branch". It lists the changed
   files: tracked changes, deleted files and untracked files that are not ignored. It records the branch, the commit,
   the request and the time in `adlc-next/moves.json` in the shared git folder. Then it detaches HEAD in the session
@@ -8981,8 +8986,18 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
   not fit.
 - Piped output uses computed cell widths.
 
-**The Phase column.** Phase shows the completed-step percentage, then the step's phase label. An example is
+**The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
 `5% · P4 (Build)`. A stopped run shows `stopped`.
+
+The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
+
+- The part is `elapsed / (elapsed + typical)`. It is a half at the typical time and stays below a whole until the
+  step closes. [`step_part`](../crates/adlc-core/src/dashboard/mod.rs) computes it.
+- `elapsed` is the time since the open step started. The clock runs while the run is working or waiting. In any other
+  state it stops at the last event.
+- `typical` is the median wall time of the step in the repository's run logs, as `stats` gives it. Without such a
+  time it is 10 minutes. The dashboard reads the logs again at most once a minute.
+- A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
 [`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:
@@ -20461,7 +20476,7 @@ A path names a test of test-first only when it is exactly that test's path from 
 no test of test-first counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl) pin
 each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
-The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:
+The shipped Rust, TypeScript and Ruby packs name no format, so they set `test.results` to `null`:
 
 - Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
   source file of a test.
@@ -20469,6 +20484,9 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
   would refuse every repository whose command does not write that file. So the TypeScript pack names runner forms
   instead. The core asks a vitest or jest command for results itself
   ([runner results at `build`](#runner-results-at-build)).
+- RSpec writes no results file without a gem. A Ruby repository can add the `rspec_junit_formatter` gem and opt in to
+  `junit`. That reporter names the spec file in the `file` attribute of each `testcase`. The Ruby pack names no runner
+  form, so the core never asks for results itself.
 
 With no format, `build` proves the tests of test-first from the test command's exit code and from the checks of [tests
 of test-first without a results file](#tests-of-test-first-without-a-results-file). Beyond those checks, a filter or a
@@ -21629,13 +21647,15 @@ A pack may set `versionChecks`: tools that doctor checks with `<program> --versi
 | `fix` | How the reader fixes it. |
 | `minimumMajor` | Optional. The lowest first number of the version. |
 
-The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. Only
+The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby
+pack checks `ruby` and `bundle`. Only
 doctor reads the field; a run never runs these probes.
 
 #### Check outputs
 
 A pack may set `checkOutputs`: exact relative paths that its tools create, with no glob and no `.` or `..` part. The
-Rust pack declares `Cargo.lock`. The core reads the list from all built-in packs.
+Rust pack declares `Cargo.lock`, and the Ruby pack declares `Gemfile.lock`. The core reads the list from all built-in
+packs.
 
 When the core runs a check in the working checkout, it compares the tree before and after. A declared path is a check
 output when all of these hold:
@@ -22785,6 +22805,10 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 `init` fills settings as follows:
 
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
+- A root `Gemfile` detects the Ruby pack. A `Gemfile` names no test runner, so `init` suggests `bundle exec rspec` only
+  when the root holds an `.rspec` file or the `Gemfile` declares a gem whose name starts with `rspec`. Otherwise it
+  suggests no command. The test `a_gemfile_names_a_test_command_only_when_it_shows_rspec` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins this.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package
@@ -23738,9 +23762,12 @@ The built-in model settings equal the settings that `init` writes. Both use one 
 are checked offline against the saved gateway catalogue. An existing `models` section keeps its own roles and strengths;
 new built-in role pins do not override it. The `judge` keeps its preferred endpoint and gateway discovery rules.
 
-The requested DeepSeek defaults for the `correctness` and `contract` reviewers are not active. These roles use the existing
-strength and family rules. The direct-call privacy setting does not establish the provider's data handling or protect all
-harness routes (§7.4).
+The built-in settings and new configurations use `deepseek/deepseek-v4.1-flash-1214` for the `correctness` and `contract`
+reviewers and the `verifier`. Each reviewer has `openai/gpt-6.2-sol` as its named fallback. The family and fallback
+rules still apply (§7.4).
+
+Using the same model for a reviewer and the finding checker weakens their independence. The direct-call privacy setting
+does not protect harness calls or establish the provider's data handling (§7.4).
 
 The eval-only `eval-owner` is not a configurable role. Its model and brief come only from the process-start eval
 config (§7.5). No repository strength or effort override applies to it.

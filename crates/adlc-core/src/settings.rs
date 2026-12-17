@@ -148,117 +148,121 @@ fn definitions() -> Vec<Definition> {
     vec![
         Definition {
             key: "pullRequest.hold",
-            title: "Pull request",
-            meaning: "Stop after certification without opening a pull request.",
+            title: "🚀 Open the pull request",
+            meaning: "When the change passes certification, should the run open the pull request, or stop and leave that to you?",
             default: json!(false),
             options: vec![
                 option(
                     json!(false),
                     "Open pull request",
-                    "Open a pull request after certification.",
+                    "The run opens the pull request as soon as certification passes.",
                 ),
                 option(
                     json!(true),
                     "Hold pull request",
-                    "Finish after certification without a pull request.",
+                    "The run stops after certification. You open the pull request yourself.",
                 ),
             ],
         },
         Definition {
             key: "worktree.mode",
-            title: "Worktree mode",
-            meaning: "Choose where new work should run: in a worktree that adlc-next made, or here.",
+            title: "🌳 Where new runs work",
+            meaning: "Where should a new run make its changes: in a worktree that adlc-next manages, or in this folder?",
             default: json!("reuse"),
             options: vec![
                 option(
                     json!("reuse"),
                     "Reuse",
-                    "Reuse an idle managed worktree, or create one when none is idle.",
+                    "Use an idle managed worktree, or make one when none is free. This folder stays clean.",
                 ),
                 option(
                     json!("new"),
                     "New",
-                    "Create a fresh worktree for each new run.",
+                    "Make a fresh worktree for each run. Each run starts clean, but setup takes longer.",
                 ),
                 option(
                     json!("ask"),
                     "Ask",
-                    "Ask each time whether to use a worktree or work here.",
+                    "Ask me at the start of each run: a worktree, or this folder.",
                 ),
-                option(json!("off"), "Off", "Work in the current working tree."),
+                option(
+                    json!("off"),
+                    "Off",
+                    "Work right here, in the current folder.",
+                ),
             ],
         },
         Definition {
             key: "owner.away",
-            title: "Owner away",
-            meaning: "Take a planning question's recommended answer after this wait. Never approve a plan or answer a handover.",
+            title: "⏰ When you step away",
+            meaning: "When a planning question waits for you, how long until the run takes the recommended answer by itself? It never approves a plan or answers a handover for you.",
             default: json!("off"),
             options: vec![
-                option(json!("off"), "Off", "Wait for the owner."),
+                option(json!("off"), "Off", "Wait for me, however long it takes."),
                 option(
                     json!("5m"),
                     "5 minutes",
-                    "Take the recommendation after 5 minutes.",
+                    "Take the recommended answer after 5 minutes.",
                 ),
                 option(
                     json!("10m"),
                     "10 minutes",
-                    "Take the recommendation after 10 minutes.",
+                    "Take the recommended answer after 10 minutes.",
                 ),
                 option(
                     json!("30m"),
                     "30 minutes",
-                    "Take the recommendation after 30 minutes.",
+                    "Take the recommended answer after 30 minutes.",
                 ),
                 option(
                     json!("1h"),
                     "1 hour",
-                    "Take the recommendation after 1 hour.",
+                    "Take the recommended answer after 1 hour.",
                 ),
             ],
         },
         Definition {
             key: "planReview.team",
-            title: "Plan review",
-            meaning: "Open the plan for team review before approval.",
+            title: "👥 Team review of the plan",
+            meaning: "Should your team review the plan before you approve it?",
             default: json!(false),
             options: vec![
                 option(
                     json!(false),
                     "Off",
-                    "Do not request team review unless the repository enables it.",
+                    "No team review, unless the repository turns it on.",
                 ),
                 option(
                     json!(true),
                     "Team review",
-                    "Open the plan for team review when approval is required.",
+                    "Open the plan for your team to review each time it needs approval.",
                 ),
             ],
         },
         Definition {
             key: "approval.express",
-            title: "Express approval",
-            meaning: "Let the core approve eligible plans without a person.",
+            title: "⚡ Express plan approval",
+            meaning: "May the core approve a low-risk plan by itself, without asking you?",
             default: json!(false),
             options: vec![
-                option(json!(false), "Off", "Do not use the express lane."),
+                option(json!(false), "Off", "Always ask me to approve the plan."),
                 option(
                     json!(true),
                     "Express",
-                    "Use the express lane for plans that meet its risk checks.",
+                    "Approve each plan that passes every risk check, without asking me.",
                 ),
             ],
         },
         Definition {
             key: "review.autofix",
-            title: "Review autofix",
-            meaning: "Choose which confirmed review findings the fixer fixes. The others become follow-ups. A run keeps the level it started with.",
+            title: "🔧 Review fixes",
+            meaning: "Which confirmed review findings should the fixer fix during the run? The others become follow-ups. A run keeps the level it started with.",
             default: json!("medium"),
             options: vec![
                 option(
                     json!("high"),
                     "High",
-                    "Fix high and critical findings. Medium and low findings become follow-ups.",
+                    "Fix critical and high findings. Medium and low findings become follow-ups.",
                 ),
                 option(
                     json!("medium"),
@@ -268,42 +272,46 @@ fn definitions() -> Vec<Definition> {
                 option(
                     json!("low"),
                     "Low",
-                    "Check and fix every confirmed finding, also low ones.",
+                    "Fix every confirmed finding, low ones too.",
                 ),
             ],
         },
         Definition {
             key: "pullRequest.draft",
-            title: "Draft pull request",
-            meaning: "Leave the pull request as a draft after certification.",
+            title: "📝 Draft or ready",
+            meaning: "When the run ends, should the pull request be ready for review, or stay a draft?",
             default: json!(false),
             options: vec![
                 option(
                     json!(false),
                     "Ready",
-                    "Leave the pull request ready for review.",
+                    "Mark the pull request ready for review, so that the reviewers get a notification.",
                 ),
-                option(json!(true), "Draft", "Leave the pull request as a draft."),
+                option(
+                    json!(true),
+                    "Draft",
+                    "Keep the pull request a draft. You mark it ready yourself.",
+                ),
             ],
         },
         Definition {
             key: "pullRequest.issueComment",
-            title: "Issue comment",
-            meaning: "After the pull request opens, comment on the named GitHub or Linear issue where the build differs from what the issue states.",
+            title: "💬 Comment on the issue",
+            meaning: "After the pull request opens, should the run comment on the named GitHub or Linear issue where the build differs from what the issue asked for?",
             default: json!(false),
             options: vec![
                 option(json!(false), "Off", "Post no comment on the issue."),
                 option(
                     json!(true),
                     "Comment",
-                    "List on the issue what the build does differently from it.",
+                    "List on the issue each thing that the build does differently from it.",
                 ),
             ],
         },
         Definition {
             key: "pullRequest.artifacts",
-            title: "Pull request artifacts",
-            meaning: "Choose how often a run publishes the run report and the architecture tour on the pull request's Artifacts tab. Unset, the repository's setting applies.",
+            title: "📦 Run report and tour",
+            meaning: "How often should a run publish the run report and the architecture tour on the pull request's Artifacts tab? Unset, the repository's setting applies.",
             default: json!("off"),
             options: vec![
                 option(json!("off"), "○○○ Off", "Publish no pull request artifact."),
@@ -326,8 +334,8 @@ fn definitions() -> Vec<Definition> {
         },
         Definition {
             key: "planReview.diagram",
-            title: "Plan diagram",
-            meaning: "Choose how often the agent draws an architecture diagram of the planned change in the chat, after the plan and before you approve it. Unset, the repository's setting applies.",
+            title: "🗺️ Plan diagram",
+            meaning: "How often should the agent draw an architecture diagram of the planned change in the chat, before you approve the plan? Unset, the repository's setting applies.",
             default: json!("off"),
             options: vec![
                 option(json!("off"), "○○○ Off", "Draw no plan diagram."),
@@ -350,14 +358,14 @@ fn definitions() -> Vec<Definition> {
         },
         Definition {
             key: "pullRequest.description",
-            title: "Earlier pull request description",
-            meaning: "Choose what a run does with the description of a pull request that the branch already had. The core always adds its own footer block.",
+            title: "📄 Existing PR description",
+            meaning: "When the branch already has a pull request, what should the run do with its description? The run always adds its own footer block.",
             default: json!("ask"),
             options: vec![
                 option(
                     json!("ask"),
                     "Ask",
-                    "Ask with the planning questions in each run that finds one.",
+                    "Ask me with the planning questions, in each run that finds one.",
                 ),
                 option(
                     json!("update"),
@@ -373,82 +381,82 @@ fn definitions() -> Vec<Definition> {
         },
         text(
             "pullRequest.titleRule",
-            "Pull request title rule",
-            "Type a rule for pull request titles. Commit subjects keep the conventional commit form. An empty answer clears it.",
+            "✏️ PR title rule",
+            "Type a rule for pull request titles, for example \"Start the summary with a verb\". Commit subjects keep the conventional commit form. An empty answer clears it.",
         ),
         text(
             "pullRequest.descriptionRule",
-            "Pull request description rule",
-            "Type a rule for pull request descriptions. It never removes a heading of the repository's template. An empty answer clears it.",
+            "🧾 PR description rule",
+            "Type a rule for pull request descriptions, for example \"Lead with the user\". It never removes a heading of the repository's template. An empty answer clears it.",
         ),
         text(
             "branch.nameRule",
-            "Branch name rule",
+            "🌿 Branch name rule",
             "Type a rule for branch names. It is saved but does not name branches yet. An empty answer clears it.",
         ),
         Definition {
             default: json!(DEFAULT_SESSION_TITLE_RULE),
             ..text(
                 "session.titleRule",
-                "Session title rule",
-                "Type a label template using {label}, {request}, {repo} or {run}. An empty answer turns off automatic session titles.",
+                "🏷️ Session title",
+                "Type a label template for the session title, using {label}, {request}, {repo} or {run}, for example \"{repo}: {label}\". An empty answer turns off automatic session titles.",
             )
         },
         Definition {
             default: json!(DEFAULT_TASK_NAME_RULE),
             ..text(
                 "task.nameRule",
-                "Worktree task name rule",
-                "Type a label template for the OpenChamber worktree task using {label}, {request}, {repo} or {run}. An empty answer turns off automatic task names.",
+                "📌 Worktree task name",
+                "Type a label template for the OpenChamber worktree task, using {label}, {request}, {repo} or {run}. An empty answer turns automatic task names off.",
             )
         },
         Definition {
             key: "questions.level",
-            title: "Planning questions",
-            meaning: "Choose which choices the planner asks about.",
+            title: "🙋 Planning questions",
+            meaning: "Which choices should the planner ask you about before it writes the spec?",
             default: json!("default"),
             options: vec![
                 option(
                     json!("default"),
                     "Default",
-                    "Use the usual planning questions.",
+                    "Ask the usual planning questions.",
                 ),
                 option(
                     json!("close-calls"),
                     "Close calls",
-                    "Ask only when there is no clear recommended answer.",
+                    "Ask only when there is no clear recommended answer. The spec records the other choices.",
                 ),
                 option(
                     json!("every-choice"),
                     "Every choice",
-                    "Ask about each choice the spec makes.",
+                    "Ask about each choice that the spec makes.",
                 ),
             ],
         },
         Definition {
             key: "notify.waiting",
-            title: "Waiting notifications",
-            meaning: "Get one notification when the run starts waiting for you and one when it finishes.",
+            title: "🔔 Waiting notifications",
+            meaning: "Should you get a notification when the run starts waiting for you, and one when it finishes?",
             default: json!(false),
             options: vec![
-                option(json!(false), "Off", "Do not send waiting notifications."),
+                option(json!(false), "Off", "Send no notifications."),
                 option(
                     json!(true),
                     "On",
-                    "Send one notification when the run starts waiting for you and one when it finishes.",
+                    "Notify me once when the run starts waiting for me, and once when it finishes.",
                 ),
             ],
         },
         Definition {
             key: "humanGates.level",
-            title: "Personal human gate level",
-            meaning: "The level that your standing grant carries. Without a standing grant, it loosens no gate.",
+            title: "🛂 Standing grant level",
+            meaning: "Which gate level should your standing grants carry? Without a standing grant, this opens no gate.",
             default: json!("off"),
             options: vec![
                 option(
                     json!("off"),
                     "Off",
-                    "Standing grants carry no personal level; the repository level applies.",
+                    "Standing grants carry no level of their own. The repository level applies.",
                 ),
                 option(
                     json!("strict"),
@@ -469,6 +477,7 @@ fn definitions() -> Vec<Definition> {
         },
     ]
 }
+
 /// The setting keys, for shell completion.
 pub(crate) fn keys() -> Vec<String> {
     definitions().iter().map(|d| d.key.to_string()).collect()

@@ -101,6 +101,7 @@ fn snapshot() -> Dashboard {
                 folder: None,
                 open: None,
                 branch_url: None,
+                step_part: 0,
             }
         })
         .collect();

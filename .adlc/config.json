@@ -92,6 +92,11 @@
       "mid": ["anthropic/claude-sonnet-5.5", "openai/gpt-6.2-sol"],
       "frontier": "anthropic/claude-opus-5.5"
     },
+    "roles": {
+      "reviewer.correctness": {"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"},
+      "reviewer.contract": {"model": "deepseek/deepseek-v4.1-flash-1214", "fallback": "openai/gpt-6.2-sol"},
+      "verifier": "deepseek/deepseek-v4.1-flash-1214"
+    },
     "virtualFamilies": []
   }
 }

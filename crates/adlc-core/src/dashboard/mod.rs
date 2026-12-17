@@ -30,6 +30,10 @@ pub const IDLE_AFTER: u64 = 5 * 60 * 1000;
 pub const STALL_AFTER: u64 = 30 * 60 * 1000;
 pub const ABANDON_AFTER: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const DONE_AFTER: u64 = 24 * 60 * 60 * 1000;
+/// The time an open step takes when no earlier run of the repository has finished it.
+pub const STEP_TYPICAL: u64 = 10 * 60 * 1000;
+/// How long the dashboard keeps the step times that it reads from a repository's logs.
+const STEP_TIMES_KEPT: u64 = 60 * 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -148,6 +152,10 @@ pub struct Row {
     /// The branch's page on the repository's GitHub origin. Only the live view and the table use it.
     #[serde(skip)]
     pub branch_url: Option<String>,
+    /// The estimated part of the open step that is done, in thousandths: see [`step_part`].
+    /// Only the live view and the table use it.
+    #[serde(skip)]
+    pub step_part: u16,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -330,8 +338,9 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
             name,
             common_dir: common,
         };
-        // Read the origin once per repository, and only when it has a row.
+        // Read the origin and the step times once per repository, and only when it has a row.
         let mut origin: Option<Option<String>> = None;
+        let mut typical: Option<BTreeMap<String, u64>> = None;
         if repo.found
             && let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir))
         {
@@ -367,6 +376,14 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                                 .as_deref()
                                 .zip(row.branch.as_deref())
                                 .map(|(slug, branch)| branch_url(slug, branch));
+                            if row.state != State::Done && row.progress.done < row.progress.total {
+                                let typical = typical
+                                    .get_or_insert_with(|| step_times(&repo.common_dir, now));
+                                let id = row.step.as_ref().map(|step| step.id.as_str());
+                                let elapsed = step_elapsed(row.state, &row.times, now);
+                                row.step_part =
+                                    step_part(elapsed, id.and_then(|id| typical.get(id)).copied());
+                            }
                             rows.push(row);
                         }
                     }
@@ -420,6 +437,58 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
         hidden,
         runs,
     })
+}
+
+/// The time the open step has run. The clock runs while the run works or waits. In every
+/// other state it stops at the last event, so a stalled run does not seem to move.
+pub fn step_elapsed(state: State, times: &Times, now: u64) -> u64 {
+    if times.step_since == 0 {
+        return 0;
+    }
+    let end = match state {
+        State::Working | State::Waiting => now,
+        _ => times.last_event,
+    };
+    end.saturating_sub(times.step_since)
+}
+
+/// The estimated part of the open step that is done, in thousandths, after `elapsed`
+/// milliseconds. `typical` is the median time of the step in earlier runs, else
+/// [`STEP_TYPICAL`]. The part is `elapsed / (elapsed + typical)`: it rises fastest at the
+/// start, is a half at the typical time, and stays below a whole until the step closes.
+pub fn step_part(elapsed: u64, typical: Option<u64>) -> u16 {
+    let typical = u128::from(typical.filter(|ms| *ms > 0).unwrap_or(STEP_TYPICAL));
+    let elapsed = u128::from(elapsed);
+    let part = elapsed * 1000 / (elapsed + typical);
+    u16::try_from(part.min(999)).unwrap_or(999)
+}
+
+/// The median time of each step in the finished visits of the repository's runs. A
+/// repository whose logs cannot be read has none. The live view collects every few seconds,
+/// so the times are kept for [`STEP_TIMES_KEPT`].
+fn step_times(common_dir: &Path, now: u64) -> BTreeMap<String, u64> {
+    type Kept = BTreeMap<PathBuf, (u64, BTreeMap<String, u64>)>;
+    static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(BTreeMap::new());
+    let mut kept = KEPT
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, times)) = kept.get(common_dir)
+        && *at <= now
+        && now - *at < STEP_TIMES_KEPT
+    {
+        return times.clone();
+    }
+    let times: BTreeMap<String, u64> = crate::stats::read_logs(common_dir)
+        .map(|logs| {
+            crate::stats::step_times(&logs)
+                .0
+                .into_iter()
+                .filter_map(|row| Some((row.step, row.wall_p50_ms?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    kept.insert(common_dir.to_path_buf(), (now, times.clone()));
+    times
 }
 
 fn state_file_is_old(dir: &Path, now: u64) -> bool {
@@ -588,6 +657,7 @@ pub(crate) fn row(
         folder,
         open,
         branch_url: None,
+        step_part: 0,
     })
 }
 
@@ -625,6 +695,7 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         folder: None,
         open: None,
         branch_url: None,
+        step_part: 0,
     }
 }
 
