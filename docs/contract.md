@@ -3327,6 +3327,9 @@ path decides (see "Mutation: switched build"). The switched build never uses the
 
 - The step runs no classic baseline if the change has no mutants. It still saves the skipped files, unmatched lines
   and any `noMutants` reason.
+- A call with a new cache key first looks for the test run of the last passing build (see "Mutation: the build's
+  test run as the classic baseline"). When one matches, that run is the classic baseline, and the rules below about
+  when it runs do not apply.
 - When no pack of the change has a switch form, the classic baseline runs after mutant generation on a call with a
   new cache key.
 - Otherwise it runs after the stages of the switched build, before the coverage measurement, when any of these holds:
@@ -3375,6 +3378,28 @@ So a call whose switched build decides every mutant runs no classic baseline. Th
 [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `a_classic_mutant_gets_the_limit_that_before_classic_sets` in
 [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
+
+#### Mutation: the build's test run as the classic baseline
+
+The first `done` call of a new cache key can use the test run of the last passing build as its classic baseline. Then
+the step does not run the selected test command again on the same tree.
+
+- Build keeps each plain test command that passed at its first try in `build-baseline.json` in the run folder. A plain
+  command is one that the core did not ask for a results file. The record holds the command, its time as
+  `baselineMs`, and the passed tests that the failed-test line of "Mutation: stopping at the first failed test" names.
+- Build keeps the record only when it passes and its commands left the tree as they found it. Every build check
+  removes the record first. A command that passed only on a rerun is never kept.
+- The record holds the binary, the run base, and a digest of the changed files with their bytes and modes.
+  Mutation uses a kept run only when all three are the same now and the kept command equals the selected test
+  command. Anything else, such as an added test or a new binary, runs the classic baseline as before.
+- The kept passed tests stop a mutant early only when the record names the same failed-test line as the step.
+  Otherwise the baseline has no passed tests, and no mutant stops early.
+- The kept time sets the per-mutant limit, as a classic baseline that ran in the step would. `result.json` saves
+  it as `baselineMs` under the key with `"baselineFromBuild": true`, so later calls of the key reuse it.
+- A record that cannot be read, is not a regular file or has another `schema` gives nothing.
+
+`the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 
 #### Mutation: saved baselines
 
@@ -23856,6 +23881,8 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 - Replacing a build cache cannot skip build checks for a different tree.
 - `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
   and config (§11.1, "Static checks beside build's tests").
+- `build-baseline.json` is a cache of the same kind. A kept test run can stand in for the classic mutation baseline
+  only for the same binary, run base, tree and command ("Mutation: the build's test run as the classic baseline").
 
 `check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
 people, not statement evidence, and no check reads it.
