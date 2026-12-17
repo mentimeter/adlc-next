@@ -968,7 +968,7 @@ fn format_output_names(output: &str, file: &str, absolute: &str) -> bool {
 }
 
 /// Pretty compiler output can color the path, location and error separately.
-fn strip_colors(output: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn strip_colors(output: &str) -> std::borrow::Cow<'_, str> {
     if !output.contains("\x1b[") {
         return std::borrow::Cow::Borrowed(output);
     }
@@ -1205,6 +1205,11 @@ enum CheckSource {
     },
     /// A command that a rule pack runs, as the run base's config sets it.
     RulePack,
+    /// A check of the repository's own (contract §11.1, "Repository checks"). `files` are
+    /// the changed paths that made it run and that still exist, for `{files}`.
+    Repository {
+        files: Vec<String>,
+    },
 }
 
 struct CheckCommand {
@@ -1271,15 +1276,61 @@ impl CheckCommand {
             }
             CheckSource::RulePack => command::run(ctx.top, command, &limits)
                 .map_err(|error| setup::program(error, None, label, true)),
+            CheckSource::Repository { files } => {
+                command::run_args(ctx.top, command, files, &limits)
+                    .map_err(|error| setup::program(error, None, label, true))
+            }
         }?;
         setup::failed_output(
             ctx.top,
             &ran,
             &limits,
             label,
-            matches!(source, CheckSource::Static { .. } | CheckSource::RulePack),
+            matches!(
+                source,
+                CheckSource::Static { .. } | CheckSource::RulePack | CheckSource::Repository { .. }
+            ),
         )?;
         Ok(ran)
+    }
+
+    /// Runs a static or repository check once more in `tree`, an export of the run base,
+    /// with the files that exist there (contract §6, "Static checks that failed on the
+    /// base"). `None` for any other check.
+    fn run_on_base(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+        tree: &Path,
+    ) -> Option<(String, Result<command::Ran, PackError>)> {
+        let (planned, files) = match &self.source {
+            CheckSource::Static {
+                pack,
+                shipped: true,
+                files,
+            } => (Some(*pack), files),
+            CheckSource::Static { files, .. } | CheckSource::Repository { files } => (None, files),
+            _ => return None,
+        };
+        let files: Vec<String> = files
+            .iter()
+            .filter(|file| tree.join(file).is_file())
+            .cloned()
+            .collect();
+        let id = format!("{}-base", self.id);
+        let ran = limits(ctx, step, &id).and_then(|limits| match planned {
+            Some(pack) => setup::run_planned(
+                tree,
+                pack,
+                &self.label,
+                &self.command,
+                &files,
+                true,
+                &limits,
+            ),
+            None => command::run_args(tree, &self.command, &files, &limits),
+        });
+        Some((id, ran))
     }
 }
 
@@ -1693,7 +1744,13 @@ fn flaky_log(ctx: &Ctx, step: &str, id: &str, ran: &command::Ran) -> String {
 /// The whole output of a check from its log, or its tail when the log is missing or cut at
 /// its size limit.
 fn full_output(ctx: &Ctx, step: &str, check: &CheckCommand, ran: &command::Ran) -> String {
-    std::fs::read(log_path(ctx, step, &check.id))
+    output_of(ctx, step, &check.id, ran)
+}
+
+/// The whole output of command `id` from its log, or its tail when the log is missing or
+/// cut at its size limit.
+fn output_of(ctx: &Ctx, step: &str, id: &str, ran: &command::Ran) -> String {
+    std::fs::read(log_path(ctx, step, id))
         .ok()
         .filter(|bytes| bytes.len() < command::LOG_BYTES)
         .map_or_else(
@@ -1750,6 +1807,11 @@ fn run_checks_with(
     // failed only in such tests (contract §6, "Tests that failed before the change").
     let mut before_change: Vec<String> = Vec::new();
     let mut only_before = true;
+    // The static checks that failed the same way on the run base, and whether every failed
+    // command did (contract §6, "Static checks that failed on the base").
+    let mut on_base: Vec<String> = Vec::new();
+    let mut only_on_base = step == "static-checks";
+    let mut base_tree = None;
     for check in checks {
         let CheckCommand { label, command, .. } = &check;
         let appendix = matches!(check.source, CheckSource::Appendix);
@@ -1927,6 +1989,11 @@ fn run_checks_with(
                     failure.push_str(&unclassified_text(&unclassified));
                 }
                 failures.push(failure);
+                if only_on_base && failed_on_base(ctx, step, &check, &ran, &mut base_tree) {
+                    on_base.push(label.clone());
+                } else {
+                    only_on_base = false;
+                }
             }
             Err(mut e) if e.kind == crate::ErrorKind::Setup => {
                 if matches!(step, "review" | "second-opinion") {
@@ -1943,6 +2010,7 @@ fn run_checks_with(
             }
             Err(e) => {
                 only_before = false;
+                only_on_base = false;
                 if let Some(cause) = e.cause {
                     crate::trace::cause(cause);
                 }
@@ -2014,9 +2082,24 @@ fn run_checks_with(
             backticked(&before_change)
         ));
         Err(PackError::new(failures.join("\n"), BEFORE_CHANGE_NEXT).with_cause(BEFORE_CHANGE_CAUSE))
+    } else if only_on_base
+        && on_base.len() == failures.len()
+        && timed_out.is_empty()
+        && skipped.is_empty()
+        && setup_error.is_none()
+    {
+        // The builder cannot fix a check that fails the same way without the change, so
+        // the owner decides at once and no try is spent. The check still fails.
+        failures.push(format!(
+            "{} also {} on the run base, before the change, with the same failure lines. The change did not cause {}.",
+            on_base.join(", "),
+            if on_base.len() == 1 { "fails" } else { "fail" },
+            if on_base.len() == 1 { "this failure" } else { "these failures" },
+        ));
+        Err(PackError::new(failures.join("\n"), STATIC_BASE_NEXT).with_cause(STATIC_BASE_CAUSE))
     } else {
         let mut next = if step == "static-checks" {
-            "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done."
+            STATIC_CHECKS_NEXT
         } else {
             "Dispatch the builder to fix every failed check, then call done. The core runs every check itself."
         }.to_owned();
@@ -2046,6 +2129,74 @@ fn run_checks_with(
 pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
 const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
 const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
+
+/// The next action of a `static-checks` refusal that the builder can fix.
+const STATIC_CHECKS_NEXT: &str = "Dispatch the builder to fix every failed check. For missing tools, install them as the pack's README (packs/<id>/README.md in the adlc repository) says, or replace the command under staticChecks in .adlc/config.json before restarting the run. Then call done.";
+
+/// A failure that the builder can fix joined a refusal of checks that fail on the run base,
+/// so the builder fixes it first and no owner is asked.
+fn not_only_on_base(error: &mut PackError) {
+    if error.cause == Some(STATIC_BASE_CAUSE) {
+        error.cause = None;
+        error.next = STATIC_CHECKS_NEXT.into();
+    }
+}
+
+/// The trace cause of a `static-checks` refusal whose only failures are static checks that
+/// fail the same way on the run base (contract §6, "Static checks that failed on the
+/// base"). The core then asks the owner at once and adds no try.
+pub const STATIC_BASE_CAUSE: &str = "static-check-failed-on-base";
+const STATIC_BASE_NEXT: &str = "Do not change code for this: the change did not cause these failures. Fix them on the base branch in a separate pull request, or fix this machine or its setup when that is the cause. No answer skips a check: static-checks passes only when every static check passes.";
+
+/// Whether a static check that failed at `static-checks` fails the same way on the run
+/// base (contract §6, "Static checks that failed on the base"). `tree` holds the export of
+/// the run base, made at the first call, or `None` when the export failed.
+fn failed_on_base(
+    ctx: &Ctx,
+    step: &str,
+    check: &CheckCommand,
+    ran: &command::Ran,
+    tree: &mut Option<Option<crate::base_proof::BaseExport>>,
+) -> bool {
+    let failed = |exit: Exit| matches!(exit, Exit::Code(code) if code != 0);
+    if step != "static-checks"
+        || !failed(ran.exit)
+        || !matches!(
+            check.source,
+            CheckSource::Static { .. } | CheckSource::Repository { .. }
+        )
+    {
+        return false;
+    }
+    let tree = tree.get_or_insert_with(|| {
+        let base = changes::base(ctx.run_dir).ok()?;
+        let base = crate::base_proof::resolve_commit(ctx.top, &base).ok()?;
+        let head = crate::base_proof::resolve_commit(ctx.top, "HEAD").ok()?;
+        crate::base_proof::BaseExport::new(ctx.top, &base, &head, &[]).ok()
+    });
+    let Some(tree) = tree else {
+        return false;
+    };
+    let path = tree.path();
+    let Some((id, Ok(base_ran))) = check.run_on_base(ctx, step, &path) else {
+        return false;
+    };
+    if !failed(base_ran.exit) {
+        return false;
+    }
+    let roots = |dir: &Path| -> Vec<String> {
+        let mut roots = vec![dir.to_string_lossy().into_owned()];
+        if let Ok(real) = dir.canonicalize() {
+            roots.push(real.to_string_lossy().into_owned());
+        }
+        roots
+    };
+    let (top_roots, base_roots) = (roots(ctx.top), roots(&path));
+    let branch = crate::static_base::failure_lines(&full_output(ctx, step, check, ran), &top_roots);
+    let base =
+        crate::static_base::failure_lines(&output_of(ctx, step, &id, &base_ran), &base_roots);
+    crate::static_base::same_on_base(&branch, &base)
+}
 
 /// The trace cause of a `build` refusal whose only failures are tests that failed at
 /// `test-first` too and that are not the run's own (contract §6, "Tests that failed before
@@ -3436,6 +3587,26 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         reused.push(pass.clone());
         false
     });
+    // The repository's own checks run only here, from the run's config (§11.1).
+    for repository in config::repository_checks(ctx.top, config::At::Run(ctx.run_dir))? {
+        let matching = repository.matching(&changed.paths);
+        if matching.is_empty() {
+            continue;
+        }
+        let key = repository.key();
+        plan.checks.push(CheckCommand {
+            id: key.replace('/', "-"),
+            label: format!("Static check `{key}`"),
+            command: repository.command,
+            source: CheckSource::Repository {
+                files: matching
+                    .into_iter()
+                    .filter(|path| ctx.top.join(path).is_file())
+                    .cloned()
+                    .collect(),
+            },
+        });
+    }
     // The opt-in storybook pack runs only here, with the settings of the run base (§11.2).
     let stories = crate::storybook::at_base(ctx.top, &base)?.and_then(|settings| {
         let stories = crate::storybook::plan(ctx.top, &settings, &changed.paths);
@@ -3455,6 +3626,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         crate::trace::cause("static-check-failed");
         match &mut result {
             Err(error) => {
+                not_only_on_base(error);
                 error.message.push_str(&format!("\n{message}"));
                 if error.kind == crate::ErrorKind::Setup {
                     error.kind = crate::ErrorKind::Other;
@@ -3491,6 +3663,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         };
         match &mut result {
             Err(error) => {
+                not_only_on_base(error);
                 error.message.push_str(&format!("\n{message}"));
                 if error.kind == crate::ErrorKind::Setup {
                     error.kind = crate::ErrorKind::Other;

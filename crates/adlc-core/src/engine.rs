@@ -1095,6 +1095,12 @@ impl Engine {
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
+            "static-checks" if adlc_packs::trace::noted(adlc_packs::steps::STATIC_BASE_CAUSE) => {
+                Some((
+                    "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
+                    "the agent calls done again, and the core runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                ))
+            }
             "mutation" if adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some((
                 "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
                 "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged. The next pause comes when the run takes one more limit beyond the estimate.",
@@ -3048,40 +3054,66 @@ mod tests {
         ))
     }
 
+    fn static_check_fails_on_the_base(_: &CheckCtx) -> Outcome {
+        adlc_packs::trace::cause("static-check-failed");
+        adlc_packs::trace::cause(adlc_packs::steps::STATIC_BASE_CAUSE);
+        Outcome::Refused(Refusal::new(
+            "not-ready",
+            "Static check `repository/owners` (`./check-owners`) failed with exit code 1.\nStatic check `repository/owners` also fails on the run base, before the change, with the same failure lines.",
+            "Do not change code for this: the change did not cause these failures.",
+        ))
+    }
+
     #[test]
-    fn a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try() {
-        type Row = (&'static str, fn(&CheckCtx) -> Outcome, &'static str);
-        let rows: [Row; 2] = [
+    fn a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try() {
+        type Row = (
+            &'static str,
+            &'static str,
+            fn(&CheckCtx) -> Outcome,
+            &'static str,
+        );
+        let rows: [Row; 3] = [
             (
                 "build-test-timeout",
+                "build",
                 build_times_out,
                 "stopped at its time limit",
             ),
             (
                 "build-failed-before-change",
+                "build",
                 build_fails_before_the_change,
                 "`lock::tests::free`",
             ),
+            (
+                "static-check-failed-on-base",
+                "static-checks",
+                static_check_fails_on_the_base,
+                "`repository/owners`",
+            ),
         ];
-        for (name, check, named) in rows {
+        for (name, step, check, named) in rows {
             let top = temp_repo(name);
-            let engine = custom_step(&top, "build", check);
+            let engine = custom_step(&top, step, check);
             let started = ask(&engine, "start", json!({"request":"Synthetic request"}));
             let run = started["run"].as_str().unwrap().to_string();
             let repo = git::discover(&top).unwrap();
             let reply = ask(&engine, "done", json!({}));
             assert_eq!(reply["refusal"]["code"], "not-ready", "{name}: {reply}");
             let next = reply["refusal"]["next"].as_str().unwrap();
-            assert!(next.contains("answer handover-build"), "{name}: {next}");
+            assert!(
+                next.contains(&format!("answer {HANDOVER_PREFIX}{step}")),
+                "{name}: {next}"
+            );
             assert!(!next.contains("fix every failed check"), "{name}: {next}");
             let st = state::load(&repo.common_dir, &run).unwrap();
-            assert_eq!(st.flail.get("build").copied().unwrap_or(0), 0, "{name}");
+            assert_eq!(st.flail.get(step).copied().unwrap_or(0), 0, "{name}");
             assert_eq!(st.waiting_for, WaitingFor::Owner, "{name}");
             let question = st
                 .questions
                 .iter()
-                .find(|q| q.id == format!("{HANDOVER_PREFIX}build"))
-                .expect("the build handover is open");
+                .find(|q| q.id == format!("{HANDOVER_PREFIX}{step}"))
+                .expect("the handover is open");
             assert_eq!(question.options, ["retry", "stop"], "{name}");
             assert!(question.text.contains(named), "{name}: {}", question.text);
             let again = ask(&engine, "done", json!({}));

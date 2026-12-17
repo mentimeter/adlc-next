@@ -121,6 +121,156 @@ pub fn static_checks_from(
     Ok(commands)
 }
 
+/// The pack id in the key `repository/<name>` of a repository check.
+pub const REPOSITORY_CHECK_PACK: &str = "repository";
+/// The most entries that `repositoryChecks` may hold.
+const REPOSITORY_CHECKS: usize = 32;
+/// The longest name of a repository check.
+const REPOSITORY_CHECK_NAME_BYTES: usize = 64;
+
+/// A check of the repository's own, from `.adlc/config.json` `repositoryChecks` (contract
+/// §11.1, "Repository checks").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryCheck {
+    pub name: String,
+    pub command: String,
+    /// The path globs of which a changed path must match one. `None` runs the check for
+    /// every change.
+    pub paths: Option<Vec<String>>,
+}
+
+impl RepositoryCheck {
+    /// `repository/<name>`.
+    pub fn key(&self) -> String {
+        format!("{REPOSITORY_CHECK_PACK}/{}", self.name)
+    }
+
+    /// The changed paths that make the check run: all of them without `paths`, or the
+    /// ones that match. Run data never counts. Empty means the check does not run.
+    pub fn matching<'a>(&self, changed: &'a [String]) -> Vec<&'a String> {
+        changed
+            .iter()
+            .filter(|path| !adlc_signals::ignored(path))
+            .filter(|path| {
+                self.paths
+                    .as_ref()
+                    .is_none_or(|globs| adlc_paths::glob::any_match(globs, path))
+            })
+            .collect()
+    }
+}
+
+/// The repository checks of the config at `at`. A missing file holds none.
+pub fn repository_checks(top: &Path, at: At<'_>) -> Result<Vec<RepositoryCheck>, PackError> {
+    match config_text(top, at) {
+        Ok(Some(text)) => repository_checks_from(&text),
+        Ok(None) => Ok(Vec::new()),
+        Err(e) => Err(repository_check_error(format!(
+            "Cannot read the file: {e}."
+        ))),
+    }
+}
+
+fn repository_check_error(message: String) -> PackError {
+    PackError::new(
+        format!(".adlc/config.json: {message}"),
+        format!(
+            "Set repositoryChecks to a list of at most {REPOSITORY_CHECKS} {{name, command}} entries, each with an optional nonempty paths list of relative path globs, then call done."
+        ),
+    )
+}
+
+/// Read `repositoryChecks` from config bytes already read by the caller.
+pub fn repository_checks_from(text: &str) -> Result<Vec<RepositoryCheck>, PackError> {
+    let error = repository_check_error;
+    let value: Value =
+        serde_json::from_str(text).map_err(|e| error(format!("Invalid JSON: {e}.")))?;
+    let Some(list) = value
+        .as_object()
+        .ok_or_else(|| error("Expected an object.".into()))?
+        .get("repositoryChecks")
+    else {
+        return Ok(Vec::new());
+    };
+    let list = list
+        .as_array()
+        .filter(|list| list.len() <= REPOSITORY_CHECKS)
+        .ok_or_else(|| {
+            error(format!(
+                "repositoryChecks must be a list of at most {REPOSITORY_CHECKS} entries."
+            ))
+        })?;
+    let mut checks: Vec<RepositoryCheck> = Vec::new();
+    for (index, entry) in list.iter().enumerate() {
+        let field = format!("repositoryChecks[{index}]");
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| error(format!("{field} must be an object.")))?;
+        if let Some(key) = entry
+            .keys()
+            .find(|key| !["name", "command", "paths"].contains(&key.as_str()))
+        {
+            return Err(error(format!(
+                "Unknown {field}.{key}; an entry accepts only name, command and paths."
+            )));
+        }
+        let name = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= REPOSITORY_CHECK_NAME_BYTES
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .ok_or_else(|| {
+                error(format!(
+                    "{field}.name must be 1 to {REPOSITORY_CHECK_NAME_BYTES} ASCII letters, digits, `-` or `_`."
+                ))
+            })?;
+        if checks.iter().any(|check| check.name == name) {
+            return Err(error(format!("{field}.name repeats the name `{name}`.")));
+        }
+        let command = entry
+            .get("command")
+            .and_then(Value::as_str)
+            .filter(|command| !command.trim().is_empty())
+            .ok_or_else(|| error(format!("{field}.command must be a nonempty string.")))?;
+        let paths = match entry.get("paths") {
+            None => None,
+            Some(paths) => {
+                let paths = paths
+                    .as_array()
+                    .filter(|paths| !paths.is_empty())
+                    .ok_or_else(|| {
+                        error(format!(
+                            "{field}.paths must be a nonempty list of relative path globs."
+                        ))
+                    })?;
+                let globs = paths
+                    .iter()
+                    .map(|path| {
+                        let path = path.as_str().ok_or_else(|| {
+                            error(format!("{field}.paths must contain relative path globs."))
+                        })?;
+                        adlc_paths::config::relative_pattern(path)
+                            .map_err(|e| error(format!("{field}.paths: {e}")))?;
+                        Ok(path.to_owned())
+                    })
+                    .collect::<Result<Vec<_>, PackError>>()?;
+                Some(globs)
+            }
+        };
+        checks.push(RepositoryCheck {
+            name: name.to_owned(),
+            command: command.to_owned(),
+            paths,
+        });
+    }
+    Ok(checks)
+}
+
 /// The per-test result formats that the repository turns on, by pack id.
 /// A missing file or setting turns on none.
 pub fn test_results(
@@ -237,6 +387,12 @@ pub fn check_test_settings(text: &str) -> Result<(), PackError> {
                 }
             }
         }
+    }
+    for (index, repository) in repository_checks_from(text)?.iter().enumerate() {
+        check(
+            &format!("repositoryChecks[{index}].command"),
+            &repository.command,
+        )?;
     }
     if let Ok(packs) = crate::manifest::builtin() {
         test_results_from(text, packs)?;
