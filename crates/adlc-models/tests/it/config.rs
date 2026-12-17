@@ -64,6 +64,7 @@ fn builtin_equals_default_models() {
         assert_eq!(actual.strength, expected.strength);
         assert_eq!(actual.effort, expected.effort);
         assert_eq!(actual.timeout, expected.timeout);
+        assert_eq!(actual.fallback, expected.fallback);
     }
     let role = Role::Reviewer("tests".into());
     let actual = resolve_reviewer(&builtin, &role, &resolve(&builtin, &Role::Builder));
@@ -79,7 +80,15 @@ fn builtin_equals_default_models() {
         ),
         (Role::Reviewer("tests".into()), "google/gemini-4-argon"),
         (Role::Reviewer("dismissal".into()), "openai/gpt-6.2-sol"),
-        (Role::Verifier, "openai/gpt-6.2-sol"),
+        (
+            Role::Reviewer("correctness".into()),
+            "deepseek/deepseek-v4.1-flash-1214",
+        ),
+        (
+            Role::Reviewer("contract".into()),
+            "deepseek/deepseek-v4.1-flash-1214",
+        ),
+        (Role::Verifier, "deepseek/deepseek-v4.1-flash-1214"),
         (Role::Fixer, "anthropic/claude-sonnet-5.5"),
         (Role::SecondOpinion, "google/gemini-4-argon"),
         (Role::Premortem, "openai/gpt-6.1-terra"),
@@ -94,7 +103,28 @@ fn builtin_equals_default_models() {
     }
     for id in ["correctness", "contract"] {
         let role = Role::Reviewer(id.into());
-        assert_ne!(resolve(&builtin, &role).family, "deepseek");
+        let primary = resolve(&builtin, &role);
+        assert_eq!(primary.family, "deepseek", "{id}");
+        assert_eq!(
+            primary.fallback,
+            config::RoleFallback::Model(ModelId::parse("openai/gpt-6.2-sol").unwrap()),
+            "{id}"
+        );
+        for (builder_model, expected) in [
+            ("deepseek/another-model", "openai/gpt-6.2-sol"),
+            (
+                "anthropic/another-model",
+                "deepseek/deepseek-v4.1-flash-1214",
+            ),
+            ("openai/another-model", "deepseek/deepseek-v4.1-flash-1214"),
+        ] {
+            let mut builder = resolve(&builtin, &Role::Builder);
+            builder.model = ModelId::parse(builder_model).unwrap();
+            builder.family = builtin.family(&builder.model);
+            let reviewer = resolve_reviewer(&builtin, &role, &builder);
+            assert_eq!(reviewer.model.as_str(), expected, "{id}, {builder_model}");
+            assert_ne!(reviewer.family, builder.family, "{id}, {builder_model}");
+        }
     }
     let security = resolve_reviewer(
         &builtin,
@@ -106,13 +136,15 @@ fn builtin_equals_default_models() {
         r#"{"models":{"strengths":{"mid":"acme/team"},"roles":{"reviewer":"globex/team"}}}"#,
     ))
     .unwrap();
-    assert_eq!(resolve(&legacy, &Role::Builder).model.as_str(), "acme/team");
-    assert_eq!(
-        resolve(&legacy, &Role::Reviewer("tests".into()))
-            .model
-            .as_str(),
-        "globex/team"
-    );
+    for (role, expected) in [
+        (Role::Builder, "acme/team"),
+        (Role::Verifier, "acme/team"),
+        (Role::Reviewer("tests".into()), "globex/team"),
+        (Role::Reviewer("correctness".into()), "globex/team"),
+        (Role::Reviewer("contract".into()), "globex/team"),
+    ] {
+        assert_eq!(resolve(&legacy, &role).model.as_str(), expected, "{role:?}");
+    }
 }
 
 #[test]
