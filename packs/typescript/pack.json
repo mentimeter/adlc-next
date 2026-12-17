@@ -74,6 +74,7 @@
       "command": "node node_modules/typescript/bin/tsc --noEmit",
       "scripts": ["typecheck:affected"],
       "besideTests": true,
+      "coversSyntaxCheck": true,
       "testFirst": {
         "allow": [
           "error TS2305: Module '\"./",

@@ -138,6 +138,7 @@ struct Classic<'a> {
     /// The refusal of the baseline in the loop, with its cause.
     error: Option<PackError>,
 }
+pub(crate) mod build_baseline;
 pub(crate) mod carry;
 pub(crate) mod coverage;
 pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
@@ -154,6 +155,7 @@ pub(crate) mod related;
 pub(crate) mod saved_baselines;
 pub(crate) mod switched;
 pub(crate) mod switched_workers;
+pub(crate) mod syntax_covered;
 pub(crate) mod test_report;
 pub(crate) mod workspace;
 pub use switched::verdict_reply as switch_verdict_reply;
@@ -829,7 +831,7 @@ fn passed_tests(
 }
 
 /// The selected baseline of one call: its test command on the unmutated tree.
-struct Baseline {
+pub(crate) struct Baseline {
     /// The time of the test command.
     took: Duration,
     /// The names of the passed tests that `run_baseline_tests` keeps.
@@ -2961,6 +2963,27 @@ fn mutation_check(
             .mutants
             .sort_by(|a, b| (&a.file, a.start, a.end).cmp(&(&b.file, b.start, b.end)));
         let no_mutants = no_mutants_reason(&generated);
+        // A new key may use the passing test run of the last build on the same tree, with the
+        // same command (contract, "Mutation: the build's test run as the classic baseline").
+        let from_build = (saved_baseline.is_none() && !generated.mutants.is_empty())
+            .then(|| {
+                build_baseline::load(
+                    ctx.top,
+                    ctx.run_dir,
+                    &base,
+                    &before,
+                    &command,
+                    stop_at(packs, &command),
+                )
+            })
+            .flatten();
+        // A resumed key keeps the source of the baseline that it saved.
+        let classic_from_build = from_build.is_some()
+            || (saved_baseline.is_some()
+                && cached
+                    .as_ref()
+                    .is_some_and(|saved| saved["baselineFromBuild"] == true));
+        let saved_baseline = saved_baseline.or(from_build);
         let mut classic = match saved_baseline {
             None if !may_switch && !generated.mutants.is_empty() => {
                 Some(run_classic(ctx, &command, packs, &watched, &before)?)
@@ -2976,6 +2999,8 @@ fn mutation_check(
                 .as_ref()
                 .is_some_and(|saved| saved["syntaxPassed"] == true);
         let mut syntax_passed = syntax_saved;
+        // Whether the static checks covered the baseline syntax check of a pack in this call.
+        let mut syntax_from_static = false;
         if !syntax_saved {
             let syntax_packs = packs
                 .iter()
@@ -2991,7 +3016,19 @@ fn mutation_check(
                     (!files.is_empty()).then_some((pack, files))
                 })
                 .collect::<Vec<_>>();
-            if !syntax_packs.is_empty() {
+            // A pack whose covering static check passed on this tree needs no second check
+            // (contract, "Mutation: the static checks as the baseline syntax check").
+            let needed = syntax_packs.len();
+            let syntax_packs = syntax_packs
+                .into_iter()
+                .filter(|(pack, _)| {
+                    !syntax_covered::covers(ctx.top, ctx.run_dir, &base, &before, pack)
+                })
+                .collect::<Vec<_>>();
+            syntax_from_static = syntax_packs.len() < needed;
+            if syntax_packs.is_empty() {
+                syntax_passed = needed > 0;
+            } else {
                 baseline_syntax(ctx.top, ctx.deadline, &syntax_packs)?;
                 watched.unchanged(ctx.top, "mutation")?;
                 if changes::snapshot(ctx.top, ctx.run_dir)? != before {
@@ -3165,7 +3202,7 @@ fn mutation_check(
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
             "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first,
-            "syntaxPassed":syntax_passed
+            "syntaxPassed":syntax_passed,"syntaxFromStaticChecks":syntax_from_static,"baselineFromBuild":classic_from_build
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.

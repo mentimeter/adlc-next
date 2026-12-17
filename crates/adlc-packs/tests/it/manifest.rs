@@ -631,6 +631,34 @@ fn nearest_check_form_names_its_manifest_once() {
 }
 
 #[test]
+fn only_a_command_check_can_cover_the_syntax_check() {
+    let value: Value = serde_json::from_str(RUST).unwrap();
+    let rust = parse("rust", &value.to_string()).unwrap();
+    let covering: Vec<_> = rust
+        .static_checks
+        .iter()
+        .filter(|check| check.covers_syntax_check)
+        .map(|check| check.id.as_str())
+        .collect();
+    assert_eq!(covering, ["clippy"]);
+    // The index of each check in the shipped Rust pack: format, clippy, security-lint.
+    for (index, invalid, named) in [
+        (0, json!(true), "/staticChecks/format/coversSyntaxCheck"),
+        (
+            2,
+            json!(true),
+            "/staticChecks/security-lint/coversSyntaxCheck",
+        ),
+        (1, json!(false), "/staticChecks/1/coversSyntaxCheck"),
+    ] {
+        let mut changed = value.clone();
+        changed["staticChecks"][index]["coversSyntaxCheck"] = invalid;
+        let error = parse("rust", &changed.to_string()).unwrap_err();
+        assert!(error.message.contains(named), "{index}: {error}");
+    }
+}
+
+#[test]
 fn check_outputs_are_exact_relative_paths() {
     let rust = builtin()
         .unwrap()

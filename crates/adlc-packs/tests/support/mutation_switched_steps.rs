@@ -97,6 +97,9 @@ impl Switched {
             true,
             Some(json!({"command": format!("{} run", program.display())})),
         );
+        // This fixture tests the step's own classic baseline, so build keeps no test run for it
+        // (contract, "Mutation: the build's test run as the classic baseline").
+        let _ = fs::remove_file(scenario.state.join("build-baseline.json"));
         let top = &scenario.scratch.path;
         fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
         // Only the calls of the mutation step count.

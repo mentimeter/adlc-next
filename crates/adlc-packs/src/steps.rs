@@ -1215,6 +1215,34 @@ struct CheckCommand {
 }
 
 impl CheckCommand {
+    /// Runs a plain test command as [`Self::run`] does, and reads the names of its passed
+    /// tests with the failed-test line that the mutation baseline uses.
+    fn run_watched(
+        &self,
+        ctx: &Ctx,
+        step: &str,
+    ) -> (Result<command::Ran, PackError>, Option<WatchedRun>) {
+        let stop = manifest::builtin()
+            .ok()
+            .and_then(|packs| crate::mutation::stop_at(packs, &self.command))
+            .cloned();
+        let ran = limits(ctx, step, &self.id).and_then(|limits| {
+            let (ran, watched) = command::run_test_watched(
+                ctx.top,
+                &self.command,
+                &limits,
+                stop.clone().map(command::Watch::Collect),
+            )
+            .map_err(|error| setup::program(error, None, &self.label, false))?;
+            setup::failed_output(ctx.top, &ran, &limits, &self.label, false)?;
+            Ok((ran, watched))
+        });
+        match ran {
+            Ok((ran, watched)) => (Ok(ran), Some((watched, stop))),
+            Err(error) => (Err(error), None),
+        }
+    }
+
     fn run(&self, ctx: &Ctx, step: &str) -> Result<command::Ran, PackError> {
         let Self {
             id,
@@ -1255,6 +1283,9 @@ impl CheckCommand {
     }
 }
 
+/// What a watched test command saw, and the failed-test line that it read with.
+type WatchedRun = (command::Watched, Option<manifest::StopAt>);
+
 fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
     run_checks_with(ctx, step, checks, None)
 }
@@ -1273,6 +1304,9 @@ struct Reruns {
     frozen_files: Vec<String>,
     changed_files: Vec<String>,
     flaky: Vec<adlc_evidence::FlakyRerun>,
+    /// The test commands that passed at their first try, which mutation may use as its
+    /// classic baseline on the same tree.
+    baselines: Vec<crate::mutation::build_baseline::Run>,
     /// The frozen or changed Rust files under a `tests/` folder that are no target of their
     /// own, such as a shared helper module. Any target can use one, so while this is not
     /// empty no failed target is known to be outside the change.
@@ -1323,6 +1357,7 @@ impl Reruns {
             frozen_files: frozen_paths,
             changed_files,
             flaky: Vec::new(),
+            baselines: Vec::new(),
             unsure,
             failed: crate::test_failure::TestFailure::default(),
             before: crate::test_failure::before_change(ctx.run_dir),
@@ -1726,7 +1761,23 @@ fn run_checks_with(
             skipped.push(format!("`{command}`"));
             continue;
         }
-        let result = check.run(ctx, step);
+        // Build keeps the time and the passed tests of each plain test command, which
+        // mutation may use as its classic baseline.
+        let keep = reruns.is_some()
+            && matches!(
+                check.source,
+                CheckSource::Test {
+                    results: None,
+                    ask: None
+                }
+            );
+        let started = Instant::now();
+        let (result, watched) = if keep {
+            check.run_watched(ctx, step)
+        } else {
+            (check.run(ctx, step), None)
+        };
+        let took = started.elapsed();
         // A missing program is a setup error: every command still runs.
         if appendix
             && match &result {
@@ -1742,6 +1793,20 @@ fn run_checks_with(
             Ok(ran) if ran.passed() => {
                 if appendix {
                     check_results.push(format!("{label} (`{command}`) passed."));
+                }
+                if let (Some(reruns), Some((watched, stop))) = (reruns.as_deref_mut(), watched) {
+                    // As the mutation baseline keeps them: a run that named a failed test or
+                    // no passed test gives no names.
+                    let passed = (stop.is_some() && !watched.failed && !watched.passed.is_empty())
+                        .then(|| watched.passed.into_iter().collect());
+                    reruns.baselines.push(crate::mutation::build_baseline::Run {
+                        command: command.clone(),
+                        took: Duration::from_millis(
+                            u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
+                        ),
+                        passed,
+                        stop,
+                    });
                 }
             }
             Ok(ran) => {
@@ -2498,6 +2563,7 @@ fn build_checked<'a>(
         &selected.commands(),
     )?;
     crate::static_overlap::clear(ctx.run_dir);
+    crate::mutation::build_baseline::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
     let packs = manifest::builtin()?;
     let chosen = crate::config::test_results(ctx.top, crate::config::At::Run(ctx.run_dir), packs)?;
@@ -2688,6 +2754,15 @@ fn build_checked<'a>(
             ));
         }
         result?;
+        // The test commands left the tree as they found it, so their first passes are
+        // baselines of this tree.
+        crate::mutation::build_baseline::save(
+            ctx.top,
+            ctx.run_dir,
+            &changes::base(ctx.run_dir)?,
+            &before,
+            &reruns.baselines,
+        );
         save_flaky(ctx, step, reruns.flaky)?;
         save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
         crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
@@ -3292,6 +3367,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     clear_flaky(ctx.run_dir)?;
     clear_unproven(ctx.run_dir)?;
     crate::static_overlap::clear_reused(ctx.run_dir)?;
+    crate::mutation::syntax_covered::clear(ctx.run_dir);
     let record_path = ctx.run_dir.join("static-checks.json");
     match std::fs::remove_file(&record_path) {
         Ok(()) => {}
@@ -3321,6 +3397,24 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         &Record::at_with(ctx, Some(&changed.paths))?.existing_paths(ctx.top),
     )?;
     let mut plan = static_check_plan(ctx.top, ctx.run_dir, &base, &changed.paths, false)?;
+    // The packs whose command that covers their syntaxCheck runs here in its root form, or
+    // is reused from build on the same files.
+    let covering: Vec<&'static manifest::Pack> = plan
+        .checks
+        .iter()
+        .filter_map(|check| match &check.source {
+            CheckSource::Static {
+                pack,
+                shipped: true,
+                ..
+            } if crate::mutation::syntax_covered::covering(pack)
+                == Some(check.command.as_str()) =>
+            {
+                Some(*pack)
+            }
+            _ => None,
+        })
+        .collect();
     // A shipped command that passed beside build's tests on these files runs no second time.
     let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built);
     let mut reused = Vec::new();
@@ -3421,6 +3515,9 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         return Err(code_changed("A static check", &paths));
     }
     result?;
+    // Every check passed and the tree is as it was, so mutation may skip the baseline syntax
+    // check of each covered pack on this tree.
+    crate::mutation::syntax_covered::save(ctx.top, ctx.run_dir, &base, &built, &covering);
     if !reused.is_empty() {
         let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
             .map_err(|e| PackError::new(e.message, e.next))?
