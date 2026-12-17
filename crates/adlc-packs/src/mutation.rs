@@ -153,6 +153,7 @@ pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
 }
 pub(crate) mod related;
 pub(crate) mod saved_baselines;
+pub(crate) mod scope_fallback;
 pub(crate) mod switched;
 pub(crate) mod switched_workers;
 pub(crate) mod syntax_covered;
@@ -2822,14 +2823,11 @@ fn mutation_check(
     let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
         .ok_or_else(missing)?;
     // Mutation runs one command. Several selected commands or a derived related-test
-    // fallback run test.command instead so mutation can apply its own per-file runner.
-    let command = if selected.commands().len() == 1
-        && !(selected.derived && crate::scope_derive::is_affected_command(&selected.command))
-    {
-        selected.command
-    } else {
-        config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)?
-    };
+    // command run test.command instead; the result and the summary name a fallback.
+    let (command, fallback) = scope_fallback::choose(selected, || {
+        config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
+    })?;
+    scope_fallback::notice(&command, &fallback);
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.
     let snapshot = without_notes(ctx, before.clone());
@@ -3196,7 +3194,7 @@ fn mutation_check(
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":classic.as_ref().map(|b| b.took.as_millis()),
             "passedTests":classic.as_ref().map(|b| b.passed.clone()),
-            "testCommand":command,"relatedBaselines":related_baselines,
+            "testCommand":command,"testCommandFallback":fallback,"relatedBaselines":related_baselines,
             "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
@@ -3641,7 +3639,8 @@ fn mutation_check(
                 String::new()
             } else {
                 format!(" Ignored explanations: {}.", ignored.join(", "))
-            } + &checks_summary(&result)
+            } + &scope_fallback::summary(&result)
+                + &checks_summary(&result)
                 + &coverage::summary(&result)
                 + &switched::summary(&result)
                 + &related::summary(&result)

@@ -1004,7 +1004,16 @@ fn mutation_lint_and_following_work_stay_before_hard_deadline() {
 #[test]
 fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
     let command = "git diff --no-index --quiet -- .git/green .git/green";
+    let other = "git diff --no-index --quiet --exit-code -- .git/green .git/green";
     let fallback = "git diff --no-index --quiet -- .git/missing .git/missing";
+    let summary = |scenario: &Scenario| -> String {
+        let summary: Value = serde_json::from_slice(
+            &fs::read(scenario.state.join("mutation/summary.json")).unwrap(),
+        )
+        .unwrap();
+        summary["message"].as_str().unwrap().to_owned()
+    };
+    // One scope covers the change: its command runs, and nothing falls back.
     let scenario = Scenario::with_test(
         false,
         Some(json!({
@@ -1014,6 +1023,9 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
     );
     assert_eq!(scenario.check(false), Verdict::Pass);
     assert_eq!(scenario.report()["testCommand"], command);
+    assert_eq!(scenario.report()["testCommandFallback"], Value::Null);
+    assert!(!summary(&scenario).contains("test command fallback"));
+    // A file outside every scope runs test.command, and the result names the file.
     fs::write(
         scenario.scratch.path.join("tests/other.rs"),
         "// New test outside the scope.\n",
@@ -1021,6 +1033,39 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
     .unwrap();
     assert_eq!(scenario.check(false), Verdict::Pass);
     assert_eq!(scenario.report()["testCommand"], fallback);
+    assert_eq!(
+        scenario.report()["testCommandFallback"],
+        json!({"reason":"uncovered","files":["tests/other.rs"]})
+    );
+    assert!(
+        summary(&scenario).contains(&format!("test command fallback: every mutant runs test.command (`{fallback}`), the whole suite, because no test.scopes entry covers `tests/other.rs`.")),
+        "{}",
+        summary(&scenario)
+    );
+    // A change that needs two scopes runs test.command, and the result names both commands.
+    let scenario = Scenario::with_test(
+        false,
+        Some(json!({
+            "command":fallback,
+            "scopes":[
+                {"paths":["src/**"],"command":command},
+                {"paths":["tests/**"],"command":other}
+            ]
+        })),
+    );
+    assert_eq!(scenario.check(false), Verdict::Pass);
+    assert_eq!(scenario.report()["testCommand"], fallback);
+    assert_eq!(
+        scenario.report()["testCommandFallback"],
+        json!({"reason":"several-scopes","commands":[command, other]})
+    );
+    assert!(
+        summary(&scenario).contains(&format!(
+            "because the change needs several test.scopes commands (`{command}`, `{other}`)."
+        )),
+        "{}",
+        summary(&scenario)
+    );
 }
 
 #[test]
