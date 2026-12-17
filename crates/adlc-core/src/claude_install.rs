@@ -79,9 +79,13 @@ pub fn target(get: impl Fn(&str) -> Option<String>) -> Result<Target, String> {
         .or_else(|| home.as_ref().map(PathBuf::from))
         .ok_or("Cannot find the Claude Code config file: set HOME or CLAUDE_CONFIG_DIR")?
         .join(".claude.json");
-    if !dir.is_absolute() {
+    if !dir.is_absolute()
+        || dir
+            .components()
+            .any(|part| part == std::path::Component::ParentDir)
+    {
         return Err(format!(
-            "The Claude Code folder {} is not an absolute path. Set CLAUDE_CONFIG_DIR to an absolute path",
+            "The Claude Code folder {} is not an absolute path without `..` parts. Set CLAUDE_CONFIG_DIR to an absolute path without `..`",
             dir.display()
         ));
     }
@@ -574,6 +578,19 @@ pub fn enable(
 /// Writes `content` to the adapter file at `path` unless it already holds it. Returns whether
 /// it changed.
 fn write_owned(path: &Path, content: &str) -> io::Result<bool> {
+    // The adapter files have fixed names in the config folder. A `..` part is never one of them.
+    if path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Cannot write {}: the path has a `..` part. Set CLAUDE_CONFIG_DIR to an absolute path without `..`",
+                path.display()
+            ),
+        ));
+    }
     if std::fs::read(path).is_ok_and(|bytes| bytes == content.as_bytes()) {
         return Ok(false);
     }
@@ -729,7 +746,15 @@ mod tests {
         )));
         // The adapter's own text is also the adapter's, so removal finds a manual install.
         assert!(commands.contains(&"node \"$HOME/.claude/adlc-next/hook.mjs\" stop".to_string()));
-        assert!(target(env(&[("CLAUDE_CONFIG_DIR", "rel")])).is_err());
+        for refused in ["rel", "/home/u/../other/.claude"] {
+            assert!(
+                target(env(&[("CLAUDE_CONFIG_DIR", refused)])).is_err(),
+                "{refused}"
+            );
+        }
+        // A file write outside the target's fixed names refuses a `..` part too.
+        let error = write_owned(Path::new("/home/u/.claude/../x"), "text").unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert!(
             target(env(&[(
                 "CLAUDE_CONFIG_DIR",
