@@ -1686,6 +1686,86 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/fixer-replies.jsonl",
+        id_prefix: "fixer-replies.",
+        fields: &[
+            opt("fix", Ty::NonEmptyStr),
+            opt("reply", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("pass", Ty::Bool),
+                    opt("notFixed", Ty::StrList),
+                    opt("marked", Ty::Bool),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            let error = v["expect"].get("error").is_some();
+            let pass = ["pass", "notFixed", "marked"]
+                .iter()
+                .all(|key| v["expect"].get(*key).is_some());
+            if error == pass || (pass && v["expect"]["pass"] != true) {
+                return Err(
+                    "expect: give error, or pass true with notFixed and marked, never both".into(),
+                );
+            }
+            Ok(())
+        },
+    },
+    Spec {
+        file: "review/large-files.jsonl",
+        id_prefix: "large-files.",
+        fields: &[
+            req("path", Ty::NonEmptyStr),
+            req("old", Ty::Obj),
+            req("new", Ty::Obj),
+            req("marked", Ty::Bool),
+            opt("limit", Ty::Count),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for side in ["old", "new"] {
+                check_fields(
+                    &v[side],
+                    &[
+                        opt("text", Ty::Str),
+                        opt("times", Ty::Count),
+                        opt("blank", Ty::Count),
+                        opt("lfsPointer", Ty::Bool),
+                    ],
+                    side,
+                )?;
+                let given = ["text", "times", "lfsPointer"]
+                    .iter()
+                    .filter(|key| v[side].get(**key).is_some())
+                    .count();
+                if given != 1 {
+                    return Err(format!(
+                        "{side}: give exactly one of text, times or lfsPointer"
+                    ));
+                }
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    req("advisory", Ty::Bool),
+                    opt("before", Ty::Count),
+                    opt("after", Ty::Count),
+                ],
+                "expect",
+            )?;
+            let counts = v["expect"].get("before").is_some() && v["expect"].get("after").is_some();
+            if (v["expect"]["advisory"] == true) != counts {
+                return Err("expect: give before and after exactly when advisory is true".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/reviewers.jsonl",
         id_prefix: "reviewers.",
         fields: &[

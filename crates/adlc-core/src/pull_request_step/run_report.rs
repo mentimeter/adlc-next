@@ -46,6 +46,8 @@ pub(crate) struct Report {
     /// The review findings that the run did not fix, by group.
     pub findings: Option<Value>,
     pub mutants: Vec<Value>,
+    /// The advisory note on large source files that the change makes longer.
+    pub large_files: Option<adlc_review::large_files::Advisory>,
 }
 
 /// Whether `path` is planned: the run's own folder, or a file that a `scope` entry names. An
@@ -170,6 +172,7 @@ impl Report {
             }
         }
         if let Ok(base) = adlc_packs::changes::base(dir) {
+            report.large_files = adlc_review::large_files::advisory(top, &base, &base, commit);
             if let Some(files) = changed_files(top, &base, commit) {
                 report.files = files
                     .into_iter()
@@ -238,6 +241,13 @@ impl Report {
         }
         if !self.mutants.is_empty() {
             out.push(format!("{} mutants survived.", self.mutants.len()));
+        }
+        if let Some(large) = &self.large_files {
+            out.push(format!(
+                "{} large source files grew past {} non-blank lines.",
+                large.files.len(),
+                large.limit
+            ));
         }
         out
     }
@@ -479,6 +489,25 @@ impl Report {
             out.push_str("</section>");
         }
 
+        if let Some(large) = &self.large_files {
+            let _ = write!(
+                out,
+                "<section><h2>Large files that grew</h2><p class=\"muted\">{} Limit: {} non-blank lines.</p><ul>",
+                e(&large.note),
+                large.limit
+            );
+            for file in &large.files {
+                let _ = write!(
+                    out,
+                    "<li><code>{}</code> — {} → {} non-blank lines</li>",
+                    e(&file.path),
+                    file.before,
+                    file.after
+                );
+            }
+            out.push_str("</ul></section>");
+        }
+
         if !self.mutants.is_empty() {
             out.push_str("<section><h2>Mutants that survived, with a reason</h2><ul>");
             for mutant in &self.mutants {
@@ -595,6 +624,15 @@ mod tests {
             mutants: vec![
                 serde_json::json!({"path":"src/a.rs","line":2,"original":"<","replacement":"<=","reason":hostile}),
             ],
+            large_files: Some(adlc_review::large_files::Advisory {
+                note: adlc_review::large_files::NOTE.into(),
+                limit: 1000,
+                files: vec![adlc_review::large_files::Grown {
+                    path: format!("src/{hostile}.rs"),
+                    before: 1200,
+                    after: 1250,
+                }],
+            }),
             ..Report::default()
         };
         let html = report.render();
@@ -620,6 +658,13 @@ mod tests {
         );
         assert!(
             html.contains("<li>1 review findings not fixed.</li>"),
+            "{html}"
+        );
+        // A large file that grew is an exception, so the owner sees the note.
+        assert!(
+            report
+                .exceptions()
+                .contains(&"1 large source files grew past 1000 non-blank lines.".to_string()),
             "{html}"
         );
         assert!(html.contains("\">spec</a> holds the intent"), "{html}");

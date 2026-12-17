@@ -242,7 +242,8 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
     };
     let brief = brief
         .replace("review-findings.json", &kind.file("-findings.json"))
-        .replace("review-verdicts.json", &kind.file("-verdicts.json"));
+        .replace("review-verdicts.json", &kind.file("-verdicts.json"))
+        .replace("review-fixes.json", &kind.file("-fixes.json"));
     let mut brief = format!(
         "{brief}\nRead findings from `{}`.",
         dir.join(kind.file("-findings.json")).display()
@@ -258,6 +259,12 @@ pub fn dispatch_kind(dir: &Path, kind: Kind) -> Result<Option<Handoff>> {
         brief.push_str(&format!(
             " Write verifier output to `.adlc/changes/{{folder}}/{}`, not the core state folder.",
             kind.file("-verdicts.json")
+        ));
+    }
+    if state.phase == Phase::Fixing {
+        brief.push_str(&format!(
+            " Write a fixer reply to `.adlc/changes/{{folder}}/{}`, not the core state folder.",
+            kind.file("-fixes.json")
         ));
     }
     Ok(Some(Handoff {
@@ -335,7 +342,9 @@ pub fn may_write_kind(dir: &Path, folder: &str, kind: Kind) -> Result<Vec<String
             .iter()
             .map(|id| answer_path(folder, state.round, id))
             .collect(),
-        Some(state) if state.phase == Phase::Fixing => state.may_write,
+        Some(state) if state.phase == Phase::Fixing => {
+            with_fix_reply(state.may_write, fix_reply_path(folder, kind))
+        }
         Some(state) if state.phase == Phase::Dismissing => {
             vec![answer_path(folder, state.round, crate::dismissal::ROLE)]
         }
@@ -1822,23 +1831,80 @@ fn settle(
     state.phase = Phase::Fixing;
     Ok(Action::Continue)
 }
+/// The fixer's reply in the run folder: the confirmed findings that it leaves for the owner.
+fn fix_reply_path(folder: &str, kind: Kind) -> String {
+    format!(".adlc/changes/{folder}/{}", kind.file("-fixes.json"))
+}
+/// The fixer's paths, with its reply when no path already covers it.
+fn with_fix_reply(mut may_write: Vec<String>, reply: String) -> Vec<String> {
+    if !may_write
+        .iter()
+        .any(|glob| adlc_paths::glob::matches(glob, &reply))
+    {
+        may_write.push(reply);
+    }
+    may_write
+}
+/// The findings that the fixer's reply leaves for the owner. Only a reply that this fix wrote
+/// counts, so a reply of an earlier fix never leaves a finding of this one.
+fn left_for_owner(
+    ctx: &StepContext,
+    state: &State,
+    changed: &[String],
+) -> Result<Vec<crate::fix::Left>> {
+    let path = fix_reply_path(ctx.folder, ctx.kind);
+    if !changed.contains(&path) {
+        return Ok(vec![]);
+    }
+    let name = ctx.kind.file("-fixes.json");
+    let file = ctx.top.join(&path);
+    let unreadable = || format!("Cannot read {name}. Make it a readable file, then call done.");
+    match std::fs::symlink_metadata(&file) {
+        // A fix that deletes its reply leaves no finding.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Ok(meta) if meta.file_type().is_file() => {}
+        _ => return Err(unreadable()),
+    }
+    let bytes = std::fs::read(&file).map_err(|_| unreadable())?;
+    crate::fix::parse_reply(&bytes, &state.confirmed)
+        .map_err(|error| error.replace("review-fixes.json", &name))
+}
 fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
+    let reply = fix_reply_path(ctx.folder, ctx.kind);
+    let may_write = with_fix_reply(state.may_write.clone(), reply.clone());
     // Saved permissions cannot widen when the repository changes during a fix.
     let after = crate::fix::check_fix_in(
         ctx.top,
         Some(ctx.run_dir),
         &state.to,
-        &state.may_write,
+        &may_write,
         &frozen_for(state, ctx.folder),
     )?;
+    const NO_CHANGE: &str = "The fixer made no change. Fix the confirmed findings inside mayWrite, or leave a finding for the owner in its reply, then call done.";
     if after == state.to {
-        return Err(
-            "The fixer made no change. Fix the confirmed findings inside mayWrite, then call done."
-                .into(),
-        );
+        return Err(NO_CHANGE.into());
+    }
+    let changed = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+    let left = left_for_owner(ctx, state, &changed)?;
+    let fixed: Vec<Finding> = state
+        .confirmed
+        .iter()
+        .filter(|finding| !left.iter().any(|l| l.id == finding.id))
+        .cloned()
+        .collect();
+    if changed.iter().all(|path| *path == reply) {
+        // A reply with no fix must leave every confirmed finding for the owner.
+        if !fixed.is_empty() {
+            return Err(NO_CHANGE.into());
+        }
+        leave_for_owner(ctx.kind, state, &left);
+        state.to = after.clone();
+        pin_snapshot(ctx, state, &after)?;
+        state.phase = Phase::Passed;
+        return Ok(Action::Pass);
     }
     if let Some(check_tests) = ctx.check_tests {
-        let paths = crate::snapshot::paths(ctx.top, &state.to, &after)?;
+        let paths = changed.clone();
         if let Err(failure) = check_tests(state.round, &paths) {
             state::write(ctx.run_dir, &rerun_file(ctx.kind), &failure)?;
             return Err(failure);
@@ -1848,14 +1914,16 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
             return Err("A review test command changed the tree. Stop the command from editing files, commit the intended fix, then call done.".into());
         }
     }
+    leave_for_owner(ctx.kind, state, &left);
     // Until the core's checks prove the fix, the core can revert it to the reviewed tree.
+    // A revert makes only the findings of the fix not fixed.
     state.pending_fix = state
         .snapshot_commit
         .clone()
         .map(|snapshot| state::PendingFix {
             reviewed: state.to.clone(),
             snapshot,
-            findings: state.confirmed.clone(),
+            findings: fixed,
             fixed_paths: state.fixed_paths.clone(),
             unreviewed_fix: state.unreviewed_fix,
             fix_evidence: state
@@ -1897,6 +1965,19 @@ fn fix(ctx: &StepContext, state: &mut State) -> Result<Action> {
     pin_snapshot(ctx, state, &after)?;
     state.phase = Phase::Passed;
     Ok(Action::Pass)
+}
+/// Each finding that the fixer left for the owner becomes not fixed, with its reason.
+fn leave_for_owner(kind: Kind, state: &mut State, left: &[crate::fix::Left]) {
+    for entry in left {
+        if let Some(finding) = state.confirmed.iter().find(|f| f.id == entry.id).cloned() {
+            state.name_unfixed(
+                kind,
+                state::Group::NotFixed,
+                &finding,
+                Some(entry.reason.clone()),
+            );
+        }
+    }
 }
 /// The file that keeps the core's last failing review test rerun for the fixer.
 fn rerun_file(kind: Kind) -> String {

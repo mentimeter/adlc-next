@@ -249,6 +249,14 @@ pub struct Packet {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub changed_checks: Vec<String>,
+    /// The advisory note on large source files that the reviewed diff makes longer
+    /// (contract §6, "Review: large files that grow"). It never blocks.
+    #[serde(
+        default,
+        rename = "largeFiles",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub large_files: Option<crate::large_files::Advisory>,
     pub spec: String,
     pub ticket: String,
     pub guides: BTreeMap<String, String>,
@@ -988,6 +996,7 @@ impl Packet {
             unproven_tests: vec![],
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
+            large_files: crate::large_files::advisory(top, base, from, to),
             spec: document("spec.md")?,
             ticket: document("ticket.json")?,
             guides: rules.guides,

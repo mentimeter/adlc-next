@@ -26,8 +26,8 @@ pub use diff::read_diff;
 pub use diff::{DiffSnapshot, PlainSnapshot, read_diff_snapshot};
 pub use diff::{UNREADABLE_PREFIX_BYTES, mostly_unreadable};
 pub use diff::{
-    WorkingFileError, diff_between, diff_between_matching, generated_paths, manifests,
-    mark_generated,
+    WorkingFileError, diff_between, diff_between_matching, generated_or_vendored, generated_paths,
+    manifests, mark_generated,
 };
 pub use rules::non_production::{non_production, test_support};
 pub use rules::{Removed, RemovedName, code_file, definitions, removed, test_like};

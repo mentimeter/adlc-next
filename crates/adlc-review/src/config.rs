@@ -15,6 +15,9 @@ pub struct Settings {
     /// The repository default of `review.autofix`, or `None` when the config does not set it.
     pub autofix: Option<Autofix>,
     pub reviewers: BTreeMap<String, Rules>,
+    /// `review.largeFileLines`: the limit of non-blank lines for the large-file note, or
+    /// `None` when the config does not set it (contract §6, "Review: large files that grow").
+    pub large_file_lines: Option<u64>,
 }
 /// The `review.autofix` level: the lowest severity that the verifier checks and the fixer
 /// fixes. Findings below it become follow-ups (contract §6, "Review: rounds").
@@ -76,6 +79,7 @@ pub fn parse(value: &Value) -> Result<Settings> {
         rounds: 2,
         autofix: None,
         reviewers: BTreeMap::new(),
+        large_file_lines: None,
     };
     let root = value
         .as_object()
@@ -87,7 +91,16 @@ pub fn parse(value: &Value) -> Result<Settings> {
         .as_object()
         .ok_or_else(|| invalid("review", "Use an object"))?;
     for key in review.keys() {
-        if !["rounds", "autofix", "reviewers", "lintRules", "evalMaxCost"].contains(&key.as_str()) {
+        if ![
+            "rounds",
+            "autofix",
+            "reviewers",
+            "lintRules",
+            "evalMaxCost",
+            "largeFileLines",
+        ]
+        .contains(&key.as_str())
+        {
             return Err(invalid(&format!("review.{key}"), "Remove the unknown key"));
         }
     }
@@ -106,6 +119,16 @@ pub fn parse(value: &Value) -> Result<Settings> {
             .filter(|n| (1..=5).contains(n))
             .ok_or_else(|| invalid("review.rounds", "Use an integer from 1 to 5"))?
             as u8;
+    }
+    if let Some(lines) = review.get("largeFileLines") {
+        settings.large_file_lines = Some(
+            lines
+                .as_u64()
+                .filter(|n| (1..=1_000_000).contains(n))
+                .ok_or_else(|| {
+                    invalid("review.largeFileLines", "Use an integer from 1 to 1000000")
+                })?,
+        );
     }
     settings.autofix = autofix(value)?;
     let Some(reviewers) = review.get("reviewers") else {
