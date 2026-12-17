@@ -694,7 +694,7 @@ fn planner_brief_preserves_answer_and_check_instructions() {
     let reply = model.one(Call::send("next"));
     let brief = reply["dispatch"]["brief"].as_str().unwrap();
     for instruction in [
-        "{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}",
+        "{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}",
         "Recommend one option verbatim",
         "one-line reason",
         "quotes allowed",
@@ -1230,6 +1230,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         "envelope-note",
         "legacy",
         "native",
+        "multiple",
     ] {
         let away = matches!(case, "away" | "custom-away");
         let native = matches!(case, "native" | "custom-native");
@@ -1259,13 +1260,17 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             case,
             "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
+            // The planner advises CSV; the owner chose TSV earlier.
             questions[0]["recommended"] = json!("CSV");
-            questions[0]["earlierAnswer"] = json!("CSV, with a header\nOnly for new rows.");
+            questions[0]["earlierAnswer"] = json!("TSV");
             if case == "custom-scope" {
                 questions[0]["scopeOnly"] = json!(true);
             }
         } else if case == "explicit-option" {
             questions[0]["earlierAnswer"] = json!("CSV");
+        } else if case == "multiple" {
+            questions[0]["multiple"] = json!(true);
+            questions[0]["earlierAnswer"] = json!(["TSV", "CSV (Recommended)"]);
         }
         let earlier = questions[0]["earlierAnswer"]
             .as_str()
@@ -1299,12 +1304,16 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 "Use a different format\n\nOnly on Tuesdays.",
             ),
             "custom-earlier" | "custom-scope" | "custom-away" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"CSV, with a header\nOnly for new rows.","condition":""}),
-                "CSV, with a header\nOnly for new rows.",
-            ),
-            "custom-change" => (
                 json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
                 "TSV",
+            ),
+            "custom-change" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
+                "CSV",
+            ),
+            "multiple" => (
+                json!({"button":"Confirm answer","choice":"option","index":"0,1","condition":""}),
+                "CSV\nTSV",
             ),
             "explicit-option" => (
                 json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
@@ -1334,6 +1343,14 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         let packet = model.one(Call::send("next"));
         assert_eq!(packet["questions"][0]["askedByAgent"], true, "{packet}");
+        if case == "multiple" {
+            // The earlier list loses the harness marker and follows option order.
+            assert_eq!(
+                packet["questions"][0]["earlierAnswer"], "CSV\nTSV",
+                "{packet}"
+            );
+            assert_eq!(packet["questions"][0]["multiple"], true, "{packet}");
+        }
         if matches!(
             case,
             "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
@@ -1472,7 +1489,9 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                     | "custom-away"
                     | "custom-native"
             ) {
-                "value=\"other\" checked"
+                "type=\"radio\" name=\"answer\" value=\"1\" checked"
+            } else if case == "multiple" {
+                "type=\"checkbox\" name=\"answer\" value=\"0\" checked"
             } else {
                 "value=\"1\" checked"
             }),
@@ -1486,12 +1505,9 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             case,
             "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
+            assert!(html.contains(r#"const initial="""#), "{html}");
             assert!(
-                html.contains(r#"const initial="CSV, with a header\nOnly for new rows.""#),
-                "{html}"
-            );
-            assert!(
-                html.contains("CSV, with a header\\nOnly for new rows."),
+                html.contains("Earlier answer, as the agent reports it: TSV"),
                 "{html}"
             );
             if case == "custom-scope" {
@@ -1502,7 +1518,10 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 assert!(!html.contains("Smallest scope:"), "{html}");
             }
             assert!(html.contains("value=\"0\" aria-label=\"CSV\""), "{html}");
-            assert!(html.contains("value=\"1\" aria-label=\"TSV\""), "{html}");
+            assert!(
+                html.contains("value=\"1\" checked aria-label=\"TSV\""),
+                "{html}"
+            );
         }
         if case == "script-value" {
             assert_eq!(html.matches("</script>").count(), 1, "{html}");
@@ -1582,7 +1601,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
             let mut changed: Value = serde_json::from_slice(&saved_questions).unwrap();
-            changed[0]["earlierAnswer"] = json!("A different earlier answer");
+            changed[0]["earlierAnswer"] = json!("CSV");
             changed.to_string().into_bytes()
         } else {
             let mut changed = saved_questions.clone();
@@ -1612,7 +1631,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
                 .join(format!(".git/adlc-next/runs/{run}/state.json"));
             let saved_state = std::fs::read(&state_file).unwrap();
             let mut changed: Value = serde_json::from_slice(&saved_state).unwrap();
-            changed["questions"][0]["earlierAnswer"] = json!("A different earlier answer");
+            changed["questions"][0]["earlierAnswer"] = json!("CSV");
             std::fs::write(&state_file, changed.to_string()).unwrap();
             let refused = click(
                 &model,

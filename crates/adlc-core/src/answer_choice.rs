@@ -5,6 +5,10 @@
 //! any other non-empty text: the agent submits what the owner means, and the
 //! planner applies it. Core questions keep their typed words, so a loose reply
 //! never retries, stops or approves.
+//!
+//! A `multiple` planner question takes a list of option texts or numbers, such
+//! as `1, 3` or `CSV and JSON`. The core records the chosen options in option
+//! order, one per line.
 
 use crate::{refusal::Refusal, state::Question};
 
@@ -54,6 +58,15 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
         reply: None,
     };
     let reply = text.trim();
+    if question.multiple
+        && is_planner_question(&question.id)
+        && let Some(picked) = picks(options, reply)
+    {
+        let list: Vec<&str> = picked.iter().map(|&i| options[i].as_str()).collect();
+        let list = list.join("\n");
+        let reply = (list != text).then(|| text.to_string());
+        return Ok(Chosen { text: list, reply });
+    }
     if options.is_empty()
         || options
             .iter()
@@ -155,6 +168,57 @@ fn pick(question: &Question, reply: &str, text: &str, n: usize) -> Result<Chosen
         text: option.clone(),
         reply: Some(text.to_string()),
     })
+}
+
+/// The options that a reply to a `multiple` question picks: option texts, matched
+/// without regard to case, or numbers from 1, separated by `,`, `;`, a line break,
+/// `and` or `&`. The longest option text wins, so a text with a comma still matches.
+/// `None` when any part of the reply is not an option, or when a number could also
+/// be the start of an option's text.
+fn picks(options: &[String], reply: &str) -> Option<std::collections::BTreeSet<usize>> {
+    let numbers = !options.iter().any(|o| starts_with_number(o));
+    let mut chosen = std::collections::BTreeSet::new();
+    let mut rest = reply.trim();
+    while !rest.is_empty() {
+        let label = options
+            .iter()
+            .enumerate()
+            .filter(|(_, option)| {
+                rest.get(..option.len())
+                    .is_some_and(|head| head.to_lowercase() == option.to_lowercase())
+                    && !rest[option.len()..].starts_with(char::is_alphanumeric)
+            })
+            .max_by_key(|(_, option)| option.len());
+        if let Some((i, option)) = label {
+            chosen.insert(i);
+            rest = &rest[option.len()..];
+        } else {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            let n: usize = rest[..digits].parse().ok().filter(|_| numbers)?;
+            if !(1..=options.len()).contains(&n) {
+                return None;
+            }
+            chosen.insert(n - 1);
+            rest = &rest[digits..];
+        }
+        let after = rest.trim_start();
+        if after.is_empty() {
+            break;
+        }
+        let after = after
+            .strip_prefix([',', ';', '\n', '&'])
+            .map(str::trim_start)
+            .unwrap_or(after);
+        let after = after
+            .strip_prefix("and ")
+            .or_else(|| after.strip_prefix("AND "))
+            .unwrap_or(after);
+        if after.len() == rest.trim_start().len() {
+            return None;
+        }
+        rest = after.trim_start();
+    }
+    (!chosen.is_empty()).then_some(chosen)
 }
 
 fn unclear(message: String, question: &Question) -> Refusal {
@@ -333,6 +397,49 @@ mod tests {
                 "{reply}"
             );
         }
+    }
+
+    #[test]
+    fn a_multiple_question_records_each_picked_option_in_order() {
+        let options = ["CSV", "TSV", "Enable now, document the gap"];
+        let multiple = Question {
+            multiple: true,
+            ..question("D1", &options)
+        };
+        let list = |labels: &[&str]| Some(labels.join("\n"));
+        for (reply, expected) in [
+            ("1, 3", list(&["CSV", "Enable now, document the gap"])),
+            ("3 and 1", list(&["CSV", "Enable now, document the gap"])),
+            ("tsv; csv", list(&["CSV", "TSV"])),
+            (
+                "CSV, Enable now, document the gap",
+                list(&["CSV", "Enable now, document the gap"]),
+            ),
+            ("2", list(&["TSV"])),
+            ("CSV\nTSV", list(&["CSV", "TSV"])),
+            ("1, 1", list(&["CSV"])),
+            // Not a list of options: the agent's words stand, as on any planner question.
+            ("CSV and something else", None),
+            ("1, 4", None),
+        ] {
+            let got = resolve(&multiple, reply).unwrap();
+            match expected {
+                Some(text) => {
+                    let reply_kept = (text != reply).then(|| reply.to_string());
+                    assert_eq!(
+                        got,
+                        Chosen {
+                            text,
+                            reply: reply_kept
+                        },
+                        "{reply}"
+                    );
+                }
+                None => assert_eq!(got.text, reply, "{reply}"),
+            }
+        }
+        // A single-answer question keeps a list as the owner's words.
+        assert_eq!(chosen("D1", &options, "1, 3").text, "1, 3");
     }
 
     #[test]

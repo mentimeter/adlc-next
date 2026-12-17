@@ -14,7 +14,7 @@ use adlc_ticket::{
 
 macro_rules! standard_questions {
     () => {
-        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior plainly; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact; scopeOnly:true if only scope; single-answer: don't ask."
+        "Ask per concern (conflict, relied-on behavior change, unsafe work, hidden scope/risk): name file and behavior; 2–3 options: keep behavior, follow request, smaller change. Recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer. effect: user impact+keys; no(Recommended)-in-labels; scopeOnly:true if only scope; single-answer: don't ask."
     };
 }
 pub(crate) use standard_questions;
@@ -31,7 +31,7 @@ macro_rules! settled_choice {
 /// §4, "Questions the agent asked"). The owner confirms the choice on the core's question.
 macro_rules! asked_route {
     () => {
-        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options and askedByAgent: true. If their exact choice matches an option, or the question is free text, put it in recommended. Otherwise keep a valid recommended option and put their exact choice in earlierAnswer. Commit it with the plan files. The core asks the owner to confirm it, and only that answer counts."
+        "If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core asks the owner to confirm it, and only that answer counts."
     };
 }
 
@@ -121,7 +121,7 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 
 const BRIEF: &str = concat!(
     r#"Read request verbatim in `{requestFile}` first.
-Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
+Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options≤4:[{label≤5words,effect}],recommended,reason,scopeOnly?,multiple?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
@@ -797,6 +797,8 @@ fn check_with_ticket_write(
                     scope_only: q.scope_only,
                     asked_by_agent: q.asked_by_agent,
                     earlier_answer: q.earlier_answer,
+                    multiple: q.multiple,
+                    in_chat: q.in_chat,
                 })
                 .chain(link_questions)
                 .collect(),

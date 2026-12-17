@@ -629,7 +629,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "questions.json",
                 format!("Question {id}: {message}"),
                 format!(
-                    "For {id}, set recommended to your own advice: one non-empty string matching exactly one option (or a suggested free-text answer). Remove repeated options, and give reason as one non-empty line. If the agent already asked the owner, set askedByAgent: true and put the owner's choice in earlierAnswer, not in recommended. Call done again."
+                    "For {id}, set recommended to one non-empty string matching exactly one option (or a suggested free-text answer): your own advice. Remove repeated options, and give reason as one non-empty line. If the agent already asked the owner, set askedByAgent: true and put the owner's choice in earlierAnswer, not in recommended. Call done again."
                 ),
             )]
         };
@@ -977,4 +977,51 @@ pub fn planner_change(
     }
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     approval::planner_change(state_dir, &covered, answers)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_list_answer_is_reflected_label_by_label() {
+        let options: Vec<String> = ["CSV", "TSV", "JSON"].map(String::from).to_vec();
+        for (name, section, answer, multiple, expected) in [
+            ("one label", "Export CSV files.", "CSV", false, true),
+            (
+                "each picked label",
+                "Export CSV and JSON files.",
+                "CSV\nJSON",
+                true,
+                true,
+            ),
+            (
+                "a picked label is missing",
+                "Export CSV files.",
+                "CSV\nJSON",
+                true,
+                false,
+            ),
+            (
+                "an option left out is named",
+                "Export CSV, TSV and JSON.",
+                "CSV\nJSON",
+                true,
+                false,
+            ),
+            (
+                "not a list question",
+                "Export CSV and JSON files.",
+                "CSV\nJSON",
+                false,
+                false,
+            ),
+        ] {
+            assert_eq!(
+                reflects_answer(section, answer, &options, multiple),
+                expected,
+                "{name}"
+            );
+        }
+    }
 }
