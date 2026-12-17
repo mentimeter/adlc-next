@@ -2808,8 +2808,11 @@ fn mutation_check(
     let missing = || error("Set test.command before running mutation.");
     let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
         .ok_or_else(missing)?;
-    // Mutation runs one command. Several selected commands run test.command instead.
-    let command = if selected.commands().len() == 1 {
+    // Mutation runs one command. Several selected commands or a derived related-test
+    // fallback run test.command instead so mutation can apply its own per-file runner.
+    let command = if selected.commands().len() == 1
+        && !(selected.derived && crate::scope_derive::is_affected_command(&selected.command))
+    {
         selected.command
     } else {
         config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)?

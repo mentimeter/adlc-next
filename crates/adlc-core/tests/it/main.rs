@@ -132,6 +132,7 @@ mod test_command;
 mod test_environment;
 mod test_first_out_of_scope;
 mod test_first_packs;
+mod test_scopes;
 mod tool_before;
 mod typescript_lifecycle;
 mod verify;

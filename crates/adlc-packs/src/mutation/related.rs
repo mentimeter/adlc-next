@@ -19,7 +19,7 @@ pub(crate) fn literal(word: &str) -> Option<String> {
     Some(format!("'{}'", word.replace('\'', "'\"'\"'")))
 }
 
-fn render_prefix(words: &[Word], program: usize) -> Option<Vec<String>> {
+pub(crate) fn render_prefix(words: &[Word], program: usize) -> Option<Vec<String>> {
     words
         .iter()
         .enumerate()
@@ -33,7 +33,7 @@ fn render_prefix(words: &[Word], program: usize) -> Option<Vec<String>> {
         .collect()
 }
 
-fn program_name(word: &str) -> &str {
+pub(crate) fn program_name(word: &str) -> &str {
     let name = word.split(['/', '\\']).next_back().unwrap_or(word);
     name.strip_suffix(".cmd")
         .or_else(|| name.strip_suffix(".exe"))
@@ -441,7 +441,7 @@ fn plan_file(
 }
 
 /// A file path as one runner argument. A path that could read as an option starts with `./`.
-fn file_arg(relative: &str) -> String {
+pub(crate) fn file_arg(relative: &str) -> String {
     if relative.starts_with('-') {
         format!("./{relative}")
     } else {

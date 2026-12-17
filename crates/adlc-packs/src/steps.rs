@@ -2102,7 +2102,7 @@ pub fn build(ctx: &Ctx) -> Verdict {
 }
 
 pub fn build_full(ctx: &Ctx) -> Verdict {
-    verdict(build_check(ctx, true))
+    verdict(build_check(ctx, false))
 }
 
 pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), PackError> {
@@ -2482,18 +2482,14 @@ pub fn statement_broad_tests(
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
     step: &str,
-    full: bool,
+    _full: bool,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
     let before_base = changes::base(ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)?;
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
-    let selected = selected_test(
-        ctx.top,
-        ctx.run_dir,
-        if full { &[] } else { &changed.paths },
-    )?;
+    let selected = selected_test(ctx.top, ctx.run_dir, &changed.paths)?;
     let selected = narrow_for_ci(ctx, selected, &changed.paths, &frozen)?;
     // The script behind a test command must be the script at the run base.
     crate::test_proof::scripts_unchanged(

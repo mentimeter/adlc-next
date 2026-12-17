@@ -101,16 +101,36 @@ pub(crate) struct Open<'a> {
     pub check: Option<&'a str>,
 }
 
-/// The words of the check that a running `done` runs at `step`, with the mutant progress of
-/// `mutation` and the time that the check has run from its first minute: `Mutation 4/14 ·
-/// 1h 05m`, `Static checks · 3m` or `Base proof`.
-pub(crate) fn check_label(step: &str, mutants: Option<(u64, u64)>, elapsed_ms: u64) -> String {
-    let mut label = match step {
-        "build" | "minimal" => "Checks".to_owned(),
-        step => sentence(step),
-    };
+/// The step, known command kind, numeric progress and elapsed time (from the first minute) of
+/// a running check. Never use command text or a test target name in a title.
+pub(crate) fn check_label(
+    step: &str,
+    kind: Option<&str>,
+    mutants: Option<(u64, u64)>,
+    targets: Option<(u64, u64)>,
+    elapsed_ms: u64,
+) -> String {
+    let mut label = sentence(step);
     if let Some((completed, total)) = mutants.filter(|_| step == "mutation") {
-        label = format!("{label} {completed}/{total}");
+        label.push_str(&format!(" {completed}/{total}"));
+    }
+    let kind = match kind {
+        Some("test") => Some("Test"),
+        Some("check") => Some("Check"),
+        Some("static") => Some("Static"),
+        Some("format") => Some("Format"),
+        Some("baseline") => Some("Baseline"),
+        Some("mutant") => Some("Mutant"),
+        Some("syntax") => Some("Syntax"),
+        Some("other") => Some("Other"),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        label.push_str(SEP);
+        label.push_str(kind);
+    }
+    if let Some((finished, started)) = targets.filter(|(_, started)| *started > 0) {
+        label.push_str(&format!(" · {finished}/{started} targets finished"));
     }
     let minutes = elapsed_ms / 60_000;
     match (minutes / 60, minutes % 60) {
@@ -805,38 +825,113 @@ mod tests {
 
     #[test]
     fn check_labels_name_the_running_check_its_mutant_progress_and_its_time() {
-        for (step, mutants, elapsed_ms, expected) in [
-            ("mutation", Some((4, 14)), 0, "Mutation 4/14"),
-            ("mutation", None, 59_999, "Mutation"),
-            ("static-checks", Some((4, 14)), 0, "Static checks"),
-            ("base-proof", None, 0, "Base proof"),
-            ("build", None, 0, "Checks"),
+        for (name, step, kind, mutants, targets, elapsed_ms, expected) in [
             (
+                "mutant",
+                "mutation",
+                Some("mutant"),
+                Some((4, 14)),
+                None,
+                0,
+                "Mutation 4/14 · Mutant",
+            ),
+            (
+                "baseline",
+                "mutation",
+                Some("baseline"),
+                None,
+                None,
+                59_999,
+                "Mutation · Baseline",
+            ),
+            (
+                "between commands",
+                "mutation",
+                None,
+                Some((4, 14)),
+                None,
+                0,
+                "Mutation 4/14",
+            ),
+            (
+                "static",
                 "static-checks",
+                Some("static"),
+                Some((4, 14)),
+                None,
+                0,
+                "Static checks · Static",
+            ),
+            (
+                "static timed",
+                "static-checks",
+                None,
+                None,
                 None,
                 3 * 60_000 + 59_999,
                 "Static checks · 3m",
             ),
             (
+                "mutation minutes",
                 "mutation",
+                None,
                 Some((30, 46)),
+                None,
                 59 * 60_000,
                 "Mutation 30/46 · 59m",
             ),
             (
+                "mutation hours",
                 "mutation",
+                None,
                 Some((30, 46)),
+                None,
                 65 * 60_000,
                 "Mutation 30/46 · 1h 05m",
             ),
             (
+                "mutation long",
                 "mutation",
+                None,
                 Some((30, 46)),
+                None,
                 252 * 60_000,
                 "Mutation 30/46 · 4h 12m",
             ),
+            ("base", "base-proof", None, None, None, 0, "Base proof"),
+            (
+                "build targets",
+                "build",
+                Some("test"),
+                None,
+                Some((1, 2)),
+                0,
+                "Build · Test · 1/2 targets finished",
+            ),
+            (
+                "minimal",
+                "minimal",
+                Some("format"),
+                None,
+                Some((0, 0)),
+                0,
+                "Minimal · Format",
+            ),
+            (
+                "unknown kind",
+                "build",
+                Some("private command text"),
+                None,
+                None,
+                0,
+                "Build",
+            ),
         ] {
-            assert_eq!(check_label(step, mutants, elapsed_ms), expected);
+            assert_eq!(
+                check_label(step, kind, mutants, targets, elapsed_ms),
+                expected,
+                "{name}"
+            );
         }
     }
 

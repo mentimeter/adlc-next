@@ -33,6 +33,7 @@ mod dispatch_wait;
 pub mod doctor;
 mod doctor_view;
 mod done_cancel;
+mod done_liveness;
 mod done_running;
 pub mod engine;
 pub mod existing_work;
@@ -145,3 +146,4 @@ mod tests {
 pub mod eval;
 pub mod signals;
 mod test_command;
+mod test_scopes;

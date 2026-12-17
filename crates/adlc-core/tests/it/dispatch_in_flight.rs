@@ -461,18 +461,31 @@ fn refused_done_offers_the_dispatch_again() {
 
 #[test]
 fn usage_dispatch_report_binds_the_child_before_holder_turn_end() {
-    let (f, _) = Fixture::new("planner");
-    f.tool("holder", None, "subagent");
-    let report = f.ask(
-        "child",
-        "usage",
-        json!({"parentSession":"holder","source":"opencode","semantics":"opencode-v2",
-            "dispatch":{"call":"call-1","startedAt":1,"agent":"general","model":null,"briefSha256":null},
-            "messages":[]}),
-    );
-    assert_eq!(report["ok"], true, "{report}");
-    f.ask("holder", "turn-ended", json!({}));
-    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    // With a busy run lock the report waits in the inbox, and done applies it first.
+    for busy in [false, true] {
+        let (f, _) = Fixture::new("planner");
+        f.tool("holder", None, "subagent");
+        let held = busy.then(|| state::lock(&f.dir).unwrap());
+        let report = f.ask(
+            "child",
+            "usage",
+            json!({"parentSession":"holder","source":"opencode","semantics":"opencode-v2",
+                "dispatch":{"call":"call-1","startedAt":1,"agent":"general","model":null,"briefSha256":null},
+                "messages":[{"id":"m1","time":{"created":1},"error":false}]}),
+        );
+        drop(held);
+        assert_eq!(report["ok"], true, "{report}");
+        assert_eq!(report["pending"] == true, busy, "{report}");
+        assert_eq!(f.dir.join("usage.jsonl").exists(), !busy, "{report}");
+        f.ask("holder", "turn-ended", json!({}));
+        f.waiting(&f.ask("holder", "next", json!({})), "planner");
+        assert_eq!(f.dir.join("usage.jsonl").exists(), !busy, "busy {busy}");
+        f.ask("holder", "done", json!({}));
+        let usage = fs::read_to_string(f.dir.join("usage.jsonl")).unwrap();
+        assert_eq!(usage.lines().count(), 2, "busy {busy}: {usage}");
+        let inbox = fs::read_dir(f.dir.join("usage-inbox")).unwrap();
+        assert_eq!(inbox.count(), 0, "busy {busy}");
+    }
 }
 
 #[test]

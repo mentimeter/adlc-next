@@ -83,7 +83,7 @@ pub(crate) fn without_missing_formatter(text: String, top: &std::path::Path) -> 
 pub(crate) const HAND_BACK: &str = "Return to the main agent now with a one-line result. Do not dispatch and do not answer questions; the main agent continues the run.";
 /// Build reopens after a passing review only to rerun the checks on the reviewed code.
 pub(crate) const REVIEW_REBUILD_INSTRUCTION: &str = concat!(
-    "The review passed, so nothing needs to change. Do not dispatch a builder. Call done to rerun the checks on the reviewed code: the core runs the full test command and every Appendix check itself. If a check fails, dispatch the builder to fix the implementation, commit only the files it changed, then call done again. ",
+    "The review passed, so nothing needs to change. Do not dispatch a builder. Call done to rerun the checks on the reviewed code: the core runs the scoped test commands covering the run's changes (or test.command) and every Appendix check itself. If a check fails, dispatch the builder to fix the implementation, commit only the files it changed, then call done again. ",
     done_checks_note!()
 );
 pub(crate) const BUILDER_RUNNING: &str = "A builder was already dispatched for this step. If it is still running, wait for it to return, then call next. Dispatch again only if it ended without finishing.";
