@@ -1080,6 +1080,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             "start --artifacts needs a level: off, complex, most or every.",
                         ));
                     }
+                    [flag, level, more @ ..]
+                        if flag == "--diagram" && request.get("diagram").is_none() =>
+                    {
+                        request["diagram"] = json!(level);
+                        more
+                    }
+                    [flag] if flag == "--diagram" => {
+                        return Err(usage(
+                            "start --diagram needs a level: off, complex, most or every.",
+                        ));
+                    }
                     text => break text,
                 };
             };

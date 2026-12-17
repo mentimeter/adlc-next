@@ -594,6 +594,14 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub pull_request_artifacts: Option<String>,
+    /// The `planReview.diagram` level that `start` set for this run only (contract §7.2,
+    /// "Packet field: `planDiagram`"). It wins over the personal and the repository value.
+    #[serde(
+        default,
+        rename = "planDiagram",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub plan_diagram: Option<String>,
 }
 
 fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
@@ -1894,6 +1902,7 @@ mod tests {
             publication: adlc_evidence::Namespace::Adlc,
             review_autofix: None,
             pull_request_artifacts: None,
+            plan_diagram: None,
         }
     }
 

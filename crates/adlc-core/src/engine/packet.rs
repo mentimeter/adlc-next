@@ -988,6 +988,27 @@ impl Engine {
             let instruction = packet["instruction"].as_str().unwrap_or_default();
             packet["instruction"] = json!(approval_text(repo, st, instruction));
         }
+        // The plan diagram beside the approval request (contract §7.2, "Packet field:
+        // `planDiagram`"). A plan review that blocks approval shows no request, so no diagram.
+        if step == "plan-approval"
+            && !st.eval
+            && st.status == RunStatus::Open
+            && st.questions.iter().any(|q| q.id.starts_with("approval-"))
+            && !packet["planReview"]["state"]
+                .as_str()
+                .is_some_and(|state| matches!(state, "waiting" | "failed"))
+        {
+            let level = crate::plan_diagram::level(repo, st);
+            let repeat = crate::plan_diagram::repeat(st);
+            if let (Some(field), Some(text)) = (
+                crate::plan_diagram::field(level, repeat),
+                crate::plan_diagram::approval_instruction(level, repeat),
+            ) {
+                let instruction = packet["instruction"].as_str().unwrap_or_default();
+                packet["instruction"] = json!(format!("{} {text}", instruction.trim_end()));
+                packet["planDiagram"] = field;
+            }
+        }
         // The owner's own approval closed the approval question. A policy or away approval
         // carries its own instruction.
         let owner_signed = step == "plan-approval"
@@ -1124,6 +1145,19 @@ impl Engine {
         // builder brief for fallback without asking the holder to dispatch.
         let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
         let planner = packet["dispatch"]["role"] == "planner";
+        // The planner draws the plan diagram before the first approval request (contract
+        // §7.2, "Packet field: `planDiagram`").
+        if planner
+            && matches!(step_name, "plan" | "questions")
+            && st.status == RunStatus::Open
+            && let Some(text) = crate::plan_diagram::planner_instruction(
+                crate::plan_diagram::level(repo, st),
+                crate::plan_diagram::repeat(st),
+            )
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!("{} {text}", instruction.trim_end()));
+        }
         if describe_dispatch || relay || planner {
             let mut instruction = packet["instruction"]
                 .as_str()

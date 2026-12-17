@@ -2801,3 +2801,62 @@ fn a_chat_approval_is_refused_while_a_planner_question_has_no_answer() {
     assert_eq!(ask(&engine, "approve", request)["ok"], true);
     assert!(planning::has_approval(&repo, &run).unwrap());
 }
+
+/// The plan diagram rides with the approval request at the run's level: none at `off`, drawn
+/// at the first request, and asked about at a later request of the same run.
+#[test]
+fn plan_approval_carries_the_plan_diagram_at_the_run_level() {
+    let (_, _, _, reply) = setup_chat();
+    assert!(reply.get("planDiagram").is_none(), "{reply}");
+    for (level, meter) in [("complex", "●○○"), ("most", "●●○"), ("every", "●●●")]
+    {
+        let (engine, repo, run, reply) = setup_with_start(
+            steps::planning(),
+            json!({"capabilities": {"approvalPrompt": true}, "diagram": level}),
+        );
+        let diagram = &reply["planDiagram"];
+        assert_eq!(diagram["level"], level, "{reply}");
+        assert_eq!(diagram["meter"], meter, "{reply}");
+        assert_eq!(diagram["ask"], false, "{reply}");
+        assert!(diagram["task"].is_string(), "{reply}");
+        let id = reply["questions"][0]["id"].as_str().unwrap();
+        let follow = ask(&engine, "answer", json!({"question": id, "text": "change"}));
+        // The follow-up question asks what to change: no approval request, so no diagram.
+        assert!(follow.get("planDiagram").is_none(), "{follow}");
+        let change = follow["questions"][0]["id"].as_str().unwrap();
+        ask(
+            &engine,
+            "answer",
+            json!({"question": change, "text": "Name the export file"}),
+        );
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let spec = repo.join(format!(".adlc/changes/{run_folder}/spec.md"));
+        let text = std::fs::read_to_string(&spec).unwrap();
+        std::fs::write(
+            &spec,
+            text.replacen(
+                "- Rows export as plain text.",
+                "- Rows export as plain text.\n- The export file has a name.",
+                1,
+            ),
+        )
+        .unwrap();
+        git_cmd(&repo, &["add", "--", "."]);
+        git_cmd(
+            &repo,
+            &[
+                "commit",
+                "--no-gpg-sign",
+                "-m",
+                "chore(plan): update plan files",
+            ],
+        );
+        let later = ask(&engine, "done", json!({}));
+        assert_eq!(later["planDiagram"]["ask"], true, "{later}");
+    }
+    let (_, _, _, reply) = setup_with_start(
+        steps::planning(),
+        json!({"capabilities": {"approvalPrompt": true}, "diagram": "off"}),
+    );
+    assert!(reply.get("planDiagram").is_none(), "{reply}");
+}

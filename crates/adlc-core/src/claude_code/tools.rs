@@ -95,20 +95,24 @@ pub const MCP_FIELDS: &[&str] = &[
     "proxy",
     "proxyNote",
     "artifacts",
+    "diagram",
 ];
 
-/// The denial of `artifacts` on an action other than `start`: only `start` sets a run's
-/// artifacts level. `None` when the call may carry it.
+/// The denial of `artifacts` or `diagram` on an action other than `start`: only `start` sets a
+/// run's artifacts and plan diagram levels. `None` when the call may carry it.
 pub fn mcp_artifacts_denial(
     verb: &str,
     object: &serde_json::Map<String, Value>,
 ) -> Option<(String, String)> {
-    (object.contains_key("artifacts") && verb != "start").then(|| {
-        (
-            format!("The adlc_next action `{verb}` has no field `artifacts`. Only `start` sets a run's artifacts level."),
-            format!("Call adlc_next with action `{verb}` without `artifacts`."),
-        )
-    })
+    ["artifacts", "diagram"]
+        .into_iter()
+        .find(|field| object.contains_key(*field) && verb != "start")
+        .map(|field| {
+            (
+                format!("The adlc_next action `{verb}` has no field `{field}`. Only `start` sets a run's {field} level."),
+                format!("Call adlc_next with action `{verb}` without `{field}`."),
+            )
+        })
 }
 
 /// The one field of the `adlc_next` MCP tool that is not text: the judge subagents' replies,

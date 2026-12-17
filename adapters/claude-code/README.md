@@ -357,6 +357,8 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
   [the signal judge](#the-signal-judge).
 - `start` takes `artifacts` only when you ask for it: the pull request artifacts level of this run, `off`, `complex`,
   `most` or `every`.
+- `start` takes `diagram` only when you ask for it: the plan diagram level of this run, with the same levels. See
+  [the plan diagram](../../docs/contract.md#packet-field-plandiagram).
 - A call that runs longer than 45 s replies `running` in time, and the core goes on. The same call again waits for
   its reply. `status` answers in time while it runs.
 - An agent command that starts `adlc-next mcp` itself is denied.

@@ -253,6 +253,9 @@ fn error(message: String) -> ConfigError {
 pub struct PlanReview {
     pub team: bool,
     pub reviewers: Vec<String>,
+    /// `planReview.diagram`: how often the agent draws an architecture diagram of the planned
+    /// change beside the plan approval, or `None` when the config does not say.
+    pub diagram: Option<ArtifactsLevel>,
 }
 
 impl PlanReview {
@@ -263,7 +266,7 @@ impl PlanReview {
         let fix = |key, expected| error(format!("{FILE}: set {key} to {expected}, or remove it."));
         let fields = value
             .as_object()
-            .ok_or_else(|| fix("planReview", "an object with team and reviewers"))?;
+            .ok_or_else(|| fix("planReview", "an object with team, reviewers and diagram"))?;
         let mut review = Self::default();
         for (key, value) in fields {
             match key.as_str() {
@@ -298,9 +301,19 @@ impl PlanReview {
                         review.reviewers.push(login.into());
                     }
                 }
+                "diagram" => {
+                    review.diagram = Some(
+                        value
+                            .as_str()
+                            .and_then(ArtifactsLevel::parse)
+                            .ok_or_else(|| {
+                                fix("planReview.diagram", "off, complex, most or every")
+                            })?,
+                    );
+                }
                 other => {
                     return Err(error(format!(
-                        "{FILE}: unknown key planReview.{other}. Remove it; use only team and reviewers."
+                        "{FILE}: unknown key planReview.{other}. Remove it; use only team, reviewers and diagram."
                     )));
                 }
             }

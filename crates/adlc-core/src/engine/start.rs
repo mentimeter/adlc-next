@@ -390,6 +390,24 @@ impl Engine {
                     .to_owned(),
             ),
         };
+        // The plan diagram level for this run only (contract §7.2, "Packet field:
+        // `planDiagram`").
+        let diagram = match obj.get("diagram") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .and_then(crate::settings::ArtifactsLevel::parse)
+                    .ok_or_else(|| {
+                        bad_request(
+                            "`diagram` must be off, complex, most or every.",
+                            "Pass one of these levels for this run, or omit it to use the setting.",
+                        )
+                    })?
+                    .as_str()
+                    .to_owned(),
+            ),
+        };
         let capabilities = adapter::parse_capabilities(obj.get("capabilities"))?;
         let harness = adapter::parse_harness(obj.get("harness"))?;
         let harness_base_gateway = if approved_work.is_some() {
@@ -1018,6 +1036,7 @@ impl Engine {
                 publication: adlc_evidence::Namespace::Adlc,
                 review_autofix: None,
                 pull_request_artifacts: artifacts,
+                plan_diagram: diagram,
             };
             // The run fixes its autofix level now, so a later change of a setting cannot
             // change it (contract §6, "Review: rounds").

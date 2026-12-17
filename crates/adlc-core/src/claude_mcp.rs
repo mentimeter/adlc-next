@@ -47,6 +47,7 @@ pub fn tool() -> Value {
             "proxy": text("Only for answer, and only where the run base sets humanGates.proxyAnswers to allowed: the name of the relayed proxy that gave this answer, never the owner. The core records it as a proxy answer, for an open planner question only."),
             "proxyNote": text("Only for answer with proxy: the proxy's own note on its answer, such as a condition it adds to an option, one line. The core keeps it apart from reply and shows it as the proxy's words, never the owner's. A proxy answer takes no reply."),
             "artifacts": text("Only for start, and only when the owner asks for it: the pull request artifacts level for this run, one of off, complex, most or every. It wins over the setting for this run only."),
+            "diagram": text("Only for start, and only when the owner asks for it: the plan diagram level for this run, one of off, complex, most or every. It wins over the planReview.diagram setting for this run only."),
         },
         "required": ["session", "action"],
         "additionalProperties": false,
@@ -663,6 +664,10 @@ mod tests {
             json!({"session":"s-1","action":"start","request":"Add a note","artifacts":"every"}),
         );
         assert_eq!(sent[0]["artifacts"], "every");
+        let (_, sent) = call_tool(
+            json!({"session":"s-1","action":"start","request":"Add a note","diagram":"most"}),
+        );
+        assert_eq!(sent[0]["diagram"], "most");
         assert_eq!(
             sent[0]["capabilities"],
             crate::claude_code::tool_capabilities()
@@ -803,6 +808,7 @@ mod tests {
             json!({"session":"s-1","action":"done","judgeReplies":["reply"]}),
             json!({"session":"s-1","action":"next","artifacts":"every"}),
             json!({"session":"s-1","action":"done","artifacts":"off"}),
+            json!({"session":"s-1","action":"next","diagram":"every"}),
             json!({"session":"s-1","action":["next"]}),
             json!({"action":"next"}),
             json!({"session":" ","action":"next"}),

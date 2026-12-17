@@ -12505,6 +12505,34 @@ repeat approval, the changes file that the prompt links.
   its `openSpec` option is `false`.
 - A failure is ignored and not tried again. Signing never depends on the file being open.
 
+#### Packet field: `planDiagram`
+
+`planDiagram` is an architecture diagram of the planned change, which the planner draws and the agent shows in the chat
+while the owner decides. It is not part of the plan and approves nothing.
+
+The level is `planReview.diagram`, with the levels and meters of `pullRequest.artifacts` (§6, "`pull-request`:
+artifacts"):
+
+| Level | Meter | The planner draws the diagram |
+|---|---|---|
+| `off` | ○○○ | never |
+| `complex` | ●○○ | only when it rates the planned change complex |
+| `most` | ●●○ | when it rates the planned change medium complexity or more |
+| `every` | ●●● | for every plan |
+
+- The level that `start` sets with `diagram` (`adlc-next start --diagram <level>`) wins for that run. Then the
+  personal value wins, then the run base's `planReview.diagram`. The default is `off`. An eval run is always `off`.
+- At `plan` and `questions`, before any approval request of the run, a planner dispatch instruction asks the agent to
+  add the diagram task to the planner's brief. The planner returns the diagram in its report and writes no file.
+- At `plan-approval`, while the approval question is open and no team review blocks it, the packet holds
+  `{"level", "meter", "ask", "task"}`. `task` is the diagram task for a planner dispatch.
+- With `ask` `false`, the first approval request of the run, the agent posts the planner's diagram after the approval
+  request text and before the approval prompt. With no diagram from the planner, it dispatches the planner with `task`.
+- With `ask` `true`, after the owner answered an approval request of the run, the agent first asks the owner whether to
+  redraw the diagram. On yes, it dispatches the planner with `task` and posts the result.
+- The planner chooses the form that the harness renders, such as a Mermaid block. When the spec or the approval
+  request is shown above the diagram, the agent ends with one line that tells the owner to scroll up to read it.
+
 #### The approval reply text
 
 The approval question's `text` in `questions` is the reply text. The agent posts it once, as written, before the
@@ -23267,11 +23295,14 @@ Examples for each level:
 | `planReview.team` | boolean | `false` |
 | `approval.express` | boolean | `false` |
 | `review.autofix` | `high`, `medium`, `low` | `medium` |
+| `planReview.diagram` | `off`, `complex`, `most`, `every` | unset |
 
 - `pullRequest.hold`: `true` finishes the run after certification, without a pull request.
 - `worktree.mode`: the core reads it. Not built yet: the behaviour of each mode.
 - `owner.away`: the core takes due planning recommendations.
 - `planReview.team`: the core opens the plan for team review before approval.
+- `planReview.diagram`: how often the planner draws the plan diagram (§7.2, "Packet field: `planDiagram`"). Unset,
+  the run base's `planReview.diagram` applies.
 - `approval.express`: the core may approve a plan without risk (§6).
 - `review.autofix`: the autofix level, the lowest severity that the review verifier checks and the fixer fixes (§6,
   "Review: rounds"). `start` fixes it for the run.

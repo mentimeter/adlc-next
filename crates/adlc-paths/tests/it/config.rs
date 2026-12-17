@@ -338,6 +338,54 @@ fn pull_request_artifacts_takes_a_level() {
 }
 
 #[test]
+fn plan_review_diagram_takes_a_level() {
+    use adlc_paths::config::{ArtifactsLevel, PlanReview};
+    use serde_json::json;
+    for (name, config, expected) in [
+        ("absent", json!({}), Ok(None)),
+        ("no key", json!({"planReview":{"team":true}}), Ok(None)),
+        (
+            "off",
+            json!({"planReview":{"diagram":"off"}}),
+            Ok(Some(ArtifactsLevel::Off)),
+        ),
+        (
+            "complex",
+            json!({"planReview":{"diagram":"complex"}}),
+            Ok(Some(ArtifactsLevel::Complex)),
+        ),
+        (
+            "most",
+            json!({"planReview":{"diagram":"most"}}),
+            Ok(Some(ArtifactsLevel::Most)),
+        ),
+        (
+            "every",
+            json!({"planReview":{"diagram":"every","team":false}}),
+            Ok(Some(ArtifactsLevel::Every)),
+        ),
+        ("boolean", json!({"planReview":{"diagram":true}}), Err(())),
+        (
+            "other word",
+            json!({"planReview":{"diagram":"all"}}),
+            Err(()),
+        ),
+        (
+            "upper case",
+            json!({"planReview":{"diagram":"Most"}}),
+            Err(()),
+        ),
+        ("null", json!({"planReview":{"diagram":null}}), Err(())),
+    ] {
+        let found = PlanReview::from_config(&config).map(|review| review.diagram);
+        match expected {
+            Ok(level) => assert_eq!(found.ok(), Some(level), "{name}"),
+            Err(()) => assert!(found.is_err(), "{name}"),
+        }
+    }
+}
+
+#[test]
 fn screenshots_comment_takes_one_line_without_a_backtick() {
     use adlc_paths::config::screenshots_comment;
     use serde_json::json;
