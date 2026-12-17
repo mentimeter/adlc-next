@@ -2256,6 +2256,40 @@ fn mutation_with_no_mutants_runs_no_test_command() {
 }
 
 #[test]
+fn mutation_skips_stories_and_test_support_files() {
+    let config = json!({
+        "test": {"command": "git diff --no-index --quiet -- .git/green .git/green"},
+        "packs": {"use": ["storybook"], "storybook": {"build": "true"}},
+    });
+    let scenario = Scenario::with_config(false, config, None, None);
+    let top = &scenario.scratch.path;
+    // Each row: a changed path and the reason that mutation gives for not mutating it.
+    let rows = [
+        ("src/Button.stories.tsx", Some("story")),
+        ("src/__mocks__/api.ts", Some("test support")),
+        ("src/setupTests.ts", Some("test support")),
+        (".storybook/main.ts", None),
+    ];
+    for (path, _) in rows {
+        let file = top.join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "export const value = 1 + 2;\n").unwrap();
+    }
+    assert_eq!(crate::steps::build(&scenario.ctx()), Verdict::Pass);
+    scenario.check_totals(false).unwrap();
+    let report = scenario.report();
+    let skipped = report["skipped"].as_array().unwrap();
+    for (path, reason) in rows {
+        let found = skipped.iter().find(|entry| entry["file"] == path);
+        assert_eq!(
+            found.map(|entry| entry["reason"].as_str().unwrap()),
+            reason,
+            "{path}: {report}"
+        );
+    }
+}
+
+#[test]
 fn mutation_with_changed_code_but_no_mutant_reports_not_run() {
     let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
     let scenario =
