@@ -33,7 +33,88 @@ pub struct Question {
     /// The agent reports asking the owner this question outside the core.
     pub asked_by_agent: bool,
     /// The agent's report of the owner's earlier words, not an independently verified answer.
+    /// On a `multiple` question it may hold a list: the labels in option order, one per line.
     pub earlier_answer: Option<String>,
+    /// The owner may pick more than one option. The answer is then the chosen labels in option
+    /// order, one per line.
+    pub multiple: bool,
+    /// The question goes over [`MAX_OPTIONS`] or [`MAX_LABEL_WORDS`], so it is asked in chat.
+    pub in_chat: bool,
+}
+
+/// The most options that every native question form shows unchanged. Claude Code's
+/// `AskUserQuestion` takes at most 4.
+pub const MAX_OPTIONS: usize = 4;
+/// The most words in an option label that every native question form shows unchanged. The
+/// harness question tools ask for labels of 1 to 5 words.
+pub const MAX_LABEL_WORDS: usize = 5;
+
+/// Whether every native question form can show these option labels unchanged. A question
+/// without options is free text, which every form takes.
+pub fn fits_forms(options: &[String]) -> bool {
+    options.len() <= MAX_OPTIONS
+        && options
+            .iter()
+            .all(|label| label.split_whitespace().count() <= MAX_LABEL_WORDS)
+}
+
+/// The words of a recommendation marker that a harness asks the agent to add to a label.
+const MARKER_WORDS: &[&str] = &["recommended", "recommended option", "recommended answer"];
+
+/// `label` without harness recommendation markers, such as `(Recommended)` or
+/// `[recommended]`, and whether it had one.
+pub fn without_marker(label: &str) -> (String, bool) {
+    let mut text = label.to_string();
+    let mut found = false;
+    loop {
+        let span = text.char_indices().find_map(|(at, open)| {
+            let close = match open {
+                '(' => ')',
+                '[' => ']',
+                _ => return None,
+            };
+            let end = at + text[at..].find(close)?;
+            let inner = text[at + 1..end]
+                .trim()
+                .trim_end_matches('.')
+                .to_lowercase();
+            MARKER_WORDS
+                .contains(&inner.as_str())
+                .then_some((at, end + close.len_utf8()))
+        });
+        let Some((start, end)) = span else {
+            break;
+        };
+        text.replace_range(start..end, " ");
+        found = true;
+    }
+    if !found {
+        return (label.to_string(), false);
+    }
+    (text.split_whitespace().collect::<Vec<_>>().join(" "), true)
+}
+
+/// A label that is a key or code instead of plain words: text in backticks, or one word
+/// with `_` or `::`, or a lowercase word with `.` or `/` between letters, such as
+/// `reviewer.contract` or `src/main.rs`.
+fn identifier_like(label: &str) -> bool {
+    let word = label.trim();
+    if word.contains('`') {
+        return true;
+    }
+    if word.is_empty() || word.contains(char::is_whitespace) {
+        return false;
+    }
+    let between = |sep: char, letters: fn(&char) -> bool| {
+        let chars: Vec<char> = word.chars().collect();
+        chars
+            .windows(3)
+            .any(|w| w[1] == sep && letters(&w[0]) && letters(&w[2]))
+    };
+    word.contains("::")
+        || between('_', char::is_ascii_alphanumeric)
+        || (!word.chars().any(|c| c.is_uppercase())
+            && (between('.', char::is_ascii_alphabetic) || between('/', char::is_ascii_alphabetic)))
 }
 pub enum Progress {
     Pass,
@@ -205,10 +286,10 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
         Err(p) => return p,
     };
     // A confirmation must not match another option. Without readable questions, only the answer counts.
-    let options: Vec<(String, Vec<String>)> = questions(plan)
+    let options: Vec<(String, Vec<String>, bool)> = questions(plan)
         .unwrap_or_default()
         .into_iter()
-        .map(|q| (q.id, q.options))
+        .map(|q| (q.id, q.options, q.multiple))
         .collect();
     let mut problems = Vec::new();
     let mut seen = BTreeSet::new();
@@ -252,17 +333,19 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 let unchanged = baseline == Some(section_hash(&plan.spec, section).as_str());
                 if decision.confirms {
                     let text = plan.spec.section(section).unwrap_or_default();
-                    let others = options
+                    let (others, multiple) = options
                         .iter()
-                        .find(|(question, _)| question == id)
-                        .map_or(&[][..], |(_, options)| options.as_slice());
+                        .find(|(question, ..)| question == id)
+                        .map_or((&[][..], false), |(_, options, multiple)| {
+                            (options.as_slice(), *multiple)
+                        });
                     if baseline.is_none() || !unchanged {
                         problems.push(problem(
                             "ticket.json",
                             format!("Decision {id}: confirms: true needs the spec section `{name}` unchanged since the answer, and it changed."),
                             format!("For {id}, remove confirms to record the change to `{name}`. Call done again."),
                         ));
-                    } else if !reflects(text, &decision.answer, others) {
+                    } else if !reflects_answer(text, &decision.answer, others, multiple) {
                         problems.push(problem(
                             "ticket.json",
                             format!("Decision {id}: the spec section `{name}` does not reflect the answer. It must contain the answer's words and no other option of the question."),
@@ -271,11 +354,13 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                     }
                 } else if baseline.is_none() || unchanged {
                     let text = plan.spec.section(section).unwrap_or_default();
-                    let others = options
+                    let (others, multiple) = options
                         .iter()
-                        .find(|(question, _)| question == id)
-                        .map_or(&[][..], |(_, options)| options.as_slice());
-                    let next = if reflects(text, &decision.answer, others) {
+                        .find(|(question, ..)| question == id)
+                        .map_or((&[][..], false), |(_, options, multiple)| {
+                            (options.as_slice(), *multiple)
+                        });
+                    let next = if reflects_answer(text, &decision.answer, others, multiple) {
                         format!(
                             "`{name}` already holds the chosen option, so the answer needs no spec change. For {id}, set specSection to null and noChange to true, or keep specSection and add confirms: true. Call done again."
                         )
@@ -356,6 +441,26 @@ pub fn reflects(section: &str, answer: &str, options: &[String]) -> bool {
     })
 }
 
+/// [`reflects`] for an answer to a question. On a `multiple` question whose answer is a list of
+/// labels, one per line, the section must reflect each chosen label and no option left out.
+pub fn reflects_answer(section: &str, answer: &str, options: &[String], multiple: bool) -> bool {
+    let chosen: Vec<&str> = answer.lines().collect();
+    if !multiple
+        || chosen.len() < 2
+        || !chosen
+            .iter()
+            .all(|label| options.iter().any(|o| o == label))
+    {
+        return reflects(section, answer, options);
+    }
+    let others: Vec<String> = options
+        .iter()
+        .filter(|option| !chosen.contains(&option.as_str()))
+        .cloned()
+        .collect();
+    chosen.iter().all(|label| reflects(section, label, &others))
+}
+
 pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let path = plan.change_dir.join("questions.json");
     let text = match std::fs::read_to_string(&path) {
@@ -375,7 +480,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let invalid = || {
         io_problem(
             "questions.json",
-            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?, askedByAgent?, earlierAnswer?} questions",
+            "Use an array of unique {id: D1, text, options: [{label, effect}], recommended, reason, scopeOnly?, multiple?, askedByAgent?, earlierAnswer?} questions",
         )
     };
     let entries = value.as_array().ok_or_else(invalid)?;
@@ -392,6 +497,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "recommended",
                 "reason",
                 "scopeOnly",
+                "multiple",
                 "askedByAgent",
                 "earlierAnswer",
             ]
@@ -419,26 +525,71 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 ),
             )]
         };
+        let asked_by_agent = match entry.get("askedByAgent") {
+            None => false,
+            Some(Value::Bool(flag)) => *flag,
+            Some(_) => {
+                return Err(vec![problem(
+                    "questions.json",
+                    format!("Question {id}: askedByAgent must be true or false."),
+                    format!(
+                        "For {id}, set askedByAgent to true when you already asked the owner this question outside the core, and put their choice in earlierAnswer. Otherwise remove the flag and earlierAnswer. Call done again."
+                    ),
+                )]);
+            }
+        };
+        let label_problem = |message: String, next: &str| {
+            vec![problem(
+                "questions.json",
+                format!("Question {id}: {message}"),
+                format!("For {id}, {next} Call done again."),
+            )]
+        };
         let raw = entry["options"].as_array().ok_or_else(invalid)?;
         let mut options = Vec::new();
         let mut effects = Vec::new();
+        // The options that the agent marked as recommended when it asked the owner.
+        let mut marked = Vec::new();
         for option in raw {
             let label = option["label"].as_str().filter(|s| !s.trim().is_empty());
             let effect = option["effect"].as_str().filter(|s| !s.trim().is_empty());
             let keys_ok = option
                 .as_object()
                 .is_some_and(|o| o.keys().all(|k| k == "label" || k == "effect"));
-            match (label, effect, keys_ok) {
-                (Some(label), Some(effect), true) => {
-                    options.push(label.to_string());
-                    effects.push(effect.trim().to_string());
-                }
-                _ => {
-                    return Err(shape_problem(
-                        "each option needs a non-empty label and effect.",
-                    ));
-                }
+            let (Some(label), Some(effect), true) = (label, effect, keys_ok) else {
+                return Err(shape_problem(
+                    "each option needs a non-empty label and effect.",
+                ));
+            };
+            let (plain, had_marker) = without_marker(label);
+            if had_marker && !asked_by_agent {
+                return Err(label_problem(
+                    format!("the label `{label}` holds a recommendation marker."),
+                    "remove the marker from the label; every form adds its own. Name the option you advise in recommended.",
+                ));
             }
+            if plain.trim().is_empty() {
+                return Err(shape_problem(
+                    "each option needs a non-empty label and effect.",
+                ));
+            }
+            if plain.contains(['\n', '\r']) {
+                return Err(label_problem(
+                    "a label holds a line break.".into(),
+                    "write each label on one line and put details in the effect.",
+                ));
+            }
+            if identifier_like(&plain) {
+                return Err(label_problem(
+                    format!("the label `{plain}` is a key or code, not plain words."),
+                    "put the plain words in the label and the key in the effect.",
+                ));
+            }
+            if had_marker {
+                marked.push(plain.clone());
+            }
+            options.push(plain);
+            effects.push(effect.trim().to_string());
         }
         if options.len() == 1 {
             return Err(shape_problem("one option is not a choice."));
@@ -462,34 +613,13 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 ));
             }
         };
-        let asked_by_agent = match entry.get("askedByAgent") {
+        let multiple = match entry.get("multiple") {
             None => false,
-            Some(Value::Bool(flag)) => *flag,
+            Some(Value::Bool(flag)) if !options.is_empty() || !flag => *flag,
             Some(_) => {
-                return Err(vec![problem(
-                    "questions.json",
-                    format!("Question {id}: askedByAgent must be true or false."),
-                    format!(
-                        "For {id}, set askedByAgent to true when you already asked the owner this question outside the core. Put their exact choice in recommended when it matches an option, or in earlierAnswer when it does not. Otherwise remove the flag and earlierAnswer. Call done again."
-                    ),
-                )]);
-            }
-        };
-        let earlier_answer = match entry.get("earlierAnswer") {
-            None => None,
-            Some(Value::String(text)) if asked_by_agent && !text.trim().is_empty() => {
-                Some(text.clone())
-            }
-            Some(_) => {
-                return Err(vec![problem(
-                    "questions.json",
-                    format!(
-                        "Question {id}: earlierAnswer needs a non-empty string and askedByAgent: true."
-                    ),
-                    format!(
-                        "For {id}, set askedByAgent: true and put the owner's exact earlier choice in earlierAnswer, or remove earlierAnswer. Keep recommended valid, then call done again."
-                    ),
-                )]);
+                return Err(shape_problem(
+                    "multiple must be true or false, and only a question with options can set it.",
+                ));
             }
         };
         let recommendation_problem = |message: &str| {
@@ -497,22 +627,29 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
                 "questions.json",
                 format!("Question {id}: {message}"),
                 format!(
-                    "For {id}, set recommended to one non-empty string matching exactly one option (or a suggested free-text answer), remove repeated options, and give reason as one non-empty line. If the agent already asked the owner and their answer differs, set askedByAgent: true and put their exact words in earlierAnswer. Call done again."
+                    "For {id}, set recommended to your own advice: one non-empty string matching exactly one option (or a suggested free-text answer). Remove repeated options, and give reason as one non-empty line. If the agent already asked the owner, set askedByAgent: true and put the owner's choice in earlierAnswer, not in recommended. Call done again."
                 ),
             )]
         };
-        let recommended = entry["recommended"]
-            .as_str()
-            .filter(|s| !s.trim().is_empty())
-            .ok_or_else(|| {
-                recommendation_problem(if entry["recommended"].is_array() {
+        // A harness marker on an option that the agent asked about is its advice at the time.
+        let recommended = match entry["recommended"].as_str() {
+            Some(text) if asked_by_agent => Some(without_marker(text).0),
+            Some(text) => Some(text.to_string()),
+            None => None,
+        }
+        .filter(|s| !s.trim().is_empty());
+        let recommended = match (recommended, marked.as_slice()) {
+            (None, [one]) if entry["recommended"].is_null() => one.clone(),
+            (Some(text), _) => text,
+            (None, _) => {
+                return Err(recommendation_problem(if entry["recommended"].is_array() {
                     "more than one recommended answer is not allowed; use one string."
                 } else {
                     "recommended is missing or is not a non-empty string."
-                })
-            })?;
-        if !options.is_empty() && options.iter().filter(|o| o.as_str() == recommended).count() != 1
-        {
+                }));
+            }
+        };
+        if !options.is_empty() && options.iter().filter(|o| **o == recommended).count() != 1 {
             return Err(recommendation_problem(
                 "recommended must match exactly one option, byte for byte.",
             ));
@@ -524,16 +661,61 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
             .as_str()
             .filter(|s| !s.trim().is_empty() && !s.contains(['\n', '\r']))
             .ok_or_else(|| recommendation_problem("reason must be one non-empty line."))?;
+        let earlier_problem = || {
+            vec![problem(
+                "questions.json",
+                format!(
+                    "Question {id}: earlierAnswer needs askedByAgent: true and one option label, a list of labels with multiple: true, or non-empty text for a free-text question."
+                ),
+                format!(
+                    "For {id}, set askedByAgent: true and put the owner's earlier choice in earlierAnswer: one label, or a list of labels with multiple: true. If the owner gave their own answer, add it as an option with its effect. Keep recommended as your own advice, or remove earlierAnswer. Call done again."
+                ),
+            )]
+        };
+        let label_of = |text: &str| {
+            let plain = without_marker(text).0;
+            options.iter().find(|o| **o == plain).cloned()
+        };
+        let earlier_answer = match entry.get("earlierAnswer") {
+            None => None,
+            Some(_) if !asked_by_agent => return Err(earlier_problem()),
+            Some(Value::String(text)) if options.is_empty() && !text.trim().is_empty() => {
+                Some(text.clone())
+            }
+            Some(Value::String(text)) => Some(label_of(text).ok_or_else(earlier_problem)?),
+            Some(Value::Array(items)) if multiple && !items.is_empty() => {
+                let mut chosen = BTreeSet::new();
+                for item in items {
+                    let label = item
+                        .as_str()
+                        .and_then(label_of)
+                        .ok_or_else(earlier_problem)?;
+                    if !chosen.insert(label) {
+                        return Err(earlier_problem());
+                    }
+                }
+                let list: Vec<&str> = options
+                    .iter()
+                    .filter(|o| chosen.contains(*o))
+                    .map(String::as_str)
+                    .collect();
+                Some(list.join("\n"))
+            }
+            Some(_) => return Err(earlier_problem()),
+        };
+        let in_chat = !fits_forms(&options);
         questions.push(Question {
             id: id.into(),
             text: text.into(),
             options,
             effects,
-            recommended: Some(recommended.into()),
+            recommended: Some(recommended),
             reason: Some(reason.into()),
             scope_only,
             asked_by_agent,
             earlier_answer,
+            multiple,
+            in_chat,
         });
     }
     Ok(questions)
@@ -750,6 +932,8 @@ pub fn check_step_with_coverage(
                 scope_only: false,
                 asked_by_agent: false,
                 earlier_answer: None,
+                multiple: false,
+                in_chat: false,
             }])),
             approval::State::ChangeAsked => {
                 let id = approval::change_id(&covered);
@@ -764,6 +948,8 @@ pub fn check_step_with_coverage(
                         scope_only: false,
                         asked_by_agent: false,
                         earlier_answer: None,
+                        multiple: false,
+                        in_chat: false,
                     }]));
                 };
                 approval::record_change(state_dir, &covered, text)
