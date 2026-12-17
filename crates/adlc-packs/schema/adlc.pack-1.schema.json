@@ -288,6 +288,7 @@
           },
           "kind": { "enum": ["format"] },
           "besideTests": { "const": true },
+          "coversSyntaxCheck": { "const": true },
           "lint": { "type": "string", "minLength": 1 },
           "nearest": {
             "type": "object",

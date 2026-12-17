@@ -262,6 +262,14 @@ fn at_mutation(mutation_generated: bool) -> Fixture {
 fn mutation_command_regenerates_file_after_check() {
     let mut f = at_mutation(true);
     std::fs::write(f.repo.join(".git/generate-mutation"), "enabled\n").unwrap();
+    // Build's test command wrote no file, so build kept its run. The command writes files
+    // only from now on, so mutation must run its own baseline (contract, "Mutation: the
+    // build's test run as the classic baseline").
+    std::fs::remove_file(
+        f.repo
+            .join(format!(".git/adlc-next/runs/{}/build-baseline.json", f.run)),
+    )
+    .unwrap();
     let first = f.ask("done", json!({}));
     assert!(
         f.repo.join("generated.txt").exists(),

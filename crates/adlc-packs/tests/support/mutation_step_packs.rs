@@ -1395,6 +1395,164 @@ fn resumed_mutation_reuses_only_a_syntax_baseline_that_passed_under_the_key() {
     }
 }
 
+#[test]
+fn the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree() {
+    type Change = fn(&Path, &Path);
+    let cases: [(&str, Change, bool); 6] = [
+        ("the same tree", |_, _| {}, true),
+        (
+            "an added test",
+            |top, _| fs::write(top.join("tests/more.rs"), "// More tests.\n").unwrap(),
+            false,
+        ),
+        (
+            "another command",
+            |_, state| edit_build_baseline(state, |v| v["runs"][0]["command"] = json!("other")),
+            false,
+        ),
+        (
+            "another binary",
+            |_, state| edit_build_baseline(state, |v| v["binaryVersion"] = json!("0.0.0")),
+            false,
+        ),
+        (
+            "another schema",
+            |_, state| edit_build_baseline(state, |v| v["schema"] = json!("other")),
+            false,
+        ),
+        (
+            "no record",
+            |_, state| fs::remove_file(state.join("build-baseline.json")).unwrap(),
+            false,
+        ),
+    ];
+    for (case, change, from_build) in cases {
+        let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
+        // Each run on the unmutated source logs a baseline. A mutant fails as a reported test.
+        let scenario = Scenario::with_helper(
+            true,
+            Some(json!({"command":command})),
+            Some(
+                r#"
+fn main() {
+    use std::{fs, io::Write, path::Path, process};
+    if !Path::new(".git/green").exists() { process::exit(1); }
+    if Path::new(".git/source").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() {
+        println!("test result: FAILED. 0 passed; 1 failed;");
+        process::exit(1);
+    }
+    writeln!(fs::OpenOptions::new().create(true).append(true).open(".git/baselines").unwrap(), "baseline").unwrap();
+}
+"#,
+            ),
+        );
+        let top = &scenario.scratch.path;
+        fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
+        assert!(
+            fs::read_to_string(top.join(".git/baselines"))
+                .unwrap()
+                .contains("baseline"),
+            "{case}: build runs the test command"
+        );
+        fs::remove_file(top.join(".git/baselines")).unwrap();
+        change(top, &scenario.state);
+        let mut pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "rust")
+            .unwrap()
+            .clone();
+        pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
+        let verdict = check_with_packs(
+            &scenario.ctx(),
+            std::slice::from_ref(&pack),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        );
+        assert_eq!(verdict, Verdict::Pass, "{case}");
+        let report = scenario.report();
+        assert_eq!(report["baselineFromBuild"], from_build, "{case}: {report}");
+        assert_eq!(
+            top.join(".git/baselines").exists(),
+            !from_build,
+            "{case}: {report}"
+        );
+        assert!(report["baselineMs"].is_u64(), "{case}: {report}");
+    }
+}
+
+#[test]
+fn the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree() {
+    type Change = fn(&Path, &Path);
+    let cases: [(&str, Change, bool); 6] = [
+        ("the same tree", |_, _| {}, true),
+        (
+            "an added test",
+            |top, _| fs::write(top.join("tests/more.rs"), "// More tests.\n").unwrap(),
+            false,
+        ),
+        (
+            "another syntaxCheck",
+            |_, state| edit_record(state, "/packs/rust/syntaxCheck"),
+            false,
+        ),
+        (
+            "another covering command",
+            |_, state| edit_record(state, "/packs/rust/coveredBy"),
+            false,
+        ),
+        (
+            "another binary",
+            |_, state| edit_record(state, "/binaryVersion"),
+            false,
+        ),
+        (
+            "no record",
+            |_, state| fs::remove_file(state.join("syntax-covered.json")).unwrap(),
+            false,
+        ),
+    ];
+    let rust = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "rust")
+        .unwrap()
+        .clone();
+    for (case, change, covered) in cases {
+        let scenario = Scenario::new(true);
+        assert_eq!(
+            crate::steps::static_checks(&scenario.ctx()),
+            Verdict::Pass,
+            "{case}"
+        );
+        change(&scenario.scratch.path, &scenario.state);
+        let _ = check_with_packs(
+            &scenario.ctx(),
+            std::slice::from_ref(&rust),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        );
+        let report = scenario.report();
+        assert_eq!(
+            report["syntaxFromStaticChecks"], covered,
+            "{case}: {report}"
+        );
+        assert_eq!(report["syntaxPassed"], true, "{case}: {report}");
+    }
+}
+
+fn edit_record(state: &Path, pointer: &str) {
+    let path = state.join("syntax-covered.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    *record.pointer_mut(pointer).unwrap() = json!("other");
+    fs::write(path, record.to_string()).unwrap();
+}
+
+fn edit_build_baseline(state: &Path, edit: impl FnOnce(&mut Value)) {
+    let path = state.join("build-baseline.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    edit(&mut record);
+    fs::write(path, record.to_string()).unwrap();
+}
+
 // The call's budget starts when its first test command is about to start, and that
 // command's time limit counts from when it writes `marker`. Setup and process start on
 // a loaded machine then cannot spend the budget before the command runs.
@@ -1452,6 +1610,9 @@ fn main() {
         );
         let top = &scenario.scratch.path;
         fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
+        // This fixture tests the step's own classic baseline, so build keeps no test run for it
+        // (contract, "Mutation: the build's test run as the classic baseline").
+        fs::remove_file(scenario.state.join("build-baseline.json")).unwrap();
         let mut pack = manifest::builtin()
             .unwrap()
             .iter()
@@ -1882,6 +2043,9 @@ fn main() {
         ),
     );
     fs::write(scenario.scratch.path.join(".git/baseline-wait"), "yes").unwrap();
+    // This fixture tests the step's own classic baseline, so build keeps no test run for it
+    // (contract, "Mutation: the build's test run as the classic baseline").
+    fs::remove_file(scenario.state.join("build-baseline.json")).unwrap();
     scenario
 }
 

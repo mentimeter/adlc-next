@@ -107,6 +107,7 @@
     {
       "id": "clippy",
       "command": "cargo clippy --offline --all-targets -- -D warnings",
+      "coversSyntaxCheck": true,
       "nearest": {
         "package": { "manifest": "Cargo.toml", "table": "package", "key": "name" },
         "command": "cargo clippy --offline --all-targets --manifest-path {manifest} -- -D warnings"

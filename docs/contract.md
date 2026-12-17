@@ -3327,6 +3327,9 @@ path decides (see "Mutation: switched build"). The switched build never uses the
 
 - The step runs no classic baseline if the change has no mutants. It still saves the skipped files, unmatched lines
   and any `noMutants` reason.
+- A call with a new cache key first looks for the test run of the last passing build (see "Mutation: the build's
+  test run as the classic baseline"). When one matches, that run is the classic baseline, and the rules below about
+  when it runs do not apply.
 - When no pack of the change has a switch form, the classic baseline runs after mutant generation on a call with a
   new cache key.
 - Otherwise it runs after the stages of the switched build, before the coverage measurement, when any of these holds:
@@ -3375,6 +3378,52 @@ So a call whose switched build decides every mutant runs no classic baseline. Th
 [`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs), and
 `a_classic_mutant_gets_the_limit_that_before_classic_sets` in
 [`run_loop.rs`](../crates/adlc-mutator/tests/it/run_loop.rs).
+
+#### Mutation: the build's test run as the classic baseline
+
+The first `done` call of a new cache key can use the test run of the last passing build as its classic baseline. Then
+the step does not run the selected test command again on the same tree.
+
+- Build keeps each plain test command that passed at its first try in `build-baseline.json` in the run folder. A plain
+  command is one that the core did not ask for a results file. The record holds the command, its time as
+  `baselineMs`, and the passed tests that the failed-test line of "Mutation: stopping at the first failed test" names.
+- Build keeps the record only when it passes and its commands left the tree as they found it. Every build check
+  removes the record first. A command that passed only on a rerun is never kept.
+- The record holds the binary, the run base, and a digest of the changed files with their bytes and modes.
+  Mutation uses a kept run only when all three are the same now and the kept command equals the selected test
+  command. Anything else, such as an added test or a new binary, runs the classic baseline as before.
+- The kept passed tests stop a mutant early only when the record names the same failed-test line as the step.
+  Otherwise the baseline has no passed tests, and no mutant stops early.
+- The kept time sets the per-mutant limit, as a classic baseline that ran in the step would. `result.json` saves
+  it as `baselineMs` under the key with `"baselineFromBuild": true`, so later calls of the key reuse it.
+- A record that cannot be read, is not a regular file or has another `schema` gives nothing.
+
+`the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
+
+#### Mutation: the static checks as the baseline syntax check
+
+The first `done` call of a new cache key can skip the baseline `syntaxCheck` of a pack when the last passing
+`static-checks` check already covered it on the same tree.
+
+- A pack covers its `syntaxCheck` with a static check that sets `"coversSyntaxCheck": true` (§11.1, "Static checks").
+  The check must check at least what `syntaxCheck` checks. `cargo clippy --all-targets` covers `cargo check
+  --all-targets`, and `tsc --noEmit` covers `tsc --noEmit --noCheck`.
+- When `static-checks` passes, it keeps in `syntax-covered.json` in the run folder each pack whose covering check ran
+  with its shipped command, or reused a pass of that command from build (§11.1, "Static checks beside build's
+  tests"). A replaced command or a script does not cover. Every `static-checks` check removes the record first.
+- The record holds the binary, the run base, and a digest of the changed files with their bytes and modes. For each
+  pack, it holds the `syntaxCheck` and the covering command. Mutation skips the baseline `syntaxCheck` of a pack only
+  when all of these are the same now. Anything else, such as an added test, runs it as before.
+- `result.json` saves `"syntaxFromStaticChecks": true` when a covered pack skipped its check, and `"syntaxPassed":
+  true` as when the check passed. So later calls of the key skip it too.
+- The per-mutant `syntaxCheck` still runs for each mutant that it classifies.
+- A record that cannot be read, is not a regular file or has another `schema` covers nothing.
+
+`the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and
+`only_a_command_check_can_cover_the_syntax_check` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pin this.
 
 #### Mutation: saved baselines
 
@@ -4759,6 +4808,62 @@ they stay the same across resumes. Without usable hints, `new` = `selected`.
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
 progress.
+
+#### Mutation: telemetry
+
+Each `done` call of the step that saves a result after the mutant loop is an **attempt**. The attempt appends one JSON
+line to `telemetry.jsonl` in the step's state folder, beside `result.json`. The core never changes or removes an earlier
+line, so the file keeps every attempt of the run. A line that cannot be written is left out, and the step goes on.
+
+A line holds counts, times and digests only. It holds no source text, no file name and no test output.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `adlc.mutation-telemetry/1` |
+| `attempt` | 1 for the first line of the file, then one more for each line |
+| `paths` | The mutants of the result by `path`: `switch`, `switch-whole` or `classic` |
+| `tests` | The mutants of the result by `tests` kind, such as `selected`, `related` or `checks` |
+| `stages` | The times of the attempt, in milliseconds (see below) |
+| `outcomes` | The mutants of the result by outcome, `pending` included |
+| `selected`, `run`, `carriedOver`, `cached` | The same counts as in "Mutation: evidence" |
+| `checksFirst` | The number of the run's checks that may run first under the key |
+| `survivors` | The match digest of each surviving mutant that has a line digest |
+| `transitions` | What became of each survivor of the line before, by transition |
+
+The `stages` fields come from the saved result:
+
+| Field | Meaning |
+|---|---|
+| `callMs` | The time of this call up to the save |
+| `keyMs` | The `ms` of the result: the time of the cache key across calls |
+| `baselineMs` | The classic baseline, or `null` when it did not run under the key |
+| `switchedBaselineMs` | The baseline on the switched copy, or `null` |
+| `switchedMs` | The stages of the switched build, or `null` without a switched record |
+| `coverageMs` | The coverage measurement, summed over its commands |
+| `mutantsMs` | The `ms` of each finished mutant that did not carry over |
+
+The match digest of a mutant is the SHA-256 digest of `(file, rule, original, replacement, column, lineSha256)`, cut to
+16 hex digits. Each survivor of the line before gets one transition from the mutant of this attempt with the same
+digest:
+
+| Transition | The mutant of this attempt |
+|---|---|
+| `test-added` | Is `killed` or `timeout` |
+| `explained` | Survived and has a valid reason in `mutation.json` |
+| `survived` | Survived without a valid reason |
+| `pending` | Is `pending` |
+| `abandoned` | Does not exist, shares its digest with another mutant, or has another outcome |
+
+`status` and the finished packet show `mutationTelemetry` when the file has a line. It holds these fields:
+
+- `attempts`, the number of lines,
+- `last`, the `paths`, `tests`, `stages` and `outcomes` of the last line,
+- `transitions`, the sum of each transition over all lines.
+
+The checks are `each_earlier_survivor_gets_one_transition` in
+[`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs), and
+`survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` and
+`new_exact_test_kills_survivors_and_is_frozen` in [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
 #### Mutation: known limits
 
@@ -20115,7 +20220,7 @@ The manifest:
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true },
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true, "coversSyntaxCheck": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
@@ -21240,6 +21345,10 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - A static check names exactly one of `command` and `lint`.
 - A command check may set `"kind": "format"`. A lint check cannot.
 - A command check may set `"besideTests": true`. See "Static checks beside build's tests". A lint check cannot.
+- A command check that is not a format check may set `"coversSyntaxCheck": true`. Then a pass of its shipped
+  command, run once for the project, means that the pack's `syntaxCheck` passes on the same tree. See "Mutation: the
+  static checks as the baseline syntax check". The Rust pack sets it on `clippy`, and the TypeScript pack on
+  `typecheck`.
 - The core runs a `lint` check itself, with the pack's embedded rule data and grammars. A repository can replace it
   like any check. Its command label is `adlc-lint <file>`.
 - Static commands run without a shell. They split their words as checks do (§4).
@@ -21515,7 +21624,8 @@ together, the core reports both and counts the try.
 #### Mutation
 
 - For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts. A pass
-  saved under the same cache key counts (see "Mutation: the per-mutant limit and the cache").
+  saved under the same cache key counts (see "Mutation: the per-mutant limit and the cache"), and so does a covering
+  static check on the same tree (see "Mutation: the static checks as the baseline syntax check").
 - A mutant's test command can fail without a reported test failure (§6). Then the `syntaxCheck` of the owning pack
   classifies the mutant as `killed` or `unviable`. A reported test failure skips this extra check.
 - `syntaxCheck` commands run without a shell. For the baseline, `{files}` expands to the mutation-target files of
@@ -23908,6 +24018,11 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 - Replacing a build cache cannot skip build checks for a different tree.
 - `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
   and config (§11.1, "Static checks beside build's tests").
+- `syntax-covered.json` is a cache of the same kind. A covered pack can skip the baseline `syntaxCheck` only for the
+  same binary, run base, tree, `syntaxCheck` and covering command ("Mutation: the static checks as the baseline
+  syntax check").
+- `build-baseline.json` is a cache of the same kind. A kept test run can stand in for the classic mutation baseline
+  only for the same binary, run base, tree and command ("Mutation: the build's test run as the classic baseline").
 
 `check-outputs.jsonl` lists the check outputs that the core removed (§11.1, "Check outputs"). It is a record for
 people, not statement evidence, and no check reads it.

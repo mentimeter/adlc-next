@@ -832,6 +832,9 @@ fn main() {
     );
     std::fs::write(file, source).unwrap();
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    // This fixture tests the step's own classic baseline, so build keeps no test run for it
+    // (contract, "Mutation: the build's test run as the classic baseline").
+    std::fs::remove_file(s.state.join("build-baseline.json")).unwrap();
     s
 }
 
