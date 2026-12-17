@@ -48,10 +48,16 @@ fn fixture(name: &str) -> Option<Fixture> {
     fs::write(top.join("src.ts"), SOURCE).unwrap();
     fs::write(top.join("src.test.ts"), "// checks src.ts\n").unwrap();
     fs::create_dir_all(top.join("node_modules/typescript/bin")).unwrap();
-    fs::write(top.join("node_modules/typescript/bin/tsc"), "").unwrap();
     // Only a run on the unmutated source is a baseline. It fails when the control folder
-    // holds `fail-<mode>`, and otherwise logs its mode.
+    // holds `fail-<mode>`, and otherwise logs its mode. The syntax check logs `syntax`.
     let control_dir = control.path.display();
+    fs::write(
+        top.join("node_modules/typescript/bin/tsc"),
+        format!(
+            "const fs = require('fs');\nif (fs.readFileSync('src.ts', 'utf8').includes('answer = 42;')) {{\n  if (fs.existsSync('{control_dir}/fail-syntax')) process.exit(1);\n  fs.appendFileSync('{control_dir}/runs', 'syntax\\n');\n}}\n"
+        ),
+    )
+    .unwrap();
     let script = format!(
         "#!/bin/sh\nif grep -q 'answer = 42;' src.ts; then\n  [ -f '{control_dir}/fail-'\"$1\" ] && exit 1\n  printf '%s\\n' \"$1\" >> '{control_dir}/runs'\nfi\ngrep -q 'answer = 42;' src.ts || exit 1\nprintf '      Tests  1 passed (1)\\n'\n"
     );
@@ -124,6 +130,7 @@ fn any_change_to_a_source_a_test_or_the_command_runs_the_baselines_again() {
         let again = fixture.reply(command, true);
         assert!(fixture.runs().is_empty(), "{again}");
         assert_eq!(reused(&again), (true, 1), "{again}");
+        assert_eq!(again["stages"]["syntaxReused"], true, "{again}");
     };
     let changes: [(&str, &dyn Fn()); 3] = [
         ("source", &|| {
@@ -141,14 +148,18 @@ fn any_change_to_a_source_a_test_or_the_command_runs_the_baselines_again() {
         warm("./vitest run");
         apply();
         let result = fixture.reply("./vitest run", true);
-        assert_eq!(fixture.runs(), ["run", "related"], "{change}: {result}");
+        assert_eq!(
+            fixture.runs(),
+            ["syntax", "run", "related"],
+            "{change}: {result}"
+        );
         assert_eq!(reused(&result), (false, 0), "{change}: {result}");
     }
     // Another command runs its own baseline.
     warm("./vitest run");
     let result = fixture.reply("./vitest  run", true);
     assert!(!reused(&result).0, "{result}");
-    assert_eq!(fixture.runs().first().map(String::as_str), Some("run"));
+    assert_eq!(fixture.runs()[..2], ["syntax", "run"], "{result}");
 }
 
 #[cfg(unix)]
@@ -157,7 +168,13 @@ fn a_failing_baseline_is_never_saved_or_reused() {
     let Some(fixture) = fixture("saved-baselines-failing") else {
         return;
     };
-    // A failing selected baseline ends the reply and saves nothing.
+    // A failing syntax check or selected baseline ends the reply and saves nothing.
+    fixture.fail("syntax", true);
+    let failed = fixture.reply("./vitest run", true);
+    assert!(failed["error"].is_string(), "{failed}");
+    assert!(!fixture.saved().exists(), "{failed}");
+    assert!(fixture.runs().is_empty(), "{failed}");
+    fixture.fail("syntax", false);
     fixture.fail("run", true);
     let failed = fixture.reply("./vitest run", true);
     assert!(failed["error"].is_string(), "{failed}");
@@ -165,12 +182,12 @@ fn a_failing_baseline_is_never_saved_or_reused() {
     fixture.fail("run", false);
     fixture.runs();
     let result = fixture.reply("./vitest run", true);
-    assert_eq!(fixture.runs(), ["run", "related"], "{result}");
+    assert_eq!(fixture.runs(), ["syntax", "run", "related"], "{result}");
     // A failing related baseline is not saved: the next reply runs it again.
     fs::write(fixture.top().join("src.test.ts"), "// a new tree\n").unwrap();
     fixture.fail("related", true);
     let result = fixture.reply("./vitest run", true);
-    assert_eq!(fixture.runs(), ["run"], "{result}");
+    assert_eq!(fixture.runs(), ["syntax", "run"], "{result}");
     assert_eq!(
         result["relatedBaselines"][RELATED]["passed"], false,
         "{result}"
@@ -188,19 +205,25 @@ fn a_saved_record_that_cannot_be_read_or_checked_runs_the_baselines_again() {
         return;
     };
     let result = fixture.reply("./vitest run", true);
-    assert_eq!(fixture.runs(), ["run", "related"], "{result}");
+    assert_eq!(fixture.runs(), ["syntax", "run", "related"], "{result}");
     let good: Value = serde_json::from_slice(&fs::read(fixture.saved()).unwrap()).unwrap();
     type Edit = fn(&mut Value);
-    let cases: [(&str, Edit, &[&str]); 9] = [
+    let cases: [(&str, Edit, &[&str]); 11] = [
         (
             "other inputs",
             |v| v["inputs"] = json!("0".repeat(64)),
-            &["run", "related"],
+            &["syntax", "run", "related"],
         ),
         (
             "no schema",
             |v| v["schema"] = Value::Null,
-            &["run", "related"],
+            &["syntax", "run", "related"],
+        ),
+        ("no syntax", |v| v["syntax"] = Value::Null, &["syntax"]),
+        (
+            "failed syntax",
+            |v| v["syntax"]["passed"] = json!(false),
+            &["syntax"],
         ),
         (
             "failed selected",
@@ -249,13 +272,13 @@ fn a_saved_record_that_cannot_be_read_or_checked_runs_the_baselines_again() {
     for bytes in [&b"{not json"[..], b""] {
         fs::write(fixture.saved(), bytes).unwrap();
         let result = fixture.reply("./vitest run", true);
-        assert_eq!(fixture.runs(), ["run", "related"], "{result}");
+        assert_eq!(fixture.runs(), ["syntax", "run", "related"], "{result}");
     }
     // A saved file that is a folder cannot be read either.
     fs::remove_file(fixture.saved()).unwrap();
     fs::create_dir(fixture.saved()).unwrap();
     let result = fixture.reply("./vitest run", true);
-    assert_eq!(fixture.runs(), ["run", "related"], "{result}");
+    assert_eq!(fixture.runs(), ["syntax", "run", "related"], "{result}");
     assert_eq!(reused(&result), (false, 0), "{result}");
     assert!(result["mutants"].is_array(), "{result}");
 }
