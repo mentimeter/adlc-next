@@ -12,6 +12,10 @@ the tool, run its verbs in the shell instead.
   - If the reply says to call start with a request, ask the owner what to change. Then use their words as the request.
 - Otherwise use action `start` with the request below, word for word. In the shell, pass it to `adlc-next start` as
   one single-quoted argument.
+- If the chat before this command agreed a plan or decisions, always pass `context`, even when the request is only
+  `go`: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and
+  open questions. In the shell, write it to a file and pass `--context-file <path>`. Never change the request to
+  hold it. Never ask the owner to repeat what the chat already agreed.
 - With the tool, pass the owner's exact words only in `reply` of action `answer`. Never put your own summary or
   paraphrase in `reply`.
 - In the shell, pass the owner's exact words only to `adlc-next answer <qid> --reply '<words>'`, as one

@@ -579,6 +579,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
   const execute = async ({ action, ...args }, context) => {
     const { sessionID } = context, key = callKey(context);
     const req = action === "start" ? requests.get(sessionID) : undefined;
+    // The command's text replaces the request; the agent's context stays in args.
     if (req) args.request = req.text;
     if (action === "done") await calls.drain(context);
     const resume = undo.resumes(action, args);
@@ -644,6 +645,8 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         judgeReplies: { type: "object", additionalProperties: text() },
         kind: text(), reason: text(), artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
+        // The agent's own summary of the chat. The request stays the owner's words.
+        context: text(),
       },
       required: ["action"],
       additionalProperties: false,
