@@ -351,6 +351,27 @@ pub fn mutation_coverage_lines(
     Ok(lines)
 }
 
+/// The `mutation-scopes` line: with `test.scopes`, a change that needs several entries, or
+/// changes a file that no entry covers, runs every mutant with `test.command` (contract
+/// §7.1, "Mutation scopes"). No line without scopes.
+pub fn mutation_scope_line(top: &Path) -> Option<String> {
+    use adlc_packs::config::{At, test_command, test_scope_count};
+    let read = || -> Result<Option<String>, adlc_packs::PackError> {
+        let count = test_scope_count(top, At::Worktree)?;
+        let Some(command) = test_command(top, At::Worktree)?.filter(|_| count > 0) else {
+            return Ok(None);
+        };
+        Ok(Some(format!(
+            "mutation-scopes: warning: .adlc/config.json has {count} test.scopes {}, and mutation runs one command. A change that needs several entries, or changes a file that no entry covers, runs every mutant with test.command (`{command}`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: keep each change inside one test.scopes entry, or add an entry that covers it.",
+            if count == 1 { "entry" } else { "entries" }
+        )))
+    };
+    match read() {
+        Ok(line) => line,
+        Err(error) => Some(format!("mutation-scopes: warning: {}", error.message)),
+    }
+}
+
 /// One `external-pack` line for each external rule pack in the config of `HEAD` (§11.2,
 /// "External rule packs"). A run reads its packs from its base, so doctor reads the
 /// committed state and never the working tree.
@@ -1957,6 +1978,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 }
             }
             Err(error) => writeln!(out, "mutation-coverage: warning: {error}")?,
+        }
+        if let Some(line) = mutation_scope_line(&repo.top) {
+            writeln!(out, "{line}")?;
         }
         let node = node_minimum(&repo.top).map(|minimum| {
             let found = match tool_probes.iter().find(|(name, _)| name == "node") {
