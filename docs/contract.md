@@ -357,6 +357,19 @@ A file is covered when one of these is true:
 The refusal names the file and asks for `Check N` or `No check: <reason>` on its entry. The planner brief says the same.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases of both rules.
 
+#### Changed files that git ignores
+
+At the same steps, the core refuses a file under `### Changes` that git ignores and does not track. Git would leave
+such a file out of the commit, so the pull request would not hold it.
+
+- The files are the files of [Changed files and their checks](#changed-files-and-their-checks).
+- The core asks `git check-ignore`, which skips a tracked file. It reads the repository's ignore files and
+  `.git/info/exclude`, not the person's global ignore file.
+- One problem names each such file and the command that names the rule: `git check-ignore -v <file>`.
+- When git cannot answer, the core skips this rule.
+
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases.
+
 #### Hidden characters above the line
 
 At `plan`, `questions` and `plan-approval`, the core refuses a spec when a line above the `---` line holds a hidden
@@ -439,6 +452,22 @@ The core reads a line as prose, not as a check line, when:
 - the line has another list marker, such as `* `, or no `:` after the number;
 - `Check` is not written with a capital `C`;
 - the line is inside a code fence.
+
+When an outcome has no check line, its refusal also names each line under `### Checks` that starts like the outcome's
+check line but is prose. A line starts like a check line when it holds `Check` in any case, one space and the outcome
+number, after an optional list marker. The refusal gives one reason for each such line:
+
+| Line | Reason |
+|---|---|
+| Another list marker, such as `* ` | the only list marker allowed is `- ` |
+| `check` without a capital `C` | `Check` needs a capital C |
+| No `:` after the number, and a backtick on the line | a `:` must follow the number |
+| No command in backticks after the `:` | the command is not in one pair of backticks |
+| A backtick inside the command | the command holds a backtick |
+| Text after the closing backtick | text follows the closing backtick |
+
+The core gives the first reason of the table that applies. [`NearMissKind`](../crates/adlc-ticket/src/spec.rs) holds the
+reasons.
 
 Check lines may come in any order, and prose may sit between them. An outcome whose check line is missing or
 repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
@@ -926,6 +955,23 @@ unsafe request as written. Eval mode takes the recommended option for eligible u
 When the request already picks an option and the code agrees, the planner follows that option and asks no question
 about it. The owner still reviews the choice at `plan-approval`. The first planner brief holds this rule. It leaves
 the rule out with the personal setting that asks about every choice, and when other rules need its words.
+
+#### The first-version boundary
+
+A long request with no stated limit can make the planner treat each item as a hard requirement. So the scope grows.
+
+The first `plan` brief adds one rule when the request has at least
+[`SCOPE_BOUNDARY_ITEMS`](../crates/adlc-core/src/planning.rs) list items and no line that states a limit:
+
+- A list item is a line that starts with `- `, `* `, `+ `, or a number and `. ` or `) `, after spaces. Lines inside a
+  code fence do not count.
+- A line states a limit when it holds `out of scope`, `out-of-scope`, `not in scope`, `non-goal` or `non goal`, in
+  any case.
+- The text of the request includes `issue.md`, when `start` read a named issue.
+- The rule asks the planner to ask one question about the first-version boundary: which items this run ships and
+  which can wait. Until the owner answers, no single item is a hard requirement.
+
+[`scope-boundary.jsonl`](../conformance/vectors/planning/scope-boundary.jsonl) holds the cases.
 
 #### Questions the agent asked
 
@@ -5687,6 +5733,19 @@ sentence of the review error. The pinning test is `review_without_a_fix_reruns_o
 commit, in the same atomic push as the run's refs. It does not push the branch when the branch is origin's default
 branch (§9.3). So `gh pr create --head <branch>` needs no push by hand.
 
+#### The run end: local servers
+
+The agent can start a local server from the run's worktree, such as a dev server, and leave it running. The finished
+reply names each process that listens on a TCP port and whose working directory is the worktree or a folder below it.
+
+- It names at most [`MAX_NAMED`](../crates/adlc-core/src/listeners.rs) processes, by port, program and process id, and
+  counts the rest.
+- The core reports only. It never stops a process. The owner decides.
+- On Linux, the core reads `/proc`. On macOS, it runs `/usr/sbin/lsof`. On other systems, and for processes that the
+  person cannot read, it names nothing.
+
+[`listeners.jsonl`](../conformance/vectors/run-state/listeners.jsonl) holds the cases.
+
 #### `pull-request`
 
 `pull-request` runs last, after `certificate`, when it is available. It does not run when personal `pullRequest.hold`
@@ -6519,6 +6578,26 @@ When git does not ignore run documents, `init` leaves the root ignore file alone
 
 When origin refuses `refs/adlc/*` and accepts the branch mirror (§9.1), `init` adds a `publication: branch mirror.`
 line with the `start` notice. Any other probe result adds no line.
+
+#### Formatters and run documents
+
+A repository formatter can rewrite the run's `spec.md` after the owner approved it. A change of whitespace only still
+voids the approval. So `.adlc/changes/` must stay out of each formatter.
+
+[`formatter_ignore.rs`](../crates/adlc-core/src/formatter_ignore.rs) finds these formatters at the repository root:
+
+| Formatter | Turned on by | Ignores run documents when |
+|---|---|---|
+| Prettier | a `.prettierrc` or `prettier.config` file, or a `prettier` key in `package.json` | a line of `.prettierignore` is `.adlc` or `.adlc/changes`, with an optional leading `/` or `**/` and an optional trailing `/` or `/**` |
+| Biome | `biome.json` or `biome.jsonc` | the config holds `.adlc` |
+
+- `doctor` prints one `formatter: note: <formatter> (<config>) does not ignore .adlc/changes/, … Fix: …` line for each
+  such formatter. The line does not fail doctor.
+- `init` appends `.adlc/changes/` to `.prettierignore` once, and creates the file when it is missing. It prints
+  `.prettierignore: added .adlc/changes/ (…)`. A second `init` writes nothing.
+- `init` does not edit a Biome config. It prints the `doctor` line instead.
+
+[`formatter-ignore.jsonl`](../conformance/vectors/planning/formatter-ignore.jsonl) holds the cases.
 
 #### Check the setup: `adlc-next doctor`
 
@@ -11699,6 +11778,15 @@ The core finds the reference by these rules:
 - `do` counts only as the first word of the trimmed request.
 - A bare reference uses `origin`. The core reads it only if that remote is on `github.com`.
 - Eval runs skip issue reads (§7.5, named issues).
+
+`start` refuses `issue-other-repository` when the reference names a repository that is not origin's GitHub repository.
+A run here would plan and build that issue in this checkout.
+
+- The core compares the names without case. A bare reference and an origin that is not on `github.com` pass.
+- The next action says to start the run in a checkout of the named repository. To build the change in this repository
+  on purpose, the owner puts the reference in backticks, so that `start` does not read it.
+- Eval runs skip this check, as they skip issue reads.
+- [`issue-repository.jsonl`](../conformance/vectors/planning/issue-repository.jsonl) holds the cases.
 
 The core reads the issue by these rules:
 
@@ -22907,6 +22995,7 @@ warning (§7.1), not a refusal. Runs of the current repository still appear.
 - It keeps a present key and never changes it.
 - It never writes gate, policy, static checks, review or signals.
 - It edits the root `.gitignore` only for the run-document lines of §7.1.
+- It edits `.prettierignore` only to add `.adlc/changes/` (§7.1, "Formatters and run documents").
 - With `--learn-ci`, it creates `.github/workflows/adlc-learn.yml` when the file is missing (§7.1). With `--unsigned`
   as well, the file has no signing job and holds the unsigned mark. It never changes a present file, and it refuses
   a `.github` or `workflows` folder that is a symlink.

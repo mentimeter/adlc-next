@@ -332,6 +332,38 @@ impl Reference<'_> {
     }
 }
 
+/// Refuses a request whose named issue is in another GitHub repository than origin (contract
+/// §7.2, "Reading a named issue"). The run would plan and build that issue in this checkout.
+/// A bare reference, or an origin that is not on github.com, passes.
+pub(crate) fn check_repository(
+    top: &std::path::Path,
+    request: &str,
+) -> Result<(), crate::refusal::Refusal> {
+    let Some(Reference {
+        repo: Some(named),
+        number,
+        ..
+    }) = first(request)
+    else {
+        return Ok(());
+    };
+    let Some(current) = origin(top) else {
+        return Ok(());
+    };
+    if named.eq_ignore_ascii_case(&current) {
+        return Ok(());
+    }
+    Err(crate::refusal::Refusal::new(
+        "issue-other-repository",
+        format!(
+            "The request names issue {named}#{number}, but origin of this checkout is {current}. A run here would build the change in {current}."
+        ),
+        format!(
+            "Start the run in a checkout of {named}. To build it in {current} on purpose, put the reference in backticks so that start does not read it, then call start again."
+        ),
+    ))
+}
+
 /// Read a named GitHub issue again, as `start` saves it in issue.md. The reference must name
 /// its repository. Returns the core's own reason when the read fails.
 pub(crate) fn reread(top: &std::path::Path, issue: &NamedIssue) -> Result<String, String> {

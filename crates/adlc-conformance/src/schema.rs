@@ -401,24 +401,79 @@ pub const SPECS: &[Spec] = &[
             req("checks", Ty::Str),
             // The text under `### Changes`. Without it, that part names no file.
             opt("changes", Ty::Str),
+            // The `.gitignore` of the repository. Without it, git ignores no planned file.
+            opt("ignore", Ty::Str),
+            // A planned file that git tracks, so its ignore rule does not count.
+            opt("tracked", Ty::NonEmptyStr),
             req(
                 "expect",
-                Ty::OneOf(&["accept", "missing", "repeated", "uncovered"]),
+                Ty::OneOf(&["accept", "missing", "repeated", "uncovered", "ignored"]),
             ),
             // The outcome that has no usable check line, or the check that repeats a command.
             opt("outcome", Ty::Count),
-            // The file under `### Changes` that no check covers.
+            // The file under `### Changes` that no check covers, or that git ignores.
             opt("path", Ty::NonEmptyStr),
+            // Why the line that starts like the missing outcome's check line is prose.
+            opt(
+                "near",
+                Ty::OneOf(&[
+                    "text-after-command",
+                    "inner-backtick",
+                    "no-backticks",
+                    "lowercase",
+                    "no-colon",
+                    "other-marker",
+                ]),
+            ),
         ],
         check: |v| {
             let expect = v["expect"].as_str().unwrap_or_default();
             let outcome = v.get("outcome").and_then(Value::as_u64);
             let path = v.get("path").is_some();
+            if v.get("near").is_some() && expect != "missing" {
+                return Err("only a missing check names a near miss".into());
+            }
             match (expect, outcome, path) {
                 ("missing" | "repeated", Some(1 | 2), false)
-                | ("uncovered", None, true)
+                | ("uncovered" | "ignored", None, true)
                 | ("accept", None, false) => Ok(()),
-                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered file names its path; an acceptance names neither".into()),
+                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered or ignored file names its path; an acceptance names neither".into()),
+            }
+        },
+    },
+    Spec {
+        file: "run-state/listeners.jsonl",
+        id_prefix: "listeners.",
+        fields: &[
+            // The run's worktree.
+            req("root", Ty::NonEmptyStr),
+            // The TCP listeners of the machine: `{port, pid, command, cwd}`.
+            req("listeners", Ty::List),
+            // The ports that the run end names, in order.
+            req("expect", Ty::List),
+        ],
+        check: |v| {
+            for listener in v["listeners"].as_array().into_iter().flatten() {
+                check_fields(
+                    listener,
+                    &[
+                        req("port", Ty::Count),
+                        req("pid", Ty::Count),
+                        req("command", Ty::NonEmptyStr),
+                        req("cwd", Ty::NonEmptyStr),
+                    ],
+                    "listener",
+                )?;
+            }
+            if v["expect"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(Value::is_u64)
+            {
+                Ok(())
+            } else {
+                Err("expect lists ports".into())
             }
         },
     },
@@ -1018,6 +1073,49 @@ pub const SPECS: &[Spec] = &[
                 check_type(text, Ty::NonEmptyStr)?;
             }
             Ok(())
+        },
+    },
+    Spec {
+        file: "planning/issue-repository.jsonl",
+        id_prefix: "issue-repository.",
+        fields: &[
+            // The URL of the `origin` remote.
+            req("origin", Ty::NonEmptyStr),
+            req("request", Ty::NonEmptyStr),
+            // `refuse`: `start` refuses `issue-other-repository`.
+            req("expect", Ty::OneOf(&["refuse", "accept"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "planning/scope-boundary.jsonl",
+        id_prefix: "scope-boundary.",
+        fields: &[
+            req("request", Ty::NonEmptyStr),
+            // The first planner brief holds the first-version boundary rule.
+            req("expect", Ty::Bool),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "planning/formatter-ignore.jsonl",
+        id_prefix: "formatter-ignore.",
+        fields: &[
+            // The files at the repository root: path to text.
+            req("files", Ty::Obj),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The formatters that `doctor` reports, `prettier` or `biome`.
+                    req("report", Ty::StrList),
+                    // `init` adds the ignore line to `.prettierignore`.
+                    req("initWrites", Ty::Bool),
+                ],
+                "expect",
+            )
         },
     },
     Spec {

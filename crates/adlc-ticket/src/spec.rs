@@ -76,6 +76,60 @@ pub struct Check {
     pub line: usize,
     pub command: String,
 }
+/// A line under `### Checks` that starts like a check line but is prose (contract §4,
+/// "Check lines").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NearMiss {
+    pub line: usize,
+    pub number: usize,
+    pub kind: NearMissKind,
+}
+
+/// Why a [`NearMiss`] is not a check line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NearMissKind {
+    TextAfterCommand,
+    InnerBacktick,
+    NoBackticks,
+    Lowercase,
+    NoColon,
+    OtherMarker,
+}
+
+impl NearMissKind {
+    pub const ALL: [Self; 6] = [
+        Self::TextAfterCommand,
+        Self::InnerBacktick,
+        Self::NoBackticks,
+        Self::Lowercase,
+        Self::NoColon,
+        Self::OtherMarker,
+    ];
+
+    /// The name that vectors use.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::TextAfterCommand => "text-after-command",
+            Self::InnerBacktick => "inner-backtick",
+            Self::NoBackticks => "no-backticks",
+            Self::Lowercase => "lowercase",
+            Self::NoColon => "no-colon",
+            Self::OtherMarker => "other-marker",
+        }
+    }
+
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::TextAfterCommand => "text follows the closing backtick",
+            Self::InnerBacktick => "the command holds a backtick",
+            Self::NoBackticks => "the command is not in one pair of backticks",
+            Self::Lowercase => "`Check` needs a capital C",
+            Self::NoColon => "a `:` must follow the number",
+            Self::OtherMarker => "the only list marker allowed is `- `",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Spec {
     sections: BTreeMap<Section, String>,
@@ -831,8 +885,31 @@ impl Spec {
             })
             .collect()
     }
+    /// The lines under `### Checks` that start like a check line but are prose.
+    pub fn near_misses(&self) -> Vec<NearMiss> {
+        let mut fence: Option<(char, usize)> = None;
+        self.checks
+            .lines()
+            .enumerate()
+            .filter_map(|(offset, line)| {
+                let line = line.trim();
+                let was_fenced = fence.is_some();
+                track_fence(line, &mut fence);
+                if was_fenced || fence.is_some() {
+                    return None;
+                }
+                let (number, kind) = near_miss(line)?;
+                Some(NearMiss {
+                    line: self.checks_start + offset,
+                    number,
+                    kind,
+                })
+            })
+            .collect()
+    }
     pub fn check(&self, lookup: &program::Lookup) -> Vec<Problem> {
         let checks = self.checks();
+        let near_misses = self.near_misses();
         let mut problems = Vec::new();
         let outcomes = self.done_when();
         if outcomes.is_empty() {
@@ -849,12 +926,22 @@ impl Spec {
                 .filter(|c| c.number == outcome.number)
                 .collect();
             if matches.len() != 1 {
+                let mut message = format!(
+                    "Done-when line {} (`{}`) needs exactly one check. Under ### Checks, use Check {}: `<command>`.",
+                    outcome.number, outcome.text, outcome.number
+                );
+                if matches.is_empty() {
+                    for miss in near_misses.iter().filter(|m| m.number == outcome.number) {
+                        message.push_str(&format!(
+                            " Line {} under ### Checks is not a check line: {}.",
+                            miss.line,
+                            miss.kind.reason()
+                        ));
+                    }
+                }
                 problems.push(problem(
                     Some(outcome.line),
-                    format!(
-                        "Done-when line {} (`{}`) needs exactly one check. Under ### Checks, use Check {}: `<command>`.",
-                        outcome.number, outcome.text, outcome.number
-                    ),
+                    message,
                     format!(
                         "Add or keep exactly one Check {}: `<command>` under ### Checks in the Appendix, then call done.",
                         outcome.number
@@ -932,6 +1019,19 @@ impl Spec {
             .collect()
     }
 
+    /// Each repository path under `### Changes`, once, with the spec line of its entry.
+    pub fn changed_files(&self) -> Vec<(usize, String)> {
+        let mut files: Vec<(usize, String)> = Vec::new();
+        for (offset, entry) in items(&self.changes) {
+            for path in changed_paths(&entry) {
+                if !files.iter().any(|(_, seen)| seen == path) {
+                    files.push((self.changes_start + offset, path.into()));
+                }
+            }
+        }
+        files
+    }
+
     /// Refuses a file under `### Changes` that no check covers and no `No check:` line
     /// explains (contract §4, "Changed files and their checks").
     pub(crate) fn check_changed_files(&self) -> Vec<Problem> {
@@ -963,6 +1063,45 @@ impl Spec {
         }
         problems
     }
+}
+
+/// The outcome number and the reason when a trimmed line starts like a check line but is not
+/// one. A valid check line and plain prose give `None`.
+fn near_miss(line: &str) -> Option<(usize, NearMissKind)> {
+    let (rest, marker) = match line.strip_prefix("- ") {
+        Some(rest) => (rest, None),
+        None => match ["* ", "+ "].iter().find_map(|m| line.strip_prefix(m)) {
+            Some(rest) => (rest, Some(NearMissKind::OtherMarker)),
+            None => (line, None),
+        },
+    };
+    let head = rest.get(..6)?;
+    if !head.eq_ignore_ascii_case("check ") {
+        return None;
+    }
+    let case = (head != "Check ").then_some(NearMissKind::Lowercase);
+    let after = &rest[6..];
+    let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let number: usize = after[..digits].parse().ok()?;
+    let after = &after[digits..];
+    let shape = match after.strip_prefix(':') {
+        // Prose such as `Check 1 covers the export.` names no command.
+        None if !after.contains('`') => return None,
+        None => Some(NearMissKind::NoColon),
+        Some(command) => {
+            let command = command.trim();
+            match command.strip_prefix('`') {
+                None => Some(NearMissKind::NoBackticks),
+                Some(inner) => match inner.strip_suffix('`') {
+                    Some(inner) if inner.contains('`') => Some(NearMissKind::InnerBacktick),
+                    Some(_) => None,
+                    None if inner.contains('`') => Some(NearMissKind::TextAfterCommand),
+                    None => Some(NearMissKind::NoBackticks),
+                },
+            }
+        }
+    };
+    Some((number, marker.or(case).or(shape)?))
 }
 
 /// Two commands are the same when they split into the same words. A command that does not

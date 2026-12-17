@@ -1,0 +1,8 @@
+{"id":"formatter-ignore.prettier-rc","section":"7.1","issue":1991,"files":{".prettierrc":"{}\n"},"expect":{"report":["prettier"],"initWrites":true}}
+{"id":"formatter-ignore.prettier-in-package","section":"7.1","issue":1991,"files":{"package.json":"{\"name\":\"rows\",\"prettier\":{}}\n"},"expect":{"report":["prettier"],"initWrites":true}}
+{"id":"formatter-ignore.prettier-ignores-changes","section":"7.1","issue":1991,"files":{".prettierrc":"{}\n",".prettierignore":"dist\n/.adlc/changes/\n"},"expect":{"report":[],"initWrites":false}}
+{"id":"formatter-ignore.prettier-ignores-adlc","section":"7.1","issue":1991,"files":{".prettierrc":"{}\n",".prettierignore":".adlc\n"},"expect":{"report":[],"initWrites":false}}
+{"id":"formatter-ignore.prettier-ignores-other","section":"7.1","issue":1991,"files":{".prettierrc":"{}\n",".prettierignore":"dist\n.adlc/learnings/\n"},"expect":{"report":["prettier"],"initWrites":true}}
+{"id":"formatter-ignore.biome","section":"7.1","issue":1991,"files":{"biome.json":"{\"formatter\":{\"enabled\":true}}\n"},"expect":{"report":["biome"],"initWrites":false}}
+{"id":"formatter-ignore.biome-ignores-changes","section":"7.1","issue":1991,"files":{"biome.json":"{\"files\":{\"includes\":[\"**\",\"!**/.adlc/changes\"]}}\n"},"expect":{"report":[],"initWrites":false}}
+{"id":"formatter-ignore.no-formatter","section":"7.1","issue":1991,"files":{"README.md":"rows\n"},"expect":{"report":[],"initWrites":false}}

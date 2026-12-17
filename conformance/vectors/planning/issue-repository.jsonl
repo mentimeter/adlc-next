@@ -1,0 +1,7 @@
+{"id":"issue-repository.other-repository","section":"7.2","issue":1991,"origin":"https://github.com/example/widgets.git","request":"Fix example/gadgets#12","expect":"refuse"}
+{"id":"issue-repository.other-repository-url","section":"7.2","issue":1991,"origin":"git@github.com:example/widgets.git","request":"Implement https://github.com/example/gadgets/issues/12","expect":"refuse"}
+{"id":"issue-repository.same-repository","section":"7.2","issue":1991,"origin":"https://github.com/example/widgets.git","request":"Fix example/widgets#12","expect":"accept"}
+{"id":"issue-repository.same-repository-other-case","section":"7.2","issue":1991,"origin":"https://github.com/example/widgets.git","request":"Fix Example/Widgets#12","expect":"accept"}
+{"id":"issue-repository.bare-reference","section":"7.2","issue":1991,"origin":"https://github.com/example/widgets.git","request":"Fix #12","expect":"accept"}
+{"id":"issue-repository.in-backticks","section":"7.2","issue":1991,"origin":"https://github.com/example/widgets.git","request":"Export rows, as `example/gadgets#12` asks","expect":"accept"}
+{"id":"issue-repository.origin-not-on-github","section":"7.2","issue":1991,"origin":"https://git.example.com/example/widgets.git","request":"Fix example/gadgets#12","expect":"accept"}

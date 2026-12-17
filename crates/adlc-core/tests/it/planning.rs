@@ -5354,3 +5354,26 @@ fn a_restarted_session_gets_the_approval_request_until_the_plan_is_signed() {
         );
     }
 }
+
+/// The first planner brief asks about the first-version boundary for a long request that
+/// states no scope limit, and only then.
+#[test]
+fn scope_boundary_vectors_shape_the_first_planner_brief() {
+    let file = "planning/scope-boundary.jsonl";
+    let mut failures = Vec::new();
+    for case in adlc_conformance::vectors::load(file).unwrap() {
+        adlc_conformance::schema::check_vector(file, &case.value).unwrap();
+        let mut model = Model::builtin("planning-scope-boundary");
+        model.one(Call::send_with(
+            "start",
+            json!({"request": case.str("request")}),
+        ));
+        let reply = model.one(Call::send("next"));
+        let brief = reply["dispatch"]["brief"].as_str().unwrap_or_default();
+        let holds = brief.contains(adlc_core::planning::SCOPE_BOUNDARY_RULE);
+        if holds != case.get("expect").as_bool().unwrap() {
+            failures.push(format!("{}: {brief}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

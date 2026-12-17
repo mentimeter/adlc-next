@@ -70,6 +70,56 @@ macro_rules! spec_order {
 }
 pub(crate) use spec_order;
 
+/// The planner rule for a long request with no stated scope limit (contract §4, "The
+/// first-version boundary").
+pub const SCOPE_BOUNDARY_RULE: &str = "The request lists many items and states no scope limit. Ask one question about the first-version boundary: which items this run must ship and which can wait. Until the owner answers, treat no single item as a hard requirement.";
+
+/// The fewest list items that make a request long.
+pub const SCOPE_BOUNDARY_ITEMS: usize = 6;
+
+/// Whether a request has at least [`SCOPE_BOUNDARY_ITEMS`] list items and no line that states
+/// a scope limit, such as an `Out of scope` or `Non-goals` heading. Fenced code does not count.
+pub fn needs_scope_boundary(request: &str) -> bool {
+    let mut fenced = false;
+    let mut items = 0;
+    for line in request.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        let lower = line.to_lowercase();
+        if [
+            "out of scope",
+            "out-of-scope",
+            "non-goal",
+            "non goal",
+            "not in scope",
+        ]
+        .iter()
+        .any(|limit| lower.contains(limit))
+        {
+            return false;
+        }
+        let ordered = line.split_once(['.', ')']).is_some_and(|(digits, rest)| {
+            !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && rest.starts_with(' ')
+        });
+        if ordered
+            || ["- ", "* ", "+ "]
+                .iter()
+                .any(|marker| line.starts_with(marker))
+        {
+            items += 1;
+        }
+    }
+    items >= SCOPE_BOUNDARY_ITEMS
+}
+
 pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow::Cow<'_, str> {
     let guidance = match level {
         QuestionsLevel::Default => return brief.into(),
