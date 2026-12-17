@@ -49,6 +49,7 @@ for e in rank:
     s7 = sha[:9]; cmd = f"cargo test --offline -p {crate}"
     if sha not in prior:
         weak(sha, crate)
+        sh("cargo", "fetch", cwd=S, check=False)  # study2 fix: older Cargo.lock needs crates absent from the offline cache
         t = time.time(); sh("cargo", "test", "--offline", "--no-run", "-p", crate, cwd=S, check=False); warm_build = time.time() - t
         r1 = run({"id": f"A-{s7}-weak-rt1", "repo": S, "testCommand": cmd})
         r2 = run({"id": f"A-{s7}-weak-rt2", "repo": S, "testCommand": cmd})

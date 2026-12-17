@@ -1,0 +1,20 @@
+# Study container 2 notes
+
+## Environment
+- Checkout for BIN: origin/main ef57da6fba4e9d403bc4d72d3b6618e0b4aa1077 (contains ef57da6f; `checksFirst` present in crates/adlc-packs/src/mutation.rs).
+- STUDY clone HEAD at clone time: ef57da6fba4e9d403bc4d72d3b6618e0b4aa1077.
+- OS: Ubuntu 24.04.5 LTS, kernel 6.18.44-fc-v2771, x86_64; nproc 4; RAM 15 GiB.
+- rustc 1.95.0 (59807616e 2026-04-14), cargo 1.95.0; node v22.23.5.
+- Packs: packs/rust and packs/typescript from the same checkout (pack.json carries no version field).
+- Drivers: study/study.py, study/runreq.py at f80f62d, unchanged unless noted below.
+
+## Setup log
+- First build attempt failed: three concurrent cargo invocations raced the rustup install of the pinned 1.95.0 toolchain. Re-ran the build after the toolchain was in place. Setup clock includes this.
+- Release build (concurrent with warm-up): 7 min 05 s. Warm-up in STUDY: `cargo check --offline --all-targets` 149 s, then `cargo test --offline --no-run -p` for adlc-ticket, adlc-models, adlc-lint, adlc-mutator, adlc-gate, adlc-review 273 s. Total setup about 17 min wall.
+- Rust fixture copy for SW: /home/user/fixture-rust, `git init && git add -A && git commit -m fixture`.
+
+## Live log
+- Run 1 of study.py: 26 commits were rejected in about 0.1-0.6 s each. Cause: the commit's older Cargo.lock needs crates absent from the offline cache (`cargo test --offline` fails at resolution: "no matching package named `tracing-attributes`"). This is an environment fault, not a weak-baseline failure.
+  - Fix (real bug, documented here): study.py now runs `cargo fetch` (not timed, setup) before the `--no-run` warm build of each candidate.
+  - The 26 rejection records moved to commits-envfail.jsonl and their run-tests records to requests-envfail.jsonl; those commits were requeued. Their rt reply files are overwritten by the re-run. No mutate request was affected.
+  - Kept before the fix: 060fe9356, 269feb1c0, a4d531b39 (live 5.4 min).

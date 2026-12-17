@@ -1,0 +1,1 @@
+{"id": "A-1dd79d31f-weak-rt2", "repo": "/home/user/study", "testCommand": "cargo test --offline -p adlc-ticket"}

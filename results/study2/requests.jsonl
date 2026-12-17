@@ -1,0 +1,16 @@
+{"id": "A-060fe9356-weak-rt1", "op": "run-tests", "wallMs": 6423, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479447.4328368, "status": "ok"}
+{"id": "A-060fe9356-weak-rt2", "op": "run-tests", "wallMs": 6425, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479453.889227, "status": "ok"}
+{"id": "A-060fe9356-c0-weak", "op": "mutate", "wallMs": 63505, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479460.484268, "status": "ok"}
+{"id": "A-060fe9356-c0-strong", "op": "mutate", "wallMs": 20174, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479524.0320196, "status": "ok"}
+{"id": "A-060fe9356-c1-weak", "op": "mutate", "wallMs": 59092, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479544.259686, "status": "ok"}
+{"id": "A-060fe9356-c1-strong", "op": "mutate", "wallMs": 26750, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479603.3872552, "status": "ok"}
+{"id": "A-060fe9356-c2-weak", "op": "mutate", "wallMs": 59976, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479630.1835883, "status": "ok"}
+{"id": "A-060fe9356-c2-strong", "op": "mutate", "wallMs": 27007, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479690.195876, "status": "ok"}
+{"id": "A-269feb1c0-weak-rt1", "op": "run-tests", "wallMs": 6425, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479739.6423492, "status": "ok"}
+{"id": "A-269feb1c0-weak-rt2", "op": "run-tests", "wallMs": 6424, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479746.0983155, "status": "ok"}
+{"id": "A-269feb1c0-c0-weak", "op": "mutate", "wallMs": 7080, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479752.7019825, "status": "ok"}
+{"id": "A-269feb1c0-c0-strong", "op": "mutate", "wallMs": 7236, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479759.8304102, "status": "ok"}
+{"id": "A-a4d531b39-weak-rt1", "op": "run-tests", "wallMs": 208, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479772.7123556, "status": "ok"}
+{"id": "A-a4d531b39-weak-rt2", "op": "run-tests", "wallMs": 208, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479772.9470549, "status": "ok"}
+{"id": "A-a4d531b39-c0-weak", "op": "mutate", "wallMs": 39650, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479773.470171, "status": "ok"}
+{"id": "A-a4d531b39-c0-strong", "op": "mutate", "wallMs": 10745, "exit": 0, "host": "vm", "nproc": 4, "started": 1797479813.1546826, "status": "ok"}
