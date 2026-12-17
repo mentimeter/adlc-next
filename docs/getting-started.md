@@ -313,8 +313,7 @@ Say what to change and how you will know it is done. For example:
 While the run works:
 
 - The session title shows the phase and the change, such as `P4 Build · Make --name optional`. `⏳` means the run
-  waits for you, and the title says for what. Subagent sessions name their work, such as `P3 Test · Write failing
-  tests`.
+  waits for you, and the title says for what. Subagent sessions name their work, such as `P3 Test · Write tests`.
 - Answer questions in the prompt that the chat shows. For plan approval, you can also reply in chat.
 - If the chat stops, or you close the harness, type `/adlc-next` on the same branch to continue.
 

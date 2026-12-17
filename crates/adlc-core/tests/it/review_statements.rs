@@ -584,15 +584,12 @@ fn keyless_confirmed_finding_goes_to_verifier_fixer_and_the_fix_passes() {
     run.commit();
     let reply = run.call("done");
     assert_eq!(reply["dispatch"]["role"], "verifier", "{reply}");
-    assert_eq!(
-        reply["dispatch"]["title"], "P5 Review · Check findings",
-        "{reply}"
-    );
+    assert_eq!(reply["dispatch"]["title"], "P5 Review · Verify", "{reply}");
     run.write_verdicts("confirmed");
     run.commit();
     let fixer = run.call("done");
     assert_eq!(fixer["dispatch"]["role"], "fixer");
-    assert_eq!(fixer["dispatch"]["title"], "P5 Review · Fix findings");
+    assert_eq!(fixer["dispatch"]["title"], "P5 Review · Fix");
     run.repo.write("guide.md", "# Fixed synthetic guide\n");
     run.commit();
     // No reviewer is dispatched for the fix: the step passes.
