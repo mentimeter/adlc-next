@@ -47,27 +47,9 @@ path = "junit.xml"
 filter = "package(adlc-packs) & (test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))"
 slow-timeout = { period = "60s", terminate-after = 10 }
 
-# The tests that take a minute or more on a hosted Linux runner: 516 s together. Sliced by count,
-# they land in the same few shards, which then finish minutes after the others. The Linux CI job
-# runs this group in a shard of its own and slices every other test across the remaining shards.
-# The longest test starts first, so it does not run alone at the end. The group sets no limit of
-# its own; its tests run as many at a time as any others.
-[test-groups]
-heavy = { max-threads = "num-cpus" }
-
-[[profile.ci.overrides]]
-filter = """
-(binary_id(adlc-packs::it) & (\
-  test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant) \
-  | test(=mutation_coverage::rust_coverage_run_of_the_workspace_decides_each_kind_of_mutant))) \
-| (binary_id(adlc-packs) & (\
-  test(=mutation_step_tests::different_key_check_that_finishes_a_mutant_counts) \
-  | test(=mutation_step_tests::same_key_check_that_finishes_the_next_mutant_reports_progress))) \
-| (binary_id(adlc-core::it) & test(=judge_endpoint::system_one_stall_falls_back_once_within_judge_wall_limit))\
-"""
-test-group = "heavy"
-
-# Priority sorts within a shard, so the 215 s workspace test starts before the 115 s one.
+# CI splits the tests across shards by their time on main (.github/scripts/shard-plan.ts), so the
+# longest tests land in different shards. Priority sorts within a shard: these start first, so they
+# do not run alone at the end.
 [[profile.ci.overrides]]
 filter = "binary_id(adlc-packs::it) & test(=mutation_switched::rust_switched_build_of_the_full_workspace_decides_each_kind_of_mutant)"
 priority = 100
