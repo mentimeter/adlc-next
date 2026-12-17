@@ -501,6 +501,15 @@ mod tests {
             Some(inner::INFO_EXCLUDE)
         );
         assert_eq!(changes(&repo3, &baseline3), Vec::<String>::new());
+        crate::statements::require_clean_with_baseline(
+            &repo3,
+            "start",
+            (
+                crate::existing_work::entry::DIRTY_NEXT,
+                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+            ),
+        )
+        .unwrap();
         let (all3, kept3) = diff_paths(&repo3, &baseline3);
         assert_eq!(all3, [".worktrees/other"]);
         assert_eq!(kept3, Vec::<String>::new());
@@ -575,9 +584,23 @@ mod tests {
         assert!(err.message.contains("cache/unexcluded/"), "{err:?}");
         assert!(err.next.contains(".git/info/exclude"), "{err:?}");
         assert!(
+            err.next.contains("owner can relocate nested repositories"),
+            "{err:?}"
+        );
+        assert!(
             err.next
                 .contains("`git stash` does not save nested repositories."),
             "{err:?}"
         );
+        write(&repo5.top, ".git/info/exclude", "cache/unexcluded/\n");
+        crate::statements::require_clean_with_baseline(
+            &repo5,
+            "start",
+            (
+                crate::existing_work::entry::DIRTY_NEXT,
+                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+            ),
+        )
+        .unwrap();
     }
 }

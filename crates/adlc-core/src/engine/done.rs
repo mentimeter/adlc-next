@@ -19,6 +19,41 @@ fn closes_before_tail(steps: &[String], open: usize) -> bool {
     left.is_empty() || left == ["pull-request"]
 }
 
+fn interrupted_position(marker: &Value, steps: &[String]) -> Result<usize, Refusal> {
+    let refusal = || {
+        Refusal::new(
+            "interrupted-check",
+            "The interrupted check cannot be matched to one step position.",
+            "Ask the owner to inspect the run state and interrupted marker before retrying done.",
+        )
+    };
+    let step = marker
+        .get("step")
+        .and_then(Value::as_str)
+        .ok_or_else(refusal)?;
+    if let Some(index) = marker.get("stepIndex") {
+        let index = index
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(refusal)?;
+        return (steps.get(index).map(String::as_str) == Some(step))
+            .then_some(index)
+            .ok_or_else(refusal);
+    }
+    let mut positions = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| id.as_str() == step);
+    let index = positions
+        .next()
+        .map(|(index, _)| index)
+        .ok_or_else(refusal)?;
+    if positions.next().is_some() {
+        return Err(refusal());
+    }
+    Ok(index)
+}
+
 /// The builder's report on `done` that a test outside the change fails, from the `text` field.
 fn test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     match obj.get("text") {
@@ -122,12 +157,40 @@ impl Engine {
         announce: &mut dyn FnMut(ReplyBudget),
         may_settle_express: bool,
     ) -> Result<Value, Refusal> {
+        self.done_inner(st, repo, obj, announce, may_settle_express, None)
+    }
+
+    /// A retry retains its old marker until the check is ready to start. The guard then lives
+    /// in dispatch through state persistence, not just through the check itself.
+    pub(super) fn done_retry(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        announce: &mut dyn FnMut(ReplyBudget),
+        may_settle_express: bool,
+        marker: &mut Option<crate::done_running::Marker>,
+    ) -> Result<Value, Refusal> {
+        self.done_inner(st, repo, obj, announce, may_settle_express, Some(marker))
+    }
+
+    fn done_inner(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        obj: &Map<String, Value>,
+        announce: &mut dyn FnMut(ReplyBudget),
+        may_settle_express: bool,
+        marker: Option<&mut Option<crate::done_running::Marker>>,
+    ) -> Result<Value, Refusal> {
         let dir = state::run_dir(&repo.common_dir, &st.run);
         if st.status == RunStatus::Open {
+            // Saved usage reports apply before any check or certificate reads the run.
+            crate::run_usage::drain(&repo.common_dir, &dir, &st.run)?;
             adlc_packs::command::end_recorded_groups(&dir);
         }
         adlc_packs::command::recording_groups_in(&dir, || {
-            self.done_recorded(st, repo, obj, announce, may_settle_express)
+            self.done_recorded(st, repo, obj, announce, may_settle_express, marker)
         })
     }
 
@@ -138,13 +201,62 @@ impl Engine {
         obj: &Map<String, Value>,
         announce: &mut dyn FnMut(ReplyBudget),
         may_settle_express: bool,
+        mut marker: Option<&mut Option<crate::done_running::Marker>>,
     ) -> Result<Value, Refusal> {
         // The wait count of a step lasts until the step passes or the owner
         // answers. A done that returns early keeps it, so early returns cannot
         // reset the cap.
         let waits = st.waits.clone();
+        let dir = state::run_dir(&repo.common_dir, &st.run);
         match st.status {
-            RunStatus::Finished => return self.packet(st, repo),
+            RunStatus::Finished => {
+                let packet = self.packet(st, repo)?;
+                if let Some(marker) = marker {
+                    let previous = crate::done_running::interrupted(&dir)
+                        .map_err(|error| state_io(&dir, &error))?
+                        .ok_or_else(|| {
+                            Refusal::new(
+                                "interrupted-check",
+                                "The interrupted marker is missing.",
+                                "Ask the owner to inspect the run before retrying.",
+                            )
+                        })?;
+                    let previous_step = previous["step"].as_str();
+                    let previous_index = if previous_step.is_some() {
+                        Some(interrupted_position(
+                            &previous,
+                            &crate::signals::ids(&dir, &self.table)?,
+                        )?)
+                    } else {
+                        None
+                    };
+                    if previous_index.is_some_and(|index| index >= st.open) {
+                        return Err(Refusal::new(
+                            "interrupted-check",
+                            "The interrupted position is not recorded as complete.",
+                            "Ask the owner to inspect the run state and interrupted marker before retrying done.",
+                        ));
+                    }
+                    let same_step = match obj.get("step") {
+                        None | Some(Value::Null) => true,
+                        Some(Value::String(step)) => previous_step == Some(step.as_str()),
+                        _ => false,
+                    };
+                    if same_step {
+                        *marker = Some(
+                            crate::done_running::Marker::retry_call(
+                                &dir,
+                                &st.session,
+                                previous_step,
+                                crate::done_running::call_id(obj.get("checkCallId")),
+                                previous_index,
+                            )
+                            .map_err(|error| state_io(&dir, &error))?,
+                        );
+                    }
+                }
+                return Ok(packet);
+            }
             RunStatus::Stopped => {
                 return Err(Refusal::new(
                     "run-stopped",
@@ -175,7 +287,6 @@ impl Engine {
             }
         }
         st.counted_refusal = None;
-        let dir = state::run_dir(&repo.common_dir, &st.run);
         // A crash during mutation can leave a mutant in a source file. Restore it before any
         // check reads the working tree, so the clean-tree check never names the mutant.
         crate::mutant_leftover::recover_for_done(repo, st, &dir)?;
@@ -198,6 +309,47 @@ impl Engine {
                 ));
             }
         };
+        if let Some(retry) = marker.as_deref_mut() {
+            let previous = crate::done_running::interrupted(&dir)
+                .map_err(|error| state_io(&dir, &error))?
+                .ok_or_else(|| {
+                    Refusal::new(
+                        "interrupted-check",
+                        "The interrupted marker is missing.",
+                        "Ask the owner to inspect the run before retrying.",
+                    )
+                })?;
+            let previous_step = previous["step"].as_str();
+            let previous_index = interrupted_position(&previous, &steps)?;
+            match previous_index {
+                index if index < st.open => {
+                    // Even a retry naming the current step must first receive its packet and
+                    // any dispatch: the interrupted call may already have advanced to it.
+                    if named.is_none() || named == previous_step || named == Some(open.id) {
+                        let packet = self.packet(st, repo)?;
+                        *retry = Some(
+                            crate::done_running::Marker::retry_call(
+                                &dir,
+                                &st.session,
+                                previous_step,
+                                crate::done_running::call_id(obj.get("checkCallId")),
+                                Some(index),
+                            )
+                            .map_err(|error| state_io(&dir, &error))?,
+                        );
+                        return Ok(packet);
+                    }
+                }
+                index if index == st.open => {}
+                _ => {
+                    return Err(Refusal::new(
+                        "interrupted-check",
+                        "The interrupted check cannot be matched to the current step.",
+                        "Ask the owner to inspect the run state and interrupted marker before retrying done.",
+                    ));
+                }
+            }
+        }
         if let Some(id) = named {
             let position = if open.id == id {
                 Some(st.open)
@@ -218,7 +370,30 @@ impl Engine {
                         ),
                     ));
                 }
-                Some(index) if index < st.open => return self.packet(st, repo),
+                Some(index) if index < st.open => {
+                    let packet = self.packet(st, repo)?;
+                    if let Some(marker) = marker {
+                        let previous = crate::done_running::interrupted(&dir)
+                            .map_err(|error| state_io(&dir, &error))?;
+                        if let Some(previous) = previous
+                            .as_ref()
+                            .filter(|value| value["step"].as_str() == Some(id))
+                        {
+                            let position = interrupted_position(previous, &steps)?;
+                            *marker = Some(
+                                crate::done_running::Marker::retry_call(
+                                    &dir,
+                                    &st.session,
+                                    Some(id),
+                                    crate::done_running::call_id(obj.get("checkCallId")),
+                                    Some(position),
+                                )
+                                .map_err(|error| state_io(&dir, &error))?,
+                            );
+                        }
+                    }
+                    return Ok(packet);
+                }
                 Some(index) if index > st.open => {
                     return Err(self.flail(
                         st,
@@ -273,6 +448,46 @@ impl Engine {
                     "The judge asks for an architecture tour of this change. Follow the architecture tour line of the instruction, then call done again."
                 );
                 return Ok(packet);
+            }
+        }
+        if marker.is_some() && open.id == "advisory-check" {
+            // A verdict or not-run record can be durable before progress is saved, and the
+            // marker does not bind that record to this attempt. Re-querying can overwrite it.
+            return Err(Refusal::new(
+                "interrupted-evidence",
+                "The interrupted advisory check may already have recorded its outcome.",
+                "Ask the owner to inspect the run state, advisory record and certificate chain before recovery. Do not rerun the check or alter its records.",
+            ));
+        }
+        if marker.is_some() {
+            // A pass can reach the certificate ref before the run state advances. The marker
+            // does not bind a pre-check chain tip, so even an older pass cannot safely be
+            // distinguished from that crash window. Never rerun or append another statement.
+            let entries = adlc_evidence::checked_chain(&repo.top, &st.run)
+                .map_err(|error| Refusal::new("evidence", error.message, error.next))?;
+            let last = entries.len().saturating_sub(1);
+            for (index, (_, bytes)) in entries.into_iter().enumerate() {
+                let statement: adlc_evidence::Statement =
+                    serde_json::from_slice(&bytes).map_err(|error| {
+                        Refusal::new(
+                            "evidence",
+                            format!("Cannot read a checked statement: {error}."),
+                            "Ask the owner to inspect and restore the run's certificate chain.",
+                        )
+                    })?;
+                if statement.predicate.result == adlc_evidence::StepResult::Pass
+                    && (statement.predicate.step == open.id
+                        || (index == last && adlc_evidence::closing(&statement.predicate.step)))
+                {
+                    return Err(Refusal::new(
+                        "interrupted-evidence",
+                        format!(
+                            "The interrupted step `{}` has a passing statement or closing certificate while its run state remains open.",
+                            open.id
+                        ),
+                        "Ask the owner to inspect the run state and certificate chain. Do not rerun the check or alter the evidence until they are reconciled.",
+                    ));
+                }
             }
         }
         // At pull-request, `text` is the description: the core checks it and saves the body
@@ -539,9 +754,23 @@ impl Engine {
             adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir)
         };
         let outcome = match verified {
-            Ok(()) => timing::phase("check", || {
-                adlc_evidence::check_boundary(|| (open.check)(&ctx))
-            }),
+            Ok(()) => {
+                if let Some(marker) = marker {
+                    *marker = Some(
+                        crate::done_running::Marker::retry_call(
+                            &dir,
+                            &st.session,
+                            Some(open.id),
+                            crate::done_running::call_id(obj.get("checkCallId")),
+                            Some(st.open),
+                        )
+                        .map_err(|error| state_io(&dir, &error))?,
+                    );
+                }
+                timing::phase("check", || {
+                    adlc_evidence::check_boundary(|| (open.check)(&ctx))
+                })
+            }
             Err(error) => {
                 if let Some(cause) = error.cause {
                     adlc_packs::trace::cause(cause);
@@ -964,15 +1193,16 @@ impl Engine {
                         st.planning_dirty = None;
                     }
                 }
-                if open.id == "plan"
-                    && let Some(question) = crate::test_command::question(
-                        repo,
-                        st,
-                        &crate::signals::ids(&dir, &self.table)?,
-                    )?
-                {
-                    self.apply_questions(st, vec![question]);
-                    return self.packet(st, repo);
+                if open.id == "plan" {
+                    let steps = crate::signals::ids(&dir, &self.table)?;
+                    let core_question = match crate::test_command::question(repo, st, &steps)? {
+                        Some(question) => Some(question),
+                        None => crate::test_scopes::question(repo, st, &steps)?,
+                    };
+                    if let Some(question) = core_question {
+                        self.apply_questions(st, vec![question]);
+                        return self.packet(st, repo);
+                    }
                 }
                 let packet = |st: &RunState| -> Result<Value, Refusal> {
                     let mut packet = self.packet(st, repo)?;

@@ -190,6 +190,54 @@ test("a changed undo.mjs reaches the next hook call, and a broken one keeps the 
   }
 });
 
+test("a reloaded plugin keeps an older copy's done read-only", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "adlc-reload-done-")), closed = [], sent = Promise.withResolvers();
+  const mock = t.mock.method(childProcess, "spawn", (_bin, argv, opts) => {
+    const child = spawn(process.execPath, [fixture, "slow-done", ...argv], opts);
+    const write = child.stdin.write.bind(child.stdin);
+    child.stdin.write = (line, ...rest) => {
+      const result = write(line, ...rest);
+      if (JSON.parse(line).op === "done") sent.resolve();
+      return result;
+    };
+    closed.push(new Promise(resolve => child.once("close", resolve)));
+    return child;
+  });
+  syncBuiltinESMExports();
+  const folder = {}, fake = fakeContext(dir);
+  let cleanup;
+  try {
+    cleanup = await (await loadPlugin(folder)).setup(fake.ctx);
+    assert.equal((await fake.drive({ args: { action: "status" } })).result.ok, true);
+    const done = fake.drive({ args: { action: "done" } });
+    void done.catch(() => {});
+    await sent.promise;
+    const file = join(folder.path, "undo.mjs"), code = await readFile(file, "utf8");
+    await writeFile(file, `${code}\n// reload during done\n`);
+    await pause();
+    const earlyDone = done.then(() => assert.fail("done returned before the new copy's snapshots"));
+    const [next, status] = await Promise.race([Promise.all([
+      fake.drive({ args: { action: "next" } }),
+      fake.drive({ args: { action: "status" } }),
+    ]), earlyDone]);
+    assert.equal(next.result.request.op, "next-snapshot");
+    assert.equal(status.result.request.op, "status-snapshot");
+    const held = await fake.holdCall({ args: { action: "status" } });
+    try {
+      await writeFile(file, `${code}\n// reload after the status guard\n`);
+      await pause();
+      assert.equal((await done).result.ok, true);
+    } finally {
+      held.release();
+    }
+    assert.equal((await held.result).result.request.op, "status-snapshot");
+  } finally {
+    fake.stop(); await cleanup?.(); await Promise.all(closed);
+    mock.mock.restore(); syncBuiltinESMExports();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("/adlc-next-update asks the core with op command, through the plugin code that is current", async t => {
   const dir = await mkdtemp(join(tmpdir(), "adlc-reload-command-"));
   const closed = [];

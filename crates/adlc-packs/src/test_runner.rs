@@ -159,13 +159,41 @@ pub(crate) fn ask(top: &Path, base: &str, pack: &Pack, command: &str) -> Option<
             plain(pack, &args[1..], false).map(|form| found(form, &[]))
         }
         (Some(before), Some(after)) if texts.in_base && before == after => {
-            let separator = script.pass_through()?;
+            let (separator, trailing) = script_pass_through(&script, &args)?;
             if !plain_script(before) {
                 return None;
             }
             let script = program_words(before)?;
-            plain(pack, &script, true).map(|form| found(form, separator))
+            let form = plain(pack, &script, true)?;
+            if trailing.iter().any(|word| refused(form, &word.text)) {
+                return None;
+            }
+            Some(found(form, separator))
         }
+        _ => None,
+    }
+}
+
+/// The separator before appended runner arguments and the existing trailing arguments that
+/// the package manager passes through to `script`, or `None` when the command cannot safely
+/// take extra runner arguments.
+fn script_pass_through<'a>(
+    script: &test_proof::Script,
+    args: &'a [Word],
+) -> Option<(&'static [&'static str], &'a [Word])> {
+    if script.rest == 0 {
+        return Some((script.pass_through()?, &[]));
+    }
+    let start = args.len().checked_sub(script.rest)?;
+    let rest = &args[start..];
+    match script.manager.as_str() {
+        // npm already has `--` before its pass-through arguments, so do not add a second `--`.
+        "npm" => match rest.split_first() {
+            Some((first, tail)) if first.text == "--" => Some((&[], tail)),
+            _ => None,
+        },
+        "pnpm" | "yarn" => Some((&[], rest)),
+        "bun" if !script.folder_option => Some((&[], rest)),
         _ => None,
     }
 }

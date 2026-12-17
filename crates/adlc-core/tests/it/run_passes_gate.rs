@@ -4546,7 +4546,7 @@ fn second_opinion_reruns_the_checks_after_a_change() {
         "{status}"
     );
     assert_eq!(run.call(&["done"])["step"], "static-checks");
-    assert_eq!(recorded().lines().count(), before + 1);
+    assert_eq!(recorded().lines().count(), before + 2);
 }
 
 /// A behavior change whose late trust-root change opens a second opinion after review. A
@@ -4944,10 +4944,26 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         state.to,
         git(&run.repo.0, &["rev-parse", &format!("{checked}^{{tree}}")])
     );
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{final_head}\n")
-    );
+    // Post-review build stays scoped when every changed file is covered: full-tests.sh never runs,
+    // and both build and static-checks record test-scope evidence on the final head.
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
+    let chain = run.chain();
+    for step in ["build", "static-checks"] {
+        let latest = &chain
+            .iter()
+            .rfind(|(_, statement)| statement.predicate.step == step)
+            .unwrap()
+            .1;
+        assert_eq!(latest.subject[0].digest.git_commit, final_head, "{step}");
+        assert!(
+            latest
+                .predicate
+                .evidence
+                .iter()
+                .any(|e| e.name == "test-scope"),
+            "{step} must record test-scope evidence when post-review build runs scoped"
+        );
+    }
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -4955,7 +4971,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
         String::from_utf8_lossy(&output.stdout)
     );
 
-    // Rechecks that restore the reviewed tree still reopen build.
+    // Rechecks that restore the reviewed tree still reopen build, staying scoped on both heads.
     fixed.restore(&run);
     let path = "src/lib.rs";
     let reviewed = std::fs::read_to_string(run.repo.0.join(path)).unwrap();
@@ -4973,10 +4989,28 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     let packet = run.call(&["done"]);
     assert_eq!(packet["ok"], true, "{packet}");
     assert!(packet["step"].is_null(), "{packet}");
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{intermediate}\n{final_head}\n")
-    );
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
+    let chain = run.chain();
+    for expected_head in [&intermediate, &final_head] {
+        let found = chain
+            .iter()
+            .find(|(_, statement)| {
+                statement.predicate.step == "build"
+                    && statement.subject[0].digest.git_commit == *expected_head
+            })
+            .map(|(_, statement)| statement);
+        let statement = found.unwrap_or_else(|| {
+            panic!("missing build statement for {expected_head}");
+        });
+        assert!(
+            statement
+                .predicate
+                .evidence
+                .iter()
+                .any(|e| e.name == "test-scope"),
+            "post-review build for {expected_head} must record test-scope evidence"
+        );
+    }
     let output = run.verify();
     assert!(
         output.status.success(),
@@ -5080,7 +5114,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     );
     assert!(!names_reused_rerun(&run));
 
-    // A fix that passes the scoped rerun but keeps failing the full test command is reverted
+    // A fix that passes the scoped rerun but keeps failing post-review build is reverted
     // after the last try. The run passes on the reviewed tree with no owner question, and the
     // review statement records the revert.
     at_review.restore(&run);
@@ -5097,11 +5131,14 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     run.repo
         .commit("src/lib.rs", "pub fn answer() -> u32 { 40 + 2 }\n");
     assert_eq!(run.call(&["done"])["step"], "build");
+    run.repo
+        .commit("src/lib.rs", "pub fn answer() -> u32 { 41 }\n");
     let mut packet = Value::Null;
     for _ in 0..3 {
         packet = run.call(&["done"]);
         assert_eq!(packet["refusal"]["code"], "not-ready", "{packet}");
     }
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
     let message = "chore(adlc): revert the review fix that failed its checks";
     assert_eq!(
         packet["refusal"]["next"],
@@ -5620,12 +5657,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     }
     let finished = run.call(&["done"]);
     assert!(finished["step"].is_null(), "{finished}");
-    // The review fix reopened a full build: the full command ran once, on the final head,
-    // and the checks cover that head.
-    assert_eq!(
-        std::fs::read_to_string(run.repo.0.join(".git/full-test-heads")).unwrap(),
-        format!("{certified}\n")
-    );
+    // The review fix reopened a scoped build: full-tests.sh never ran on the covered changes,
+    // and build + static-checks both record test-scope evidence on the final head.
+    assert!(!run.repo.0.join(".git/full-test-heads").exists());
     let chain = run.chain();
     for step in ["build", "static-checks", "mutation"] {
         let latest = &chain
@@ -5634,14 +5668,19 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
             .unwrap()
             .1;
         assert_eq!(latest.subject[0].digest.git_commit, certified, "{step}");
-        assert!(
-            latest
-                .predicate
-                .evidence
-                .iter()
-                .all(|e| e.name != "test-scope"),
-            "{step} must not cite a scope for the full rerun"
-        );
+        let has_scope = latest
+            .predicate
+            .evidence
+            .iter()
+            .any(|e| e.name == "test-scope");
+        if matches!(step, "build" | "static-checks") {
+            assert!(
+                has_scope,
+                "{step} must record test-scope evidence when post-review build runs scoped"
+            );
+        } else {
+            assert!(!has_scope, "{step} does not record test-scope evidence");
+        }
     }
     assert!(!names_reused_rerun(&run), "a scoped rerun is never reused");
     let output = run.verify();

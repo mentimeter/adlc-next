@@ -81,7 +81,16 @@ pub(crate) fn end(dir: &Path, session: &str) -> Result<Cancelled, Refusal> {
     }
     // The watchdogs end the groups when the process ends. A group that is left ends here.
     let groups = adlc_packs::command::end_recorded_groups(dir);
-    done_running::clear_stale(dir);
+    done_running::clear_stale(dir).map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!(
+                "Cannot update the done marker at {}: {error}.",
+                dir.display()
+            ),
+            "Check that the run folder is writable, then retry.",
+        )
+    })?;
     Ok(Cancelled::Ended {
         groups,
         _lock: lock,

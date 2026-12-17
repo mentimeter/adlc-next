@@ -9,6 +9,7 @@ pub mod external;
 pub mod learned_lint;
 pub mod manifest;
 pub mod rule_packs;
+pub mod scope_derive;
 pub mod static_commands;
 pub mod static_overlap;
 pub mod steps;

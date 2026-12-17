@@ -73,6 +73,11 @@ impl InFlight {
         }
     }
 
+    /// The time of the offer. It names one dispatch: a later offer has a later time.
+    pub(crate) fn offer(&self) -> u64 {
+        self.offered_at
+    }
+
     /// The holder dispatched this child with its own subagent call.
     pub(crate) fn dispatched_by(&self, session: &str) -> bool {
         self.dispatched && self.holder == session
@@ -228,7 +233,28 @@ pub(crate) fn record_start(
 }
 
 pub(crate) fn record_holder_start(dir: &Path, session: &str, tool: &str) -> io::Result<()> {
-    record_start_inner(dir, session, None, tool, crate::engine::now_millis(), true)
+    record_start_inner(
+        dir,
+        session,
+        None,
+        tool,
+        crate::engine::now_millis(),
+        true,
+        None,
+    )
+}
+
+/// Binds `session` as a child of the dispatch offered at `offer`, as a usage report that the
+/// core received at `now`. A record of another offer stays as it is, so a late report never
+/// binds a newer dispatch.
+pub(crate) fn record_child_of_offer(
+    dir: &Path,
+    session: &str,
+    parent: &str,
+    offer: u64,
+    now: u64,
+) -> io::Result<()> {
+    record_start_inner(dir, session, Some(parent), "", now, false, Some(offer))
 }
 
 fn record_start_at(
@@ -238,7 +264,7 @@ fn record_start_at(
     tool: &str,
     now: u64,
 ) -> io::Result<()> {
-    record_start_inner(dir, session, parent, tool, now, false)
+    record_start_inner(dir, session, parent, tool, now, false, None)
 }
 
 fn record_start_inner(
@@ -248,12 +274,15 @@ fn record_start_inner(
     tool: &str,
     now: u64,
     holder_only: bool,
+    offer: Option<u64>,
 ) -> io::Result<()> {
     if !dir.join(FILE).try_exists()? {
         return Ok(());
     }
     let _lock = lock(dir)?;
-    let Some(mut record) = read(dir).filter(|r| !r.expired(now)) else {
+    let Some(mut record) =
+        read(dir).filter(|r| !r.expired(now) && offer.is_none_or(|offer| offer == r.offered_at))
+    else {
         return Ok(());
     };
     let mut changed = false;

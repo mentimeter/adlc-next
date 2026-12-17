@@ -50,19 +50,23 @@ impl Route<'_> {
 
 /// Records a refused route snapshot and, when safe, an owner re-pin offer. Another snapshot
 /// replaces both records, so an earlier decision no longer binds. Values stay hashed.
-pub(crate) fn record_route_change(repo: &Repo, run: &str, now: &Snapshot) {
+pub(crate) fn record_route_change(repo: &Repo, run: &str, now: &Snapshot) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, run);
-    let Ok(_lock) = state::lock(&dir) else {
-        return;
+    let _lock = match state::lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) if state::nonblocking_run_locks() && error.code == "run-busy" => {
+            return Err(error);
+        }
+        Err(_) => return Ok(()),
     };
     let Ok(mut st) = state::load(&repo.common_dir, run) else {
-        return;
+        return Ok(());
     };
     if st.eval || st.status != RunStatus::Open {
-        return;
+        return Ok(());
     }
     let Some(pinned) = st.routes.as_ref() else {
-        return;
+        return Ok(());
     };
     let changed = routes::differences(pinned, now);
     if changed.is_empty() {
@@ -71,7 +75,7 @@ pub(crate) fn record_route_change(repo: &Repo, run: &str, now: &Snapshot) {
             st.route_change = None;
             let _ = state::save_atomic(&dir, &st);
         }
-        return;
+        return Ok(());
     }
     let digest = routes::snapshot_digest(now);
     let pending = routes::repin(pinned, now).map(|offer| PendingRepin {
@@ -87,7 +91,7 @@ pub(crate) fn record_route_change(repo: &Repo, run: &str, now: &Snapshot) {
         .as_ref()
         .is_some_and(|change| change.snapshot_digest == digest);
     if same_offer && same_change {
-        return;
+        return Ok(());
     }
     st.routes_pending = pending;
     if !same_change {
@@ -99,27 +103,33 @@ pub(crate) fn record_route_change(repo: &Repo, run: &str, now: &Snapshot) {
         });
     }
     let _ = state::save_atomic(&dir, &st);
+    Ok(())
 }
 
 /// Clears offers for routes that again match the run's pin. A stale owner decision must not
 /// re-pin values that the run no longer uses.
-pub(crate) fn clear_restored(repo: &Repo, run: &str, current: &Snapshot) {
+pub(crate) fn clear_restored(repo: &Repo, run: &str, current: &Snapshot) -> Result<(), Refusal> {
     let dir = state::run_dir(&repo.common_dir, run);
-    let Ok(_lock) = state::lock(&dir) else {
-        return;
+    let _lock = match state::lock(&dir) {
+        Ok(lock) => lock,
+        Err(error) if state::nonblocking_run_locks() && error.code == "run-busy" => {
+            return Err(error);
+        }
+        Err(_) => return Ok(()),
     };
     let Ok(mut st) = state::load(&repo.common_dir, run) else {
-        return;
+        return Ok(());
     };
     if st.status != RunStatus::Open || st.routes.as_ref() != Some(current) {
-        return;
+        return Ok(());
     }
     if st.routes_pending.is_none() && st.route_change.is_none() {
-        return;
+        return Ok(());
     }
     st.routes_pending = None;
     st.route_change = None;
     let _ = state::save_atomic(&dir, &st);
+    Ok(())
 }
 
 /// The pending re-pin of `st` that still applies to its pin, with what it changes.

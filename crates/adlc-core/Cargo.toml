@@ -60,6 +60,11 @@ libc = "0.2"
 # Deliver termination signals to a safe thread so it can restore the terminal.
 signal-hook = "0.4"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Authenticate the response writer when Unix peer credentials only name the last accessor.
+# The OS supplies the seed; this configuration adds no transitive dependencies.
+ed25519-compact = { version = "2.6.1", default-features = false }
+
 [dev-dependencies]
 # Synthetic PNG files for the visual-check scenarios; the same pinned version as adlc-evidence.
 png = "=0.18.1"

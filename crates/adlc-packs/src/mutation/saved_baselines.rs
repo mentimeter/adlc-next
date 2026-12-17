@@ -33,6 +33,8 @@ pub(crate) struct Saved {
     pub selected: Option<(Duration, Option<Vec<String>>)>,
     /// The passing related baselines, by command.
     pub related: serde_json::Map<String, Value>,
+    /// Whether the baseline syntax check passed under the same inputs.
+    pub syntax: bool,
 }
 
 /// The saved passing baselines for `inputs` and the `selected` command. A file that cannot be
@@ -65,18 +67,25 @@ pub(crate) fn load(state: &Path, inputs: &str, selected: &str) -> Saved {
         .filter(|(command, record)| related::passed(record, inputs, command))
         .map(|(command, record)| (command.clone(), record.clone()))
         .collect();
-    Saved { selected, related }
+    // The inputs choose the mutants, so also the files of the baseline syntax check.
+    let syntax = saved["syntax"]["passed"] == true;
+    Saved {
+        selected,
+        related,
+        syntax,
+    }
 }
 
 /// Saves the passing baselines of a reply under `inputs`: the selected one when it ran or was
-/// reused, and the related ones. The caller checks first that the
-/// baselines did not change the tree.
+/// reused, the related ones, and the baseline syntax check when it passed or was reused. The
+/// caller checks first that the baselines did not change the tree.
 pub(crate) fn save(
     state: &Path,
     inputs: &str,
     command: &str,
     selected: Option<(Duration, Option<&[String]>)>,
     related: &serde_json::Map<String, Value>,
+    syntax: bool,
 ) -> Result<(), PackError> {
     let related = related
         .iter()
@@ -94,6 +103,8 @@ pub(crate) fn save(
             "passedTests": passed,
         })),
         "related": related,
+        // A reply with no mutant runs no syntax check, so it saves none.
+        "syntax": syntax.then(|| json!({"passed": true})),
     });
     fs::create_dir_all(state).map_err(|e| error(e.to_string()))?;
     adlc_evidence::write_atomic(&state.join(FILE), format!("{value}\n").as_bytes()).map_err(|e| {

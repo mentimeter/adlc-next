@@ -36,6 +36,17 @@ fn plan(root: &std::path::Path) -> StepContext {
     }
 }
 
+fn mutation(root: &std::path::Path) -> StepContext {
+    let mut ctx = plan(root);
+    ctx.step = "mutation".into();
+    ctx.may_write = vec![
+        "tests/**".into(),
+        ".adlc/changes/T-export/mutation.json".into(),
+    ];
+    ctx.protected = vec!["tests/existing.rs".into()];
+    ctx
+}
+
 fn run(ctx: &StepContext, args: serde_json::Value) -> Decision {
     decide(ctx, "bash", &args)
 }
@@ -49,6 +60,18 @@ fn the_example_inspection_passes_at_plan() {
         run(&ctx, json!({"command": EXAMPLE, "workdir": "."})),
         Decision::Allow
     );
+    let mutation = mutation(&repo);
+    for command in [
+        "echo \"$(pwd)\"",
+        "cat \"$(printf '%s' \"$(pwd)\")/Cargo.toml\"",
+        "echo \"$(git status --short)\"",
+    ] {
+        assert_eq!(
+            run(&mutation, json!({"command": command})),
+            Decision::Allow,
+            "{command}"
+        );
+    }
 }
 
 #[test]
@@ -64,8 +87,7 @@ fn proven_reads_run_from_a_folder_below_the_root() {
 #[test]
 fn nested_writers_and_redirects_stay_guarded() {
     let repo = repository();
-    let ctx = plan(&repo);
-    for command in [
+    let commands = [
         "f=$(ls .adlc/changes); for x in $f; do rm -rf $x; done",
         "f=$(ls > .adlc/changes/T-export/list.txt)",
         "f=$(ls >> src/list.txt)",
@@ -78,14 +100,25 @@ fn nested_writers_and_redirects_stay_guarded() {
         "echo $(sed -i s/a/b/ src/a.rs)",
         "echo $(sh -c 'rm -rf src')",
         "ls $(ls | xargs rm)",
-    ] {
-        assert!(
-            matches!(
-                run(&ctx, json!({"command": command})),
-                Decision::Deny { .. }
-            ),
-            "allowed {command}"
-        );
+        "echo \"$(unknown-reader src)\"",
+        "echo \"$(printf x > src/list.txt)\"",
+        "echo \"$(printf x >> src/list.txt)\"",
+    ];
+    for step in ["plan", "mutation"] {
+        let ctx = if step == "plan" {
+            plan(&repo)
+        } else {
+            mutation(&repo)
+        };
+        for command in commands {
+            assert!(
+                matches!(
+                    run(&ctx, json!({"command": command})),
+                    Decision::Deny { .. }
+                ),
+                "allowed {command} in {step}"
+            );
+        }
     }
 }
 

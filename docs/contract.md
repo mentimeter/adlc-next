@@ -470,10 +470,9 @@ and code fences, such as a diagram, do not count, as in the readability rule.
 Each planner brief states the targets of this table and of "Length of the approved text", not the refusal limits.
 It also states the rules against a parenthetical of three or more items and against a nested list in
 `## Behavior choices` and `## Out of scope`. The core builds that brief text from the same values that the checks use.
-The briefs that write a new plan
-also carry the ticket shape and the Appendix part order: optional `### Changes`, `### Implementation choices` and
-`### Test plan`, then `### Checks` last. In a run for existing work, the ticket shape sets `request.source.kind` to
-`existing-work`.
+Each planner brief gives the spec section order and the Appendix part order shown in the table above. This includes
+briefs for questions and plan revisions. The briefs that write a new plan also carry the ticket shape. In a run for
+existing work, the ticket shape sets `request.source.kind` to `existing-work`.
 
 #### Length of the approved text
 
@@ -758,8 +757,8 @@ unlisted change stops the run.
 
 #### Outside states
 
-When `outside-dependency` is raised, the planner brief asks for the states that the changed code can reach. It also
-asks what the code must do in each state.
+When `outside-dependency` is raised, each planner brief asks for the states that the changed code can reach. It gives
+both line forms below and the allowed `Test:` paths. This includes briefs for questions and plan revisions.
 
 - Put `## Outside states` after `## Changed tests` if present, before `---`.
 - Write each line in one of these forms:
@@ -1993,6 +1992,33 @@ On an existing-work run, a commit may touch the config before approval only when
 - the commit changes test settings,
 - the core has already asked this question.
 
+#### The test scopes question at `plan`
+
+After `test-command` is resolved, `done plan` checks workspace test scopes when the derived run includes `test-first`,
+`base-proof` or `build`, and `test-scopes` has no answer yet.
+
+The core asks `test-scopes` only when all of these hold:
+
+- `.adlc/config.json` configures `test.command` and leaves `test.scopes` unset or empty;
+- `test.command` does not already limit itself to affected packages or related tests (`--affected`, `--filter "[...]"`,
+  `nx affected`, `vitest related` or `--findRelatedTests`);
+- workspace layout inspection (`pnpm-workspace.yaml`, `package.json` `workspaces` or Cargo workspace members) finds at
+  least one non-root workspace package scope.
+
+The question summarizes the proposed scopes, notes `test.broadTests: "ci"` when `.github/workflows` has workflow files
+and `test.broadTests` is unset, and offers three options:
+
+- `Add in this PR` (recommended): validates and writes `test.scopes` into `.adlc/config.json`, commits only that file on
+  the run branch as `chore(adlc): add test.scopes`, and writes `approved-scopes.json` in the run folder with the
+  committed file's SHA-256 digest so this run uses those scopes without forcing `test.command`.
+- `Use for this run (separate PR later)`: writes `approved-scopes.json` (without a config digest) and
+  `proposed-scopes.json` in the run folder, leaves `.adlc/config.json` unchanged, and tells the owner they can open a
+  separate config pull request.
+- `Skip`: leaves `.adlc/config.json` unchanged. Core-derived scopes still apply for uncovered workspace files.
+
+Any other reply refuses `not-an-answer` and keeps the question open. Away mode does not answer this core question. Eval
+uses its `questions` policy.
+
 #### Who settles `plan-approval`
 
 Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
@@ -3212,7 +3238,8 @@ the agent reduces the load or asks the owner to stop the run.
 
 When no mutant received time, the refusal says no time was left after the baseline and `syntaxCheck`. Its next action
 says to call done. The next call reuses the saved baseline and gives mutants nearly the whole budget. The refusal does
-not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
+not suggest that a mutant hung. A passing syntax check is saved under the key too, so the next call does not run it
+again. `no_time_for_mutants_explains_setup_and_the_saved_baseline_without_hang_guidance` in
 [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs) pins this.
 
 #### Mutation: runaway pause
@@ -3322,6 +3349,19 @@ path decides (see "Mutation: switched build"). The switched build never uses the
   `"classicNeeded": true`, and the next call runs the classic baseline after the stages, before the mutants. A call that
   finished no mutant refuses and names the cut baseline. Its next action says to call done.
 
+**The baseline syntax check runs once per cache key.**
+
+- A call that runs it and sees it pass saves `"syntaxPassed": true` in `result.json`.
+- A later call of the same key skips it only when the saved result holds that value. Any other value, a result of
+  another key and a failed check run it again. A call with no time left runs it too, so it refuses before it saves
+  anything.
+- The key holds every input of the check: the source snapshot with the tests, the pack assets with `syntaxCheck`, and
+  the binary. So a call after an added test runs it again.
+- A per-mutant `syntaxCheck` still runs for each mutant that it classifies.
+
+`resumed_mutation_reuses_only_a_syntax_baseline_that_passed_under_the_key` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
+
 So a call whose switched build decides every mutant runs no classic baseline. The pinning tests are
 `mutation_with_no_mutants_runs_no_test_command` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
@@ -3359,12 +3399,15 @@ runs the selected test command, and a related baseline runs a related command.
   is left out of the file. So a later reply runs each of them again.
 - The reply saves the file only when the tree after the baselines has the same digest as before them. A baseline that
   changes the tree is not saved. A reply whose file cannot be saved goes on.
-- The syntax check before the selected baseline runs in every reply.
+- The baseline syntax check runs before the selected baseline. A reply skips it only when the file holds
+  `"syntax": {"passed": true}` under the same `inputs`. The inputs choose the mutants, so they also choose the files
+  of the check. A failed syntax check ends the reply, so it is never saved.
 - A reused selected baseline gives its saved `baselineMs` to the per-mutant limit, so each mutant gets the same limit
   as with the run that it saved. A reused related baseline gives its saved passed tests. So the verdicts are the same
   with and without the saved baselines.
 - The stage times of the reply say what it reused: `baselineReused` is `true` when it reused the selected baseline,
-  and `relatedReused` counts the related baselines that it reused. `baselineMs` is the time of the selected baseline
+  `syntaxReused` is `true` when it reused the syntax check, and `relatedReused` counts the related baselines that it
+  reused. `syntaxMs` is `0` when the reply reused the syntax check. `baselineMs` is the time of the selected baseline
   in this reply, so it is `0` when the reply reused it.
 - The selected baseline is the classic baseline of "Mutation: the per-mutant limit and the cache". A reply with
   `"switched": true` and without `"coverage": true` runs it only when a classic verdict needs it, by the same rules.
@@ -3931,6 +3974,9 @@ runs again.
   `ready` and passes the checks above. Such a reply never runs or changes a stage. A record that fails the copy check
   starts again at the next reply that builds. When the folder cannot be worked out, such as for a repository at the
   root of the file system, there is no saved build. With `"switched": false`, the reply uses no switched build.
+- The copy lists the checkout with trusted Git, which needs a working directory inside a clone (§7.3, trusted
+  programs). A one-off reply with `"switched": true` whose process runs outside every clone fails at once, before any
+  baseline. Its `next` tells the caller to run from the clone.
 
 **A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
 with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
@@ -6229,8 +6275,8 @@ The round's `build` packet:
 Item text is data for the builder, never instructions. It cannot change the approved plan, a step's checks or a person's
 decision. The checks of the round are the checks of a build after review:
 
-- `build` and `static-checks` run the full `test.command`. The gate status comment names each test of test-first that
-  the round changed (§10, "Tests of test-first at the gate").
+- `build` and `static-checks` run the selected test commands for the run's changes (§11.1, "Scoped test commands"). The
+  gate status comment names each test of test-first that the round changed (§10, "Tests of test-first at the gate").
 - A round never queues `test-first` again when the run passed it. A round that adds only docs, or tests for code that
   exists, needs no failing test. A run that never had `test-first`, because the planner retracted `behavior-change`,
   gets it in the round when the round's diff raises the signal. It proves the tests against the run's starting tree,
@@ -9612,13 +9658,16 @@ the file. The warning tells the agent not to edit, restore, stash or commit the 
 
 #### `status`: a running check
 
-A `done` call holds the run lock for its whole check, which can take many minutes. While the lock is busy and the
-`done` marker exists (§8, "The Claude Code adapter"), `status` does not wait for the lock. It reads the run without
-the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crates/adlc-core/src/done_running.rs).
+A `done` call holds the run lock for its whole check, which can take many minutes. While the run lock is busy,
+`status` does not wait for it. It adds `runningCheck` only when the marker's liveness is proven (§8, "The Claude Code
+adapter"). Otherwise it reports an operation busy with an uncertain check state. See
+[done_running.rs](../crates/adlc-core/src/done_running.rs).
 
 | Field | Value |
 |---|---|
 | `step` | The step that the running `done` checks, from its marker. |
+| `stepIndex` | Its zero-based position in the run's schedule, when the marker records it. |
+| `callId` | The optional UUID supplied by the harness for this `done` call. |
 | `since` | When the `done` call took the lock. |
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
@@ -9640,19 +9689,55 @@ How the core keeps the record:
 - Each command that a check starts writes `check-command.json` in the run folder, and clears its entry when it ends.
   The file goes when the check ends. See [running.rs](../crates/adlc-packs/src/command/running.rs).
 - `check-command-times.json` keeps the time of the last run of each command text, at most 100 texts.
-- A marker beside a free lock is stale. `status` then takes the lock as before and has no `runningCheck`.
+- A marker beside a free lock is stale. `status` takes the lock and has no `runningCheck`. It shows
+  `interruptedCheck` instead. The field has the marker's `step`, `since` and `pid`, optional `stepIndex`, and an
+  `instruction` to check the current step and call `done` again when appropriate. The result is uncertain: the
+  previous call may already have recorded it.
+- A `next` with an interrupted check gives the current step and the same `interruptedCheck`. Its instruction starts
+  with the warning. The packet still carries open questions and any `mutantLeftover` warning and recovery instruction.
+  While a mutant is left, it gives no work dispatch or work instruction. `next` does not close a signed approval while
+  the interrupted warning remains.
+- A new marker records the step's zero-based position as `stepIndex`. The core matches both its id and position to the
+  saved schedule. An older marker without a position is accepted only when its step id occurs once. A missing,
+  mismatched or ambiguous position refuses `interrupted-check` and asks the owner to inspect the state and marker.
+- If the saved interrupted position already passed, a `done` retry with no step, the interrupted step, or the current
+  step returns the current step packet without running its check. A position later than the current step also refuses.
+- If the interrupted step is still open and its checked certificate chain already contains a passing statement for
+  that step, or ends in a closing certificate, `done` refuses `interrupted-evidence`. The marker does not prove whether
+  the statement came from this attempt, so the core does not rerun the check or append another statement. The owner
+  must inspect the state and chain before recovery.
+- An interrupted `advisory-check` at the open position also refuses `interrupted-evidence`. Its verdict or `not-run`
+  record can be durable without a pass statement, and the marker does not bind either record to the attempt. The owner
+  must inspect the state, advisory record and chain before recovery.
 - The Dashboard row has the same `runningCheck` field while the run is open and its lock is busy.
+- `status` and `next` take the run lock without waiting, including during reopen recovery, remote-decision pickup and
+  route re-pin updates. If a `done` takes the lock after an earlier probe, they return a read-only wait reply or a
+  `run-busy` refusal instead. A remote decision that encounters a busy lock is not recorded as refused or seen.
+  A pickup that takes the lock first holds it during the decision-ref fetch and decision processing. A later `done`
+  waits for that work.
+- A busy snapshot, marker and liveness proof are read separately. The core checks the marker identity around the
+  nonblocking liveness probe and again after reading command progress. A `done` can still finish immediately after
+  the last probe, so a snapshot can briefly describe a call that just ended. A legacy, malformed or unverifiable
+  marker never proves a live check.
 
 While a `done` runs, the MCP server's still-running reply and the Claude Code turn-end nudge (§8) say that `status`
 answers what runs and how long it takes.
 
-The `sessionTitle` of such a `status` names the running check after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · 1h 05m · Export rows`. The check is `Mutation` with `mutants`, the step id as
-words, such as `Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. From the first full minute of
-`elapsedMs`, the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It has no `⏳`: that mark
-is only for a wait for a person. The test `check_labels_name_the_running_check_its_mutant_progress_and_its_time` in
-[session_title.rs](../crates/adlc-core/src/session_title.rs) pins these words. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
-than 5 s, and sets that title. The reply of `done` sets the usual title again.
+The `sessionTitle` of such a `status` names the step and the known command kind after the phase, such as
+`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. It includes mutant counts when available. For Cargo
+test targets it can also show the finished count out of the started count. From the first full minute of `elapsedMs`,
+the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It never puts command text or target
+names in the title. It has no `⏳`: that mark is only for a wait for a person. The test
+`check_labels_name_the_running_check_its_mutant_progress_and_its_time` in
+[session_title.rs](../crates/adlc-core/src/session_title.rs) pins these words.
+
+The OpenCode adapter gives each `done` a new UUID in `checkCallId`. The core puts a valid UUID in the running marker
+and returns it as `runningCheck.callId`. Other callers can omit it. An invalid value is ignored.
+
+After a `done` that announced its work limit runs longer than 5 s, the adapter asks for `status` every 10 s. It passes
+`run` when `done` named one. It sets the title only when the reply names a run, matches any named run, and has the same
+call UUID. A changed branch, another `done` or an older core without a call UUID cannot supply the title. The adapter
+drops a late poll when `done` returns. The `done` reply sets the usual title again. A child does not update the root title.
 
 #### Time limits for `start` and `done`
 
@@ -11297,20 +11382,21 @@ rules.
 
 - `start` first checks for detached HEAD and an open run.
 - Then it refuses `uncommitted-changes`, before it creates a run folder or records the base.
-- With or without a request, the next action is the text below.
+- With or without a request, the next action follows the rules below.
 - For hidden index flags, the next action first names clearing skip-worktree and assume-unchanged. Then it asks the
-  owner to commit or stash, and tells the agent not to move, delete or revert the files.
+  owner to choose how to handle the changes, and tells the agent not to move, delete or revert the files.
 - The core takes no working-tree snapshot.
 - With a request, fixed step tables may still start on a dirty tree.
 - Work brought back after start still counts as the run's change. Examples are a stash pop or a cherry-pick. The core
   cannot tell it apart.
 
-Without a request, `start` requires a clean tree even with a fixed step table. The next action for uncommitted
-changes is:
+Without a request, `start` requires a clean tree even with a fixed step table. For uncommitted changes, the next action
+asks the owner to choose how to handle each change. The owner can commit changes, or preserve them elsewhere and
+restore tracked files or move untracked files out of the checkout.
 
-> These changes are not committed, so a run cannot start. Ask the owner to choose. To include them, the owner runs
-> `git add -- <paths>`, then `git commit -m "<message>" -- <paths>`. To set them aside, the owner runs
-> `git stash push -u`. Do not move, delete or revert these files yourself. Then call start again.
+Ignored files may need to be unignored or deliberately force-added before a commit. Nested repositories must be handled
+separately: `git stash` does not save them. The advice does not suggest `git stash push -u`, which also leaves ignored
+files behind.
 
 The core never commits for the owner. The agent never moves, deletes or reverts the owner's files to pass this check.
 
@@ -11580,7 +11666,7 @@ Before it creates a run folder, the core checks these entry refusals, in this or
 | `detached-head` | No branch | Check out a branch |
 | `run-open` | This branch has an open run | Call `next`, unless a different request from outside the run requires owner confirmation (§8) |
 | `run-documents-ignored` | Git ignores `.adlc/changes/`, and the root ignore file cannot safely fix it | See below |
-| `uncommitted-changes` | Dirty tree | Ask the owner, then commit or stash as above |
+| `uncommitted-changes` | Dirty tree | Ask the owner how to handle each change as above |
 | `no-existing-work` | Unborn HEAD: this branch has no commits | See below |
 | `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
 | `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
@@ -13834,9 +13920,24 @@ start" below. The adapter has these duties:
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
 | Cancel a running `done` of the session | `cancel` | What the cancel ended and restored |
+| Read status without changing the run | `status-snapshot` | A read-only status snapshot or refusal |
 | Supply the command text | `command`, with `name` `adlc-next-update` for that command | The text of `/adlc-next` or `/adlc-next-update` |
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 | Under Claude Code, forward each completed `AskUserQuestion` call | `adlc-next hook post-tool-use` with the hook input | Text for the agent, or nothing |
+
+#### Read-only status for the adapter
+
+`status-snapshot` is an adapter-only read. It accepts the same session and optional run id as `status`, and applies the
+writer, eval, ancestry and adoption checks. `status-snapshot` and `next-snapshot` check the writer on the same state
+bytes that they read. An older core refuses the unknown operation; it must not be replaced with ordinary `status` when
+a read-only reply is required.
+
+It does not pick up remote decisions, recover a run, save state, append a log, or clear a marker or check group. It
+never creates the run lock file, and refuses a missing or non-regular lock file. With a free lock it reads an
+interrupted marker without acknowledging it, and reports a leftover mutant. With a busy lock it returns the same
+running-check snapshot and live-mutant safeguards as `status`. When a busy snapshot cannot prove a live check, it uses `uncertainMutant` for a
+journaled file instead of `liveMutant`. If the lock becomes free after the busy check, the reply stays read-only and
+may describe the operation that just ended.
 
 #### The `command` reply
 
@@ -13994,6 +14095,7 @@ The adapter sends reports by these rules:
 - It sends an empty message list when a subagent returns a child id.
 - It sends messages in batches of at most 200.
 - It remembers each batch after any core reply, a refusal included. A transport failure stays retryable.
+- A `pending` reply counts as a reply. The adapter does not send that batch again.
 
 The core stores reports by these rules:
 
@@ -14003,6 +14105,47 @@ The core stores reports by these rules:
   dispatch call.
 - It caps `usage.jsonl` at 16 MiB. A full file refuses `usage-file-full`. The core then marks the harness summary
   incomplete with that reason.
+
+#### The usage inbox
+
+A usage report never waits for the run lock. The core first validates the report. Then it saves the report in the
+inbox, the folder `usage-inbox` in the run folder.
+
+- Each saved report is one file, written atomically. It holds a unique report id, the time the core received it,
+  the run, the session, the parent and the full report.
+- It also holds the dispatch offer that was open when the report arrived.
+- When the core gets the run lock, it applies the inbox at once and replies as for any applied report.
+- When another operation holds the run lock, the core replies `{"ok": true, "pending": true, "reportId": <id>}` at
+  once. A pending reply does not mean that the report is applied.
+- A run folder that an archive is moving refuses `run-busy`. The core writes nothing into it.
+- The inbox holds at most 1000 files and 16 MiB. A report over that limit refuses `usage-file-full` and marks the
+  harness summary incomplete, as a full `usage.jsonl` does.
+
+A drain applies the saved reports under the run lock, in the order the core received them, and then removes them.
+
+- `done` drains before it checks the open step. So does every path that calls `done`, such as a `next` that closes
+  plan approval. No check and no certificate reads the run while a report waits.
+- A usage report that gets the run lock also drains first. So a newer report never comes before an older one.
+- A drain uses the receipt time of each report, not the time of the drain.
+- Before each append, the drain saves the report id and the size of `usage.jsonl`. After a crash, the next drain
+  compares the end of the file with the records of that report. A whole append is kept, and a partial append is cut
+  off and written again. So each record counts once.
+- A report that refuses `bad-usage`, `usage-too-late` or `usage-file-full` ends there. It would refuse the same way
+  on every try.
+- The drain binds the child of a dispatch only when the dispatch offer is still the one saved with the report. A
+  late report never binds a newer dispatch. The core also binds the child at once when the report arrives, with the
+  same check, so that the holder's turn end cannot drop it.
+
+A drain that cannot apply a report refuses `usage-inbox` and keeps the report. `done` then refuses with that
+refusal. Its next action names the fix:
+
+- A saved report that is malformed, or that another version of the core wrote, is not replayed. Its outcome is
+  unknown.
+- `usage.jsonl` that changed after a partial append makes the outcome unknown as well. The core does not guess.
+- A file error names the folder to repair.
+
+`status` never drains. A report for a finished run stays in the inbox until the next usage report that gets the run
+lock. Until then, `status` and run stats do not count it.
 
 The core matches messages to dispatches:
 
@@ -14706,19 +14849,49 @@ prints the core's output unchanged. The core holds the mapping:
   subagent of any role), the first stop blocks once with the wait nudge, and later stops pass.
 - `turn-ended` from the `stop` hook carries `harness: "claude-code"`. Only that exact text changes the rules below.
   Other adapters, OpenCode included, keep the rules of "Turn ended and nudges".
-- A `done` call holds the run lock while it works. It writes the marker `done-running.json` in the run folder when it
-  takes the lock, and removes it before it releases the lock. The marker names the session and the open step. See
+- A `done` call holds the run lock while it works. After its pre-checks, it writes `done-running.json` in the run
+  folder and removes it before it releases the lock. An interrupted retry keeps the previous marker until the retry is
+  ready to check or finds that the step already passed. The marker names the session and the open step. See
   [done_running.rs](../crates/adlc-core/src/done_running.rs).
-- Only the busy run lock proves that a `done` still runs. A marker beside a free lock is stale. The core ignores it
-  and removes it at the next call that takes the lock.
-- When the lock is busy and the marker exists, the `stop` hook does not wait for the lock. The turn end spends no
-  reminder, counts toward no handover and asks for no `done`. The holder's stop blocks with a nudge that says that a
-  `done` call is running and to wait for its reply. A stop with `stopHookActive: true`, or of another session, passes.
+- A busy run lock alone does not prove that the marker's `done` still runs. On Linux, a call can use a unique
+  local socket in a short private directory. The core tries the runtime directory, the temporary directory and
+  `/tmp`. On macOS, it can use a TCP listener bound only to `127.0.0.1` and an OS-selected port. The core answers
+  a fresh challenge only while the guard is active and the challenge matches the full marker and run directory.
+- The reader checks the recorded process start identity. Linux checks kernel credentials on every response
+  fragment. On macOS, the responder signs the fresh challenge and marker digest with an ephemeral Ed25519 key;
+  the reader checks the signature with the public key in the marker. A port number or connection alone proves
+  nothing. A child forked without an `exec` can inherit a copy of the key in memory. This local observation is
+  not a security boundary against a same-user process that can read core memory or replace marker and responder.
+- The guard revokes the proof before releasing the run lock. The macOS listener has no pathname to clean; a child
+  can retain it until it closes its inherited descriptor. A new listener at a reused port cannot answer for the
+  old call without its signing key. Legacy macOS socket files and their cleanup records are left untouched.
+- On Linux, the core saves an endpoint identity before binding the socket and retains unresolved identities in
+  `done-liveness-cleanup` after a marker is replaced. Later requests that take the run lock retry cleanup. They
+  remove an unreachable socket only if its owner has died and an origin record matches the run, call, owner and
+  socket. If the socket is already absent, a matching origin can also be removed. Missing or damaged origin records
+  are left for inspection. Each pass checks at most 64 candidates.
+- A probe has a short deadline. The responder serves a limited number of connections without waiting for a slow
+  client. If loopback binding, a suitable Linux socket directory or process identity is unavailable, the same
+  process can still use its in-memory guard; other processes report uncertainty. On macOS, if the OS random
+  source is unavailable, the check still runs but neither a local nor a cross-process reader claims liveness.
+- On Windows and other platforms without a socket proof, only the same process can use its in-memory guard.
+  A separate process does not show a running check or a checking title. Legacy, malformed, or unverifiable
+  markers are uncertain, not live.
+- A marker beside a free run lock is stale. The next call that takes the lock moves it to `done-interrupted.json`,
+  retaining its session, step, pid and start time. Turn ends and status do not acknowledge it. An explicit `done`
+  retry acknowledges it after its safety checks, when its step check is about to start or the saved run state already
+  shows that step passed. A locked request refuses a corrupt or unreadable marker; it is not treated as absent.
+- The core refuses `done` before its check if it cannot publish the marker. It removes the marker only after the
+  state and request/reply log are saved. An I/O refusal or a drop during unwinding keeps it. The interrupted marker
+  does not claim that the previous check failed: its result may already be recorded.
+- When the run lock is busy, the `stop` hook does not wait for it. The turn end spends no reminder, counts toward no
+  handover and asks for no `done`. With proven liveness, the holder's stop blocks with a nudge to wait for the running
+  `done`. Without proof, it says that an operation is busy and the check state is uncertain. A stop with
+  `stopHookActive: true`, or of another session, passes.
 - While a mutation check has a mutant applied, its journal `mutation/restore.json` exists (§6, "Mutation: restoring
   the source"). Then that nudge names the journaled file. It says that the change is the core's own mutant, that the
   running `done` restores it, and that the agent must not commit, stash, revert or push it, even when another hook
   asks for a commit.
-- A busy lock without the marker belongs to another operation. The `stop` hook then waits for the lock.
 - When the hook input has `stop_hook_active: true`, the request carries `stopHookActive: true`. The core counts
   identical nudges for each session while that flag stays true. After 3 identical nudges (`STOP_HOOK_REPEAT_LIMIT` in
   [adapter.rs](../crates/adlc-core/src/engine/adapter.rs)), the next identical nudge becomes `nudge: null`, so the
@@ -16267,7 +16440,9 @@ reads. A proven line is a read in every step. The proof accepts only these forms
   `/dev/tcp/…`, or a process substitution. A target with an expansion is refused, such as `cat < $f`: its value can
   name a network device. A here-string opens no file, so its value may hold an expansion, such as `grep x <<< "$v"`.
 
-The same rules apply to the commands inside each substitution and loop body. The proof also has these limits:
+The same rules apply to the commands inside each substitution and loop body. For example, `echo "$(git status --short)"`
+passes at `mutation`. An unknown command or a file-writing redirect inside the substitution is refused. The proof also
+has these limits:
 
 - An assigned name, and a loop name, must use only lower-case letters, digits and `_`. Names that zsh ties to
   program lookup, folders or its own tables are refused, such as `path`, `cdpath`, `fpath` and `commands`.
@@ -17964,13 +18139,14 @@ A `review` or `second-opinion` statement has one evidence entry that names the a
 A `test-first`, `build` or `static-checks` statement with a selected scope has one `test-scope` evidence entry.
 
 - Its digest pins scrubbed raw JSON. For one selected entry it holds `command` and `paths`. For several it holds
-  `scopes`, a list of `{command, paths}` in config order.
-- The core rebuilds it from the run config and the changed files, not from a saved choice.
+  `scopes`, a list of `{command, paths}` in config order. Core-derived entries also carry `"derived": true`.
+- The core rebuilds it from the run config, any `approved-scopes.json` overlay and the changed files, not from a saved
+  choice.
 - The core gives a notice naming the step and each command.
 - No selected scope means no entry and no notice. Statements for runs without scopes stay unchanged.
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
-- Post-review full builds and their static checks have no `test-scope` entry.
+- Post-review builds and their static checks record `test-scope` by the same rule.
 
 #### Broad tests evidence
 
@@ -18243,8 +18419,12 @@ Rules:
 - Files and nested repositories under `.adlc/changes/` are never saved.
 - A nested repository that only a clone-local source hides is saved, with a hash of its kind, its `.git` entry and its
   HEAD commit.
-- A nested repository that nothing hides is still a change. At `start`, its refusal tells the owner to move it out of
-  the checkout or add its folder to `.git/info/exclude`, because `git stash` does not save nested repositories.
+- A nested repository that nothing hides is still a change. At `start`, the refusal asks the owner to relocate nested
+  repositories safely outside the checkout, because `git stash` does not save them. It also gives advice for other
+  listed files.
+- When the top-level untracked listing can be read, the refusal also suggests adding an untracked nested repository's
+  folder to `.git/info/exclude`, if it is outside `.adlc/changes/` and no higher-priority ignore rule keeps it visible.
+  This option does not exempt a nested repository under `.adlc/changes/` or inside a submodule.
 - A refusal names the clone-local source next to a listed path that only that source hides, for example
   `bin/x.mjs (ignored only by .git/info/exclude)`.
 - A file whose deciding rule is in a committed ignore file is not saved and does not count. Git's last matching rule
@@ -20778,18 +20958,33 @@ Limits:
 
 #### Scoped test commands
 
-Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. Each step picks its test commands
-from its checked tree:
+Repository `test.scopes` lists `{paths, command}` entries beside `test.command`. A run's `approved-scopes.json` overlay
+in the run folder adds owner-approved `{paths, command}` entries on top of the run base's `test.scopes` for that run.
+Each step picks its test commands from its checked tree:
 
 1. Read the changed files with the packs' changed-file reader. Include deleted and renamed-away paths.
 2. Drop the run data that §5 exempts.
-3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it.
+3. When `.adlc/config.json` changed, run `test.command`, even if a scope covers it. Exception: when the working-tree
+   `.adlc/config.json` matches the recorded SHA-256 digest in `approved-scopes.json` (when set) and differs from the run
+   base only by those approved `test.scopes` (and any `test.command` repair when the base had no `test.command`), drop
+   `.adlc/config.json` from the changed list instead.
 4. When the relative path globs of exactly one entry cover every remaining file, run the command of that entry.
 5. When several entries each cover every remaining file, run `test.command`.
 6. When no entry covers every remaining file, and each remaining file has a covering entry, select entries one at a
    time. Each pick is the entry that covers the most files that are not covered yet. On a tie, the earlier entry
    wins. Stop when every file is covered. Run the selected commands in config order, each once.
-7. Otherwise, run `test.command`. This covers no remaining files and a file that no entry covers.
+7. When uncovered files remain and `test.command` does not already limit itself to affected packages or related tests
+   (`--affected`, `--filter "[...]"`, `nx affected`, `vitest related` or `--findRelatedTests`), the core tries fixed
+   safe templates in order:
+   - workspace sub-package scopes (`pnpm-workspace.yaml`, root `package.json` `workspaces`, Cargo workspace members);
+   - related-test commands (`vitest related <files...> --run` or `jest --findRelatedTests <files...>`) for TypeScript
+     or JavaScript pack files when `test.command` runs Vitest or Jest directly or through an unchanged `package.json`
+     script;
+   - `<pm> run test:affected` (or `check:affected`) for root workspace/config files when root `package.json` defines
+     that script and `test.command` is a plain non-affected root package-manager test command.
+   When these cover every remaining uncovered file, run the configured picks followed by the derived picks.
+8. Otherwise, run `test.command`. This covers no remaining files and any file that neither configured nor derived scopes
+   cover.
 
 Several selected commands count as one command. The selection passes when every command passes. It fails with the
 first command that fails. A proof run stops at that command. `build` runs every command.
@@ -20848,12 +21043,15 @@ The scope evidence of the statement stays the same.
 Repository `test.broadTests` sets where the broad tests run. The value is `local`, the default, or `ci`.
 
 - `local`: `build` runs the selected test commands as configured ("Scoped test commands").
-- `ci`: `build` limits each selected Cargo command to the test targets of the changed tests, by the rule of "Cargo test
-  targets at `test-first`". The changed tests are the changed test and test data files and the tests of test-first.
+- `ci`: `build` limits each selected Cargo, Vitest or Jest command to the test targets or test files of the changed
+  tests: Cargo by "Cargo test targets at `test-first`", and Vitest (`vitest run`) or Jest (`jest`, directly or through a
+  plain `package.json` script) to the changed JS/TS test files. The changed tests are the changed test and test data
+  files and the tests of test-first.
 - A command that the pack cannot limit runs as configured. Examples are a command of another pack, and a change to
   an inline test module or a test data file.
-- `build` still runs every done-when check. `test-first` is the same in both modes.
-- The limit holds for each `build` run: the first one, the full build after review, and the build checks that
+- `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
+  in both modes.
+- The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
   `static-checks` runs on a moved tree. The base proof and mutation run their commands as before.
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
@@ -21023,8 +21221,8 @@ excludes run data under `.adlc/changes/` (§5).
 - The core runs the command of each selected scope once, in config order.
 - Without `dependents`, the core runs only the covering scopes.
 
-A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. The final full
-build, the static checks and mutation then cover the fix.
+A fix that changes `.adlc/config.json` still refuses the check, because the review protects the config. The final build,
+the static checks and mutation then cover the fix.
 
 These quick checks are not statement evidence.
 
@@ -21032,7 +21230,8 @@ This rerun keeps its own rule. It does not use the selection of "Scoped test com
 
 #### Build after the quick test rerun
 
-Build after review always runs `test.command` itself. It does not reuse the result of a quick test rerun.
+Build after review runs the selected test commands for the run's changes ("Scoped test commands") itself. It does not
+reuse the result of a quick test rerun.
 
 - The quick test rerun leaves no record for build. Build reads none.
 - The run can write the run folder, and the tests of the change run with the same access. So a file there cannot prove
@@ -21322,7 +21521,8 @@ together, the core reports both and counts the try.
 
 #### Mutation
 
-- For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts.
+- For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts. A pass
+  saved under the same cache key counts (see "Mutation: the per-mutant limit and the cache").
 - A mutant's test command can fail without a reported test failure (§6). Then the `syntaxCheck` of the owning pack
   classifies the mutant as `killed` or `unviable`. A reported test failure skips this extra check.
 - `syntaxCheck` commands run without a shell. For the baseline, `{files}` expands to the mutation-target files of

@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 
 // The plugin behind index.ts: the connection to the core and every OpenCode hook. index.ts only registers
@@ -63,6 +63,13 @@ function heldNonces(directory) {
   return all.get(directory);
 }
 
+// The guard and the tool executor may use different plugin copies after a reload. An
+// incomplete identity cannot carry a snapshot latch safely across those two calls.
+const callKey = e => {
+  const parts = [e.sessionID, e.messageID, e.id];
+  return parts.every(part => typeof part === "string" && part) ? JSON.stringify(parts) : null;
+};
+
 // `url` is the module URL of index.ts: binary.json lies beside it.
 export function plugin(ctx, url, shared = {}) {
   const cwd = ctx.location.directory, opts = { cwd, stdio: ["pipe", "pipe", "ignore"] };
@@ -70,7 +77,9 @@ export function plugin(ctx, url, shared = {}) {
   const abort = new AbortController();
   const wakes = new Map(), notices = new Set(), requests = new Map();
   const { nonces, asked } = heldNonces(cwd);
-  const core = coreRouter(bin, opts, wakes, notices, abort.signal);
+  const undoEvents = shared.undoEvents ??= new Map(), snapshotCalls = shared.snapshotCalls ??= new Set();
+  const doneCalls = shared.doneCalls ??= new Set();
+  const core = coreRouter(bin, opts, wakes, notices, abort.signal, () => undoEvents.size > 0, doneCalls);
   const look = sessionID => new Promise((ok, no) => {
     AbortSignal.timeout(5000).onabort = () => no(new Error(LOST));
     ctx.session.get({ sessionID }).then(ok, no);
@@ -81,8 +90,8 @@ export function plugin(ctx, url, shared = {}) {
   const chat = chatCommand(bin, opts);
   const titles = sessionTitles(ctx, abort.signal);
   const tasks = taskNames();
-  const undo = undoReports(ctx, core.ask, titles);
-  const guarded = guard(ctx, { core, look, calls, undo, notices });
+  const undo = undoReports(ctx, core.ask, titles, undoEvents);
+  const guarded = guard(ctx, { core, look, calls, undo, notices, snapshotCalls });
   // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
   // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
   const before = e => {
@@ -95,6 +104,7 @@ export function plugin(ctx, url, shared = {}) {
   const after = async e => {
     const dispatch = calls.get(e)?.dispatch;
     calls.finish(e);
+    if (e.tool === "adlc_next") snapshotCalls.delete(callKey(e));
     const { result, sessionID } = e;
     const child = e.tool === "subagent" && (result?.output?.sessionID ?? result?.metadata?.sessionID);
     if (dispatch && typeof child === "string" && child) void usage.report(child, sessionID, dispatch, []).catch(() => {});
@@ -111,7 +121,7 @@ export function plugin(ctx, url, shared = {}) {
     judgeDispatch: ctx.options?.judgeDispatch !== false,
   };
   const tool = () => agentTool(ctx, {
-    ask: core.ask, checking: core.checking, cancelled: core.cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
+    ask: core.ask, checking: core.checking, cancelled: core.cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, snapshotCalls, openSpec: specOpener(ctx),
   });
   const command = () => ({
     name: "adlc-next",
@@ -155,11 +165,25 @@ const FIRST_ANSWER = 60000;
 // while the main process holds a done, a turn end or a request that announced an extended limit, so a long done
 // cannot hold up the tool checks of parallel subagents, even before done announces its limit.
 const quickCheck = (op, args = {}) => op === "tool-before" || op === "status" || op === "cancel" || (op === "session-reverted" && args.event === false);
-function coreRouter(bin, opts, wakes, notices, signal) {
+function coreRouter(bin, opts, wakes, notices, signal, undoPending, doneCalls) {
   const main = coreConnection(bin, opts, notices, signal, wakes);
-  let quick, serial = 0;
-  const connection = (op, args = {}) => {
-    const busy = [...main.pending.values()].some(p => p.budgetPhase > 0 || p.op === "done" || p.op === "turn-ended");
+  let quick, snapshot, status, serial = 0;
+  const donePending = () => doneCalls.size > 0;
+  const statusRequest = (op, args) => op === "status" ||
+    (op === "tool-before" && args.tool === "adlc_next" && args.args?.action === "status");
+  const nextRequest = (op, args) => op === "next" ||
+    (op === "tool-before" && args.tool === "adlc_next" && args.args?.action === "next");
+  const connection = (op, args = {}, forced = false) => {
+    const done = donePending(), observe = forced || done || undoPending();
+    const busy = done || [...main.pending.values()].some(p => p.budgetPhase > 0 || p.op === "turn-ended");
+    if ((observe || status?.pending.size) && statusRequest(op, args)) {
+      status ??= coreConnection(bin, opts, notices, signal);
+      return status.connection();
+    }
+    if (observe && nextRequest(op, args)) {
+      snapshot ??= coreConnection(bin, opts, notices, signal);
+      return snapshot.connection();
+    }
     if (quickCheck(op, args) && (busy || quick?.pending.size)) {
       quick ??= coreConnection(bin, opts, notices, signal);
       return quick.connection();
@@ -167,29 +191,53 @@ function coreRouter(bin, opts, wakes, notices, signal) {
     return main.connection();
   };
   // A request that a replaced or older running core did not handle goes once to a new core.
-  const ask = async (session, op, args = {}, c, after, retried = false) => {
-    c ??= await connection(op, args);
+  const ask = async (session, op, args = {}, c, after, retried = false, forced = false) => {
+    const done = op === "done" && !retried ? Symbol() : undefined;
+    if (done) doneCalls.add(done);
     try {
+      c ??= await connection(op, args, forced);
+      // Recheck after every connection wait. Once selected, a snapshot stays read-only even
+      // when the done or undo finishes before this request reaches the core.
+      let lane;
+      for (;;) {
+        const observe = forced || donePending() || undoPending();
+        if (observe && (op === "next" || op === "status")) forced = true;
+        const target = statusRequest(op, args) && (observe || status?.pending.size) ? "status"
+          : nextRequest(op, args) && observe ? "snapshot" : undefined;
+        if (!target || target === lane) break;
+        if (target === "status") {
+          status ??= coreConnection(bin, opts, notices, signal);
+          c = await status.connection();
+        } else {
+          snapshot ??= coreConnection(bin, opts, notices, signal);
+          c = await snapshot.connection();
+        }
+        lane = target;
+      }
+      const wireOp = forced && (op === "next" || op === "status") ? `${op}-snapshot` : op;
       if (c.failure) throw c.failure;
       const id = ++serial, { pending } = c;
       return await new Promise((resolve, reject) => {
         pending.set(id, {
-          op, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000,
+          op, session, checkCallId: args.checkCallId, after, resolve, reject, retried, sent: Date.now(), budgetPhase: 0, timeout: 10000,
           canPublish: /^(start|done)$/.test(op),
         });
         if (pending.size === 1) c.arm();
-        c.child.stdin.write(JSON.stringify({ ...args, id, session, op, replyBudget: true, replyPhases: true }) + "\n");
+        c.child.stdin.write(JSON.stringify({ ...args, id, session, op: wireOp, replyBudget: true, replyPhases: true }) + "\n");
       });
     } catch (error) {
       if (retried || !(error?.replaced || error?.stale)) throw error;
-      return ask(session, op, args, undefined, after, true);
+      return await ask(session, op, args, undefined, after, true, forced);
+    } finally {
+      if (done) doneCalls.delete(done);
     }
   };
   // A done that announced its work limit is running its checks.
-  const checking = () => [...main.pending.values()].some(p => p.op === "done" && p.budgetPhase > 0);
+  const checking = (session, call) => [...main.pending.values()].some(p =>
+    p.op === "done" && p.session === session && p.checkCallId === call && p.budgetPhase > 0);
   // A cancel ended the main process on purpose: the next call starts a new core at once.
   const cancelled = () => main.restart();
-  return { connection, ask, checking, cancelled, stop: () => { main.stop(); quick?.stop(); } };
+  return { connection, ask, checking, cancelled, donePending, stop: () => { main.stop(); quick?.stop(); snapshot?.stop(); status?.stop(); } };
 }
 
 // The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
@@ -396,7 +444,7 @@ function toolCalls(calls) {
 // The `execute.before` hook: the core allows or denies every tool call. While the core is down, every tool
 // works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8). An
 // allow with a `warning`, from a core older than the run, shows that warning once per session.
-function guard(ctx, { core, look, calls, undo, notices }) {
+function guard(ctx, { core, look, calls, undo, notices, snapshotCalls }) {
   const notify = (sessionID, text) =>
     void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
   const warned = new Set(), parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
@@ -405,15 +453,26 @@ function guard(ctx, { core, look, calls, undo, notices }) {
     calls.prune();
     const { sessionID, tool } = e;
     const entry = calls.begin(e);
+    const toolRequest = { tool, args: e.input }, key = callKey(e);
+    const observation = key !== null && tool === "adlc_next" && ["next", "status"].includes(e.input?.action);
+    const rememberSnapshot = () => {
+      if (observation && (core.donePending() || undo.pending())) snapshotCalls.add(key);
+      return observation && snapshotCalls.has(key);
+    };
     let c;
     try {
-      c = await core.connection("tool-before");
+      c = await core.connection("tool-before", toolRequest, rememberSnapshot());
       if (c.failure) throw c.failure;
-      await undo.before(sessionID);
+      await undo.before(
+        sessionID,
+        observation ? () => core.connection("tool-before", toolRequest, rememberSnapshot()) : undefined,
+        observation ? rememberSnapshot : undefined,
+      );
       if (!parents.has(sessionID)) parents.set(sessionID, (await look(sessionID)).parentID ?? null);
-      // A work frame can arrive while the guard reads the session or checks undo.
-      c = await core.connection("tool-before");
-      const r = await core.ask(sessionID, "tool-before", { tool, args: e.input, parentSession: parents.get(sessionID) }, c);
+      // A work frame or undo event can arrive while the guard reads the session.
+      c = await core.connection("tool-before", toolRequest, rememberSnapshot());
+      const r = await core.ask(sessionID, "tool-before", { ...toolRequest, parentSession: parents.get(sessionID) }, c,
+        undefined, false, rememberSnapshot());
       if (r.ok !== true || r.decision !== "allow") {
         throw new Error([
           r.reason ?? r.refusal?.message ?? "The core did not allow this call.",
@@ -425,6 +484,7 @@ function guard(ctx, { core, look, calls, undo, notices }) {
         notify(sessionID, r.warning);
       }
     } catch (error) {
+      if (observation) snapshotCalls.delete(key);
       const down = error?.down === true;
       const read = isRead(tool) && !evalMode;
       if (!down || evalMode || tool === "adlc_next") {
@@ -469,6 +529,7 @@ function usageReports(ctx, ask, look, signal) {
       }
       while (messages.length && !signal.aborted) {
         const batch = messages.splice(0, 200);
+        // Any reply settles the batch. A `pending` reply means the core saved it for the next done.
         await report(sessionID, parent, null, batch);
         for (const raw of batch) {
           const key = JSON.stringify([sessionID, raw.id]);
@@ -513,10 +574,10 @@ function chatCommand(bin, opts) {
 
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
-function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
+function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, snapshotCalls, openSpec }) {
   const text = () => ({ type: "string" });
   const execute = async ({ action, ...args }, context) => {
-    const { sessionID } = context;
+    const { sessionID } = context, key = callKey(context);
     const req = action === "start" ? requests.get(sessionID) : undefined;
     if (req) args.request = req.text;
     if (action === "done") await calls.drain(context);
@@ -544,10 +605,13 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
           requests.delete(sessionID);
         }
       };
-      const stopPolling = action === "done" ? pollCheckTitle(ctx, ask, checking, titles, sessionID, context.signal) : () => {};
+      const checkCallId = action === "done" ? randomUUID() : undefined;
+      const stopPolling = checkCallId
+        ? pollCheckTitle(ctx, ask, checking, titles, sessionID, args.run, checkCallId, context.signal) : () => {};
       let r;
       try {
-        const asked = ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+        const asked = ask(sessionID, action, { ...args, ...captured, ...(checkCallId ? { checkCallId } : {}) },
+          undefined, settle, false, ["next", "status"].includes(action) && (key === null || snapshotCalls.has(key)));
         r = action === "done" ? await cancellable(asked, context.signal, () => cancelDone(ask, cancelled, sessionID)) : await asked;
       } finally {
         stopPolling();
@@ -559,6 +623,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
       }
       return { content: JSON.stringify(r) };
     } finally {
+      if (key !== null) snapshotCalls.delete(key);
       finishStart(startedRun);
     }
   };
@@ -620,10 +685,10 @@ async function cancelDone(ask, cancelled, sessionID) {
   return text;
 }
 
-// While a done call runs longer than 5 s, ask for status every 10 s and set the title that names the running
-// check, such as `P4 Build · Mutation 4/14`. Status goes to the second process while done holds the first. The
-// done reply sets the usual title again. `options.checkTitlePoll` shortens the waits for tests.
-function pollCheckTitle(ctx, ask, checking, titles, sessionID, signal) {
+// Bind each poll to the done marker, including when the run was selected by branch. A changed branch or a
+// different done cannot supply its title. The done reply sets the usual title again.
+// `options.checkTitlePoll` shortens the waits for tests.
+export function pollCheckTitle(ctx, ask, checking, titles, sessionID, run, call, signal) {
   const { after = 5000, every = 10000 } = ctx.options?.checkTitlePoll ?? {};
   const started = Date.now();
   let last, stopped = false, asking = false;
@@ -631,13 +696,14 @@ function pollCheckTitle(ctx, ask, checking, titles, sessionID, signal) {
   // the last ask.
   const tick = async () => {
     const now = Date.now();
-    if (stopped || asking || !checking() || now - started < after || (last !== undefined && now - last < every)) return;
+    if (stopped || asking || !checking(sessionID, call) || now - started < after || (last !== undefined && now - last < every)) return;
     asking = true;
     last = now;
     try {
-      const r = await ask(sessionID, "status");
-      if (!stopped && r?.ok === true && r.runningCheck && typeof r.sessionTitle === "string") {
-        titles.apply(sessionID, r.sessionTitle, r.run);
+      const r = await ask(sessionID, "status", run ? { run } : {});
+      if (!stopped && r?.ok === true && typeof r.run === "string" && r.run
+          && (!run || r.run === run) && r.runningCheck?.callId === call && typeof r.sessionTitle === "string") {
+        titles.apply(sessionID, r.sessionTitle, r.run, () => !stopped);
       }
     } catch {
       // A status that fails changes no title; done still answers.
@@ -775,8 +841,8 @@ export function taskNames(env = process.env, post = (url, init) => fetch(url, in
 
 export function sessionTitles(ctx, signal) {
   const titles = new Map(), writes = new Map(), active = new Map();
-  const apply = (sessionID, title, run) => {
-    if (signal.aborted || typeof title !== "string") return;
+  const apply = (sessionID, title, run, valid = () => true) => {
+    if (signal.aborted || !valid() || typeof title !== "string") return;
     const key = `session-title:${sessionID}`;
     writes.set(sessionID, (writes.get(sessionID) ?? Promise.resolve()).then(async () => {
       // Another copy of this plugin can write the same record. Storage is the truth; memory
@@ -789,6 +855,7 @@ export function sessionTitles(ctx, signal) {
       if ((last?.released && (!owner || last.run === owner)) || last?.locked ||
           (last?.title === title && last.run === owner)) return;
       const { title: current } = await ctx.session.get({ sessionID });
+      if (signal.aborted || !valid() || (owner && active.has(sessionID) && active.get(sessionID) !== owner)) return;
       // After the first write, a live title that differs is a rename by the owner: OpenCode drops its own
       // generated title when the session is renamed meanwhile. A live title that another copy just applied is not.
       const locked = !!last && current !== last.title && current !== title;
@@ -846,8 +913,8 @@ function snapshot(messages) {
   return { ...(valid ? { messages: ids } : {}), compaction: compaction?.id ?? null };
 }
 
-export function undoReports(ctx, ask, titles) {
-  const known = new Map(), notified = new Set(), notifying = new Set(), gates = new Map(), events = new Map();
+export function undoReports(ctx, ask, titles, events = new Map()) {
+  const known = new Map(), notified = new Set(), notifying = new Set(), gates = new Map();
   const pending = new Map(), retrying = new Set(), storageJobs = new Map();
   // A start refused with judge-dispatch is repeated with the judge's reply. It keeps its start identity, and an
   // undo seen before the repeat applies to the run that the repeat opens.
@@ -940,7 +1007,7 @@ export function undoReports(ctx, ask, titles) {
     }
     notified.add(sessionID);
   };
-  const report = async (sessionID, boundary, eventAt, event = false, run) => {
+  const report = async (sessionID, boundary, eventAt, event = false, run, connection) => {
     try {
       const generation = known.get(sessionID);
       let facts;
@@ -948,7 +1015,7 @@ export function undoReports(ctx, ask, titles) {
       catch { if (boundary == null) return; }
       const reply = await ask(sessionID, "session-reverted", {
         message: boundary ?? null, ...facts, ...(eventAt == null ? {} : { eventAt }), event, ...(run ? { run } : {}),
-      });
+      }, connection ? await connection() : undefined);
       if (reply.releaseTitle && typeof reply.run === "string") {
         const released = reply.run;
         pending.set(sessionID, released);
@@ -962,9 +1029,14 @@ export function undoReports(ctx, ask, titles) {
       }
     } catch { /* An unavailable context or core is not proof of undo. */ }
   };
-  const before = async sessionID => {
+  const before = async (sessionID, connection, defer) => {
     try {
-      await Promise.allSettled([...(events.get(sessionID) ?? [])]);
+      // An event in another session can stop the same run. Only a latched snapshot may
+      // pass it; every other tool waits for all events observed by this plugin loader.
+      while (events.size) {
+        if (defer?.()) return;
+        await Promise.allSettled([...events.values()].flatMap(group => [...group]));
+      }
       const saved = pending.get(sessionID) ?? await ctx.storage?.get(releaseKey(sessionID));
       if (typeof saved === "string") { pending.set(sessionID, saved); retryRelease(sessionID, saved); }
       let run = known.get(sessionID);
@@ -978,7 +1050,7 @@ export function undoReports(ctx, ask, titles) {
         AbortSignal.timeout(5000).onabort = () => no(new Error("The session lookup timed out."));
         ctx.session.get({ sessionID }).then(ok, no);
       });
-      await report(sessionID, session.revert?.messageID);
+      await report(sessionID, session.revert?.messageID, undefined, false, undefined, connection);
     } catch { /* Keep the normal guard when reconciliation is unavailable. */ }
   };
   const event = e => {
@@ -1000,7 +1072,8 @@ export function undoReports(ctx, ask, titles) {
   };
   const resumes = (action, args) => action === "answer" && typeof args.question === "string" &&
     args.question.startsWith("existing-work-choice-");
-  return { capture, starting, judging, started, before, event, resumes, current: sessionID => known.get(sessionID) };
+  return { capture, starting, judging, started, before, event, resumes, pending: () => events.size > 0,
+    current: sessionID => known.get(sessionID) };
 }
 
 // The facts that the outage rule of contract section 8 reads while the core is down or late.

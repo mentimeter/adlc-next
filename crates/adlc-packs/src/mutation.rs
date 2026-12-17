@@ -1098,6 +1098,16 @@ pub fn mutate_reply(input: &Value) -> Value {
             .iter()
             .find(|p| p.id == id)
             .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
+        // The copy of a switched build lists the checkout with trusted git, which refuses a
+        // working directory outside a clone. Refuse at once, before any baseline runs.
+        if input["switched"] == true {
+            adlc_evidence::git_read_command(top).map_err(|e| {
+                PackError::new(
+                    format!("The switched build cannot copy the source: {}", e.message),
+                    e.next,
+                )
+            })?;
+        }
         let state = top.join(".adlc/mutation-conformance");
         adlc_mutator::recover(top, &state).map_err(engine_error)?;
         let started = Instant::now();
@@ -1161,10 +1171,15 @@ pub fn mutate_reply(input: &Value) -> Value {
             .zip(inputs.as_deref())
             .map(|(state, inputs)| saved_baselines::load(state, inputs, command))
             .unwrap_or_default();
-        // The syntax check runs in every reply, before any baseline.
-        let syntax_started = Instant::now();
-        baseline_syntax(top, deadline, &syntax_packs)?;
-        stages.syntax = syntax_started.elapsed();
+        // The syntax check runs before any baseline, unless it passed under the same inputs.
+        let syntax_passed = !syntax_packs.is_empty();
+        if saved.syntax && syntax_passed {
+            stages.syntax_reused = true;
+        } else {
+            let syntax_started = Instant::now();
+            baseline_syntax(top, deadline, &syntax_packs)?;
+            stages.syntax = syntax_started.elapsed();
+        }
         // The selected baseline: saved, run now, or owed until a classic verdict needs it. It
         // waits only for a switched build that no coverage measurement comes before.
         let defer = input["switched"] == true && input["coverage"] != true;
@@ -1228,6 +1243,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                     command,
                     classic.map(|baseline| (baseline.took, baseline.passed.as_deref())),
                     &related_baselines,
+                    syntax_passed,
                 );
             }
         };
@@ -1438,8 +1454,10 @@ pub fn mutate_reply(input: &Value) -> Value {
 /// The wall time of each stage of a one-off reply.
 #[derive(Debug, Default)]
 struct StageTimes {
-    /// The baseline syntax check on the unmutated tree.
+    /// The baseline syntax check on the unmutated tree. Zero when the reply reused it.
     syntax: Duration,
+    /// Whether the reply reused a saved passing baseline syntax check instead of running it.
+    syntax_reused: bool,
     /// The selected test command on the unmutated tree. Zero when the reply reused it.
     baseline: Duration,
     /// Whether the reply reused the saved selected baseline instead of running it.
@@ -1472,6 +1490,7 @@ impl StageTimes {
         let ms = |time: Duration| u64::try_from(time.as_millis()).unwrap_or(u64::MAX);
         json!({
             "syntaxMs": ms(self.syntax),
+            "syntaxReused": self.syntax_reused,
             "baselineMs": ms(self.baseline),
             "baselineReused": self.baseline_reused,
             "baselineRan": self.baseline_ran,
@@ -2800,8 +2819,11 @@ fn mutation_check(
     let missing = || error("Set test.command before running mutation.");
     let selected = config::select_test_command(ctx.top, config::At::Run(ctx.run_dir), &files)?
         .ok_or_else(missing)?;
-    // Mutation runs one command. Several selected commands run test.command instead.
-    let command = if selected.commands().len() == 1 {
+    // Mutation runs one command. Several selected commands or a derived related-test
+    // fallback run test.command instead so mutation can apply its own per-file runner.
+    let command = if selected.commands().len() == 1
+        && !(selected.derived && crate::scope_derive::is_affected_command(&selected.command))
+    {
         selected.command
     } else {
         config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)?
@@ -2945,7 +2967,16 @@ fn mutation_check(
             }
             saved => saved,
         };
-        {
+        // A call of the same key reuses the baseline syntax check that passed under it: the key
+        // holds every input of it (contract, "Mutation: the per-mutant limit and the cache").
+        // A call with no time left still runs it, so it refuses before it saves anything.
+        let syntax_saved = reuse
+            && Instant::now() < ctx.deadline
+            && cached
+                .as_ref()
+                .is_some_and(|saved| saved["syntaxPassed"] == true);
+        let mut syntax_passed = syntax_saved;
+        if !syntax_saved {
             let syntax_packs = packs
                 .iter()
                 .filter_map(|pack| {
@@ -2968,6 +2999,7 @@ fn mutation_check(
                         "The baseline syntaxCheck changed files. Restore them and stop the command from editing files.",
                     ).with_cause("code-changed"));
                 }
+                syntax_passed = true;
             }
         }
         let (carry, carry_kills) = if reuse {
@@ -3132,7 +3164,8 @@ fn mutation_check(
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
-            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first
+            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first,
+            "syntaxPassed":syntax_passed
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
