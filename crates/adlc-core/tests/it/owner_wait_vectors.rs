@@ -1,5 +1,7 @@
 //! Runs `conformance/vectors/planning/owner-wait.jsonl`: a packet that waits
-//! for the owner has no planner dispatch, and an eval answer names the policy.
+//! for the owner has no planner dispatch and ends with the core's one-line next
+//! step, an eval answer names the policy, and a wake while the planner runs
+//! gets a quiet packet.
 use crate::planning_hygiene_vectors;
 use crate::support;
 
@@ -87,6 +89,17 @@ fn check(case: &Case, reply: &Value) {
             case.at()
         );
     }
+    let quiet = reply.get("quiet").cloned().unwrap_or(json!(false));
+    assert_eq!(quiet, expect["quiet"], "{}: {reply}", case.at());
+    assert_eq!(
+        reply.get("nextStep").cloned().unwrap_or(Value::Null),
+        expect["nextStep"],
+        "{}: {reply}",
+        case.at()
+    );
+    if let Some(line) = expect["nextStep"].as_str() {
+        assert!(instruction.ends_with(line), "{}: {instruction}", case.at());
+    }
 }
 
 #[test]
@@ -103,4 +116,45 @@ fn eval_answers_name_the_policy_and_dispatch_the_planner() {
     let reply = plan_with_a_question("owner-wait-eval", true);
     assert!(reply["questions"].is_null(), "{reply}");
     check(&case, &reply);
+}
+
+#[test]
+fn a_wake_while_the_planner_runs_gets_a_quiet_packet() {
+    let case = planning_hygiene_vectors::case(FILE, "planner-running");
+    let repo = support::scratch_repo("owner-wait-running");
+    let engine = Engine::new(repo.path.clone(), adlc_core::planning::table());
+    let session = |op: &str, extra: Value| {
+        let mut request = extra;
+        request["op"] = json!(op);
+        request["session"] = json!("owner-wait");
+        support::handle(&engine, &request)
+    };
+    let started = session("start", json!({"request":"Synthetic change"}));
+    assert_eq!(started["dispatch"]["role"], "planner", "{started}");
+    let dispatched = session(
+        "tool-before",
+        json!({"tool":"task","args":{"prompt":"Plan."}}),
+    );
+    assert_eq!(dispatched["decision"], "allow", "{dispatched}");
+    let child = support::handle(
+        &engine,
+        &json!({"op":"tool-before","session":"planner-child","parentSession":"owner-wait","tool":"read","args":{"filePath":"README.md"}}),
+    );
+    assert_eq!(child["decision"], "allow", "{child}");
+    let ended = session("turn-ended", json!({"turnId":"turn-1"}));
+    assert!(ended["nudge"].is_null(), "{ended}");
+    let wake_id = ended["wakeId"].clone();
+    let generation = ended["wakeGeneration"].clone();
+    assert!(ended["wakeAfterMs"].is_u64(), "{ended}");
+    let woken = session(
+        "turn-ended",
+        json!({"wake":true,"turnId":wake_id,"wakeGeneration":generation}),
+    );
+    assert_eq!(
+        woken["nudge"].is_null(),
+        case.get("expect")["silentWake"] == true,
+        "{woken}"
+    );
+    let packet = session("next", json!({}));
+    check(&case, &packet);
 }

@@ -314,6 +314,16 @@ fn assert_packet_shape(reply: &Value, step: &str, position: [u64; 2], titled: bo
         "step",
         "waitingFor",
     ];
+    // A packet that waits on the owner ends with the core's one-line next step.
+    if reply["waitingFor"] == "owner" {
+        want.push("nextStep");
+        assert!(
+            reply["nextStep"]
+                .as_str()
+                .is_some_and(|line| line.starts_with("Next step") && !line.contains('\n')),
+            "{reply}"
+        );
+    }
     if titled {
         want.push("sessionTitle");
         assert!(
