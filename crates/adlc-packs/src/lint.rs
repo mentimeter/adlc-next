@@ -263,6 +263,7 @@ pub(crate) fn run_new_test(
     prepared: &mut PreparedNewTests,
     path: &String,
     digest: &str,
+    lines: Option<&BTreeSet<usize>>,
     deadline: Instant,
 ) -> Result<Report, PackError> {
     run_files_inner(
@@ -271,7 +272,7 @@ pub(crate) fn run_new_test(
         Vec::new(),
         std::slice::from_ref(path),
         Some(deadline),
-        Some(digest),
+        Some((digest, lines)),
         Some(prepared),
     )
 }
@@ -282,7 +283,7 @@ fn run_files_inner(
     docs: Vec<Doc>,
     paths: &[String],
     deadline: Option<Instant>,
-    expected: Option<&str>,
+    expected: Option<(&str, Option<&BTreeSet<usize>>)>,
     prepared: Option<&mut PreparedNewTests>,
 ) -> Result<Report, PackError> {
     let packs = manifest::builtin()?;
@@ -315,10 +316,11 @@ fn run_files_inner(
                 }
             }
         }
-        // Mutation's new tests have no base file, so every line is changed.
-        // Avoid starting a separate, unbounded Git diff inside its deadline.
-        let changed = if expected.is_some() {
-            None
+        // Mutation names the lines that it adds to a test of the run base. A new test has no
+        // base file, so every line is changed. Avoid starting a separate, unbounded Git diff
+        // inside its deadline.
+        let changed = if let Some((_, lines)) = expected {
+            lines.cloned()
         } else {
             snapshot
                 .as_deref_mut()
@@ -350,7 +352,7 @@ fn run_files_inner(
             })?
         };
         if expected
-            .is_some_and(|digest| adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != digest)
+            .is_some_and(|(digest, _)| adlc_evidence::lower_hex(&Sha256::digest(&bytes)) != digest)
         {
             return Err(PackError::new(
                 format!("New test `{path}` changed before lint read it."),

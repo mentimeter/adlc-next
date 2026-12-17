@@ -84,7 +84,7 @@ The rules for a trusted git program are in
 - The tests of `test-first` come from the last `test-first` subject commit.
 - A later change to one of them never fails the gate. The status comment names each changed test in the line
   `Tests changed after test-first: …`, so a person reviews it with the change.
-- A test that the run created at `test-first` and that only grew at mutation is not named.
+- A test that the run added or edited at `test-first` and that only grew at mutation is not named.
 - `test-first` must still change a test. Without one, the gate reports `No changed test at test-first`.
 - Rust code filters the raw NUL-delimited paths against the tests of `test-first`. The set is not passed in argv.
 

@@ -1333,11 +1333,16 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("old", Ty::Str),
             req("new", Ty::Str),
+            // The one-based lines that `new` adds. Present exactly when it is growth.
+            opt("added", Ty::Lines),
             req("expect", Ty::Bool),
         ],
         check: |v| {
             if v["old"] == v["new"] && v["expect"] == true {
                 return Err("an unchanged file is never growth".into());
+            }
+            if v["added"].is_array() != (v["expect"] == true) {
+                return Err("growth names its added lines, and only growth does".into());
             }
             Ok(())
         },

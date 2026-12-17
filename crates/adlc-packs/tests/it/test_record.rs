@@ -72,6 +72,14 @@ fn test_growth_vectors_pass() {
         if serde_json::Value::Bool(actual) != *case.get("expect") {
             failures.push(format!("{}: got {actual}", case.at()));
         }
+        let added = adlc_packs::test_record::added_lines(
+            case.str("old").as_bytes(),
+            case.str("new").as_bytes(),
+        );
+        let added = added.map_or(serde_json::Value::Null, |lines| serde_json::json!(lines));
+        if case.value.get("added").unwrap_or(&serde_json::Value::Null) != &added {
+            failures.push(format!("{}: added {added}", case.at()));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

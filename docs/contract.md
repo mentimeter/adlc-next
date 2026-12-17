@@ -2972,26 +2972,36 @@ command change.
 #### Mutation: tests in run-owned files
 
 A **run-owned test** is a test file that does not exist in the run base. The run created it at `test-first`, or an
-earlier mutation pass added it. Mutation accepts tests that kill survivors in new test files and in run-owned tests.
+earlier mutation pass added it. Mutation accepts tests that kill survivors in new test files, in run-owned tests and as
+added lines in the tests of the run base.
 
-- Test files and test data files ([test data files](#test-data-files)) may change in `mutation`, except files that
-  existed at the run base. The check is in [`mutation.rs`](../crates/adlc-packs/src/mutation.rs).
-- A change to a file that existed at the run base, or to a file that is not a test or test data, refuses the step with
-  cause `code-changed`. The message names the first 20 such files.
+- Test files and test data files ([test data files](#test-data-files)) may change in `mutation`. The check is in
+  [`mutation.rs`](../crates/adlc-packs/src/mutation.rs).
+- A test file of the run base may only gain lines. Every line that it had at build stays byte for byte and in order,
+  the rule of [`adds_lines_only`](../crates/adlc-packs/src/test_record.rs). So a test harness file of the run base can
+  name a new test file, and a test file can gain tests or table rows.
+- The text at build is the file in the run base when `built.json` does not name the file. When `built.json` names it,
+  the text is the file in the checked tree of the last passing `build` or `static-checks` statement, and its digest must
+  match `built.json`.
+- A change to a test data file of the run base, a changed or removed line of a test file of the run base, or a change to
+  a file that is not a test or test data refuses the step with cause `code-changed`. So does a test file of the run base
+  that is a symlink, or that `built.json` names when the checked tree is unknown. The message names the first 20 such
+  files.
 - A changed test is linted as a new test (see "Mutation: new-test lint") and runs every mutant again (see "Mutation:
   carry-over").
 
-The gate names a test of test-first that changed after `test-first` in its status comment. It leaves out a run-owned
-test that only grew at `mutation`: every later commit keeps its lines at `test-first` byte for byte, and the latest
-passing mutation tree holds it (§10, "Tests of test-first at the gate"). The
-[growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin that line rule,
-[`adds_lines_only`](../crates/adlc-packs/src/test_record.rs). The pinning tests are:
+The gate names a test of test-first that changed after `test-first` in its status comment. It leaves out a test that
+`test-first` added or edited and that only grew at `mutation`: every later commit keeps its lines at `test-first` byte
+for byte, and the latest passing mutation tree holds it (§10, "Tests of test-first at the gate"). The
+[growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin that line rule and the added lines. The pinning
+tests are:
 
 - `mutation_test_added_to_a_run_owned_file_passes`, `mutation_changed_line_in_a_run_owned_file_passes`,
-  `mutation_test_added_to_a_base_test_file_is_refused`, `mutation_refuses_a_data_file_outside_the_base_test_data`,
+  `mutation_accepts_only_added_lines_in_a_test_of_the_run_base`, `mutation_refuses_a_data_file_outside_the_base_test_data`,
   `mutation_lints_the_tests_added_to_a_run_owned_file` and
   `mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_commit` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+- `base_test_grown_at_mutation_passes_verify` in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs),
 - `mutation_added_tests_finish_without_rebuilding_and_pass_verify` in
   [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs),
 - `typescript_survivor_tests_added_to_the_run_owned_test_pass_mutation` in
@@ -2999,8 +3009,8 @@ passing mutation tree holds it (§10, "Tests of test-first at the gate"). The
 
 #### Mutation: new test file names
 
-The builder brief asks the builder to add the tests to a run-owned test, or to name each new file after the
-neighboring test of the mutated file. The survivors input suggests one place per survivor's source file:
+The builder brief asks the builder to add the tests to a test file, after or between its lines, or to name each new
+file after the neighboring test of the mutated file. A test file of the run base may only gain lines. The survivors input suggests one place per survivor's source file:
 
 - The neighbor is a tracked test file whose name, before its first dot, is the source's stem, alone or with a common
   test affix such as `test_` or `_test`. The test in the source's own folder wins, then the nearest folder.
@@ -3020,6 +3030,10 @@ Before the baseline, mutation lints each test file that changed since build. It 
 packs' opted-in lint documents plus the always-on common rules. For the built-in packs, this matches `test-first`. A
 replaced lint check uses only the common rules, in process.
 
+- Lint reads every line of a run-owned test.
+- Lint reads only the added lines of a test file of the run base (see "Mutation: tests in run-owned files"). So a finding
+  on an older line of the file does not refuse the step.
+
 - An error finding refuses the step.
 - A reasoned ignore is accepted and listed for review.
 - A deadline cut passes nothing.
@@ -3032,7 +3046,8 @@ A deadline cut returns one of two results:
   The core returns a counted `not-ready` refusal that names the test. It asks the builder to split or simplify the test.
 - **Progress.** In every other case, the cut returns progress and asks the builder to call done again.
 
-The run remembers each clean file by the digest of its bytes, the lint assets and the build identity. The core checks a
+The run remembers each clean file by the digest of its bytes, its added lines when lint read only those, the lint assets
+and the build identity. The core checks a
 file again when the file is edited or the key changes.
 
 Lint checks the deadline before each file, document, rule, linter preparation and lint file read. A call can record at
@@ -4983,9 +4998,9 @@ statement before it. The list keeps only paths in `testNeighbors`, in path order
 - The list also keeps a run-owned test that the mutation tree edits, because mutation may add tests to it (§6
   "Mutation: tests in run-owned files"). A test that exists in the base is not in `testNeighbors`, so it is never
   listed.
-- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files, or
-  are added or changed in a test file that the run created at `test-first`. A test file that existed at the run base
-  stays as it is.
+- The reviewer instructions then state the mutation rule: tests that kill surviving mutants go in new test files, are
+  added or changed in a test file that the run created at `test-first`, or are added lines in a test file of the run
+  base. Mutation never changes or removes a line of a test file of the run base.
 - The reviewer does not flag such a file only because it is new, because it grew at mutation, or because the spec's
   test plan does not list it. It still judges its tests and its name.
 - The field is absent when no mutation added a test file, or when the core cannot read the run's statements.
@@ -19546,7 +19561,7 @@ tests of test-first"). At `test-first`, a file whose inline test modules `F` cha
 - The gate reads every commit after `F` up to the head, except the commits that `F` or the base contains. A change on
   a side branch counts, and so does a change that a later commit restores. A file that becomes a folder counts too.
 - The line leaves out a test that grew at `mutation` (§6, "Mutation: tests in run-owned files"). Such a test is added
-  at `test-first`, a built-in pack names it as a test, and the latest passing `mutation` tree holds the same entry as
+  or edited at `test-first`, a built-in pack names it as a test, and the latest passing `mutation` tree holds the same entry as
   the head. Every later commit that touches it holds a regular file with the mode at `F` whose bytes equal the bytes at
   `F` or only add lines to them. The [growth vectors](../conformance/vectors/gate/test-growth.jsonl) pin the line rule.
 - The line also leaves out each path that a review fix changed. A passing `review` or `second-opinion` statement with
@@ -19561,7 +19576,7 @@ The pinning tests are `a_test_edit_after_test_first_passes_and_the_comment_names
 `a_test_edit_on_a_side_branch_shows_in_the_comment`, `run_owned_test_grown_at_mutation_passes_verify`,
 `run_owned_test_with_a_changed_line_shows_in_the_comment`,
 `run_owned_test_grown_without_a_passing_mutation_shows_in_the_comment`,
-`base_test_grown_at_mutation_shows_in_the_comment` and
+`base_test_grown_at_mutation_passes_verify` and
 `an_old_chain_with_a_second_test_first_passes_with_or_without_its_refreeze_evidence` in
 [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs), and
 `test_first_with_no_changed_test_is_still_a_finding_without_behavior_change` in
@@ -19587,8 +19602,8 @@ The pinning test is `a_moved_run_proves_again_on_the_newer_base_and_passes_gate`
 
 #### Tests added during mutation
 
-Mutation can add tests after `build` and `static-checks` pass (§6): in new test files, or as added lines in a test that
-the run created at `test-first`. "Tests of test-first at the gate" above names a test whose earlier lines changed. Then
+Mutation can add tests after `build` and `static-checks` pass (§6): in new test files, or as added lines in a test
+file. "Tests of test-first at the gate" above names a test whose earlier lines changed. Then
 the latest `build` and `static-checks` statements name an older tree, and their patch ids differ from the pull request's
 change.
 

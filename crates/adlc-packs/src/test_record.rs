@@ -211,26 +211,33 @@ impl Frozen {
 /// adds at least one byte. So the added lines are a suffix or hunks between untouched
 /// lines. The last line of `old` may gain the line end that it lacked.
 ///
-/// This is the only change that mutation may make to a test file that the run created
-/// (contract §6, "Mutation: tests in run-owned files"). The gate applies the same rule.
+/// This is the only change that mutation may make to a test file that the run created,
+/// or to a test file of the run base (contract §6, "Mutation: tests in run-owned files").
+/// The gate applies the same rule.
 pub fn adds_lines_only(old: &[u8], new: &[u8]) -> bool {
+    added_lines(old, new).is_some()
+}
+
+/// The one-based lines of `new` that it adds to `old`, when [`adds_lines_only`] holds.
+/// Each line of `old` matches the first line of `new` after the previous match that
+/// equals it. Every other line of `new` is added.
+pub fn added_lines(old: &[u8], new: &[u8]) -> Option<std::collections::BTreeSet<usize>> {
     if new.len() <= old.len() {
-        return false;
+        return None;
     }
-    let mut old_lines = old.split_inclusive(|b| *b == b'\n');
-    let Some(mut want) = old_lines.next() else {
-        return true;
-    };
-    for line in new.split_inclusive(|b| *b == b'\n') {
-        let open_end = !want.ends_with(b"\n");
-        if line == want || open_end && line.strip_suffix(b"\n") == Some(want) {
-            match old_lines.next() {
-                Some(next) => want = next,
-                None => return true,
-            }
+    let mut old_lines = old.split_inclusive(|b| *b == b'\n').peekable();
+    let mut added = std::collections::BTreeSet::new();
+    for (index, line) in new.split_inclusive(|b| *b == b'\n').enumerate() {
+        let kept = old_lines.peek().is_some_and(|want| {
+            *line == **want || !want.ends_with(b"\n") && line.strip_suffix(b"\n") == Some(*want)
+        });
+        if kept {
+            old_lines.next();
+        } else {
+            added.insert(index + 1);
         }
     }
-    false
+    old_lines.peek().is_none().then_some(added)
 }
 
 /// The tests of the run's `test-first` or `base-proof` statement.

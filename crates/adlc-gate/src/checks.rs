@@ -2738,13 +2738,13 @@ fn test_first_tests(
     }
     let mut later = Vec::new();
     for path in changed {
-        // A test that the run created at test-first may grow at mutation (§10).
+        // A test that test-first added or edited may grow at mutation (§10).
         if let Some((Some(tree), is_test)) = growth
             && is_test(&path)
             && diff
                 .files
                 .iter()
-                .any(|f| f.path == path && f.status == Status::Added)
+                .any(|f| f.path == path && matches!(f.status, Status::Added | Status::Modified))
             && grown_at_mutation(top, change.base, first, head, &path, tree)
         {
             continue;
@@ -2803,7 +2803,7 @@ fn changed_test_modules(
     Ok(false)
 }
 
-/// Whether a test that the run created at `first` only grew after it. The latest passing
+/// Whether a test that the run added or edited at `first` only grew after it. The latest passing
 /// mutation tree must hold the head's file, and every later commit that touches the
 /// file must keep the frozen lines unchanged. Any read problem counts as a change.
 fn grown_at_mutation(
