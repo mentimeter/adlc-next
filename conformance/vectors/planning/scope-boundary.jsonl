@@ -1,0 +1,6 @@
+{"id":"scope-boundary.long-list","section":"4","issue":1991,"request":"Export rows.\n- CSV output\n- TSV output\n- A header row\n- Quoted cells\n- A row limit\n- A progress line\n- A dry run","expect":true}
+{"id":"scope-boundary.long-numbered-list","section":"4","issue":1991,"request":"Export rows.\n1. CSV output\n2. TSV output\n3. A header row\n4. Quoted cells\n5) A row limit\n6) A progress line","expect":true}
+{"id":"scope-boundary.long-list-with-out-of-scope","section":"4","issue":1991,"request":"Export rows.\n- CSV output\n- TSV output\n- A header row\n- Quoted cells\n- A row limit\n- A progress line\n\nOut of scope:\n- Excel files","expect":false}
+{"id":"scope-boundary.long-list-with-non-goals","section":"4","issue":1991,"request":"Export rows.\n\n## Non-goals\nA new file format.\n\n- CSV output\n- TSV output\n- A header row\n- Quoted cells\n- A row limit\n- A progress line","expect":false}
+{"id":"scope-boundary.short-list","section":"4","issue":1991,"request":"Export rows.\n- CSV output\n- A header row","expect":false}
+{"id":"scope-boundary.list-in-a-fence","section":"4","issue":1991,"request":"Export rows like this sample:\n```\n- one\n- two\n- three\n- four\n- five\n- six\n```","expect":false}

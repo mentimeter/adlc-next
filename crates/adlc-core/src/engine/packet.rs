@@ -131,6 +131,10 @@ impl Engine {
         {
             instruction.push_str(&premortem);
         }
+        // Report only: the core never stops a process (contract §6, "The run end: local servers").
+        if finished && let Some(listeners) = crate::listeners::sentence(&repo.top) {
+            instruction.push_str(&listeners);
+        }
         if step == "pull-request" && !st.eval {
             instruction = crate::pull_request_step::instruction(
                 &state_dir,
@@ -507,7 +511,19 @@ impl Engine {
         // The builder's brief also carries the commit subject line. The owner's title rule
         // reaches neither role: it is for the pull request title only.
         let team_rules = match dispatch.as_ref().map(|d| d.role.as_str()) {
-            Some("planner") => team_rules_line(&repo.top, &state_dir)?,
+            Some("planner") => {
+                let line = team_rules_line(&repo.top, &state_dir)?;
+                // A long request with no stated scope limit (contract §4, "The first-version
+                // boundary"). The issue that the request names counts as request text.
+                let issue = std::fs::read_to_string(state_dir.join("issue.md")).unwrap_or_default();
+                if step == "plan"
+                    && crate::planning::needs_scope_boundary(&format!("{}\n{issue}", st.request))
+                {
+                    format!("{line}\n{}", crate::planning::SCOPE_BOUNDARY_RULE)
+                } else {
+                    line
+                }
+            }
             Some("builder") => format!(
                 "{}\n{}",
                 crate::pull_request_step::COMMIT_SUBJECT_LINE,

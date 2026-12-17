@@ -401,12 +401,30 @@ fn check_line_vectors_run_at_planning_stages() {
             spec = spec.replace(written, &format!("### Changes\n{changes}\n"));
         }
         fs::write(dir.join("spec.md"), spec).unwrap();
+        if let Some(ignore) = case.value.get("ignore").and_then(Value::as_str) {
+            fs::write(repo.0.join(".gitignore"), ignore).unwrap();
+            if let Some(path) = case.value.get("tracked").and_then(Value::as_str) {
+                let file = repo.0.join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "rows\n").unwrap();
+                repo.git(&["add", "-f", path]);
+            }
+        }
         // The start of each refusal that a vector expects.
         let expected = |k: u64| match case.str("expect") {
             "missing" => format!("Done-when line {k} ("),
             "repeated" => format!("Check {k} runs the same command as Check "),
+            "ignored" => format!("### Changes names `{}`, but git ignores", case.str("path")),
             _ => format!("### Changes names `{}`,", case.str("path")),
         };
+        // The reason that the refusal names for a near-miss check line.
+        let near = case.value.get("near").and_then(Value::as_str).map(|code| {
+            adlc_ticket::spec::NearMissKind::ALL
+                .into_iter()
+                .find(|kind| kind.code() == code)
+                .unwrap()
+                .reason()
+        });
         for (name, stage) in [
             ("plan", Stage::Plan),
             ("questions", Stage::Questions),
@@ -424,6 +442,9 @@ fn check_line_vectors_run_at_planning_stages() {
             let outcome = case.value.get("outcome").and_then(Value::as_u64);
             let passed = match (case.str("expect"), outcome, &result) {
                 ("accept", _, Ok(_)) => true,
+                ("ignored", _, Err(CheckError::Problems(problems))) => {
+                    problems.iter().any(|p| p.message.starts_with(&expected(0)))
+                }
                 ("uncovered", _, Err(CheckError::Problems(problems))) => {
                     let named = problems
                         .iter()
@@ -434,9 +455,10 @@ fn check_line_vectors_run_at_planning_stages() {
                 (_, Some(n), Err(CheckError::Problems(problems))) => {
                     let named: Vec<_> = (1..=2)
                         .filter(|k| {
-                            problems
-                                .iter()
-                                .any(|p| p.message.starts_with(&expected(*k)))
+                            problems.iter().any(|p| {
+                                p.message.starts_with(&expected(*k))
+                                    && near.is_none_or(|reason| p.message.contains(reason))
+                            })
                         })
                         .collect();
                     named == [n]
@@ -458,6 +480,54 @@ fn check_line_vectors_run_at_planning_stages() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn issue_repository_vectors_execute_through_serve() {
+    for case in cases("planning/issue-repository.jsonl") {
+        let repo = Repo::new();
+        fs::write(
+            repo.0.join(".gitignore"),
+            ".adlc/*\n!/.adlc/changes/\n!/.adlc/changes/**\n",
+        )
+        .unwrap();
+        repo.commit_initial();
+        repo.git(&["remote", "add", "origin", case.str("origin")]);
+        let home = repo.0.to_str().unwrap();
+        // A missing gh makes an issue read fail fast, so no row reaches the network.
+        let gh = repo.0.join("no-gh");
+        let mut serve = Serve::start_with_env(
+            Path::new(support::BIN),
+            &repo.0,
+            &[
+                ("ADLC_NEXT_STEP_TABLE", "stubs"),
+                ("ADLC_NEXT_GH", gh.to_str().unwrap()),
+                ("HOME", home),
+                ("XDG_CONFIG_HOME", repo.0.join("no-xdg").to_str().unwrap()),
+                (
+                    "GIT_CONFIG_GLOBAL",
+                    repo.0.join("no-global").to_str().unwrap(),
+                ),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_COUNT", "0"),
+            ],
+        )
+        .unwrap();
+        let reply = serve
+            .ask(
+                &json!({"id":"start","session":"vector-session","op":"start","request":case.str("request")})
+                    .to_string(),
+                Duration::from_secs(60),
+            )
+            .unwrap();
+        let refused = reply["refusal"]["code"] == "issue-other-repository";
+        assert_eq!(
+            refused,
+            case.str("expect") == "refuse",
+            "{}: {reply}",
+            case.at()
+        );
+    }
 }
 
 #[test]
@@ -635,5 +705,48 @@ fn start_ignore_vectors_execute_through_serve() {
             assert!(!runs.exists() || fs::read_dir(runs).unwrap().next().is_none());
         }
         drop(serve);
+    }
+}
+
+#[test]
+fn listener_vectors_name_only_processes_in_the_worktree() {
+    use adlc_core::listeners::{Listener, inside};
+    for case in cases("run-state/listeners.jsonl") {
+        let table = case.get("listeners").as_array().unwrap();
+        let listeners = table
+            .iter()
+            .map(|l| Listener {
+                port: l["port"].as_u64().unwrap() as u16,
+                pid: l["pid"].as_u64().unwrap() as u32,
+                command: l["command"].as_str().unwrap().into(),
+                cwd: l["cwd"].as_str().unwrap().into(),
+            })
+            .collect();
+        let ports: Vec<u64> = inside(Path::new(case.str("root")), listeners)
+            .iter()
+            .map(|l| u64::from(l.port))
+            .collect();
+        let expected: Vec<u64> = case
+            .get("expect")
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|port| port.as_u64().unwrap())
+            .collect();
+        assert_eq!(ports, expected, "{}", case.at());
+    }
+    // The machine reader finds this test's own listener by its working directory, and only there.
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = socket.local_addr().unwrap().port();
+        let cwd = std::env::current_dir().unwrap();
+        let found = |root: &Path| {
+            adlc_core::listeners::in_worktree(root)
+                .iter()
+                .any(|l| l.port == port && l.pid == std::process::id())
+        };
+        assert!(found(&cwd), "port {port} in {}", cwd.display());
+        let outside = Repo::new();
+        assert!(!found(&outside.0), "port {port} outside");
     }
 }

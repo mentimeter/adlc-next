@@ -580,6 +580,13 @@ impl Engine {
                 next,
             ));
         }
+        // Eval runs skip issue reads, so they never compare the issue's repository.
+        if self.eval.is_none()
+            && approved_work.is_none()
+            && let Some(request) = &request
+        {
+            crate::named_issue::check_repository(&repo.top, request)?;
+        }
         if approved_work.is_none()
             && let Some(refusal) = crate::reopen::certified_on_branch(repo, branch)
         {

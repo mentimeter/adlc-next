@@ -1842,6 +1842,9 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 error.message, error.next
             )?,
         }
+        for line in crate::formatter_ignore::doctor_lines(&repo.top) {
+            writeln!(out, "{line}")?;
+        }
         if let Some(probe) = &publication {
             writeln!(out, "{}", publication_line(probe))?;
             if let Some(line) = origin_line(probe) {

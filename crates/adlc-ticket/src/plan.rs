@@ -203,6 +203,7 @@ fn draft(
                 problems.extend(spec.check_absence_only());
                 problems.extend(spec.check_repeated());
                 problems.extend(spec.check_changed_files());
+                problems.extend(check_ignored_changes(top, &spec));
             }
             problems.extend(errors);
             Some(spec)
@@ -233,6 +234,48 @@ fn draft(
             existing_work,
         })),
     }
+}
+
+/// Refuses a file under `### Changes` that git ignores and does not track (contract §4,
+/// "Changed files that git ignores"). Git would leave such a file out of the pull request.
+/// When git cannot answer, the rule is skipped: the pull request gate still reads the diff.
+fn check_ignored_changes(top: &Path, spec: &Spec) -> Vec<Problem> {
+    let files = spec.changed_files();
+    if files.is_empty() {
+        return Vec::new();
+    }
+    let Ok(reader) = adlc_evidence::GitReader::open(top) else {
+        return Vec::new();
+    };
+    let mut command = reader.check_ignore_command();
+    // Git skips a tracked path, so the output holds only ignored paths that are not tracked.
+    command.args(["check-ignore", "--stdin", "-z"]);
+    let input: Vec<u8> = files
+        .iter()
+        .flat_map(|(_, path)| path.bytes().chain([0]))
+        .collect();
+    let Ok(output) = adlc_evidence::git_output(&mut command, &input) else {
+        return Vec::new();
+    };
+    // `check-ignore` exits 1 when no path is ignored, and 128 on an error.
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let ignored: Vec<&[u8]> = output.stdout.split(|byte| *byte == 0).collect();
+    files
+        .into_iter()
+        .filter(|(_, path)| ignored.contains(&path.as_bytes()))
+        .map(|(line, path)| Problem {
+            file: "spec.md",
+            line: Some(line),
+            message: format!(
+                "### Changes names `{path}`, but git ignores it and does not track it. Git would leave it out of the pull request."
+            ),
+            next: format!(
+                "Change the ignore rule that matches `{path}` (`git check-ignore -v {path}` names it), or plan a file that git does not ignore. Then call done."
+            ),
+        })
+        .collect()
 }
 
 fn section_hash(spec: &Spec, section: Section) -> String {
