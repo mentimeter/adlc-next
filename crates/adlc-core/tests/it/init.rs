@@ -524,7 +524,12 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
             "typescript",
         ),
         ("tsconfig.json", "{}", "typescript"),
-        ("unrelated", "", "none found (built in: rust, typescript)"),
+        (
+            "unrelated",
+            "",
+            "none found (built in: rust, typescript, ruby)",
+        ),
+        ("Gemfile", "source \"https://rubygems.org\"\n", "ruby"),
     ] {
         let r = Repo::new();
         r.put(name, contents);
@@ -533,6 +538,48 @@ fn stub_tsconfig_and_no_pack_have_no_test() {
         let v: Value = serde_json::from_str(&r.config()).unwrap();
         assert!(v.get("test").is_none());
         assert!(v.get("signing").is_some() && v.get("models").is_some());
+    }
+}
+
+#[test]
+fn a_gemfile_names_a_test_command_only_when_it_shows_rspec() {
+    for (files, expected) in [
+        (
+            vec![(
+                "Gemfile",
+                "source \"https://rubygems.org\"\ngem \"rails\"\n",
+            )],
+            None,
+        ),
+        (
+            vec![("Gemfile", "group :test do\n  gem \"minitest\"\nend\n")],
+            None,
+        ),
+        (
+            vec![("Gemfile", "gem \"rspec\"\n")],
+            Some("bundle exec rspec"),
+        ),
+        (
+            vec![("Gemfile", "  gem 'rspec-rails', require: false\n")],
+            Some("bundle exec rspec"),
+        ),
+        (vec![("Gemfile", "# gem \"rspec\"\n")], None),
+        (
+            vec![("Gemfile", ""), (".rspec", "--color\n")],
+            Some("bundle exec rspec"),
+        ),
+    ] {
+        let r = Repo::new();
+        for (name, contents) in &files {
+            r.put(name, contents);
+        }
+        let text = r.success();
+        assert!(text.contains("packs: ruby (Gemfile)"), "{files:?}: {text}");
+        let v: Value = serde_json::from_str(&r.config()).unwrap();
+        match expected {
+            Some(command) => assert_eq!(v["test"]["command"], command, "{files:?}"),
+            None => assert!(v.get("test").is_none(), "{files:?}: {v}"),
+        }
     }
 }
 

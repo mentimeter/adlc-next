@@ -44,6 +44,7 @@ struct RootPack {
 enum TestKind {
     Cargo,
     Package,
+    Bundle,
 }
 
 fn root_packs() -> Vec<RootPack> {
@@ -110,6 +111,20 @@ pub(crate) fn dependency_homes(top: &Path, pack_id: &str) -> Vec<String> {
         .collect()
 }
 
+/// Whether the repository shows that it runs RSpec: an `.rspec` file, or an `rspec` gem in the `Gemfile`.
+fn uses_rspec(top: &Path) -> bool {
+    top.join(".rspec").is_file()
+        || fs::read_to_string(top.join("Gemfile")).is_ok_and(|gemfile| {
+            gemfile.lines().any(|line| {
+                let line = line.trim_start();
+                line.strip_prefix("gem")
+                    .map(str::trim_start)
+                    .and_then(|rest| rest.strip_prefix(['"', '\'']))
+                    .is_some_and(|name| name.starts_with("rspec"))
+            })
+        })
+}
+
 /// The test script of a package that `init` can name as a command, or `None`.
 fn test_script(value: &Value) -> Option<&str> {
     value["scripts"]["test"]
@@ -169,6 +184,12 @@ fn detect(top: &Path) -> Result<Detection, Refusal> {
                     }
                     .into(),
                 );
+            }
+            TestKind::Bundle => {
+                // A Gemfile does not name a test runner. Propose one only when the repository shows it.
+                if uses_rspec(top) {
+                    found.tests.push("bundle exec rspec".into());
+                }
             }
             TestKind::Package => {
                 let package = top.join("package.json");

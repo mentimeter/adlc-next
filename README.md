@@ -7,7 +7,9 @@ You approve the plan when it matters, and you decide whether to merge.
 
 > **Status: early pre-release.** It works with [OpenCode](https://opencode.ai) and
 > [Claude Code](https://code.claude.com), on macOS (Apple silicon) and Linux.
-> It supports Rust and TypeScript repositories. Start with a small repository and review every result.
+> It supports Rust and TypeScript repositories, and a first version of Ruby support. The
+> [Ruby pack](packs/ruby/README.md#what-the-pack-does-not-do-yet) lists what it does not do yet.
+> Start with a small repository and review every result.
 
 ## Quick start
 
@@ -151,7 +153,7 @@ The other signals stay. [The contract](docs/contract.md) holds the exact rule.
 | [`crates/`](crates) | The Rust core and its libraries: signals, steps, checks, evidence, review, the gate. |
 | [`adapters/opencode/`](adapters/opencode) | The OpenCode plugin. It forwards events to the core and holds no logic. |
 | [`adapters/claude-code/`](adapters/claude-code) | The Claude Code hooks and `/adlc-next` command. They forward to the core and hold no logic. |
-| [`packs/`](packs) | Language packs for Rust and TypeScript, and review rule packs. |
+| [`packs/`](packs) | Language packs for Rust, TypeScript and Ruby, and review rule packs. |
 | [`conformance/`](conformance) | The conformance tests: rule vectors and test repositories. |
 | [`release/`](release) | Release and distribution tooling. |
 

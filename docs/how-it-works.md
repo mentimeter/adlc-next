@@ -228,7 +228,7 @@ The core runs every check itself and reads the exit code. The agent cannot repor
   They run sandboxed and give the same result on every platform.
   For Rust and TypeScript, the core writes all the changes once into a private copy of the source, each behind a
   switch. Then a change costs one test run of the tests that reach it, not a rebuild. See
-  [the contract](contract.md#mutation-switched-build).
+  [the contract](contract.md#mutation-switched-build). For Ruby, each change runs your whole test command.
 - **Review.** AI reviewers, each with one focus. A verifier filters their findings, and a fixer fixes the
   confirmed ones once. No reviewer reads the fix: build, the static checks and mutation check it again, and the
   statement records that the fix had no reviewer. When a fix still fails these checks after the last try, the core
