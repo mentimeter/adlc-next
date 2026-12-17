@@ -1466,8 +1466,7 @@ pub(crate) fn record(
     if matches!(
         step,
         "test-first" | "base-proof" | "build" | "static-checks"
-    ) && !full_after_review
-        && !config_only_no_test
+    ) && !config_only_no_test
         && !static_without_test
         && no_test_proof.is_none()
     {

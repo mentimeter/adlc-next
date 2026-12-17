@@ -1193,15 +1193,16 @@ impl Engine {
                         st.planning_dirty = None;
                     }
                 }
-                if open.id == "plan"
-                    && let Some(question) = crate::test_command::question(
-                        repo,
-                        st,
-                        &crate::signals::ids(&dir, &self.table)?,
-                    )?
-                {
-                    self.apply_questions(st, vec![question]);
-                    return self.packet(st, repo);
+                if open.id == "plan" {
+                    let steps = crate::signals::ids(&dir, &self.table)?;
+                    let core_question = match crate::test_command::question(repo, st, &steps)? {
+                        Some(question) => Some(question),
+                        None => crate::test_scopes::question(repo, st, &steps)?,
+                    };
+                    if let Some(question) = core_question {
+                        self.apply_questions(st, vec![question]);
+                        return self.packet(st, repo);
+                    }
                 }
                 let packet = |st: &RunState| -> Result<Value, Refusal> {
                     let mut packet = self.packet(st, repo)?;
