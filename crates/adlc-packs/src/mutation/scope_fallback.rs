@@ -1,52 +1,188 @@
-//! The test command of the mutants, and the record of why it is `test.command` when the
-//! change has `test.scopes` that mutation cannot use (contract §11, "Scoped test commands").
-//! The record keeps the whole-suite run visible in the result and the summary.
+//! The test commands of the mutants when a change has `test.scopes` (contract §11, "Scoped
+//! test commands"). Every mutant of a file in a selected scope runs that scope's command,
+//! with one baseline per scope command. A file that gets no scope command runs
+//! `test.command`, and the result and the summary say why.
+use super::test_report;
 use crate::PackError;
 use crate::config::SelectedTest;
-use serde_json::{Value, json};
+use crate::manifest::Pack;
+use adlc_mutator::Mutant;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Instant;
 
-/// The command that runs every mutant, and the fallback record: `null` when the selection
-/// gives one command, else why `test.command` runs. `full` reads `test.command`.
+/// The test commands of the mutants.
+pub(crate) struct Choice {
+    /// The selected command: `test.command` unless one command covers the change.
+    pub command: String,
+    /// Why `test.command` runs, or `null`. A change with several scopes sets it only in
+    /// [`prepare`], for the files that get no scope command.
+    pub fallback: Value,
+    /// The selected scope commands with their paths, in run order, when there are several.
+    pub scopes: Vec<(String, Vec<String>)>,
+}
+
+/// The commands that run the mutants. `full` reads `test.command`.
 pub(crate) fn choose(
     selected: SelectedTest,
     full: impl FnOnce() -> Result<String, PackError>,
-) -> Result<(String, Value), PackError> {
-    let commands = selected.commands();
-    if commands.len() > 1 {
-        let commands = commands.into_iter().map(str::to_owned).collect::<Vec<_>>();
-        return Ok((
-            full()?,
-            json!({"reason":"several-scopes","commands":commands}),
-        ));
+) -> Result<Choice, PackError> {
+    let runs = selected.runs();
+    if runs.len() > 1 {
+        let scopes = runs
+            .into_iter()
+            .map(|(command, paths)| {
+                let paths = paths.unwrap_or_default().into_iter().map(str::to_owned);
+                (command.to_owned(), paths.collect())
+            })
+            .collect();
+        return Ok(Choice {
+            command: full()?,
+            fallback: Value::Null,
+            scopes,
+        });
     }
     // A derived related-test command lists files, not a scope. Mutation runs test.command
     // instead and applies its own per-file related runner, so this is no fallback.
     if selected.derived && crate::scope_derive::is_affected_command(&selected.command) {
-        return Ok((full()?, Value::Null));
+        return Ok(Choice {
+            command: full()?,
+            fallback: Value::Null,
+            scopes: Vec::new(),
+        });
     }
     let fallback = if selected.uncovered.is_empty() {
         Value::Null
     } else {
         json!({"reason":"uncovered","files":selected.uncovered})
     };
-    Ok((selected.command, fallback))
+    Ok(Choice {
+        command: selected.command,
+        fallback,
+        scopes: Vec::new(),
+    })
 }
 
-/// The line that says why every mutant runs `test.command`. Empty without a fallback.
+/// What [`prepare`] reads and writes.
+pub(crate) struct Prepare<'a> {
+    pub top: &'a Path,
+    pub packs: &'a [Pack],
+    pub key: &'a str,
+    pub deadline: Instant,
+    /// The baseline record of each command, shared with the related commands.
+    pub records: &'a mut Map<String, Value>,
+    /// The command of each file whose mutants do not run the selected command.
+    pub related: &'a mut BTreeMap<String, String>,
+}
+
+/// Gives each pending file in a selected scope that scope's command, unless the file already
+/// has a related command. Each scope command runs one baseline under `key`; only a passing
+/// one gives the command to its files. Returns the fallback record for the files that run
+/// `test.command`.
+pub(crate) fn prepare(
+    choice: &Choice,
+    mutants: &[Mutant],
+    to: Prepare<'_>,
+    mut verify: impl FnMut() -> Result<(), PackError>,
+) -> Result<Value, PackError> {
+    if choice.scopes.is_empty() {
+        return Ok(choice.fallback.clone());
+    }
+    // A file whose mutants an earlier call decided with `test.command` stays a fallback.
+    let mut left = mutants
+        .iter()
+        .filter(|mutant| {
+            mutant.outcome != "pending"
+                && mutant.tests == Some(adlc_mutator::TestSelection::Selected)
+                && mutant.command.as_deref() == Some(choice.command.as_str())
+        })
+        .map(|mutant| mutant.file.clone())
+        .collect::<BTreeSet<_>>();
+    let files = mutants
+        .iter()
+        .filter(|mutant| mutant.outcome == "pending")
+        .map(|mutant| mutant.file.as_str())
+        .collect::<BTreeSet<_>>();
+    for file in files {
+        if to.related.contains_key(file) {
+            continue;
+        }
+        let Some((command, _)) = choice
+            .scopes
+            .iter()
+            .find(|(_, paths)| adlc_paths::glob::any_match(paths, file))
+        else {
+            left.insert(file.to_owned());
+            continue;
+        };
+        // An earlier call, or another file of the same scope, may have run this baseline.
+        if !to.records.contains_key(command) {
+            let time = super::time_left(to.deadline);
+            if time.is_zero() {
+                left.insert(file.to_owned());
+                continue;
+            }
+            let stop = to
+                .packs
+                .iter()
+                .find(|pack| pack.owns(file))
+                .and_then(|pack| super::stop_at(std::slice::from_ref(pack), command));
+            let started = Instant::now();
+            let ran = crate::trace::without_causes(|| {
+                super::run_baseline_tests(to.top, command, time, stop)
+            })
+            .ok();
+            let ms = started.elapsed().as_millis();
+            verify()?;
+            let passed = ran.as_ref().is_some_and(|(ran, _)| ran.passed());
+            let mut record = json!({"baselineMs":ms,"passed":passed,"scope":true});
+            // Only a passing run vouches for this key and exact command.
+            if let Some((ran, names)) = ran.filter(|_| passed) {
+                record["key"] = json!(to.key);
+                record["command"] = json!(command);
+                if let Some(files) = test_report::executed_files(&ran.tail) {
+                    record["testFiles"] = json!(files);
+                }
+                if let Some(names) = names {
+                    record["passedTests"] = json!(names);
+                }
+            }
+            to.records.insert(command.clone(), record);
+        }
+        if to
+            .records
+            .get(command)
+            .is_some_and(|record| super::related::passed(record, to.key, command))
+        {
+            to.related.insert(file.to_owned(), command.clone());
+        } else {
+            left.insert(file.to_owned());
+        }
+    }
+    Ok(if left.is_empty() {
+        Value::Null
+    } else {
+        json!({"reason":"scope-baseline","files":left})
+    })
+}
+
+/// The line that says why mutants run `test.command`. Empty without a fallback.
 pub(crate) fn summary(result: &Value) -> String {
     let fallback = &result["testCommandFallback"];
-    let why = match fallback["reason"].as_str() {
-        Some("several-scopes") => format!(
-            "the change needs several test.scopes commands ({})",
-            names(&fallback["commands"])
+    let command = result["testCommand"].as_str().unwrap_or_default();
+    let line = match fallback["reason"].as_str() {
+        Some("uncovered") => format!(
+            "every mutant runs test.command (`{command}`), the whole suite, because no test.scopes entry covers {}",
+            names(&fallback["files"])
         ),
-        Some("uncovered") => format!("no test.scopes entry covers {}", names(&fallback["files"])),
+        Some("scope-baseline") => format!(
+            "the mutants of {} run test.command (`{command}`), the whole suite, because the baseline of their test.scopes command did not pass in time",
+            names(&fallback["files"])
+        ),
         _ => return String::new(),
     };
-    format!(
-        "\ntest command fallback: every mutant runs test.command (`{}`), the whole suite, because {why}. Keep a change inside one test.scopes entry so that mutation runs that entry's command.",
-        result["testCommand"].as_str().unwrap_or_default()
-    )
+    format!("\ntest command fallback: {line}.")
 }
 
 /// Prints the fallback before any mutant runs, so a long whole-suite run is never silent.
@@ -65,4 +201,60 @@ fn names(list: &Value) -> String {
         .map(|name| format!("`{name}`"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// What doctor reports about the scopes of mutation (contract §7.1, "Mutation scopes").
+#[derive(Debug, PartialEq, Eq)]
+pub enum ScopeCover {
+    /// The config has no `test.scopes`.
+    NoScopes,
+    /// Every tracked code file of a pack is in a scope.
+    Covered { scopes: usize },
+    /// The tracked code files of a pack that no scope covers, sorted.
+    Uncovered { scopes: usize, files: Vec<String> },
+}
+
+/// Which tracked code files of the built-in packs no `test.scopes` entry of the working-tree
+/// config covers. A change to such a file runs every mutant with `test.command`.
+pub fn scope_cover(top: &Path) -> Result<ScopeCover, PackError> {
+    let scopes = crate::config::test_scope_paths(top, crate::config::At::Worktree)?;
+    if scopes.is_empty() {
+        return Ok(ScopeCover::NoScopes);
+    }
+    let packs = crate::manifest::builtin()?;
+    let out = crate::changes::git(top, &["ls-files", "-z"])?;
+    if !out.status.success() {
+        return Err(PackError::new(
+            format!(
+                "Cannot list the tracked files: {}",
+                crate::changes::git_stopped(&out)
+            ),
+            "Run doctor inside a Git checkout that git ls-files can read.",
+        ));
+    }
+    let files = out
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| {
+            !path.is_empty()
+                && !adlc_signals::ignored(path)
+                && packs.iter().any(|pack| pack.owns(path))
+                && !packs.iter().any(|pack| pack.is_test(path))
+                && !scopes
+                    .iter()
+                    .any(|paths| adlc_paths::glob::any_match(paths, path))
+        })
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    Ok(if files.is_empty() {
+        ScopeCover::Covered {
+            scopes: scopes.len(),
+        }
+    } else {
+        ScopeCover::Uncovered {
+            scopes: scopes.len(),
+            files: files.into_iter().collect(),
+        }
+    })
 }
