@@ -1471,7 +1471,8 @@ fn finish(
             journal.branch, journal.worktree
         )
     });
-    let command = crate::worktree::open_command(worktree, "").map(|(command, _)| command);
+    let command = crate::worktree::open_command(worktree, "", crate::worktree::Opener::detect())
+        .map(|(command, _)| command);
     Ok(json!({
         "ok": true,
         "run": journal.run,

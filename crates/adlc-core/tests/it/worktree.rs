@@ -459,15 +459,17 @@ fn continuing_this_branch_carries_the_uncommitted_changes_to_a_worktree() {
     assert_eq!(git(&f.main, &["rev-parse", "HEAD"]), head);
     assert_eq!(git(&f.main, &["branch", "--show-current"]), "");
     assert!(f.main.join("build/out.bin").is_file());
-    let text = worktree::hand_off_text(&hand_off, "Continue this branch");
-    assert!(
-        text.contains("Do not call start here")
-            && text.contains("detached")
-            && text.contains("Ignored files")
-            && text.contains(".env")
-            && text.contains(&path.display().to_string()),
-        "{text}"
-    );
+    for opener in [worktree::Opener::OpenCode, worktree::Opener::ClaudeCode] {
+        let text = worktree::hand_off_text(&hand_off, "Continue this branch", opener);
+        assert!(
+            text.contains("Do not call start here")
+                && text.contains("detached")
+                && text.contains("Ignored files")
+                && text.contains(".env")
+                && text.contains(&path.display().to_string()),
+            "{opener:?}: {text}"
+        );
+    }
     no_scratch_left(&f);
     // `start` in the worktree knows that the owner chose this branch.
     let repo = adlc_core::git::discover(path).unwrap();
@@ -1172,15 +1174,62 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
     );
 
     // Non-OpenChamber: start prepares a managed worktree without touching the dirty main checkout.
-    let handed = serve(
-        &f.main,
-        &settings,
-        json!({"id":"s-2","session":"s-2","op":"start","request":request}),
-    );
-    assert_eq!(handed["ok"], true, "{handed}");
-    assert_eq!(handed["worktree"]["path"], json!(f.slot(1)), "{handed}");
-    assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
-    assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
+    // The text and command name the harness that sent the start.
+    // (session, environment, program call in the command, text that must appear, text that must
+    // not, whether the text ends with the command rather than the request)
+    for (slot, (session, env, launch, says, never, ends_with_command)) in [
+        (
+            "s-2",
+            &[][..],
+            "opencode --prompt ",
+            "session.move",
+            "Claude Code",
+            false,
+        ),
+        (
+            "s-2c",
+            &[("ADLC_NEXT_HARNESS", "claude-code")][..],
+            "claude ",
+            "cannot move to another folder",
+            "OpenCode",
+            true,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut env = env.to_vec();
+        if !env.is_empty() {
+            claude_session_start(&f.main, &settings, session);
+            let main = f.main.to_str().unwrap();
+            env.extend([("ADLC_NEXT_SESSION", session), ("ADLC_NEXT_PROJECT", main)]);
+        }
+        let handed = serve_with(
+            &f.main,
+            &settings,
+            json!({"id":session,"session":session,"op":"start","request":request}),
+            &env,
+        );
+        assert_eq!(handed["ok"], true, "{handed}");
+        let slot = f.slot(u32::try_from(slot).unwrap() + 1);
+        assert_eq!(handed["worktree"]["path"], json!(slot), "{handed}");
+        assert_eq!(handed["worktree"]["base"], json!(latest), "{handed}");
+        assert!(!f.common().join("adlc-next/runs").exists(), "{handed}");
+        let open = handed["worktree"]["command"].as_str().unwrap();
+        let text = handed["text"].as_str().unwrap();
+        assert!(
+            open.contains(&format!("{launch}'/adlc-next {request}'")),
+            "{open}"
+        );
+        assert!(
+            text.contains(open)
+                && text.contains(says)
+                && !text.contains(never)
+                && text.contains("Do not call start here")
+                && text.ends_with(if ends_with_command { open } else { request }),
+            "{text}"
+        );
+    }
 
     // Fallback paths stay here and reach the clean check instead of looping.
     let failed_move = serve_with(
@@ -1246,6 +1295,30 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
 
     #[cfg(unix)]
     pr_link_routing_cases();
+}
+
+/// Runs the session-start hook for `session` in `dir`, as Claude Code does, so the launch check
+/// of a later Claude Code call passes.
+fn claude_session_start(dir: &Path, settings: &Path, session: &str) {
+    let mut hook = adlc_conformance::core::clean_command(BIN)
+        .args(["hook", "session-start"])
+        .current_dir(dir)
+        .env("ADLC_NEXT_SETTINGS", settings)
+        .env("CLAUDE_PROJECT_DIR", dir)
+        .env("CLAUDE_CODE_REMOTE", "false")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = json!({"session_id":session,"hook_event_name":"SessionStart","source":"startup"});
+    hook.stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let out = hook.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
 }
 
 /// A GitHub-shaped origin whose SSH transport reads a local bare repository. The fake `gh`

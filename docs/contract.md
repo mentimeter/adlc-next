@@ -8392,13 +8392,13 @@ The core never takes or removes a worktree that is not idle. It removes idle wor
 request, it asks the owner for the next request after the move. It does not tell the owner about the move. A hand-off
 reply has no `request`, so the adapter clears the session's saved text. It holds:
 
-- `text`: the agent's instruction. It ends with the request if there is one.
+- `text`: the agent's instruction. It ends with the request if there is one, except under Claude Code (below).
 - `worktree`: an object with `path`, `reused`, `base` (the commit), `branch`, `command` and `move`. `branch` is the
   carried branch, or null for new work.
 
 | Field | Managed worktree | In OpenChamber |
 |---|---|---|
-| `text` | Move the session to `path` with the harness's session move tool. When the agent cannot move a session, it gives the owner `command`, word for word. For this branch, it also says that ignored files, such as `.env` files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached HEAD. | Call OpenChamber's `session.moveToWorktree` with the values of `move`. When the move fails, run `undo` for this branch, tell the owner why in one line, and call `start` here. For this branch, it also says that ignored files are not carried. |
+| `text` | Move the session to `path` with the harness's session move tool. When the agent cannot move a session, it gives the owner `command`, word for word. Under Claude Code, give the owner `command` and stop (below). For this branch, it also says that ignored files, such as `.env` files and build output, were not copied, and that the session checkout keeps a copy of the changes with a detached HEAD. | Call OpenChamber's `session.moveToWorktree` with the values of `move`. When the move fails, run `undo` for this branch, tell the owner why in one line, and call `start` here. For this branch, it also says that ignored files are not carried. |
 | `path`, `command` | The worktree folder and the command below. | Null. |
 | `move` | Null. | `tool` (`session.moveToWorktree`), `worktree` (the worktree name, below), `startRef` (the default ref or checked commit for new work, else null), `existingBranch` (the branch, else null), `carry` (the changed files) and `undo` (`git switch '<branch>'`, else null). |
 
@@ -8407,13 +8407,25 @@ lower case and joined by `-`, such as `abc-12-export-all-rows` or `242-export-al
 the Linear key give no words, and the name has at most 40
 characters. It is null when nothing is left. The text names it as the move's `worktree`.
 
-`command` opens OpenCode in the folder, with the request if there is one, for example
-`cd '<path>' && opencode --prompt '/adlc-next <request>'`. Each value is single-quoted. On Windows it is a PowerShell
-`Set-Location -LiteralPath` command. When the request holds a control character other than a newline or a tab,
-`command` opens OpenCode without the request, and the text tells the owner to send `/adlc-next` with the request there.
+`command` opens the harness in the folder, with the request if there is one. The harness is Claude Code when
+`ADLC_NEXT_HARNESS` is `claude-code` (§8, "The Claude Code adapter"), else OpenCode:
+
+| Harness | `command` |
+|---|---|
+| OpenCode | `cd '<path>' && opencode --prompt '/adlc-next <request>'` |
+| Claude Code | `cd '<path>' && claude '/adlc-next <request>'` |
+
+Each value is single-quoted. On Windows it is a PowerShell `Set-Location -LiteralPath` command. When the request holds
+a control character other than a newline or a tab, `command` opens the harness without the request, and the text tells
+the owner to send `/adlc-next` with the request there.
+
 When the folder path is not UTF-8 or holds a control character, `command` is null and the text names the folder.
 For a fresh start from a merged branch, the instructions create a branch in a detached managed worktree before
 `start`. If the local tracking ref is stale, the instructions refresh it after the move.
+
+A Claude Code session cannot move to another folder: its project verbs run only in the repository that the session was
+started for. So under Claude Code, a managed worktree's `text` has no move step. It tells the agent to give the owner
+`command`, word for word, and stop. The text ends with `command` when there is one.
 
 The tests are in [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs). The
 [serve vectors](../conformance/vectors/adapter/serve.jsonl) pin the replies without an origin.

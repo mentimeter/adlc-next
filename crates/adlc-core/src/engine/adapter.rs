@@ -695,13 +695,14 @@ impl Engine {
 
     /// The reply for a decision that needs no question.
     pub(super) fn decision_reply(decision: crate::worktree::Decision, args: &str) -> Value {
-        use crate::worktree::{Decision, Here};
+        use crate::worktree::{Decision, Here, Opener};
+        let opener = Opener::detect();
         match decision {
             Decision::HandOff(hand_off) => {
-                let command = hand_off.open_command(args);
+                let command = hand_off.open_command(args, opener);
                 json!({
                     "ok":true,
-                    "text":crate::worktree::hand_off_text(&hand_off, args),
+                    "text":crate::worktree::hand_off_text(&hand_off, args, opener),
                     "worktree":{
                         "path":hand_off.path,
                         "reused":hand_off.reused,
@@ -732,10 +733,10 @@ impl Engine {
                 },
             }),
             Decision::PrHandOff(hand_off) => {
-                let command = hand_off.open_command(args);
+                let command = hand_off.open_command(args, opener);
                 json!({
                     "ok":true,
-                    "text":crate::worktree::pr_hand_off_text(&hand_off, args),
+                    "text":crate::worktree::pr_hand_off_text(&hand_off, args, opener),
                     "worktree":{
                         "path":hand_off.path,
                         "reused":hand_off.reused,
