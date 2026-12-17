@@ -96,20 +96,29 @@ pub const MCP_FIELDS: &[&str] = &[
     "proxyNote",
     "artifacts",
     "diagram",
+    "context",
 ];
 
-/// The denial of `artifacts` or `diagram` on an action other than `start`: only `start` sets a
-/// run's artifacts and plan diagram levels. `None` when the call may carry it.
+/// The denial of `artifacts`, `diagram` or `context` on an action other than `start`: only
+/// `start` sets a run's artifacts and plan diagram levels and takes the agent's context of the
+/// chat. `None` when the call may carry it.
 pub fn mcp_artifacts_denial(
     verb: &str,
     object: &serde_json::Map<String, Value>,
 ) -> Option<(String, String)> {
-    ["artifacts", "diagram"]
+    ["artifacts", "diagram", "context"]
         .into_iter()
         .find(|field| object.contains_key(*field) && verb != "start")
         .map(|field| {
+            let what = if field == "context" {
+                "takes the context of the chat".to_string()
+            } else {
+                format!("sets a run's {field} level")
+            };
             (
-                format!("The adlc_next action `{verb}` has no field `{field}`. Only `start` sets a run's {field} level."),
+                format!(
+                    "The adlc_next action `{verb}` has no field `{field}`. Only `start` {what}."
+                ),
                 format!("Call adlc_next with action `{verb}` without `{field}`."),
             )
         })

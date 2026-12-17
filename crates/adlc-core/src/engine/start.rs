@@ -459,6 +459,9 @@ impl Engine {
                 ));
             }
         };
+        // The agent's summary of the chat, kept apart from the owner's words (contract §7.2,
+        // "The start context").
+        let context = crate::start_context::parse(obj.get(crate::start_context::FIELD))?;
         let Some(branch) = &repo.branch else {
             return Err(Refusal::new(
                 "detached-head",
@@ -829,6 +832,9 @@ impl Engine {
                             let mut start = Map::new();
                             start.insert("request".into(), json!(text));
                             start.insert("capabilities".into(), json!(capabilities));
+                            if let Some(context) = &context {
+                                start.insert(crate::start_context::FIELD.into(), json!(context));
+                            }
                             if let Some(message) = &start_message {
                                 start.insert("startMessage".into(), json!(message));
                             }
@@ -1083,6 +1089,10 @@ impl Engine {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
             }
+            if let Some(context) = &context {
+                crate::start_context::save(&dir, context)
+                    .map_err(|e| state_io(&dir.join(crate::start_context::FILE), &e))?;
+            }
             check_start_git_deadline(phased)?;
             let mut issue_budget = false;
             let mut issue_notice = None;
@@ -1142,6 +1152,16 @@ impl Engine {
                 // The core never reads a Linear issue. links.txt lists it, and the planner
                 // reads it with the Linear MCP tools.
                 st.named_issue = Some(issue);
+            }
+            // A request that only says to begin, with no context, names no change: ask what to do.
+            if context.is_none()
+                && !st.eval
+                && st.existing_work.is_none()
+                && st.questions.is_empty()
+                && crate::start_context::go_ahead(&st.request)
+            {
+                st.questions.push(crate::start_context::question());
+                st.waiting_for = WaitingFor::Owner;
             }
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {

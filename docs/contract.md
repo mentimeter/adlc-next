@@ -1237,7 +1237,8 @@ When no judge exists, a request with an explicit Done-when list does not get `un
 judgment. "No judge" means no harness judge: the first row of the table above. The list names
 the outcome, so the conservative fallback has nothing to add.
 
-The request text holds a Done-when list when both of these are true:
+The rule reads the request and the start context (§7.2, "The start context"). The text holds a Done-when list when
+both of these are true:
 
 - A line reads only `Done when`, in any letter case. Leading `#` marks, `*` and `_` marks, a colon and spaces around
   the words do not count. Examples: `## Done when`, `**Done when:**` and `Done when:`.
@@ -9654,6 +9655,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start --artifacts <level> <request>` | Begin a run with its own pull request artifacts level: `off`, `complex`, `most` or `every` (§6, "`pull-request`: artifacts"). Over the adapter, the `artifacts` field names it. |
+| `start --context-file <path> <request>` | Begin a run with the agent's context of the chat, read from the file at `<path>` (see "The start context"). Over the adapter, the `context` field holds the text. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
@@ -11808,6 +11810,48 @@ For each `unreadable` link, the core asks the owner a core question. It has no r
 An empty reply refuses `not-an-answer`. The tests are in the `linked_material` module of
 [`planning.rs`](../crates/adlc-core/tests/it/planning.rs) and in
 [`linked_material_contract.rs`](../crates/adlc-conformance/tests/it/linked_material_contract.rs).
+
+#### The start context
+
+The **start context** is text that the agent writes at `start`. It sums up what the owner and the agent agreed in the
+chat before the run. The request stays the owner's own words; the context never replaces it.
+
+- The agent writes the agreed outcome, each decision with the owner's own answer, constraints, links and open
+  questions. Over the adapter, the `context` field of `start` holds it. On the command line,
+  `start --context-file <path>` reads it from a file. A harness without an adapter uses the command-line form.
+- The adapters tell the agent to write `context` when the chat holds an agreed plan or decisions. An empty context is
+  no context.
+- The core removes secret-shaped values and known credential values from the context, with the rules of the evidence
+  scrub (§9.4). Then a context over 16 KiB refuses `bad-request`, and no run starts.
+- The core writes the context to `context.md` beside `request.txt`. A first line marks the file as written by the
+  agent, not by the owner. The file is not in the working tree.
+- An existing-work question that `start` asks keeps the context, so the resumed `start` uses it.
+
+Who reads it:
+
+| Reader | What it gets |
+|---|---|
+| The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. |
+| The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
+| The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
+
+The planner brief also says what to do with a decision that the context lists with the owner's answer. The planner
+adds the question to `questions.json` with `askedByAgent: true` and the owner's answer in `earlierAnswer` (§4,
+"Questions the agent asked"). The core cannot verify the chat, so the owner still confirms each answer on the core's
+page. The planner does not ask the question again from the start.
+
+A **go-ahead request** only says to begin, such as `go` or `implement plan!`. It has at most six words, and each word
+is one of the words in [`start_context.rs`](../crates/adlc-core/src/start_context.rs). It names no change. When a
+new run starts from a go-ahead request with no context, the core asks one owner question before it dispatches the
+planner:
+
+- The question id is `request`. Its text is `What should this run do?`. It has no options.
+- While it is open, the packet has no dispatch. Its instruction tells the agent to ask the question word for word.
+- Any non-empty reply joins the request and `request.txt`, after a blank line. Then the planner is dispatched. An
+  empty reply refuses `not-an-answer`.
+- Eval runs, runs that select existing work and runs that already ask another question at `start` do not ask it.
+
+The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
 #### Existing work: selecting it
 
@@ -14247,7 +14291,10 @@ may describe the operation that just ended.
   in a worktree").
 - `request` keeps the arguments word for word. The core does not trim them.
 - The adapter saves `request` per session, with a new request id for each `command` reply. It puts that text in the
-  next `start` request, even when the agent omits the field.
+  next `start` request, even when the agent omits the field. It keeps the agent's `context` field as it is (§7.2,
+  "The start context").
+- The text of the reply tells the agent to pass `context` when the chat before the command agreed a plan or
+  decisions.
 - A `command` reply without `request` clears the session's saved text.
 - A successful `start` or a `run-open` refusal uses up the saved text that the `start` carried. Any other refused
   `start` keeps it for a retry.
@@ -15566,6 +15613,7 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies`:
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
 | `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
 | `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
+| `context` | Only for `start`: the agent's context of the chat (§7.2, "The start context"). |
 
 - The action is the core op of the same name, as in the OpenCode tool. The other fields go to the core unchanged.
 - `start` reports the Claude Code capabilities. `start` and `next` report the `harness` object. The server does not

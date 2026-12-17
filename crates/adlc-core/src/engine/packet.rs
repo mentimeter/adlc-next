@@ -462,6 +462,18 @@ impl Engine {
         if issue_question {
             instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
         }
+        let request_question = st
+            .questions
+            .iter()
+            .any(|q| q.id == crate::start_context::QUESTION);
+        if request_question {
+            instruction = format!(
+                "Ask the owner, word for word: \"{}\" Submit their reply in their own words with answer {}. Do not dispatch a planner.",
+                crate::start_context::QUESTION_TEXT,
+                crate::start_context::QUESTION
+            );
+        }
+        let issue_question = issue_question || request_question;
         // While the owner answers a handover of the open step, nothing is dispatched again.
         let handover_open = step.as_str().is_some_and(|step| {
             st.questions
@@ -633,6 +645,14 @@ impl Engine {
             } else {
                 String::new()
             };
+            // The agent's context of the chat, when the run has one (contract §7.2, "The start
+            // context").
+            let start_context =
+                if matches!(step.as_str(), Some("plan" | "questions")) && d.role == "planner" {
+                    crate::start_context::brief_context(&state_dir)
+                } else {
+                    ""
+                };
             let brief = if step.as_str() == Some("plan")
                 && d.role == "planner"
                 && st.named_issue.as_ref().is_some_and(|issue| !issue.linear)
@@ -664,11 +684,14 @@ impl Engine {
                     &shape,
                     crate::steps::BriefText {
                         template: &template,
-                        context: &crate::planning::eval_issue_context(&reference.label()),
+                        context: &format!(
+                            "{}{start_context}",
+                            crate::planning::eval_issue_context(&reference.label())
+                        ),
                         rules: &team_rules,
                     },
                 )
-            } else if !links.is_empty() {
+            } else if !links.is_empty() || !start_context.is_empty() {
                 crate::planning::brief_with_issue_context(
                     d,
                     &st.run,
@@ -678,7 +701,7 @@ impl Engine {
                     &shape,
                     crate::steps::BriefText {
                         template: &template,
-                        context: &links,
+                        context: &format!("{links}{start_context}"),
                         rules: &team_rules,
                     },
                 )

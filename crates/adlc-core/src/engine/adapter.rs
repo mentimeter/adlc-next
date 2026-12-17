@@ -38,7 +38,10 @@ pub fn command_text(arguments: &str) -> String {
     match arguments.trim() {
         "" => "Call adlc_next with action next to resume the run of this branch. Follow each packet and relay questions word for word.".into(),
         "bug-report" => "Load the adlc-next-report-issue skill and follow it. Do not start a run.".into(),
-        _ => format!("Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{arguments}"),
+        _ => format!(
+            "Call adlc_next with action start and the following request, word for word. {} Then follow each packet and relay questions word for word.\n\n{arguments}",
+            crate::start_context::HINT
+        ),
     }
 }
 

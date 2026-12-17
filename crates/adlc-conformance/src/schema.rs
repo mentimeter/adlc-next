@@ -995,6 +995,52 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/start-context.jsonl",
+        id_prefix: "start-context.",
+        fields: &[
+            req("request", Ty::NonEmptyStr),
+            // `{secret}` in the context stands for a secret-shaped value that the test builds.
+            opt("context", Ty::NonEmptyStr),
+            // A context of this many bytes, built by the test.
+            opt("contextBytes", Ty::Count),
+            opt("route", Ty::OneOf(&["serve", "cli"])),
+            // A harness judge answers the start judgment.
+            opt("judge", Ty::Bool),
+            // The owner's reply to the one question.
+            opt("answer", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let packet = [
+                opt("questions", Ty::StrList),
+                opt("dispatch", Ty::OneOf(&["none", "planner"])),
+                opt("briefIncludes", Ty::StrList),
+            ];
+            let mut fields = packet.to_vec();
+            fields.extend([
+                opt("code", Ty::NonEmptyStr),
+                opt("contextIncludes", Ty::StrList),
+                opt("contextExcludesSecret", Ty::Bool),
+                opt("signalsExclude", Ty::StrList),
+                opt("judgeIncludes", Ty::StrList),
+                opt("afterAnswer", Ty::Obj),
+            ]);
+            check_fields(&v["expect"], &fields, "expect")?;
+            if let Some(after) = v["expect"].get("afterAnswer") {
+                let mut fields = packet.to_vec();
+                fields.push(req("requestIncludes", Ty::StrList));
+                check_fields(after, &fields, "expect.afterAnswer")?;
+                if v["answer"].is_null() {
+                    return Err("afterAnswer needs answer".into());
+                }
+            }
+            if v["context"].is_string() && v["contextBytes"].is_u64() {
+                return Err("use context or contextBytes, not both".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/start-ignore.jsonl",
         id_prefix: "start-ignore.",
         fields: &[

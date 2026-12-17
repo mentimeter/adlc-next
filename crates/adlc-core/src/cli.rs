@@ -1091,6 +1091,24 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             "start --diagram needs a level: off, complex, most or every.",
                         ));
                     }
+                    // The agent's context of the chat, from a file (contract §7.2, "The start
+                    // context").
+                    [flag, path, more @ ..]
+                        if flag == "--context-file" && request.get("context").is_none() =>
+                    {
+                        let text = std::fs::read_to_string(path).map_err(|error| {
+                            usage(&format!(
+                                "start --context-file cannot read {path}: {error}. Write the context to a readable UTF-8 file and pass its path."
+                            ))
+                        })?;
+                        request["context"] = json!(text);
+                        more
+                    }
+                    [flag] if flag == "--context-file" => {
+                        return Err(usage(
+                            "start --context-file needs the path of a file that holds the context.",
+                        ));
+                    }
                     text => break text,
                 };
             };

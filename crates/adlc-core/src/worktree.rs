@@ -1281,7 +1281,8 @@ fn start_there(request: &str) -> String {
         return "Ask the owner for the next request.".into();
     }
     format!(
-        "Call adlc_next with action start and the following request, word for word. Then follow each packet and relay questions word for word.\n\n{request}"
+        "Call adlc_next with action start and the following request, word for word. {} Then follow each packet and relay questions word for word.\n\n{request}",
+        crate::start_context::HINT
     )
 }
 

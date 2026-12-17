@@ -130,12 +130,16 @@ pub const VERBS: &[Verb] = &[
             valued("--grant", Values::Free),
             valued("--artifacts", Values::Fixed(&["off", "complex", "most", "every"])),
             valued("--diagram", Values::Fixed(&["off", "complex", "most", "every"])),
+            valued("--context-file", Values::Free),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--context-file PATH] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
                           the pull request artifacts level and --diagram the
-                          plan diagram level for this run only;
+                          plan diagram level for this run only; --context-file
+                          names a file with the agent's context of the chat:
+                          the agreed plan, decisions with the owner's answers,
+                          constraints, links and open questions;
                           with no request, check existing commits. From the
                           default or a merged branch, hand off to a worktree at
                           origin's default tip when possible",
