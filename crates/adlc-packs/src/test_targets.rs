@@ -8,8 +8,8 @@
 use crate::config::{SelectedScope, SelectedTest};
 use std::path::Path;
 
-/// `selected` with each Cargo test command limited to the test targets of the
-/// changed test files it covers. A command it cannot limit stays as it is.
+/// `selected` with each Cargo, Vitest, or Jest test command limited to the test targets
+/// or test files of the changed test files it covers. A command it cannot limit stays as it is.
 /// `test-first` uses it at HEAD, and `build` uses it when CI runs the broad tests.
 pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) -> SelectedTest {
     let runs = selected.runs();
@@ -28,7 +28,9 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
                 })
             })
             .collect();
-        cargo_test_targets(top, command, &covered).unwrap_or_else(|| command.to_string())
+        cargo_test_targets(top, command, &covered)
+            .or_else(|| js_test_targets(top, command, &covered))
+            .unwrap_or_else(|| command.to_string())
     };
     SelectedTest {
         command: narrowed(&selected.command),
@@ -39,10 +41,242 @@ pub fn for_changed_tests(top: &Path, selected: &SelectedTest, tests: &[String]) 
             .map(|scope| SelectedScope {
                 command: narrowed(&scope.command),
                 paths: scope.paths.clone(),
+                derived: scope.derived,
             })
             .collect(),
         uncovered: selected.uncovered.clone(),
+        derived: selected.derived,
     }
+}
+
+/// `command` limited to the changed JS/TS test `files` when it runs Vitest (`vitest run`)
+/// or Jest (`jest`) directly or through a plain `package.json` script, or `None`.
+pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<String> {
+    if files.is_empty() {
+        return None;
+    }
+    let ts_pack = crate::manifest::builtin()
+        .ok()?
+        .iter()
+        .find(|pack| pack.id == "typescript")?;
+    if !files.iter().all(|file| is_js_test_file(ts_pack, file)) {
+        return None;
+    }
+    if let Some(narrowed) = direct_js_test_targets(ts_pack, command, files) {
+        return Some(narrowed);
+    }
+    script_js_test_targets(top, ts_pack, command, files)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum JsTestRunner {
+    Vitest,
+    Jest,
+}
+
+fn is_js_test_file(pack: &crate::manifest::Pack, file: &str) -> bool {
+    if file.is_empty()
+        || file.starts_with('/')
+        || file.contains(['\\', '\0', '\r', '\n'])
+        || file
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return false;
+    }
+    let has_js_ext = [".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"]
+        .iter()
+        .any(|ext| file.ends_with(ext));
+    has_js_ext && pack.is_test(file)
+}
+
+fn match_direct_js_runner<'a>(
+    pack: &crate::manifest::Pack,
+    args: &'a [adlc_ticket::program::Word],
+) -> Option<(JsTestRunner, Option<&'a str>)> {
+    let runners = &pack.test.runners;
+    let mut candidates: Vec<(usize, Option<&'a str>)> = vec![(0, None)];
+    for prefix in &runners.prefixes {
+        if let Some(slice) = args.get(..prefix.len())
+            && let Some(dir) = crate::mutation::related::match_prefix(slice, prefix)
+        {
+            candidates.push((prefix.len(), dir));
+        }
+    }
+    for form in &runners.forms {
+        let runner = match form.words.as_slice() {
+            [a, b] if a == "vitest" && b == "run" => JsTestRunner::Vitest,
+            [a] if a == "jest" => JsTestRunner::Jest,
+            _ => continue,
+        };
+        for &(start, dir) in &candidates {
+            let end = start + form.words.len();
+            let Some(matched) = args.get(start..end) else {
+                continue;
+            };
+            if !crate::mutation::related::matches_words(matched, &form.words) {
+                continue;
+            }
+            let tail = &args[end..];
+            if tail
+                .iter()
+                .all(|word| !crate::test_runner::refused(form, &word.text))
+                && plain_js_runner_options(tail)
+            {
+                return Some((runner, dir));
+            }
+        }
+    }
+    None
+}
+
+fn plain_js_runner_options(tail: &[adlc_ticket::program::Word]) -> bool {
+    let mut iter = tail.iter();
+    while let Some(word) = iter.next() {
+        let text = word.text.as_str();
+        if text == "--" || !text.starts_with('-') {
+            return false;
+        }
+        if matches!(
+            text,
+            "-t" | "--testNamePattern"
+                | "--testPathPattern"
+                | "--testPathPatterns"
+                | "--runTestsByPath"
+                | "--findRelatedTests"
+                | "-f"
+                | "--filename"
+        ) || [
+            "--testNamePattern=",
+            "--testPathPattern=",
+            "--testPathPatterns=",
+            "--filename=",
+        ]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        {
+            return false;
+        }
+        if matches!(
+            text,
+            "--config"
+                | "-c"
+                | "--project"
+                | "--reporters"
+                | "--maxWorkers"
+                | "--pool"
+                | "--environment"
+                | "--root"
+                | "--dir"
+        ) && iter.next().is_none()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn render_js_test_files(dir: Option<&str>, files: &[&str]) -> Option<Vec<String>> {
+    let mut rendered = Vec::with_capacity(files.len());
+    for &file in files {
+        let relative = match dir {
+            Some(dir) if !dir.is_empty() => {
+                let dir = dir.strip_prefix("./").unwrap_or(dir).trim_end_matches('/');
+                if dir.is_empty()
+                    || dir.starts_with(['/', '-'])
+                    || dir.contains(['\\', '\0', '\r', '\n'])
+                    || dir
+                        .split('/')
+                        .any(|part| part.is_empty() || part == "." || part == "..")
+                {
+                    return None;
+                }
+                file.strip_prefix(dir)?.strip_prefix('/')?
+            }
+            _ => file,
+        };
+        if relative.is_empty() {
+            return None;
+        }
+        let arg = crate::mutation::related::literal(&crate::mutation::related::file_arg(relative))?;
+        if !rendered.contains(&arg) {
+            rendered.push(arg);
+        }
+    }
+    (!rendered.is_empty()).then_some(rendered)
+}
+
+fn direct_js_test_targets(
+    pack: &crate::manifest::Pack,
+    command: &str,
+    files: &[&str],
+) -> Option<String> {
+    let args = crate::test_runner::program_words(command)?;
+    let (runner, dir) = match_direct_js_runner(pack, &args)?;
+    let rendered = render_js_test_files(dir, files)?;
+    let mut narrowed = command.trim_end().to_owned();
+    if runner == JsTestRunner::Jest {
+        narrowed.push_str(" --runTestsByPath");
+    }
+    for file in rendered {
+        narrowed.push(' ');
+        narrowed.push_str(&file);
+    }
+    crate::command::parse(&narrowed).ok()?;
+    Some(narrowed)
+}
+
+fn script_js_test_targets(
+    top: &Path,
+    pack: &crate::manifest::Pack,
+    command: &str,
+    files: &[&str],
+) -> Option<String> {
+    let script = match crate::test_proof::script_of(command) {
+        Some(script) => script,
+        None => {
+            crate::mutation::workspace::script(top, command)?
+                .ok()?
+                .script
+        }
+    };
+    let separator = script.pass_through()?;
+    let bytes = match std::fs::symlink_metadata(top.join(&script.file)) {
+        Ok(meta) if meta.is_file() => std::fs::read(top.join(&script.file)).ok()?,
+        _ => return None,
+    };
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let manifest: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let text = manifest.get("scripts")?.get(&script.name)?.as_str()?;
+    if !crate::test_runner::plain_script(text) {
+        return None;
+    }
+    let script_words = crate::test_runner::program_words(text)?;
+    let (runner, inner_dir) = match_direct_js_runner(pack, &script_words)?;
+    let folder = script
+        .file
+        .strip_suffix("package.json")?
+        .trim_end_matches('/');
+    let combined_dir = match (folder.is_empty(), inner_dir) {
+        (true, d) => d.map(str::to_owned),
+        (false, None) => Some(folder.to_owned()),
+        (false, Some(inner)) => Some(format!("{folder}/{}", inner.trim_start_matches("./"))),
+    };
+    let rendered = render_js_test_files(combined_dir.as_deref(), files)?;
+    let mut narrowed = command.trim_end().to_owned();
+    for word in separator {
+        narrowed.push(' ');
+        narrowed.push_str(word);
+    }
+    if runner == JsTestRunner::Jest {
+        narrowed.push_str(" --runTestsByPath");
+    }
+    for file in rendered {
+        narrowed.push(' ');
+        narrowed.push_str(&file);
+    }
+    crate::command::parse(&narrowed).ok()?;
+    Some(narrowed)
 }
 
 /// `command` with one `--test <name>` per changed integration test file, or `None`.
@@ -1166,8 +1400,10 @@ mod tests {
             more: vec![SelectedScope {
                 command: "cargo test --offline -p demo-gate".into(),
                 paths: vec!["crates/gate/**".into()],
+                derived: false,
             }],
             uncovered: vec![],
+            derived: false,
         };
         let narrowed = for_changed_tests(
             &top,
@@ -1191,6 +1427,7 @@ mod tests {
             paths: None,
             more: vec![],
             uncovered: vec![],
+            derived: false,
         };
         let kept = for_changed_tests(&top, &full, &["crates/core/tests/support/mod.rs".into()]);
         assert_eq!(kept.command, full.command);
@@ -1199,6 +1436,7 @@ mod tests {
             paths: Some(vec!["crates/core/**".into()]),
             more: vec![],
             uncovered: vec![],
+            derived: false,
         };
         let modules = for_changed_tests(
             &top,
@@ -1212,6 +1450,181 @@ mod tests {
             modules.command,
             "cargo test --offline -p demo-core --test it -- bar:: doctor::"
         );
+    }
+
+    #[test]
+    fn js_test_targets_narrows_vitest_and_jest_and_keeps_test_runner_plan() {
+        let scratch = adlc_conformance::fixture::Scratch::temp("js-test-targets");
+        let top = scratch.path.as_path();
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::create_dir_all(top.join("apps/web/src")).unwrap();
+        std::fs::write(
+            top.join("package.json"),
+            r#"{"scripts":{"test":"vitest run","jest":"jest --ci"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            top.join("apps/web/package.json"),
+            r#"{"name":"@repo/web","scripts":{"test":"vitest run"}}"#,
+        )
+        .unwrap();
+        adlc_conformance::test_env::init_repo(top);
+        adlc_conformance::test_env::git_in(top, &["add", "-A"]).unwrap();
+        adlc_conformance::test_env::git_in(
+            top,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "Base",
+            ],
+        )
+        .unwrap();
+        let base = adlc_conformance::test_env::git_in(top, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_owned();
+
+        let files = ["src/a.test.ts", "src/b.spec.tsx"];
+        let rows = [
+            (
+                "direct vitest run",
+                "vitest run",
+                &files[..],
+                Some("vitest run src/a.test.ts src/b.spec.tsx"),
+            ),
+            (
+                "pnpm exec vitest run",
+                "pnpm exec vitest run --passWithNoTests",
+                &files[..1],
+                Some("pnpm exec vitest run --passWithNoTests src/a.test.ts"),
+            ),
+            (
+                "pnpm dir exec vitest run",
+                "pnpm --dir apps/web exec vitest run",
+                &["apps/web/src/page.test.ts"][..],
+                Some("pnpm --dir apps/web exec vitest run src/page.test.ts"),
+            ),
+            (
+                "npm test script (vitest)",
+                "npm test",
+                &files[..1],
+                Some("npm test -- src/a.test.ts"),
+            ),
+            (
+                "pnpm test script (vitest)",
+                "pnpm test",
+                &files[..1],
+                Some("pnpm test src/a.test.ts"),
+            ),
+            (
+                "pnpm dir test script (vitest)",
+                "pnpm --dir apps/web test",
+                &["apps/web/src/page.test.ts"][..],
+                Some("pnpm --dir apps/web test src/page.test.ts"),
+            ),
+            (
+                "direct jest",
+                "jest --ci",
+                &files[..],
+                Some("jest --ci --runTestsByPath src/a.test.ts src/b.spec.tsx"),
+            ),
+            (
+                "npx jest",
+                "npx jest",
+                &files[..1],
+                Some("npx jest --runTestsByPath src/a.test.ts"),
+            ),
+            (
+                "npm run jest script",
+                "npm run jest",
+                &files[..1],
+                Some("npm run jest -- --runTestsByPath src/a.test.ts"),
+            ),
+            (
+                "pnpm run jest script",
+                "pnpm run jest",
+                &files[..1],
+                Some("pnpm run jest --runTestsByPath src/a.test.ts"),
+            ),
+            // Unproven / already filtered / non-JS test data stay un-narrowed.
+            (
+                "vitest already has positional filter",
+                "vitest run src/other.test.ts",
+                &files[..1],
+                None,
+            ),
+            ("jest already has -t", "jest -t adds", &files[..1], None),
+            (
+                "vitest already has --reporter",
+                "vitest run --reporter=junit",
+                &files[..1],
+                None,
+            ),
+            (
+                "non-test data file",
+                "vitest run",
+                &["src/a.test.ts", "fixtures/data.json"][..],
+                None,
+            ),
+            (
+                "file outside --dir",
+                "pnpm --dir apps/web exec vitest run",
+                &["src/a.test.ts"][..],
+                None,
+            ),
+        ];
+        let packs = crate::manifest::builtin().unwrap();
+        let chosen = std::collections::BTreeMap::new();
+        for (row, command, changed, expected) in rows {
+            let narrowed = js_test_targets(top, command, changed);
+            assert_eq!(narrowed.as_deref(), expected, "{row}");
+            if let Some(narrowed) = narrowed {
+                let frozen: Vec<crate::test_record::FrozenFile> = changed
+                    .iter()
+                    .map(|path| crate::test_record::FrozenFile {
+                        path: (*path).to_owned(),
+                        sha256: "a".repeat(64),
+                        modules: None,
+                    })
+                    .collect();
+                let plan = crate::test_runner::plan(
+                    top,
+                    &base,
+                    packs,
+                    &chosen,
+                    &frozen,
+                    &[(narrowed.as_str(), None)],
+                );
+                assert!(
+                    plan.asks[0].is_some(),
+                    "{row}: test_runner::plan must recognize narrowed command `{narrowed}`"
+                );
+                assert!(
+                    plan.unproven.files.is_empty(),
+                    "{row}: narrowed command `{narrowed}` left unproven files {:?}",
+                    plan.unproven.files
+                );
+                let ask = plan.asks[0].as_ref().unwrap();
+                let full_cmd = ask
+                    .command(&narrowed, Path::new("/tmp/results.json"))
+                    .unwrap();
+                assert!(
+                    crate::command::words(&full_cmd)
+                        .iter()
+                        .filter(|word| word.as_str() == "--")
+                        .count()
+                        <= 1,
+                    "{row}: must not duplicate `--` in `{full_cmd}`"
+                );
+            }
+        }
     }
 
     #[test]

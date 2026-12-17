@@ -448,6 +448,8 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
 fn build_falls_back_when_the_change_leaves_every_scope() {
     let s = scoped_scenario();
     assert_eq!(steps::build(&s.ctx()), Verdict::Pass);
+    // Post-review build keeps the scoped selection from changed paths instead of forcing test.command.
+    assert_eq!(steps::build_full(&s.ctx()), Verdict::Pass);
     let path = s.top.join("Cargo.toml");
     let mut text = std::fs::read_to_string(&path).unwrap();
     text.push_str("\n# Outside the test scope.\n");
