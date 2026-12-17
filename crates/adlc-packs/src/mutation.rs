@@ -145,6 +145,7 @@ pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod parallel;
+pub mod telemetry;
 
 /// The `mutation.workers` setting of the repository config at the run base `base`.
 pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
@@ -1099,6 +1100,16 @@ pub fn mutate_reply(input: &Value) -> Value {
             .iter()
             .find(|p| p.id == id)
             .ok_or_else(|| error(format!("Unknown built-in pack `{id}`.")))?;
+        // The copy of a switched build lists the checkout with trusted git, which refuses a
+        // working directory outside a clone. Refuse at once, before any baseline runs.
+        if input["switched"] == true {
+            adlc_evidence::git_read_command(top).map_err(|e| {
+                PackError::new(
+                    format!("The switched build cannot copy the source: {}", e.message),
+                    e.next,
+                )
+            })?;
+        }
         let state = top.join(".adlc/mutation-conformance");
         adlc_mutator::recover(top, &state).map_err(engine_error)?;
         let started = Instant::now();
@@ -3527,6 +3538,7 @@ fn mutation_check(
     };
     result["ms"] = json!(elapsed_ms());
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
+    telemetry::record(ctx, &state, &result, attempted, started.elapsed());
     ran?;
     let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);
     if baseline_cut {
