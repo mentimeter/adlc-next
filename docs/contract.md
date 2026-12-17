@@ -6894,8 +6894,11 @@ For a package-managed binary, it uses the package manager when safe, or gives re
 
 These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
 `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
-`adlc-next/binary.json`, `commands/adlc-next.md` and `commands/adlc-next-update.md` in that folder. `binary.json`
-holds the absolute path of the running core, as the OpenCode pin does.
+`adlc-next/binary.json`, `commands/adlc-next.md`, `commands/adlc-next-update.md`,
+`skills/adlc-next-report-issue/SKILL.md` and `skills/adlc-next-user-config/SKILL.md` in that folder. `binary.json`
+holds the absolute path of the running core, as the OpenCode pin does. The two skills are the OpenCode skills of the
+same names: the report skill reads the pin at `../../adlc-next/binary.json` relative to its folder, and the settings
+skill runs the running core by its absolute path. Removal removes a skill folder only when it is then empty.
 
 | Command | Claude Code adapter |
 |---|---|

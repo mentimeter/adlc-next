@@ -125,6 +125,21 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     for command in ["adlc-next.md", "adlc-next-update.md"] {
         assert!(bed.home.join(".claude/commands").join(command).is_file());
     }
+    // Both skills are installed, and each one reaches the pinned core.
+    let skills = bed.home.join(".claude/skills");
+    let report = fs::read_to_string(skills.join("adlc-next-report-issue/SKILL.md")).unwrap();
+    let relative = report
+        .split('`')
+        .find(|part| part.ends_with("binary.json"))
+        .expect("the report skill names the pin");
+    let pin = skills.join("adlc-next-report-issue").join(relative);
+    assert!(pin.is_file(), "{}", pin.display());
+    let settings_skill = fs::read_to_string(skills.join("adlc-next-user-config/SKILL.md")).unwrap();
+    let core = Bed::read(&bed.home.join(".claude/adlc-next/binary.json"));
+    assert!(
+        settings_skill.contains(core.as_str().unwrap()),
+        "{settings_skill}"
+    );
     let backup = bed.home.join(".claude/settings.json.adlc-next.bak");
     assert_eq!(fs::read_to_string(&backup).unwrap(), mine);
 
@@ -140,6 +155,8 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     for command in ["adlc-next.md", "adlc-next-update.md"] {
         assert!(!bed.home.join(".claude/commands").join(command).exists());
     }
+    assert!(!skills.join("adlc-next-report-issue").exists());
+    assert!(!skills.join("adlc-next-user-config").exists());
     let output = bed.ok(&["disable"]);
     assert!(!output.contains("Restart Claude Code"), "{output}");
 

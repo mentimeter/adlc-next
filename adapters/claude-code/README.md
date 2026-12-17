@@ -19,6 +19,8 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | `binary.json`, the absolute path of the core that runs `enable` | `~/.claude/adlc-next/binary.json` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
 | [`commands/adlc-next-update.md`](commands/adlc-next-update.md) | `~/.claude/commands/adlc-next-update.md` |
+| The [`adlc-next-report-issue`](../opencode/skills/adlc-next-report-issue/SKILL.md) skill, to report a problem | `~/.claude/skills/adlc-next-report-issue/SKILL.md` |
+| The `adlc-next-user-config` skill, to change your [personal settings](../../docs/configuration.md) | `~/.claude/skills/adlc-next-user-config/SKILL.md` |
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
@@ -27,7 +29,7 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 - `adlc-next enable --only claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not
   exist.
 - `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
-  hooks and servers stay. A server named `adlc-next` that you changed stays too.
+  hooks, servers and skills stay. A server named `adlc-next` that you changed stays too.
 - Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
 - With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 

@@ -238,7 +238,8 @@ the session:
 adlc-next enable --only claude-code
 ```
 
-This installs the hooks, the `/adlc-next` command and the `adlc_next` MCP tool. `adlc-next enable` without `--only`
+This installs the hooks, the `/adlc-next` command, the `adlc_next` MCP tool, and the `adlc-next-report-issue` and
+`adlc-next-user-config` skills. `adlc-next enable` without `--only`
 installs the OpenCode plugin too. Then start a new Claude Code session in your repository. For a cloud session, which
 you cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
 
@@ -414,8 +415,8 @@ See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
 
 ## Disable or uninstall
 
-Run `adlc-next disable` to remove the OpenCode plugin and the `adlc-next-report-issue` and `adlc-next-user-config`
-skills, and the Claude Code hooks, command and MCP server. It records that the integration is disabled; your settings
+Run `adlc-next disable` to remove the OpenCode plugin, the Claude Code hooks, command and MCP server, and the
+`adlc-next-report-issue` and `adlc-next-user-config` skills of both harnesses. It records that the integration is disabled; your settings
 and run data stay. Disabling is not `stop` and does not stop an existing run. Doctor and update leave the integration
 disabled. Run `adlc-next enable` to reinstall it, or `adlc-next enable --only claude-code` or `--only opencode` for one
 harness.

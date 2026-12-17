@@ -1,6 +1,7 @@
 //! Installs and removes the Claude Code adapter for `enable`, `disable` and `uninstall`.
 //!
-//! The adapter is `hook.mjs`, the `/adlc-next` and `/adlc-next-update` commands, the hooks of the adapter's
+//! The adapter is `hook.mjs`, the `/adlc-next` and `/adlc-next-update` commands, the
+//! `adlc-next-report-issue` and `adlc-next-user-config` skills, the hooks of the adapter's
 //! `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings file belongs
 //! to the user. So only the adapter's exact hook entries and server entry are added or
 //! removed. Every other key and entry stays.
@@ -23,10 +24,29 @@ const OWNED_FILES: [(&str, &str); 3] = [
     ("commands/adlc-next.md", COMMAND_FILE),
     ("commands/adlc-next-update.md", UPDATE_COMMAND_FILE),
 ];
-const OWNED_DIRS: [&str; 2] = ["adlc-next", "commands"];
+/// The skills that the adapter owns, relative to the Claude Code folder. Their text depends
+/// on the running core, so `enable` builds it.
+const REPORT_SKILL_FILE: &str = "skills/adlc-next-report-issue/SKILL.md";
+const SETTINGS_SKILL_FILE: &str = "skills/adlc-next-user-config/SKILL.md";
+const SKILL_FILES: [&str; 2] = [REPORT_SKILL_FILE, SETTINGS_SKILL_FILE];
+/// `skills` itself is not checked: a user can keep it as a link to their own folder.
+const OWNED_DIRS: [&str; 4] = [
+    "adlc-next",
+    "commands",
+    "skills/adlc-next-report-issue",
+    "skills/adlc-next-user-config",
+];
+/// Where the report skill finds the pin, relative to its folder, under OpenCode and here.
+const OPENCODE_SKILL_PIN: &str = "../../plugins/adlc-next/binary.json";
+const CLAUDE_SKILL_PIN: &str = "../../adlc-next/binary.json";
 /// The absolute path of the core that the hook script runs, relative to the Claude Code
 /// folder. `enable` writes it, so the hook never runs a bare program name.
 pub(crate) const PIN_FILE: &str = "adlc-next/binary.json";
+/// The report skill with the pin path of the Claude Code folder.
+fn report_skill() -> String {
+    crate::doctor::REPORT_SKILL.replace(OPENCODE_SKILL_PIN, CLAUDE_SKILL_PIN)
+}
+
 /// The suffix of the copy of a settings file from before its last change.
 pub const BACKUP_SUFFIX: &str = ".adlc-next.bak";
 
@@ -430,6 +450,7 @@ fn check_owned_paths(dir: &Path) -> io::Result<()> {
         .map(|(name, _)| name)
         .into_iter()
         .chain([PIN_FILE])
+        .chain(SKILL_FILES)
     {
         let path = dir.join(name);
         match std::fs::symlink_metadata(&path) {
@@ -493,23 +514,25 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
         return Ok(false);
     }
     check_owned_paths(&target.dir)?;
+    let binary = crate::doctor::running_binary()?;
+    let pin = crate::doctor::encode_pin(&binary)?;
+    let skills = [
+        (REPORT_SKILL_FILE, report_skill()),
+        (SETTINGS_SKILL_FILE, crate::doctor::settings_skill(&binary)),
+    ];
     let mut changed = false;
     // The hook file must exist before a hook names it.
-    for (name, content) in OWNED_FILES {
-        let path = target.dir.join(name);
-        if std::fs::read(&path).is_ok_and(|bytes| bytes == content.as_bytes()) {
-            continue;
-        }
-        std::fs::create_dir_all(path.parent().expect("adapter folder"))?;
-        crate::doctor::write_plugin_file(&path, content, &temp_path(&path)).map_err(|e| {
-            io::Error::other(format!(
-                "Cannot write {}: {e}. Check that its folder is writable",
-                path.display()
-            ))
-        })?;
-        changed = true;
+    let files = OWNED_FILES
+        .iter()
+        .map(|(name, content)| (*name, *content))
+        .chain(
+            skills
+                .iter()
+                .map(|(name, content)| (*name, content.as_str())),
+        );
+    for (name, content) in files {
+        changed |= write_owned(&target.dir.join(name), content)?;
     }
-    let pin = crate::doctor::encode_pin(&crate::doctor::running_binary()?)?;
     changed |= write_pin(&target.dir.join(PIN_FILE), &pin)?;
     writeln!(
         out,
@@ -541,6 +564,22 @@ pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> 
         report(out, "claude-code-mcp", &path, &change)?;
     }
     Ok(changed)
+}
+
+/// Writes `content` to the adapter file at `path` unless it already holds it. Returns whether
+/// it changed.
+fn write_owned(path: &Path, content: &str) -> io::Result<bool> {
+    if std::fs::read(path).is_ok_and(|bytes| bytes == content.as_bytes()) {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(path.parent().expect("adapter folder"))?;
+    crate::doctor::write_plugin_file(path, content, &temp_path(path)).map_err(|e| {
+        io::Error::other(format!(
+            "Cannot write {}: {e}. Check that its folder is writable",
+            path.display()
+        ))
+    })?;
+    Ok(true)
 }
 
 /// Writes the core pin `pin` to `path` unless it already holds it. Returns whether it changed.
@@ -617,6 +656,7 @@ pub fn remove_all(
         .map(|(name, _)| name)
         .into_iter()
         .chain([PIN_FILE])
+        .chain(SKILL_FILES)
     {
         let path = target.dir.join(name);
         match std::fs::remove_file(&path) {
@@ -630,8 +670,15 @@ pub fn remove_all(
             }
         }
     }
-    // Only the adapter's own folder goes. Claude Code keeps other commands in `commands`.
-    let _ = std::fs::remove_dir(target.dir.join("adlc-next"));
+    // Only the adapter's own folders go. Claude Code keeps other commands in `commands`, and
+    // other skills in `skills`. A skill folder that holds other files stays.
+    for name in [
+        "adlc-next",
+        "skills/adlc-next-report-issue",
+        "skills/adlc-next-user-config",
+    ] {
+        let _ = std::fs::remove_dir(target.dir.join(name));
+    }
     Ok(changed)
 }
 

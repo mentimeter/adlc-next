@@ -1261,13 +1261,11 @@ pub(crate) fn temp_name(target: &Path) -> PathBuf {
     ))
 }
 
-fn install_settings_skill(target: &Path, pin: &Path) -> io::Result<PluginState> {
-    if !safe_config(target) {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
-    }
-    // The plugin install has already encoded the pinned path.
+/// The text of the `adlc-next-user-config` skill, which runs the core at `pin`.
+/// The caller has already encoded `pin`, so it is UTF-8.
+pub(crate) fn settings_skill(pin: &Path) -> String {
     let core = crate::settings::single_quote(pin.to_str().expect("encoded pin"));
-    let content = format!(
+    format!(
         r#"---
 name: adlc-next-user-config
 description: Change your adlc-next personal settings and see which choices are active.
@@ -1289,7 +1287,15 @@ description: Change your adlc-next personal settings and see which choices are a
    to run a terminal command, do not try to run it yourself.
 5. Give one summary line per setting asked, saying what changed or why it did not.
 "#
-    );
+    )
+}
+
+fn install_settings_skill(target: &Path, pin: &Path) -> io::Result<PluginState> {
+    if !safe_config(target) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
+    }
+    // The plugin install has already encoded the pinned path.
+    let content = settings_skill(pin);
     let previous = std::fs::read(target);
     if previous
         .as_ref()
