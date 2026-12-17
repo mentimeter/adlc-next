@@ -63,6 +63,13 @@ macro_rules! request_check_plan {
 }
 pub(crate) use request_check_plan;
 
+macro_rules! spec_order {
+    () => {
+        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (existing work), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
+    };
+}
+pub(crate) use spec_order;
+
 pub(crate) fn personal_brief(brief: &str, level: QuestionsLevel) -> std::borrow::Cow<'_, str> {
     let guidance = match level {
         QuestionsLevel::Default => return brief.into(),
@@ -108,12 +115,12 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
         .replacen(build_route!(), SHORT_BUILD_ROUTE, 1)
         .replacen(settled_choice!(), "", 1);
     format!(
-        "{brief}\nOutside dependency? List reachable states under ## Outside states above ---: behavior, Test: file or Cannot happen: reason; otherwise omit the section."
+        "{brief}\nOutside dependency? Under ## Outside states, list reachable states; otherwise omit the section. One line per state, no tables:\n- <dependency> — <state>: <behavior>. Test: `<file>`\n- <dependency> — <state>: <behavior>. Cannot happen: <reason>\nTest paths: pack testFiles or test.dataFiles globs; use / separators."
     )
 }
 
 const BRIEF: &str = concat!(
-    r#"Read request verbatim in `{requestFile}` first; not copied.
+    r#"Read request verbatim in `{requestFile}` first (not copied).
 Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
 Return uncommitted; coordinator commits, calls done.
 Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
@@ -123,7 +130,10 @@ Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsur
     settled_choice!(),
     build_route!(),
     r#"
-Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Done-when lines stand alone. {textLimits} Appendix: one line per link: status and clause; Changes: files+mechanism, no code; Test plan skips ## Changed tests files. Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
+Above ---: plain words, paths only where asked; others/code/commands below. Intent: outcome+issue link. {textLimits} Links: line+status; Changes: files+mechanism, no code; Test plan skips Changed tests. Done-when line N: one Check N runnable here; each self-contained. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; pipes/redirects/`;`/`&&`/`$` need scripts. Skip empty sections.
+"#,
+    spec_order!(),
+    r#"
 spec.md:
 # <title>
 ## Intent
@@ -138,8 +148,6 @@ spec.md:
 ---
 
 ## Appendix
-### Changes
-### Implementation choices
 ### Test plan
 <Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`>
 ### Checks
@@ -156,6 +164,9 @@ Update .adlc/changes/{folder}/ticket.json and spec.md to apply that change. Pres
     r#"
 Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
 Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
+"#,
+    spec_order!(),
+    r#"
 Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
 );
 
@@ -167,6 +178,9 @@ Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision a
     r#"
 ### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
 One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
+"#,
+    spec_order!(),
+    r#"
 Return the files uncommitted; don't call done. The coordinator commits and calls done."#
 );
 
@@ -276,11 +290,22 @@ pub(crate) fn brief_with_issue_context(
         return full;
     }
     // Shorten the checks only if the context and the request cut do not fit.
-    let template = template.replacen(
-        request_check_plan!(),
-        concat!("Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.", predict_test_edits!()),
-        1,
-    );
+    let template = template
+        .replacen(
+            concat!("Check requirements against code/tests/docs. ", standard_questions!()),
+            "Check requirements against code/tests/docs. Ask per concern (conflict, relied-on behavior change, unsafe, hidden scope/risk): name file/behavior; offer 2–3 options: keep behavior, follow request or smaller change; recommend existing behavior unless explicitly changed, never unsafe work. Recommend one option verbatim; one-line reason; options:[]: suggest free-text answer.",
+            1,
+        )
+        .replacen(
+            "Check requirements vs code/tests/docs: conflicts, relied-on behavior, safety, hidden scope.",
+            "Check code/tests/docs: conflicts, relied-on behavior, safety, hidden scope.",
+            1,
+        )
+        .replacen(
+            "Name file/behavior; 2–3 {label,effect} choices; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.",
+            "Name file/behavior; 2–3 {label,effect}; recommend one verbatim (existing behavior unless explicitly changed, never unsafe); one-line reason; options:[]: free text.",
+            1,
+        );
     let shorter = render(&template);
     if word_count(&shorter) <= MAX_BRIEF_WORDS {
         return shorter;
@@ -291,8 +316,8 @@ pub(crate) fn brief_with_issue_context(
         &template
             .replacen(settled_choice!(), "", 1)
             .replacen(
-                predict_test_edits!(),
-                " List expected edits to nearby tests under ## Changed tests after Out of scope: - `<test file>`: <reason>. New tests only in {testFiles}.",
+                " Read tests beside changed files. Under ## Changed tests after Out of scope, list each expected existing test edit (including behavior-preserving renames):",
+                " List expected nearby test edits under ## Changed tests after Out of scope:",
                 1,
             )
             .replacen(build_route!(), SHORT_BUILD_ROUTE, 1),
@@ -1612,6 +1637,46 @@ pub(crate) mod tests {
         assert_request_concern_brief(BRIEF, 10);
     }
 
+    fn assert_spec_guidance(brief: &str, outside: bool) {
+        let order = brief
+            .split_once("Order (##): ")
+            .expect("section order in planner dispatch")
+            .1
+            .split_once(", Appendix (")
+            .expect("appendix order in planner dispatch")
+            .0;
+        assert_eq!(
+            order.split(", ").collect::<Vec<_>>(),
+            [
+                "Intent",
+                "Done when",
+                "Behavior choices?",
+                "Out of scope",
+                "Known gaps (existing work)",
+                "Changed tests?",
+                "Outside states?",
+                "blank line",
+                "---",
+            ],
+            "{brief}"
+        );
+        assert!(
+            brief.contains("### Links/Changes/Implementation choices/Test plan?, then ### Checks"),
+            "{brief}"
+        );
+        if outside {
+            for form in [
+                "One line per state, no tables",
+                "- <dependency> — <state>: <behavior>. Test: `<file>`",
+                "- <dependency> — <state>: <behavior>. Cannot happen: <reason>",
+                "pack testFiles or test.dataFiles globs",
+                "use / separators",
+            ] {
+                assert!(brief.contains(form), "missing {form}: {brief}");
+            }
+        }
+    }
+
     /// Render a planner brief the way the core does, for one setting combination.
     fn render_planner_brief(
         dispatch: &Dispatch,
@@ -1728,6 +1793,7 @@ pub(crate) mod tests {
                                 )
                             };
                             let brief = render(request);
+                            assert_spec_guidance(&brief, outside);
                             let words = word_count(&brief);
                             if words > MAX_BRIEF_WORDS {
                                 failures.push(format!("{case}: {words} words"));
@@ -1833,6 +1899,7 @@ pub(crate) mod tests {
                     );
                     for (issue, rendered) in [(true, with_issue), (false, alone)] {
                         let case = format!("{name}, {level:?}, outside {outside}, issue {issue}");
+                        assert_spec_guidance(&rendered, outside);
                         let words = word_count(&rendered);
                         if words > MAX_BRIEF_WORDS {
                             failures.push(format!("{case}: {words} words"));
@@ -1846,6 +1913,58 @@ pub(crate) mod tests {
                     }
                 }
             }
+        }
+
+        // Force the issue/link context fallback with several words over the limit.
+        for outside in [false, true] {
+            let dispatch = Dispatch {
+                role: "planner".into(),
+                model: None,
+                effort: None,
+                brief: BRIEF,
+                input: None,
+            };
+            let template = if outside {
+                outside_states_brief(BRIEF, QuestionsLevel::Default)
+            } else {
+                BRIEF.to_owned()
+            }
+            // Pack globs are filled before the production fallback runs.
+            .replace("{testFiles}", &test_file_globs());
+            let path = state_dir.join("request.txt");
+            let context = (0..MAX_BRIEF_WORDS)
+                .map(|n| format!("{}{}", links, "context ".repeat(n)))
+                .find(|context| {
+                    word_count(&dispatch.brief_with_context(
+                        RUN,
+                        RUN,
+                        "",
+                        &path,
+                        shape,
+                        crate::steps::BriefText {
+                            template: &template,
+                            context,
+                            rules: "",
+                        },
+                    )) > MAX_BRIEF_WORDS + 5
+                })
+                .expect("a context can exceed the limit");
+            let brief = brief_with_issue_context(
+                &dispatch,
+                RUN,
+                RUN,
+                "",
+                &path,
+                shape,
+                crate::steps::BriefText {
+                    template: &template,
+                    context: &context,
+                    rules: "",
+                },
+            );
+            assert!(word_count(&brief) <= MAX_BRIEF_WORDS, "{brief}");
+            assert!(brief.starts_with(&context), "{brief}");
+            assert_spec_guidance(&brief, outside);
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }

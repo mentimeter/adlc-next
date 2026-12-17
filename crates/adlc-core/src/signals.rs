@@ -2860,7 +2860,7 @@ pub(crate) fn why_person_notice(repo: &Repo, st: &RunState) -> Result<String, Re
     )
 }
 
-/// The recorded schedule also tells the build checker and statement writer to use the full command.
+/// Whether the open `build` or `static-checks` step follows a review step.
 pub(crate) fn build_after_review(steps: &[String], open: usize) -> bool {
     let checked = steps.get(..=open).unwrap_or_default();
     checked
@@ -3198,7 +3198,7 @@ pub(crate) fn after_with_eval(
     // Raise the config's ordinary diff signals before approval, even when the
     // commit that settled the question was not found. Build still sees the full diff.
     if step == "plan"
-        && crate::test_command::answered(st)
+        && (crate::test_command::answered(st) || crate::test_scopes::committed(st))
         && let Some(head) = head(&repo.top)?
     {
         let start = adlc_packs::changes::base(&dir)

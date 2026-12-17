@@ -14,7 +14,350 @@ use crate::timing;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_VIEW_LOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_VIEW_PRELOCK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static AFTER_STATUS_SNAPSHOT_BUSY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    static BEFORE_WAIT_WRITER_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(super) fn before_view_lock(f: impl FnOnce() + 'static) {
+    BEFORE_VIEW_LOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
+}
+
+#[cfg(test)]
+pub(super) fn before_view_prelock(f: impl FnOnce() + 'static) {
+    BEFORE_VIEW_PRELOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
+}
+
+#[cfg(test)]
+pub(super) fn after_status_snapshot_busy(f: impl FnOnce() + 'static) {
+    AFTER_STATUS_SNAPSHOT_BUSY.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
+}
+
+#[cfg(test)]
+pub(super) fn before_wait_writer_read(f: impl FnOnce() + 'static) {
+    BEFORE_WAIT_WRITER_READ.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
+}
+
+#[cfg(test)]
+fn run_before_wait_writer_read() {
+    BEFORE_WAIT_WRITER_READ.with(|slot| {
+        if let Some(f) = slot.borrow_mut().take() {
+            f();
+        }
+    });
+}
+
+fn check_adoption(
+    dir: &std::path::Path,
+    repo: &git::Repo,
+    st: &state::RunState,
+    session: &str,
+) -> Result<(), Refusal> {
+    let policy = crate::adoption::Policy::load(dir)?;
+    if !policy.blocks_session(&repo.common_dir, st, session)? {
+        return Ok(());
+    }
+    if st.status != RunStatus::Open {
+        return Err(Refusal::new(
+            "run-closed",
+            format!("Run {} is no longer open.", st.run),
+            "Call start again for the new work.",
+        ));
+    }
+    let next = if st.eval {
+        "Continue in the eval run's holder session, or stop the eval and start it again."
+            .to_string()
+    } else {
+        format!(
+            "Ask the owner whether to resume {}. Request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor.",
+            st.run
+        )
+    };
+    Err(Refusal::new(
+        "resume-confirmation-required",
+        format!(
+            "A session in this session tree tried to start different work while run {} was open.",
+            st.run
+        ),
+        next,
+    ))
+}
+
+const INTERRUPTED_INSTRUCTION: &str = "A previous done was interrupted. Its result is uncertain and may already be recorded. Check the current step with status, then call done again when appropriate.";
+
+fn interrupted_check(marker: &Value) -> Value {
+    let mut check = json!({
+        "step": marker["step"],
+        "since": marker["startedAt"],
+        "pid": marker["pid"],
+        "instruction": INTERRUPTED_INSTRUCTION,
+    });
+    if let Some(position) = marker.get("stepIndex").and_then(Value::as_u64) {
+        check["stepIndex"] = json!(position);
+    }
+    check
+}
+
+/// Bind a read-only lock probe to a regular file, never a planted final-component link.
+fn verify_snapshot_lock(file: &std::fs::File, path: &std::path::Path) -> std::io::Result<()> {
+    let opened = file.metadata()?;
+    let current = std::fs::symlink_metadata(path)?;
+    if !opened.is_file() || !current.file_type().is_file() {
+        return Err(std::io::Error::other("The run lock is not a regular file"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened.dev(), opened.ino()) != (current.dev(), current.ino()) {
+            return Err(std::io::Error::other(
+                "The run lock changed during the snapshot",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn wait_reply(
+    run: Option<&str>,
+    check: Option<Value>,
+    mutant: Option<&str>,
+    unavailable: Option<&str>,
+) -> Value {
+    let mut instruction = String::from(
+        "A run operation may be queued or running. If a done call has not returned, wait for its reply. Do not start another done or dispatch work. Do not edit, commit, stash, revert or push changes until the operation returns. If its reply has already arrived, call next again.",
+    );
+    if check.is_none()
+        && let Some(unavailable) = unavailable
+    {
+        instruction.push_str(unavailable);
+    }
+    if let Some(file) = mutant {
+        instruction.push_str(&format!(
+            " A mutation journal names `{file}`. Leave it untouched and wait for done; it may restore the file."
+        ));
+    }
+    let mut reply = json!({"ok":true,"instruction":instruction});
+    if let Some(run) = run {
+        reply["run"] = json!(run);
+    }
+    if let Some(check) = check {
+        reply["step"] = check["step"].clone();
+        reply["runningCheck"] = check;
+    }
+    reply
+}
+
 impl Engine {
+    fn status_wait(
+        &self,
+        repo: &git::Repo,
+        st: &state::RunState,
+        session: &str,
+    ) -> Result<Value, Refusal> {
+        #[cfg(test)]
+        run_before_wait_writer_read();
+        let st = state::load_snapshot(&repo.common_dir, &st.run)?;
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let mut reply = self.status_snapshot(&st, repo, true);
+        if let Some(check) = crate::done_running::lock_busy(&dir)
+            .then(|| crate::done_running::running_check(&dir, now_millis()))
+            .flatten()
+        {
+            if let Some(step) = check["step"].as_str() {
+                let mutants = check["mutants"]["completed"]
+                    .as_u64()
+                    .zip(check["mutants"]["total"].as_u64());
+                let command = &check["command"];
+                let targets = command["progress"]["finished"]
+                    .as_u64()
+                    .zip(command["progress"]["started"].as_u64());
+                let elapsed_ms = check["elapsedMs"].as_u64().unwrap_or(0);
+                let label = crate::session_title::check_label(
+                    step,
+                    command["kind"].as_str(),
+                    mutants,
+                    targets,
+                    elapsed_ms,
+                );
+                self.add_checking_title(&mut reply, &st, repo, session, &label);
+            }
+            reply["instruction"] = json!(
+                "A done call is running. Wait for its reply. Do not start another done or edit, commit, stash, revert or push changes while it runs."
+            );
+            if let Some(file) = crate::done_running::applied_mutant(&dir) {
+                reply["liveMutant"] = json!({
+                    "file": file,
+                    "instruction": "A mutation journal names this file. Leave it untouched; do not edit, commit, stash, revert or push it. Wait for the running done to return.",
+                });
+            }
+            reply["runningCheck"] = check;
+        } else {
+            reply["instruction"] = json!(format!(
+                "A run operation may be holding the lock, but the check state is uncertain.{} Wait for any outstanding reply, then call status again.",
+                crate::done_running::unavailable_hint(&dir)
+            ));
+            if let Some(file) = crate::done_running::applied_mutant(&dir) {
+                reply["uncertainMutant"] = json!({
+                    "file": file,
+                    "instruction": "A mutation journal names this file. Leave it untouched; do not edit, commit, stash, revert or push it. Wait for the operation to finish, then check status.",
+                });
+            }
+        }
+        Ok(reply)
+    }
+
+    /// An adapter snapshot never writes, even if the run becomes free during this call.
+    fn adapter_status_snapshot(
+        &self,
+        repo: &git::Repo,
+        st: &state::RunState,
+        session: &str,
+    ) -> Result<Value, Refusal> {
+        let st = state::load_snapshot(&repo.common_dir, &st.run)?;
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        crate::eval::check_run(self.eval.as_ref(), repo, &st)?;
+        if let Some(mode) = &self.eval {
+            mode.check_privacy(repo, &st)?;
+        }
+        check_adoption(&dir, repo, &st, session)?;
+        // Opening read-only does not create the lock file. Keep the shared lock until after
+        // reading the marker, so an interrupted marker cannot be confused with a live one.
+        let lock_path = dir.join("state.lock");
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Permit read/write sharing, but prevent replacement while this handle is open.
+            options.share_mode(0x0000_0001 | 0x0000_0002);
+        }
+        let file = options
+            .open(&lock_path)
+            .map_err(|error| state_io(&dir, &error))?;
+        verify_snapshot_lock(&file, &lock_path).map_err(|error| state_io(&dir, &error))?;
+        match file.try_lock_shared() {
+            Ok(()) => self.adapter_status_locked(repo, &st, session, file),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                AFTER_STATUS_SNAPSHOT_BUSY.with(|slot| {
+                    if let Some(f) = slot.borrow_mut().take() {
+                        f();
+                    }
+                });
+                // The holder may have ended already. Try once more without waiting so an
+                // interrupted marker can be read safely, but never switch to a mutating path.
+                match file.try_lock_shared() {
+                    Ok(()) => self.adapter_status_locked(repo, &st, session, file),
+                    Err(std::fs::TryLockError::WouldBlock) => self.status_wait(repo, &st, session),
+                    Err(std::fs::TryLockError::Error(error)) => Err(state_io(&dir, &error)),
+                }
+            }
+            Err(std::fs::TryLockError::Error(error)) => Err(state_io(&dir, &error)),
+        }
+    }
+
+    /// `file` holds the shared run lock for this read-only snapshot.
+    fn adapter_status_locked(
+        &self,
+        repo: &git::Repo,
+        st: &state::RunState,
+        session: &str,
+        file: std::fs::File,
+    ) -> Result<Value, Refusal> {
+        use std::io::Read;
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        let lock_path = dir.join("state.lock");
+        let _lock = crate::file_lock::Held::new(file);
+        verify_snapshot_lock(_lock.file(), &lock_path).map_err(|error| state_io(&dir, &error))?;
+        let mut mark = Vec::with_capacity(10);
+        _lock
+            .file()
+            .take(10)
+            .read_to_end(&mut mark)
+            .map_err(|error| state_io(&dir, &error))?;
+        if mark == b"archiving\n" {
+            return Err(Refusal::new(
+                "run-busy",
+                "The run is being archived.",
+                "Wait for the archive to finish, then call status again.",
+            ));
+        }
+        let st = state::load_snapshot(&repo.common_dir, &st.run)?;
+        crate::eval::check_run(self.eval.as_ref(), repo, &st)?;
+        if let Some(mode) = &self.eval {
+            mode.check_privacy(repo, &st)?;
+        }
+        check_adoption(&dir, repo, &st, session)?;
+        let mut reply = self.status_snapshot(&st, repo, true);
+        if let Some(leftover) = crate::mutant_leftover::status(repo, &st, &dir) {
+            reply["mutantLeftover"] = leftover;
+        }
+        if let Some(marker) =
+            crate::done_running::interrupted(&dir).map_err(|error| state_io(&dir, &error))?
+        {
+            reply["interruptedCheck"] = interrupted_check(&marker);
+        }
+        verify_snapshot_lock(_lock.file(), &lock_path).map_err(|error| state_io(&dir, &error))?;
+        self.add_session_title(&mut reply, &st, repo, session, None);
+        Ok(reply)
+    }
+
+    fn view_wait(
+        &self,
+        op: &str,
+        repo: &git::Repo,
+        st: &state::RunState,
+        session: &str,
+    ) -> Result<Value, Refusal> {
+        if op == "status" {
+            self.status_wait(repo, st, session)
+        } else {
+            self.next_wait(repo, st, session)
+        }
+    }
+
+    fn next_wait(
+        &self,
+        repo: &git::Repo,
+        st: &state::RunState,
+        session: &str,
+    ) -> Result<Value, Refusal> {
+        #[cfg(test)]
+        run_before_wait_writer_read();
+        let st = state::load_snapshot(&repo.common_dir, &st.run)?;
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        crate::eval::check_run(self.eval.as_ref(), repo, &st)?;
+        if let Some(mode) = &self.eval {
+            mode.check_privacy(repo, &st)?;
+        }
+        check_adoption(&dir, repo, &st, session)?;
+        let mutant = crate::done_running::applied_mutant(&dir);
+        // Probe after the state and policy reads, not before them: an earlier live check may
+        // have ended and another operation may now hold the run lock.
+        let check = crate::done_running::lock_busy(&dir)
+            .then(|| crate::done_running::running_check(&dir, now_millis()))
+            .flatten();
+        Ok(wait_reply(
+            Some(&st.run),
+            check,
+            mutant.as_deref(),
+            Some(crate::done_running::unavailable_hint(&dir)),
+        ))
+    }
+
     pub(super) fn dispatch(
         &self,
         req: &Value,
@@ -81,7 +424,8 @@ impl Engine {
         // The chat stop is an op only for Claude Code's `adlc_next` tool. Every other route
         // stops a run as before (contract §8, "Stop in the chat under Claude Code").
         let chat_stop = op == crate::chat_approval::STOP_OP && self.claude_mcp;
-        if !OPS.contains(&op) && !chat_stop {
+        let snapshot_only = matches!(op, "next-snapshot" | "status-snapshot");
+        if !OPS.contains(&op) && !chat_stop && !snapshot_only {
             return Err(Refusal::new(
                 "unknown-op",
                 format!("`{op}` is not an op."),
@@ -114,6 +458,26 @@ impl Engine {
         }
         let repo = git::discover(&self.cwd)?;
         check_start_git_deadline(phased)?;
+        // The adapter uses a distinct op while its done is queued or running. An older core
+        // refuses the unknown op instead of accidentally dispatching work during that window.
+        if snapshot_only {
+            adapter::parse_harness(obj.get("harness"))?;
+            if !holds_explicit_run(&repo, &session, obj) {
+                state::with_nonblocking_run_locks(|| {
+                    check_pending_ancestor(&repo, &session, false)
+                })?;
+            }
+            return match self.locate(&repo, obj) {
+                Ok(st) if op == "status-snapshot" => {
+                    self.adapter_status_snapshot(&repo, &st, &session)
+                }
+                Ok(st) => self.next_wait(&repo, &st, &session),
+                Err(refusal) if op == "next-snapshot" && refusal.code == "no-run" => {
+                    Ok(wait_reply(None, None, None, None))
+                }
+                Err(refusal) => Err(refusal),
+            };
+        }
         // The question of where a request runs comes before any run exists.
         if op == "answer"
             && obj
@@ -144,7 +508,13 @@ impl Engine {
                 "start" | "next" | "done" | "answer" | "approve" | "status" | "why"
             )
         {
-            check_pending_ancestor(&repo, &session, op == "start")?;
+            if matches!(op, "status" | "next") {
+                state::with_nonblocking_run_locks(|| {
+                    check_pending_ancestor(&repo, &session, false)
+                })?;
+            } else {
+                check_pending_ancestor(&repo, &session, op == "start")?;
+            }
         }
         let (_start_lock, waited_for_start) = if op == "start"
             || (op == "answer"
@@ -225,7 +595,13 @@ impl Engine {
                 op,
                 "next" | "done" | "answer" | "approve" | "status" | "why"
             )
-            && crate::existing_work::pending::exists(&repo, &session)?
+            && if matches!(op, "status" | "next") {
+                state::with_nonblocking_run_locks(|| {
+                    crate::existing_work::pending::exists(&repo, &session)
+                })?
+            } else {
+                crate::existing_work::pending::exists(&repo, &session)?
+            }
         {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
@@ -234,7 +610,9 @@ impl Engine {
                 return Err(pending_existing_work_conflict());
             }
             if op == "next"
-                && let Some(reply) = crate::existing_work::pending::peek(&repo, &session)?
+                && let Some(reply) = state::with_nonblocking_run_locks(|| {
+                    crate::existing_work::pending::peek(&repo, &session)
+                })?
             {
                 return Ok(reply);
             }
@@ -343,13 +721,54 @@ impl Engine {
             }
             refusal
         })?;
+        // When `done-running.json` exists beside a busy lock, treat `next` and `status` as
+        // nonblocking waits before remote decisions, repairs, adoption, or a dispatch packet.
+        // Without a marker, another short operation holds the lock and ordinary reads wait.
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        if op == "next"
+            && crate::done_running::lock_busy_or_unknown(&dir)
+            && crate::done_running::has_active_marker(&dir)
+        {
+            return self.next_wait(&repo, &st, &session);
+        }
+        if op == "status"
+            && crate::done_running::lock_busy_or_unknown(&dir)
+            && crate::done_running::has_active_marker(&dir)
+        {
+            return self.status_wait(&repo, &st, &session);
+        }
         // A reopen that stopped after its statement was signed completes first, from the
         // statement's round evidence (contract §6).
-        let st = if matches!(op, "next" | "done" | "status")
+        let view = matches!(op, "next" | "status");
+        #[cfg(test)]
+        if view {
+            BEFORE_VIEW_PRELOCK.with(|slot| {
+                if let Some(f) = slot.borrow_mut().take() {
+                    f();
+                }
+            });
+        }
+        let recovered = if matches!(op, "next" | "done" | "status")
             && self.eval.is_none()
             && st.status == state::RunStatus::Finished
-            && crate::reopen::recover(&repo, &st.run, &self.table)?
         {
+            let recover = || crate::reopen::recover(&repo, &st.run, &self.table);
+            let result = if view {
+                state::with_nonblocking_run_locks(recover)
+            } else {
+                recover()
+            };
+            match result {
+                Ok(recovered) => recovered,
+                Err(error) if view && error.code == "run-busy" => {
+                    return self.view_wait(op, &repo, &st, &session);
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            false
+        };
+        let st = if recovered {
             state::load(&repo.common_dir, &st.run)?
         } else {
             st
@@ -378,16 +797,28 @@ impl Engine {
         }
         // An owner's signed decision from another machine acts before the run lock is
         // taken here, because it takes the lock itself (contract §7.2, "Remote decisions").
-        if matches!(op, "next" | "done" | "status")
-            && self.eval.is_none()
-            && crate::remote_decision::pickup(self, &repo, &st)
-        {
-            return Ok(json!({
-                "ok": true,
-                "run": st.run,
-                "status": "archived",
-                "text": "The owner's signed remote decision archived this run. Start new work only when the owner asks.",
-            }));
+        if matches!(op, "next" | "done" | "status") && self.eval.is_none() {
+            let pickup = || crate::remote_decision::pickup(self, &repo, &st);
+            let result = if view {
+                state::with_nonblocking_run_locks(pickup)
+            } else {
+                pickup()
+            };
+            match result {
+                Ok(true) => {
+                    return Ok(json!({
+                        "ok": true,
+                        "run": st.run,
+                        "status": "archived",
+                        "text": "The owner's signed remote decision archived this run. Start new work only when the owner asks.",
+                    }));
+                }
+                Ok(false) => {}
+                Err(error) if view && error.code == "run-busy" => {
+                    return self.view_wait(op, &repo, &st, &session);
+                }
+                Err(error) => return Err(error),
+            }
         }
         // These operations may call a model, the advisory database or GitHub, so the route
         // variables must be those of run start. Status and stop stay open.
@@ -407,13 +838,35 @@ impl Engine {
             if let Err(refusal) = crate::routes::check_run(&st.run, st.routes.as_ref(), &now) {
                 // Keep a digest-only route notice and any eligible owner re-pin offer.
                 if self.eval.is_none() {
-                    crate::repin::record_route_change(&repo, &st.run, &now);
+                    let record = || crate::repin::record_route_change(&repo, &st.run, &now);
+                    let result = if view {
+                        state::with_nonblocking_run_locks(record)
+                    } else {
+                        record()
+                    };
+                    if let Err(error) = result {
+                        if view && error.code == "run-busy" {
+                            return self.view_wait(op, &repo, &st, &session);
+                        }
+                        return Err(error);
+                    }
                 }
                 return Err(refusal);
             } else if self.eval.is_none()
                 && (st.routes_pending.is_some() || st.route_change.is_some())
             {
-                crate::repin::clear_restored(&repo, &st.run, &now);
+                let clear = || crate::repin::clear_restored(&repo, &st.run, &now);
+                let result = if view {
+                    state::with_nonblocking_run_locks(clear)
+                } else {
+                    clear()
+                };
+                if let Err(error) = result {
+                    if view && error.code == "run-busy" {
+                        return self.view_wait(op, &repo, &st, &session);
+                    }
+                    return Err(error);
+                }
             }
         }
         if op == "approve" {
@@ -491,25 +944,6 @@ impl Engine {
             })();
             return log_relay_approval(&dir, req, result);
         }
-        // A `done` holds the run lock for its whole check, which can take many minutes. A
-        // `status` then reads without the lock, writes nothing and names what the check
-        // runs (contract §7.2, "`status`: a running check").
-        if op == "status"
-            && crate::done_running::lock_busy(&dir)
-            && let Some(check) = crate::done_running::running_check(&dir, now_millis())
-        {
-            let mut reply = self.status(&st, &repo);
-            if let Some(step) = check["step"].as_str() {
-                let mutants = check["mutants"]["completed"]
-                    .as_u64()
-                    .zip(check["mutants"]["total"].as_u64());
-                let elapsed_ms = check["elapsedMs"].as_u64().unwrap_or(0);
-                let label = crate::session_title::check_label(step, mutants, elapsed_ms);
-                self.add_checking_title(&mut reply, &st, &repo, &session, &label);
-            }
-            reply["runningCheck"] = check;
-            return Ok(reply);
-        }
         // A typed chat answer that waits for the harness judge settles first, with the judge's
         // reply in this `done`. Signing takes the run lock itself (contract §7.1, "Other typed
         // answers go to the judge").
@@ -524,20 +958,41 @@ impl Engine {
         {
             return reply;
         }
-        let _lock = timing::phase("lock", || state::lock(&dir))?;
+        let _lock = if matches!(op, "status" | "next") {
+            #[cfg(test)]
+            BEFORE_VIEW_LOCK.with(|slot| {
+                if let Some(f) = slot.borrow_mut().take() {
+                    f();
+                }
+            });
+            match timing::phase("lock", || state::try_lock(&dir)) {
+                Ok(lock) => lock,
+                Err(error)
+                    if error.code == "run-busy" && crate::done_running::has_active_marker(&dir) =>
+                {
+                    return if op == "status" {
+                        self.status_wait(&repo, &st, &session)
+                    } else {
+                        self.next_wait(&repo, &st, &session)
+                    };
+                }
+                Err(error) if error.code == "run-busy" => {
+                    timing::phase("lock", || state::lock(&dir))?
+                }
+                Err(error) => return Err(error),
+            }
+        } else {
+            timing::phase("lock", || state::lock(&dir))?
+        };
         // Refusals from here until persist() still reach the log, without saving state.
         let logged = |refusal: Refusal| log_refused_before_save(&dir, req, refusal);
         let mut st = state::load(&repo.common_dir, &st.run).map_err(logged)?;
-        // This call holds the run lock, so a `done` marker beside it is stale. A `done` marks
-        // itself until it returns, so a stop hook does not wait for it (contract §8).
-        crate::done_running::clear_stale(&dir);
-        let _done_running = (op == "done").then(|| {
-            crate::done_running::Marker::begin(
-                &dir,
-                &session,
-                self.open_step(&st, &repo).map(|step| step.id),
-            )
-        });
+        // This call holds the run lock, so a `done` marker beside it is stale. Keep its
+        // uncertain result until a valid retry reaches its check.
+        crate::done_running::clear_stale(&dir).map_err(|error| logged(state_io(&dir, &error)))?;
+        let interrupted = crate::done_running::interrupted(&dir)
+            .map_err(|error| logged(state_io(&dir, &error)))?;
+        let mut done_running = None;
         crate::eval::check_run(self.eval.as_ref(), &repo, &st).map_err(logged)?;
         if matches!(op, "next" | "done" | "answer")
             && let Some(mode) = &self.eval
@@ -551,36 +1006,7 @@ impl Engine {
             mode.check_gateway(&repo, &st).map_err(logged)?;
         }
         if matches!(op, "next" | "done" | "answer") {
-            let policy = crate::adoption::Policy::load(&dir).map_err(logged)?;
-            if policy
-                .blocks_session(&repo.common_dir, &st, &session)
-                .map_err(logged)?
-            {
-                if st.status != RunStatus::Open {
-                    return Err(logged(Refusal::new(
-                        "run-closed",
-                        format!("Run {} is no longer open.", st.run),
-                        "Call start again for the new work.",
-                    )));
-                }
-                let next = if st.eval {
-                    "Continue in the eval run's holder session, or stop the eval and start it again."
-                        .to_string()
-                } else {
-                    format!(
-                        "Ask the owner whether to resume {}. Request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor.",
-                        st.run
-                    )
-                };
-                return Err(logged(Refusal::new(
-                    "resume-confirmation-required",
-                    format!(
-                        "A session in this session tree tried to start different work while run {} was open.",
-                        st.run
-                    ),
-                    next,
-                )));
-            }
+            check_adoption(&dir, &repo, &st, &session).map_err(logged)?;
         }
         if op == "answer"
             && obj
@@ -717,6 +1143,11 @@ impl Engine {
             st.include_session(&repo.common_dir, &session);
             st.session.clone_from(&session);
         }
+        // Do not build a normal packet while an interrupted check left a mutant. Packet
+        // construction can itself prepare reviewer dispatches before adding the warning.
+        let interrupted_mutant = (op == "next" && interrupted.is_some())
+            .then(|| crate::mutant_leftover::packet(&repo, &st, &dir))
+            .flatten();
         // A schema 2 approval covers nothing in an open run (contract §4).
         let reopened = matches!(op, "next" | "done" | "status")
             && crate::signals::reopen_for_schema_2_approval(&repo, &mut st, &self.table)
@@ -725,6 +1156,7 @@ impl Engine {
             self.probe(&mut st, &repo);
         }
         let refresh_approval = matches!(op, "next" | "done")
+            && interrupted_mutant.is_none()
             && !st
                 .questions
                 .iter()
@@ -750,13 +1182,50 @@ impl Engine {
         // An approval reply that never reached the agent then cannot leave the run asking the
         // owner again (contract §7.1, "Plan approval in the chat").
         let closes_approval = op == "next"
+            && interrupted.is_none()
             && refresh_approval
             && approval_hygiene.is_none()
             && self.plan_approval_signed(&st, &repo)
             && Self::run_refs_published(&st, &repo);
         timing::step(self.open_step(&st, &repo).map(|step| step.id));
         let previous_eval_notice = self.eval.as_ref().map(|_| crate::eval::notice(&st));
+        // Pre-check refusals are known outcomes, not interrupted checks. Publish only after
+        // those checks and still before any step check can run.
+        if op == "done" && interrupted.is_none() {
+            let step = self.open_step(&st, &repo).map(|step| step.id);
+            done_running = Some(
+                crate::done_running::Marker::begin_call(
+                    &dir,
+                    &session,
+                    step,
+                    crate::done_running::call_id(obj.get("checkCallId")),
+                    step.map(|_| st.open),
+                )
+                .map_err(|error| logged(state_io(&dir, &error)))?,
+            );
+        }
         let result = match op {
+            "next" if interrupted_mutant.is_some() => {
+                let (leftover, warning) = interrupted_mutant.as_ref().expect("checked above");
+                let mut instruction = warning.clone();
+                if !st.questions.is_empty() {
+                    instruction.push_str(" If the run waits for the owner, show the open questions and submit the reply before retrying done.");
+                }
+                Ok(json!({
+                    "ok": true,
+                    "run": st.run,
+                    "folder": st.folder(),
+                    "handle": st.handle(),
+                    "step": self.open_step(&st, &repo).map(|step| step.id),
+                    "position": self.position(&st, &repo),
+                    "waitingFor": st.waiting_for,
+                    "questions": st.questions,
+                    "mayWrite": [],
+                    "dispatch": null,
+                    "mutantLeftover": leftover,
+                    "instruction": instruction,
+                }))
+            }
             "next" if approval_hygiene.is_some() => Err(approval_hygiene.expect("checked above")),
             "done" if approval_hygiene.is_some() => {
                 let refusal = approval_hygiene.expect("checked above");
@@ -796,7 +1265,25 @@ impl Engine {
                 }) {
                     self.settle_express(&mut st, &repo).and_then(|settled| {
                         if settled {
-                            self.done(&mut st, &repo, &Map::new(), announce, false)
+                            if interrupted.is_some() {
+                                let mut retry = Map::new();
+                                if let Some(step) = obj.get("step") {
+                                    retry.insert("step".into(), step.clone());
+                                }
+                                if let Some(call) = obj.get("checkCallId") {
+                                    retry.insert("checkCallId".into(), call.clone());
+                                }
+                                self.done_retry(
+                                    &mut st,
+                                    &repo,
+                                    &retry,
+                                    announce,
+                                    false,
+                                    &mut done_running,
+                                )
+                            } else {
+                                self.done(&mut st, &repo, &Map::new(), announce, false)
+                            }
                         } else {
                             self.packet(&st, &repo)
                         }
@@ -804,6 +1291,9 @@ impl Engine {
                 } else {
                     self.packet(&st, &repo)
                 }
+            }
+            "done" if interrupted.is_some() => {
+                self.done_retry(&mut st, &repo, obj, announce, true, &mut done_running)
             }
             "done" => self.done(&mut st, &repo, obj, announce, true),
             "answer"
@@ -850,7 +1340,7 @@ impl Engine {
             )
         });
         let (settled, settle_error) = match &self.eval {
-            _ if judge_timeout || hygiene_refusal => (false, None),
+            _ if judge_timeout || hygiene_refusal || interrupted_mutant.is_some() => (false, None),
             Some(mode) => self.settle_eval_reporting(&repo, &mut st, mode, after_done.as_ref()),
             None => (false, None),
         };
@@ -862,6 +1352,7 @@ impl Engine {
                 .as_ref()
                 .is_err_and(|refusal| refusal.code == "waiting-for-owner");
         let (policy_settled, unrecorded) = if self.eval.is_none()
+            && interrupted_mutant.is_none()
             && !(judge_timeout || hygiene_refusal)
             && (result.is_ok() || waiting_done)
         {
@@ -892,9 +1383,12 @@ impl Engine {
             st.counted_refusal = None;
         }
         // The answer's Git commit cannot roll back with a failed packet.
-        let committed_test_answer = crate::test_command::pending(&original)
+        let committed_test_answer = (crate::test_command::pending(&original)
             && crate::test_command::answered(&st)
-            && !crate::test_command::pending(&st);
+            && !crate::test_command::pending(&st))
+            || (crate::test_scopes::pending(&original)
+                && crate::test_scopes::answered(&st)
+                && !crate::test_scopes::pending(&st));
         if !settled
             && !policy_settled
             && !committed_test_answer
@@ -929,6 +1423,9 @@ impl Engine {
             }
             adopted = None;
         }
+        let uncertain_io = result
+            .as_ref()
+            .is_err_and(|error| error.code.ends_with("-io"));
         let original_notice = result
             .as_ref()
             .ok()
@@ -954,6 +1451,16 @@ impl Engine {
             Ok(reply) => reply,
             Err(refusal) => refusal.to_json(),
         };
+        if matches!(op, "status" | "next")
+            && let Some(marker) = &interrupted
+        {
+            reply["interruptedCheck"] = interrupted_check(marker);
+            if op == "next"
+                && let Some(instruction) = reply["instruction"].as_str()
+            {
+                reply["instruction"] = json!(format!("{INTERRUPTED_INSTRUCTION} {instruction}"));
+            }
+        }
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
         }
@@ -975,6 +1482,14 @@ impl Engine {
             crate::approve::tell_approval(&dir, &mut reply);
         }
         notifications.persist(&repo, &dir, &mut st, req, &mut reply, adopted)?;
+        if !uncertain_io
+            && !reply["refusal"]["code"]
+                .as_str()
+                .is_some_and(|code| code.ends_with("-io"))
+            && let Some(marker) = &mut done_running
+        {
+            marker.complete();
+        }
         if was_open && st.status == RunStatus::Stopped {
             crate::decision_record::after_stop(&repo, &mut st);
         }

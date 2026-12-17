@@ -16,6 +16,16 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_VIEW_DECISION_LOCK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn before_view_decision_lock(f: impl FnOnce() + 'static) {
+    BEFORE_VIEW_DECISION_LOCK.with(|slot| *slot.borrow_mut() = Some(Box::new(f)));
+}
+
 /// The file in the run folder that lists every decision ref the core checked.
 const FILE: &str = "remote.json";
 
@@ -298,7 +308,11 @@ fn notice(value: Value) {
 /// Fetches the run's unseen decisions from origin, checks each against the run base's
 /// keys and the run, and acts on those that hold. Returns true when a decision archived
 /// the run. Network and read failures add a notice and change nothing.
-pub(crate) fn pickup(engine: &crate::engine::Engine, repo: &Repo, st: &RunState) -> bool {
+pub(crate) fn pickup(
+    engine: &crate::engine::Engine,
+    repo: &Repo,
+    st: &RunState,
+) -> Result<bool, Refusal> {
     pickup_with(engine, repo, st, &crate::reopen::github_snapshot)
 }
 
@@ -308,7 +322,7 @@ pub(crate) fn pickup_with(
     repo: &Repo,
     st: &RunState,
     snapshot: crate::reopen::Snapshot<'_>,
-) -> bool {
+) -> Result<bool, Refusal> {
     // A finished run waits for the owner's archive or feedback round.
     let waits = match st.status {
         // A run whose routes changed waits for the owner's re-pin.
@@ -322,12 +336,12 @@ pub(crate) fn pickup_with(
         || chat_approval(st)
         || !crate::publication::has_origin(repo).unwrap_or(false)
     {
-        return false;
+        return Ok(false);
     }
     let listed = match adlc_evidence::list_remote_decisions(&repo.top, &st.run) {
         Ok(Some(listed)) => listed,
         // Origin is out of reach: the run goes on, and the next call tries again.
-        Ok(None) | Err(_) => return false,
+        Ok(None) | Err(_) => return Ok(false),
     };
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let seen = match Seen::load(&dir) {
@@ -336,7 +350,7 @@ pub(crate) fn pickup_with(
             notice(
                 json!({"outcome":error.code,"reason":format!("{} {}", error.message, error.next)}),
             );
-            return false;
+            return Ok(false);
         }
     };
     let mut unseen: Vec<_> = listed
@@ -350,20 +364,68 @@ pub(crate) fn pickup_with(
     unseen.dedup_by(|a, b| a.name == b.name && a.oid == b.oid);
     unseen.truncate(remote::MAX_UNSEEN);
     if unseen.is_empty() {
-        return false;
+        return Ok(false);
     }
+    // Fetch changes local decision refs. A read request must not start that write while a
+    // done holds the run. Hold the nonblocking run lock through the fetch only.
+    let fetch_lock = if state::nonblocking_run_locks() {
+        Some(state::try_lock(&dir)?)
+    } else {
+        None
+    };
     match adlc_evidence::fetch_remote_decisions(&repo.top, &st.run, &unseen) {
         Ok(true) => {}
-        Ok(false) | Err(_) => return false,
+        Ok(false) | Err(_) => return Ok(false),
     }
+    drop(fetch_lock);
     for listed in unseen {
+        #[cfg(test)]
+        if state::nonblocking_run_locks() {
+            BEFORE_VIEW_DECISION_LOCK.with(|slot| {
+                if let Some(f) = slot.borrow_mut().take() {
+                    f();
+                }
+            });
+        }
         // One time for the decision's checks, the statement it signs and the log.
         let at = adlc_evidence::timestamp();
-        let (id, result) = check_one(engine, repo, &st.run, &listed, snapshot, &at);
+        // Validate against a stable run. A nested action borrows this guard. Only archive
+        // releases it before moving the run folder, then takes its own nonblocking lock.
+        let mut guard = if state::nonblocking_run_locks() {
+            Some(state::try_lock(&dir)?)
+        } else {
+            None
+        };
+        let token = guard
+            .as_ref()
+            .map(|lock| state::borrow_run_lock(&dir, lock));
+        let (id, result) = if let Some(token) = token {
+            state::with_borrowed_run_lock(token, || {
+                check_one(engine, repo, &st.run, &listed, snapshot, &at, &mut guard)
+            })
+        } else {
+            check_one(engine, repo, &st.run, &listed, snapshot, &at, &mut guard)
+        };
+        if state::nonblocking_run_locks()
+            && let Err((code, reason)) = &result
+            && matches!(*code, "run-busy" | "state-io")
+        {
+            return Err(Refusal::new(
+                code,
+                reason.clone(),
+                "Wait for the running operation or repair the run state, then retry status or next.",
+            ));
+        }
         let (action, outcome, reason, archived) = match &result {
             Ok((action, archived)) => (Some(*action), "applied", None, *archived),
             Err((code, reason)) => (None, *code, Some(reason.clone()), false),
         };
+        // Archive released our validation guard. Do not record a refusal or mark a decision
+        // seen while another done has since taken the run.
+        if !archived && state::nonblocking_run_locks() && guard.is_none() {
+            guard = Some(state::try_lock(&dir)?);
+        }
+        let _guard = guard;
         let event = json!({
             "ts": crate::engine::now_millis(),
             "event": "remote-decision",
@@ -381,7 +443,7 @@ pub(crate) fn pickup_with(
         notice(entry);
         if archived {
             // The run folder moved; the archive log holds the decision.
-            return true;
+            return Ok(true);
         }
         let _ = state::append_log(&dir, &event);
         // A decision from a machine whose clock runs ahead holds later: check it again.
@@ -402,7 +464,7 @@ pub(crate) fn pickup_with(
             );
         }
     }
-    false
+    Ok(false)
 }
 
 /// Whether the run's harness lets the owner approve in the chat. Such a run does not
@@ -424,6 +486,7 @@ fn check_one(
     listed: &adlc_evidence::ListedDecision,
     snapshot: crate::reopen::Snapshot<'_>,
     at: &str,
+    guard: &mut Option<state::RunLock>,
 ) -> (Option<String>, Checked) {
     let invalid = |reason: String| Err((Refused::Invalid.as_str(), reason));
     if !adlc_evidence::valid_remote_decision_name(&listed.name) {
@@ -475,7 +538,9 @@ fn check_one(
             ),
         );
     }
-    let result = apply(engine, repo, run, &id, &bytes, &signature, snapshot, at);
+    let result = apply(
+        engine, repo, run, &id, &bytes, &signature, snapshot, at, guard,
+    );
     (Some(id), result)
 }
 
@@ -504,6 +569,7 @@ fn apply(
     signature: &[u8],
     snapshot: crate::reopen::Snapshot<'_>,
     at: &str,
+    guard: &mut Option<state::RunLock>,
 ) -> Checked {
     let table = &engine.table;
     let refused = |why: Refused, reason: String| Err((why.as_str(), reason));
@@ -642,17 +708,42 @@ fn apply(
             "The owner signed this approval before the run moved onto a newer base. Sign a new approval for the plan on that base.".into(),
         );
     }
+    // Refusals based on the run's current state are decided while the validation guard
+    // still holds it. They must not consume a decision against a concurrent done's state.
+    if decision.action == Action::Stop && st.status != RunStatus::Open {
+        return refused(
+            Refused::Action,
+            "The run is not open, so there is nothing to stop.".into(),
+        );
+    }
+    if decision.action == Action::Archive && st.status == RunStatus::Open {
+        return refused(
+            Refused::Action,
+            "An open run cannot be archived. Sign a stop first, then an archive.".into(),
+        );
+    }
+    if decision.action == Action::Reopen && st.status != RunStatus::Finished {
+        return refused(
+            Refused::Action,
+            "The run is not finished, so there is no feedback round to open.".into(),
+        );
+    }
+    if decision.action == Action::Approve
+        && let Some(key) = &decision.signer
+        && crate::run_signer::public_key(repo, run).as_ref() != Some(key)
+    {
+        return refused(
+            Refused::Signer,
+            "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval after the agent calls next: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.".into(),
+        );
+    }
+    // Archive owns the lock it moves; holding an outer handle would prevent the move on
+    // Windows. Its own nonblocking lock rechecks the run before any archive write.
+    if decision.action == Action::Archive {
+        drop(guard.take());
+    }
     match decision.action {
         Action::Approve => {
-            // A delegation is for the key that signs this run's statements, or for none.
-            if let Some(key) = &decision.signer
-                && crate::run_signer::public_key(repo, run).as_ref() != Some(key)
-            {
-                return refused(
-                    Refused::Signer,
-                    "The decision delegates a signer key that is not this run's signer key, so nothing was signed. Ask the owner to sign a new approval after the agent calls next: on the core's remote-decision page in an OpenCode chat on their own clone, or with adlc-next approve --remote.".into(),
-                );
-            }
             let record = record(id, bytes, signature)?;
             let record = serde_json::to_vec(&record).expect("remote record");
             struct Accept;
@@ -714,12 +805,6 @@ fn apply(
         .map(|_| (Action::Repin, false))
         .map_err(|error| (error.code, format!("{} {}", error.message, error.next))),
         Action::Stop => {
-            if st.status != RunStatus::Open {
-                return refused(
-                    Refused::Action,
-                    "The run is not open, so there is nothing to stop.".into(),
-                );
-            }
             let dir = state::run_dir(&repo.common_dir, run);
             crate::stop::stop_confirmed(
                 repo,
@@ -731,17 +816,9 @@ fn apply(
             .map(|_| (Action::Stop, false))
             .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
-        Action::Archive => {
-            if st.status == RunStatus::Open {
-                return refused(
-                    Refused::Action,
-                    "An open run cannot be archived. Sign a stop first, then an archive.".into(),
-                );
-            }
-            crate::confirm::archive_remote(repo, run, id)
-                .map(|_| (Action::Archive, true))
-                .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
-        }
+        Action::Archive => crate::confirm::archive_remote(repo, run, id)
+            .map(|_| (Action::Archive, true))
+            .map_err(|error| (error.code, format!("{} {}", error.message, error.next))),
         Action::Answer => {
             let question = decision.question.as_str();
             let generation = decision.generation.as_deref().unwrap_or_default();
@@ -782,12 +859,6 @@ fn apply(
                 .map_err(|error| (error.code, format!("{} {}", error.message, error.next)))
         }
         Action::Reopen => {
-            if st.status != RunStatus::Finished {
-                return refused(
-                    Refused::Action,
-                    "The run is not finished, so there is no feedback round to open.".into(),
-                );
-            }
             let record =
                 serde_json::to_value(record(id, bytes, signature)?).expect("remote record");
             let items = decision.items.clone().unwrap_or_default();

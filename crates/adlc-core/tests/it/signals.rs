@@ -1138,7 +1138,13 @@ fn done_restores_a_leftover_mutant_before_the_clean_tree_check() {
     std::fs::write(r.repo.join("README.md"), original).unwrap();
     r.commit_all();
     let state = kill_mid_mutant(&r, id, original, b"Mutant docs\n", b"Mutant docs\n");
+    std::fs::write(
+        state.parent().unwrap().join("done-running.json"),
+        json!({"session":"s-1","step":"minimal","pid":1,"startedAt":1}).to_string(),
+    )
+    .unwrap();
     let packet = r.call(&["next"]);
+    assert_eq!(packet["interruptedCheck"]["step"], "minimal", "{packet}");
     assert_eq!(packet["mutantLeftover"]["file"], "README.md", "{packet}");
     assert_eq!(packet["mutantLeftover"]["state"], "mutant", "{packet}");
     let done = r.call(&["done"]);
@@ -1147,6 +1153,13 @@ fn done_restores_a_leftover_mutant_before_the_clean_tree_check() {
     assert_eq!(std::fs::read(r.repo.join("README.md")).unwrap(), original);
     assert!(!state.join("restore.json").exists());
     assert!(!state.join("restore.bin").exists());
+    assert!(
+        !state
+            .parent()
+            .unwrap()
+            .join("done-interrupted.json")
+            .exists()
+    );
     assert_eq!(r.chain(id).len(), 1);
 }
 
@@ -1165,6 +1178,11 @@ fn done_refuses_a_leftover_mutant_after_a_later_edit_and_keeps_the_file() {
     r.commit_all();
     let edited = b"Mutant docs\nA later edit by the owner.\n";
     let state = kill_mid_mutant(&r, id, original, b"Mutant docs\n", edited);
+    std::fs::write(
+        state.parent().unwrap().join("done-running.json"),
+        json!({"session":"s-1","step":"minimal","pid":1,"startedAt":1}).to_string(),
+    )
+    .unwrap();
     let done = r.call(&["done"]);
     assert_eq!(done["refusal"]["code"], "mutant-leftover", "{done}");
     assert_eq!(done["refusal"]["audience"], "owner", "{done}");
@@ -1178,6 +1196,7 @@ fn done_refuses_a_leftover_mutant_after_a_later_edit_and_keeps_the_file() {
     assert!(state.join("restore.bin").exists());
     assert!(r.chain(id).is_empty());
     let packet = r.call(&["next"]);
+    assert_eq!(packet["interruptedCheck"]["step"], "minimal", "{packet}");
     assert_eq!(packet["mutantLeftover"]["state"], "changed", "{packet}");
     let instruction = packet["instruction"].as_str().unwrap();
     assert!(!instruction.contains("Commit or remove"), "{packet}");

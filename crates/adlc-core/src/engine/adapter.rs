@@ -1,7 +1,14 @@
 //! Adapter requests and capability names (contract 8).
 use super::*;
 
-pub const ADAPTER_OPS: [&str; 4] = ["command", "turn-ended", "usage", "session-reverted"];
+pub const ADAPTER_OPS: [&str; 6] = [
+    "command",
+    "turn-ended",
+    "usage",
+    "session-reverted",
+    "next-snapshot",
+    "status-snapshot",
+];
 pub const NUDGE_LIMIT: u32 = 3;
 /// Silent turn ends at a review-like step after its nudges are spent, before
 /// the owner handover opens. A verifier is not tracked, so this bounds the
@@ -1189,21 +1196,40 @@ impl Engine {
             ));
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        let _lock = state::lock(&dir)?;
-        if let Some(parent) = parent {
-            state::record_parent(&repo.common_dir, session, parent)
-                .map_err(|e| state_io(&state::sessions_dir(&repo.common_dir), &e))?;
-        }
-        let reply = crate::run_usage::record(&dir, &Value::Object(obj.clone()))?;
+        // Every report goes through the run's inbox, so a report never waits for the run lock
+        // and a later `done` applies it before its check (contract §8, "Usage reports").
+        // A folder that an archive moves refuses before anything is written into it.
+        let lock = state::try_lock_unless_held(&dir)?;
+        let received = now_millis();
+        let offer = crate::dispatch_state::snapshot(&dir).map(|record| record.offer());
+        let id = crate::run_usage::enqueue(
+            &dir,
+            &st.run,
+            session,
+            parent,
+            offer,
+            received,
+            &Value::Object(obj.clone()),
+        )?;
         // #613: a background dispatch reports its child at once. Bind it so the
         // holder's turn end, which can come before the child's first tool call,
-        // does not drop the in-flight record.
-        if let Some(parent) = parent
+        // does not drop the in-flight record. The dispatch record has its own lock.
+        if let (Some(parent), Some(offer)) = (parent, offer)
             && obj.get("dispatch").is_some_and(Value::is_object)
         {
-            let _ = crate::dispatch_state::record_start(&dir, session, Some(parent), "");
+            let _ = crate::dispatch_state::record_child_of_offer(
+                &dir, session, parent, offer, received,
+            );
         }
-        Ok(reply)
+        let pending = json!({"ok":true,"pending":true,"reportId":id});
+        let Some(_lock) = lock else {
+            return Ok(pending);
+        };
+        // A drain that fails keeps the report saved; `done` names the failure.
+        match crate::run_usage::drain(&repo.common_dir, &dir, &st.run) {
+            Ok(mut outcomes) => outcomes.remove(&id).unwrap_or(Ok(pending)),
+            Err(_) => Ok(pending),
+        }
     }
 
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
@@ -1272,9 +1298,8 @@ impl Engine {
             return Ok(silent);
         };
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        // `done` holds the run lock while it works. A busy lock with a `done` marker is a
-        // running done: `turn-ended` does not wait for the lock and spends no reminder.
-        // Only the Claude Code stop hook gets the wait nudge (contract §8).
+        // `turn-ended` never waits behind a busy run. It names a running done only when
+        // the marker's own liveness is proven. Only the Claude Code hook gets a wait nudge.
         let claude_code = obj.get("harness").and_then(Value::as_str) == Some("claude-code");
         let taken = match state::try_lock(&dir) {
             Ok(lock) => Some(lock),
@@ -1299,27 +1324,42 @@ impl Engine {
                 json!({"ok":true,"nudge":crate::done_running::nudge(&step, mutant.as_deref())}),
             );
         }
-        // A busy lock on a run of another branch belongs to a sibling worktree. A non-Claude
-        // turn-ended arriving in this worktree must not block waiting on another worktree's lock.
-        if !claude_code
-            && taken.is_none()
-            && matches!(
-                (repo.branch.as_deref(), st.branch.as_deref()),
-                (Some(here), Some(run)) if here != run
-            )
-        {
-            return Ok(silent);
-        }
+        // A busy lock with a `done-running.json` marker belongs to a `done` call (live or
+        // uncertain). Never wait behind it. A busy lock on a run of another branch belongs to
+        // a sibling worktree, so a non-Claude turn-ended also returns silent. Any other busy
+        // lock belongs to a short operation (such as adoption): wait and reload state.
         let _lock = match taken {
             Some(lock) => lock,
+            None if crate::done_running::has_active_marker(&dir) => {
+                record_dispatch_turn_end();
+                if claude_code
+                    && st.session == session
+                    && obj.get("stopHookActive").and_then(Value::as_bool) != Some(true)
+                {
+                    return Ok(
+                        json!({"ok":true,"nudge":"A run operation is busy, but the check state is uncertain. Wait for its reply or completion. Do not start another done or dispatch work, and do not edit, commit, stash, revert or push changes. After it finishes, call status."}),
+                    );
+                }
+                return Ok(silent);
+            }
+            None if !claude_code
+                && matches!(
+                    (repo.branch.as_deref(), st.branch.as_deref()),
+                    (Some(here), Some(run)) if here != run
+                ) =>
+            {
+                return Ok(silent);
+            }
             None => match state::lock(&dir) {
                 Ok(lock) => lock,
                 Err(_) if !dir.exists() => return Ok(silent),
                 Err(error) => return Err(error),
             },
         };
-        // This call holds the run lock, so a `done` marker beside it is stale.
-        crate::done_running::clear_stale(&dir);
+        // This call holds the run lock, so a `done` marker beside it is stale. Keep it for
+        // status and next, and refuse an unreadable marker rather than treating it as absent.
+        crate::done_running::clear_stale(&dir).map_err(|error| state_io(&dir, &error))?;
+        crate::done_running::interrupted(&dir).map_err(|error| state_io(&dir, &error))?;
         let Ok(mut st) = state::load(&repo.common_dir, &st.run) else {
             record_dispatch_turn_end();
             return Ok(silent);
@@ -1995,6 +2035,178 @@ mod done_running_tests {
         (top, engine, dir, run)
     }
 
+    fn append_fixture_pass(top: &Path, run: &str, step: &str) {
+        let digest = adlc_evidence::subject(top, "HEAD", None).unwrap();
+        let statement = adlc_evidence::Statement {
+            _type: adlc_evidence::STATEMENT_TYPE.into(),
+            predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+            subject: vec![adlc_evidence::Subject {
+                name: "change".into(),
+                digest,
+            }],
+            predicate: adlc_evidence::Predicate {
+                ticket: run.into(),
+                step: step.into(),
+                eval: false,
+                result: adlc_evidence::StepResult::Pass,
+                signals: vec![],
+                reviewers: vec![],
+                missing_capabilities: vec![],
+                evidence: vec![],
+                tool: adlc_evidence::Tool {
+                    version: "fixture".into(),
+                    policy: None,
+                },
+                previous: None,
+                time: adlc_evidence::timestamp(),
+            },
+        };
+        adlc_evidence::append_local(top, run, statement, &adlc_evidence::Signer::Unsigned).unwrap();
+    }
+
+    fn evidence_crash_check(ctx: &crate::steps::CheckCtx) -> crate::steps::Outcome {
+        if ctx.on_done {
+            let attempts = ctx.state_dir.join("evidence-check-attempts");
+            let count = std::fs::read_to_string(&attempts)
+                .ok()
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0);
+            std::fs::write(&attempts, (count + 1).to_string()).unwrap();
+            if std::env::var_os("ADLC_TEST_INTERRUPTED_EVIDENCE_TOP").is_none() {
+                return crate::steps::Outcome::NotReady {
+                    message: "The interrupted check ran again.".into(),
+                    next: "Inspect the recorded pass.".into(),
+                };
+            }
+            let digest = adlc_evidence::subject(ctx.top, "HEAD", None).unwrap();
+            let statement = adlc_evidence::Statement {
+                _type: adlc_evidence::STATEMENT_TYPE.into(),
+                predicate_type: adlc_evidence::PREDICATE_TYPE.into(),
+                subject: vec![adlc_evidence::Subject {
+                    name: "change".into(),
+                    digest,
+                }],
+                predicate: adlc_evidence::Predicate {
+                    ticket: ctx.run.into(),
+                    step: std::env::var("ADLC_TEST_INTERRUPTED_EVIDENCE_STEP")
+                        .unwrap_or_else(|_| "stub-one".into()),
+                    eval: false,
+                    result: adlc_evidence::StepResult::Pass,
+                    signals: vec![],
+                    reviewers: vec![],
+                    missing_capabilities: vec![],
+                    evidence: vec![],
+                    tool: adlc_evidence::Tool {
+                        version: "fixture".into(),
+                        policy: None,
+                    },
+                    previous: None,
+                    time: adlc_evidence::timestamp(),
+                },
+            };
+            adlc_evidence::append_local(
+                ctx.top,
+                ctx.run,
+                statement,
+                &adlc_evidence::Signer::Unsigned,
+            )
+            .unwrap();
+            std::fs::write(ctx.state_dir.join("evidence-check-ready"), "ready").unwrap();
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        crate::steps::Outcome::NotReady {
+            message: "Pending".into(),
+            next: "Retry".into(),
+        }
+    }
+
+    fn evidence_crash_table() -> crate::steps::StepTable {
+        crate::steps::StepTable::new(vec![crate::steps::Step {
+            id: "stub-one",
+            instruction: "Run the check.",
+            may_write: &[],
+            why: "Synthetic check",
+            check: evidence_crash_check,
+            dispatch: None,
+        }])
+        .unwrap()
+    }
+
+    /// A real done writes its marker under the run lock. An incomplete drop leaves the
+    /// marker and releases its liveness lock, as process death does.
+    fn abandon_marker(dir: &Path, step: Option<&str>) {
+        let _lock = state::lock(dir).unwrap();
+        drop(crate::done_running::Marker::begin(dir, "s-1", step));
+    }
+
+    fn abandon_marker_at(dir: &Path, step: &str, position: usize) {
+        let _lock = state::lock(dir).unwrap();
+        drop(crate::done_running::Marker::begin_at(
+            dir,
+            "s-1",
+            Some(step),
+            position,
+        ));
+    }
+
+    fn race_prelock(engine: &Engine, dir: &Path, op: &'static str) -> Value {
+        std::thread::scope(|scope| {
+            let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                crate::engine::dispatch::before_view_prelock(move || {
+                    arrived_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                });
+                reply_tx
+                    .send(ask(engine, json!({"op":op,"session":"s-1"})))
+                    .unwrap();
+            });
+            arrived_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let lock = state::lock(dir).unwrap();
+            let mut marker = crate::done_running::Marker::begin(dir, "s-1", Some("stub-one"));
+            resume_tx.send(()).unwrap();
+            let reply = reply_rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("view waited behind done");
+            marker.complete();
+            drop(marker);
+            drop(lock);
+            reply
+        })
+    }
+
+    fn race_decision_lock(engine: &Engine, dir: &Path, op: &'static str) -> Value {
+        std::thread::scope(|scope| {
+            let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                crate::remote_decision::before_view_decision_lock(move || {
+                    arrived_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                });
+                reply_tx
+                    .send(ask(engine, json!({"op":op,"session":"s-1"})))
+                    .unwrap();
+            });
+            arrived_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            let lock = state::lock(dir).unwrap();
+            let mut marker = crate::done_running::Marker::begin(dir, "s-1", Some("stub-one"));
+            resume_tx.send(()).unwrap();
+            let reply = reply_rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("view waited behind done");
+            marker.complete();
+            drop(marker);
+            drop(lock);
+            reply
+        })
+    }
+
     fn nudges(dir: &Path, run: &str) -> (u32, usize) {
         let st = state::load_from_dir(dir, run).unwrap();
         (
@@ -2010,7 +2222,7 @@ mod done_running_tests {
     fn a_running_done_holds_back_reminders_until_it_returns() {
         let (_top, engine, dir, run) = started("done-running-dogfood");
         let lock = state::lock(&dir).unwrap();
-        let marker = crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one"));
+        let mut marker = crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one"));
         for _ in 0..=NUDGE_LIMIT {
             let reply = ask(&engine, claude_stop(false));
             let nudge = reply["nudge"].as_str().expect("a wait nudge");
@@ -2041,7 +2253,8 @@ mod done_running_tests {
             assert_eq!(reply["ok"], true, "{reply}");
             assert_eq!(reply["nudge"], Value::Null, "{reply}");
         }
-        // done returns: the marker goes before the lock.
+        // done returns after persistence: the marker goes before the lock.
+        marker.complete();
         drop(marker);
         drop(lock);
         assert_eq!(nudges(&dir, &run), (0, 0));
@@ -2058,6 +2271,70 @@ mod done_running_tests {
                 .is_some_and(|nudge| nudge.contains("handover-stub-one")),
             "{reply}"
         );
+        for name in ["stale", "legacy", "malformed", "missing"] {
+            let (_top, engine, dir, run) = started(name);
+            if name == "stale" {
+                abandon_marker(&dir, Some("stub-one"));
+            } else if name == "legacy" {
+                std::fs::write(
+                    dir.join("done-running.json"),
+                    json!({
+                        "session":"s-1", "step":"stub-one", "pid":std::process::id(), "startedAt":1,
+                    })
+                    .to_string(),
+                )
+                .unwrap();
+            } else if name == "malformed" {
+                std::fs::write(dir.join("done-running.json"), "{").unwrap();
+            }
+            let before_state = std::fs::read(dir.join("state.json")).unwrap();
+            let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+            let before_marker = std::fs::read(dir.join("done-running.json")).ok();
+            let other = state::lock(&dir).unwrap();
+            let ops: &[&str] = if name == "missing" {
+                &["status-snapshot", "next-snapshot"]
+            } else {
+                &["status", "status-snapshot", "next", "next-snapshot"]
+            };
+            for &op in ops {
+                let reply = ask(&engine, json!({"op":op,"session":"s-1"}));
+                assert_eq!(reply["ok"], true, "{name} {op}: {reply}");
+                assert!(reply.get("runningCheck").is_none(), "{name} {op}: {reply}");
+                assert!(reply["dispatch"].is_null(), "{name} {op}: {reply}");
+                assert!(
+                    !reply["instruction"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .contains("A done call is running"),
+                    "{name} {op}: {reply}"
+                );
+            }
+            if name != "missing" {
+                let reply = ask(&engine, claude_stop(false));
+                let nudge = reply["nudge"].as_str().unwrap();
+                assert!(nudge.contains("uncertain"), "{name}: {reply}");
+                assert!(!nudge.contains("is still running"), "{name}: {reply}");
+                let silent = ask(&engine, json!({"op":"turn-ended","session":"s-1"}));
+                assert!(silent["nudge"].is_null(), "{name}: {silent}");
+            }
+            assert_eq!(nudges(&dir, &run), (0, 0), "{name}");
+            assert_eq!(
+                std::fs::read(dir.join("state.json")).unwrap(),
+                before_state,
+                "{name}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("log.jsonl")).unwrap(),
+                before_log,
+                "{name}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("done-running.json")).ok(),
+                before_marker,
+                "{name}"
+            );
+            drop(other);
+        }
     }
 
     /// A mutation check applied a mutant: the turn end names the file as the core's mutant and
@@ -2066,13 +2343,29 @@ mod done_running_tests {
     fn a_turn_end_during_a_mutant_says_the_core_restores_it() {
         let (_top, engine, dir, run) = started("done-running-mutant");
         let lock = state::lock(&dir).unwrap();
-        let marker = crate::done_running::Marker::begin(&dir, "s-1", Some("mutation"));
+        let before_state = std::fs::read(dir.join("state.json")).unwrap();
+        let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+        for op in ["next-snapshot", "status-snapshot"] {
+            let reply = ask(&engine, json!({"op":op,"session":"s-2"}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(reply.get("runningCheck").is_none(), "{reply}");
+            assert!(reply.get("dispatch").is_none(), "{reply}");
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+        }
         std::fs::create_dir_all(dir.join("mutation")).unwrap();
         std::fs::write(
             dir.join("mutation/restore.json"),
             json!({"file":"src/stats.rs","originalSha256":"0","mutantSha256":"1"}).to_string(),
         )
         .unwrap();
+        let snapshot = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+        assert!(snapshot.get("runningCheck").is_none(), "{snapshot}");
+        assert_eq!(
+            snapshot["uncertainMutant"]["file"], "src/stats.rs",
+            "{snapshot}"
+        );
+        let mut marker = crate::done_running::Marker::begin(&dir, "s-1", Some("mutation"));
         let reply = ask(&engine, claude_stop(false));
         let nudge = reply["nudge"].as_str().expect("a wait nudge");
         assert!(
@@ -2082,6 +2375,64 @@ mod done_running_tests {
             "{nudge}"
         );
         assert!(!nudge.contains(HOOK_ORDER), "{nudge}");
+        let group = dir.join(adlc_packs::command::GROUPS_DIR).join("stale.json");
+        std::fs::create_dir_all(group.parent().unwrap()).unwrap();
+        std::fs::write(&group, "{}").unwrap();
+        let before_state = std::fs::read(dir.join("state.json")).unwrap();
+        let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+        let before_journal = std::fs::read(dir.join("mutation/restore.json")).unwrap();
+        for (op, session) in [("next", "s-1"), ("next", "s-2"), ("next-snapshot", "s-2")] {
+            let reply = ask(&engine, json!({"op":op,"session":session}));
+            assert_eq!(reply["ok"], true, "{op} {session}: {reply}");
+            assert_eq!(reply["run"], run, "{reply}");
+            assert_eq!(reply["runningCheck"]["step"], "mutation", "{reply}");
+            assert!(reply.get("dispatch").is_none(), "{reply}");
+            assert!(reply.get("mutantLeftover").is_none(), "{reply}");
+            let instruction = reply["instruction"].as_str().unwrap();
+            assert!(instruction.contains("src/stats.rs"), "{reply}");
+            assert!(instruction.contains("Do not start another done"), "{reply}");
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+            assert_eq!(std::fs::read(&group).unwrap().as_slice(), b"{}");
+            assert_eq!(
+                std::fs::read(dir.join("mutation/restore.json")).unwrap(),
+                before_journal
+            );
+        }
+        for op in ["status", "status-snapshot"] {
+            let reply = ask(&engine, json!({"op":op,"session":"s-1"}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert_eq!(reply["runningCheck"]["step"], "mutation", "{reply}");
+            assert!(
+                reply["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Do not start another done"),
+                "{reply}"
+            );
+            assert_eq!(reply["liveMutant"]["file"], "src/stats.rs", "{reply}");
+            assert!(reply.get("mutantLeftover").is_none(), "{reply}");
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+            assert_eq!(std::fs::read(&group).unwrap().as_slice(), b"{}");
+            assert_eq!(
+                std::fs::read(dir.join("mutation/restore.json")).unwrap(),
+                before_journal
+            );
+        }
+        let st = state::load_from_dir(&dir, &run).unwrap();
+        let mut policy = crate::adoption::Policy::load(&dir).unwrap();
+        policy.record(&st, "blocked").unwrap();
+        policy.save(&dir).unwrap();
+        for op in ["next", "next-snapshot", "status-snapshot"] {
+            let reply = ask(&engine, json!({"op":op,"session":"blocked"}));
+            assert_eq!(
+                reply["refusal"]["code"], "resume-confirmation-required",
+                "{reply}"
+            );
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+        }
         // The mutant is restored: the note goes, and still nothing counts.
         std::fs::remove_file(dir.join("mutation/restore.json")).unwrap();
         let reply = ask(&engine, claude_stop(false));
@@ -2089,31 +2440,541 @@ mod done_running_tests {
             !reply["nudge"].as_str().unwrap().contains("mutant"),
             "{reply}"
         );
+        marker.complete();
         drop(marker);
         drop(lock);
         assert_eq!(nudges(&dir, &run), (0, 0));
+
+        // A normal packet at mutation can offer a reviewer. A journal left by an interrupted
+        // check must prevent building that packet, not merely prepend a warning to it.
+        fn pending(_: &crate::steps::CheckCtx) -> crate::steps::Outcome {
+            crate::steps::Outcome::NotReady {
+                message: "Pending".into(),
+                next: "Retry".into(),
+            }
+        }
+        fn reviewer(ctx: &crate::steps::CheckCtx) -> Option<crate::steps::Dispatch> {
+            ctx.state_dir
+                .join("offer-review")
+                .exists()
+                .then(|| crate::steps::Dispatch {
+                    role: "reviewer.synthetic".into(),
+                    model: None,
+                    effort: None,
+                    brief: "Review the change.",
+                    input: None,
+                })
+        }
+        let top = temp_repo("interrupted-mutant-review");
+        let table = crate::steps::StepTable::new(vec![crate::steps::Step {
+            id: "mutation",
+            instruction: "Run the mutation check.",
+            may_write: &[],
+            why: "Synthetic check",
+            check: pending,
+            dispatch: Some(reviewer),
+        }])
+        .unwrap();
+        let engine = Engine::new(top.to_path_buf(), table);
+        let started = ask(
+            &engine,
+            json!({"op":"start","session":"s-1","request":"Add a note"}),
+        );
+        let run = started["run"].as_str().unwrap();
+        let repo = git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, run);
+        std::fs::write(dir.join("offer-review"), "").unwrap();
+        let normal = ask(&engine, json!({"op":"next","session":"s-1"}));
+        assert_eq!(normal["dispatch"]["role"], "reviewer.synthetic", "{normal}");
+        let original = b"original\n";
+        let mutant = b"mutant\n";
+        std::fs::create_dir_all(top.join("src")).unwrap();
+        std::fs::write(top.join("src/note.rs"), mutant).unwrap();
+        std::fs::create_dir_all(dir.join("mutation")).unwrap();
+        std::fs::write(dir.join("mutation/restore.bin"), original).unwrap();
+        let digest = |bytes: &[u8]| {
+            adlc_evidence::sha256(bytes)
+                .trim_start_matches("sha256:")
+                .to_owned()
+        };
+        std::fs::write(dir.join("mutation/restore.json"), json!({
+            "file":"src/note.rs", "originalSha256":digest(original), "mutantSha256":digest(mutant),
+        }).to_string()).unwrap();
+        abandon_marker(&dir, Some("mutation"));
+        let state_before = std::fs::read(dir.join("state.json")).unwrap();
+        let log_before = std::fs::read(dir.join("log.jsonl")).unwrap();
+        let snapshot = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+        assert_eq!(snapshot["mutantLeftover"]["state"], "mutant", "{snapshot}");
+        assert_eq!(
+            snapshot["interruptedCheck"]["step"], "mutation",
+            "{snapshot}"
+        );
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), state_before);
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), log_before);
+        let blocked = ask(&engine, json!({"op":"next","session":"s-1"}));
+        assert_eq!(blocked["mutantLeftover"]["state"], "mutant", "{blocked}");
+        assert_eq!(blocked["interruptedCheck"]["step"], "mutation", "{blocked}");
+        assert!(blocked["dispatch"].is_null(), "{blocked}");
+        assert!(blocked.get("dispatches").is_none(), "{blocked}");
+        assert_eq!(blocked["mayWrite"], json!([]), "{blocked}");
+        assert!(
+            !blocked["instruction"]
+                .as_str()
+                .unwrap()
+                .contains("Dispatch"),
+            "{blocked}"
+        );
+        assert_eq!(std::fs::read(top.join("src/note.rs")).unwrap(), mutant);
     }
 
-    /// A marker that a dead process left beside a free lock holds nothing back, for either
-    /// harness, and the next call clears it.
+    /// A stale marker survives both harnesses' turn ends and read-only requests until a valid
+    /// retry reaches its check. A refused retry does not acknowledge it.
     #[test]
     fn a_stale_marker_does_not_hold_back_a_reminder() {
-        let (_top, engine, dir, run) = started("done-running-stale");
-        for request in [
-            claude_stop(false),
-            json!({"op":"turn-ended","session":"s-1","turnId":"event-a"}),
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
+        for (name, request, status_first) in [
+            ("claude", claude_stop(false), false),
+            (
+                "other",
+                json!({"op":"turn-ended","session":"s-1","turnId":"event-a"}),
+                true,
+            ),
         ] {
-            std::mem::forget(crate::done_running::Marker::begin(
-                &dir,
-                "s-1",
-                Some("stub-one"),
-            ));
+            let (top, engine, dir, run) = started(name);
+            abandon_marker(&dir, Some("stub-one"));
+            let original = crate::done_running::interrupted(&dir).unwrap().unwrap();
+            let before_state = std::fs::read(dir.join("state.json")).unwrap();
+            let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+            let group = dir.join(adlc_packs::command::GROUPS_DIR).join("stale.json");
+            std::fs::create_dir_all(group.parent().unwrap()).unwrap();
+            std::fs::write(&group, "{}").unwrap();
+            let marker_bytes = std::fs::read(dir.join("done-running.json")).unwrap();
+            let lock_bytes = std::fs::read(dir.join("state.lock")).unwrap();
+            let command = dir.join(adlc_packs::command::running::FILE);
+            std::fs::write(&command, "{}").unwrap();
+            let read_only = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+            assert_eq!(
+                read_only["interruptedCheck"]["step"], "stub-one",
+                "{name}: {read_only}"
+            );
+            assert!(
+                read_only.get("runningCheck").is_none(),
+                "{name}: {read_only}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("done-running.json")).unwrap(),
+                marker_bytes
+            );
+            assert!(!dir.join("done-interrupted.json").exists());
+            assert_eq!(std::fs::read(dir.join("state.lock")).unwrap(), lock_bytes);
+            assert_eq!(std::fs::read(&group).unwrap(), b"{}");
+            assert_eq!(std::fs::read(&command).unwrap(), b"{}");
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+            let snapshot = ask(&engine, json!({"op":"next-snapshot","session":"s-1"}));
+            assert_eq!(snapshot["ok"], true, "{name}: {snapshot}");
+            assert!(snapshot.get("runningCheck").is_none(), "{name}: {snapshot}");
+            assert!(snapshot.get("dispatch").is_none(), "{name}: {snapshot}");
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+            assert!(dir.join("done-running.json").exists());
+
+            // A new engine reads the same run, as after a restart.
+            let engine = Engine::new(top.to_path_buf(), crate::steps::stubs());
+            if status_first {
+                let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+                assert_eq!(
+                    reply["interruptedCheck"]["step"], "stub-one",
+                    "{name}: {reply}"
+                );
+            }
             let reply = ask(&engine, request);
             let nudge = reply["nudge"].as_str().expect("a step nudge");
-            assert!(nudge.starts_with("The open step is `stub-one`."), "{nudge}");
-            assert_eq!(crate::done_running::running_step(&dir), None);
+            assert!(
+                nudge.starts_with("The open step is `stub-one`."),
+                "{name}: {nudge}"
+            );
+            assert_eq!(crate::done_running::running_step(&dir), None, "{name}");
+            assert_eq!(nudges(&dir, &run), (1, 0), "{name}");
+            let saved_marker = std::fs::read(dir.join("done-interrupted.json")).unwrap();
+            let saved_state = std::fs::read(dir.join("state.json")).unwrap();
+            let saved_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+            let snapshot = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+            assert_eq!(
+                snapshot["interruptedCheck"]["step"], "stub-one",
+                "{name}: {snapshot}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("done-interrupted.json")).unwrap(),
+                saved_marker
+            );
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), saved_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), saved_log);
+
+            for op in ["status", "next", "status", "next"] {
+                let reply = ask(&engine, json!({"op":op,"session":"s-1"}));
+                assert_eq!(reply["ok"], true, "{name}: {reply}");
+                assert_eq!(
+                    reply["interruptedCheck"]["step"], "stub-one",
+                    "{name}: {reply}"
+                );
+                assert_eq!(
+                    reply["interruptedCheck"]["since"], original["startedAt"],
+                    "{name}"
+                );
+                assert_eq!(reply["interruptedCheck"]["pid"], original["pid"], "{name}");
+                assert!(reply.get("runningCheck").is_none(), "{name}: {reply}");
+                assert!(reply["dispatch"].is_null(), "{name}: {reply}");
+                let instruction = reply["interruptedCheck"]["instruction"].as_str().unwrap();
+                assert!(instruction.contains("uncertain"), "{name}: {reply}");
+                assert!(
+                    instruction.contains("may already be recorded"),
+                    "{name}: {reply}"
+                );
+            }
+            // A saved owner question remains reachable even when done cannot run yet.
+            let original_state = state::load_from_dir(&dir, &run).unwrap();
+            let mut waiting = original_state.clone();
+            waiting.waiting_for = WaitingFor::Owner;
+            waiting.questions.push(state::Question {
+                id: "synthetic-choice".into(),
+                text: "Choose how to proceed.".into(),
+                options: vec!["retry".into(), "stop".into()],
+                ..Default::default()
+            });
+            state::save_atomic(&dir, &waiting).unwrap();
+            let waiting_packet = ask(&engine, json!({"op":"next","session":"s-1"}));
+            assert_eq!(
+                waiting_packet["interruptedCheck"]["step"], "stub-one",
+                "{name}: {waiting_packet}"
+            );
+            assert_eq!(
+                waiting_packet["questions"][0]["id"], "synthetic-choice",
+                "{name}: {waiting_packet}"
+            );
+            state::save_atomic(&dir, &original_state).unwrap();
+
+            for step in [json!(1), json!("stub-two")] {
+                let reply = ask(&engine, json!({"op":"done","session":"s-1","step":step}));
+                assert_eq!(reply["ok"], false, "{name}: {reply}");
+                assert_eq!(
+                    crate::done_running::interrupted(&dir).unwrap(),
+                    Some(original.clone()),
+                    "{name}"
+                );
+            }
+            // A syntactically valid done which reaches its check acknowledges the marker.
+            let notes = top
+                .join(".adlc/changes")
+                .join(state::folder_in_dir(&dir, &run));
+            std::fs::create_dir_all(&notes).unwrap();
+            std::fs::write(notes.join("stub-one.md"), "done\n").unwrap();
+            let reply = ask(
+                &engine,
+                json!({"op":"done","session":"s-1","step":"stub-one"}),
+            );
+            assert_eq!(reply["step"], "stub-two", "{name}: {reply}");
+            assert!(
+                crate::done_running::interrupted(&dir).unwrap().is_none(),
+                "{name}"
+            );
+            let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+            assert!(reply.get("interruptedCheck").is_none(), "{name}: {reply}");
+
+            // The previous check may have saved its result just before the process died.
+            abandon_marker(&dir, Some("stub-one"));
+            let next = ask(&engine, json!({"op":"next","session":"s-1"}));
+            assert_eq!(next["step"], "stub-two", "{name}: {next}");
+            assert_eq!(
+                next["interruptedCheck"]["step"], "stub-one",
+                "{name}: {next}"
+            );
+            // Even if the next step is already ready, a step-less retry must not run it.
+            std::fs::write(notes.join("stub-two.md"), "done\n").unwrap();
+            let retry = ask(&engine, json!({"op":"done","session":"s-1"}));
+            assert_eq!(retry["step"], "stub-two", "{name}: {retry}");
+            assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 1, "{name}");
+            assert!(
+                crate::done_running::interrupted(&dir).unwrap().is_none(),
+                "{name}"
+            );
+            abandon_marker(&dir, Some("stub-one"));
+            let previous = ask(
+                &engine,
+                json!({"op":"done","session":"s-1","step":"stub-one"}),
+            );
+            assert_eq!(previous["ok"], true, "{name}: {previous}");
+            assert!(
+                crate::done_running::interrupted(&dir).unwrap().is_none(),
+                "{name}"
+            );
+            abandon_marker(&dir, Some("stub-one"));
+            let named_current = ask(
+                &engine,
+                json!({"op":"done","session":"s-1","step":"stub-two"}),
+            );
+            assert_eq!(named_current["step"], "stub-two", "{name}: {named_current}");
+            assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 1, "{name}");
+            assert!(
+                crate::done_running::interrupted(&dir).unwrap().is_none(),
+                "{name}"
+            );
         }
-        assert_eq!(nudges(&dir, &run), (2, 0));
+        for (name, step) in [
+            ("missing-step", None),
+            ("unknown-step", Some("not-a-step")),
+            ("future-step", Some("stub-two")),
+        ] {
+            let (_top, engine, dir, run) = started(name);
+            abandon_marker(&dir, step);
+            for request in [
+                json!({"op":"done","session":"s-1"}),
+                json!({"op":"done","session":"s-1","step":"stub-one"}),
+            ] {
+                let reply = ask(&engine, request);
+                assert_eq!(
+                    reply["refusal"]["code"], "interrupted-check",
+                    "{name}: {reply}"
+                );
+                assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 0, "{name}");
+                assert!(
+                    crate::done_running::interrupted(&dir).unwrap().is_some(),
+                    "{name}"
+                );
+            }
+        }
+        // Feedback can schedule build more than once. The saved position, not the first
+        // matching name, decides whether the interrupted attempt already advanced.
+        fn repeated_check(ctx: &crate::steps::CheckCtx) -> crate::steps::Outcome {
+            if ctx.on_done {
+                std::fs::write(ctx.state_dir.join("repeated-check-ran"), "ran").unwrap();
+            }
+            crate::steps::Outcome::NotReady {
+                message: "Pending".into(),
+                next: "Retry".into(),
+            }
+        }
+        for (name, position, named, expected) in [
+            ("earlier-unnamed", Some(0), false, None),
+            ("earlier-named", Some(0), true, None),
+            (
+                "current-unnamed",
+                Some(2),
+                false,
+                Some("interrupted-evidence"),
+            ),
+            ("current-named", Some(2), true, Some("interrupted-evidence")),
+            ("legacy-unnamed", None, false, Some("interrupted-check")),
+            ("legacy-named", None, true, Some("interrupted-check")),
+            (
+                "mismatched-index",
+                Some(1),
+                false,
+                Some("interrupted-check"),
+            ),
+            (
+                "out-of-range-index",
+                Some(3),
+                true,
+                Some("interrupted-check"),
+            ),
+        ] {
+            let top = temp_repo(name);
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic base",
+                ],
+            )
+            .unwrap();
+            let table = crate::steps::StepTable::new(vec![
+                crate::steps::Step {
+                    id: "build",
+                    instruction: "Build.",
+                    may_write: &[],
+                    why: "Synthetic",
+                    check: repeated_check,
+                    dispatch: None,
+                },
+                crate::steps::Step {
+                    id: "review",
+                    instruction: "Review.",
+                    may_write: &[],
+                    why: "Synthetic",
+                    check: repeated_check,
+                    dispatch: None,
+                },
+            ])
+            .unwrap();
+            let engine = Engine::new(top.to_path_buf(), table);
+            let started = ask(
+                &engine,
+                json!({"op":"start","session":"s-1","request":"Add a note"}),
+            );
+            let run = started["run"].as_str().unwrap();
+            let repo = git::discover(&top).unwrap();
+            let dir = state::run_dir(&repo.common_dir, run);
+            std::fs::write(
+                dir.join("signals.json"),
+                json!({
+                    "base":null, "signals":[], "steps":["build","review","build"],
+                    "notRun":[], "reviewers":[], "size":"small",
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let mut st = state::load_from_dir(&dir, run).unwrap();
+            st.open = 2;
+            state::save_atomic(&dir, &st).unwrap();
+            append_fixture_pass(&top, run, "build");
+            let chain = adlc_evidence::checked_chain(&top, run).unwrap();
+            assert_eq!(chain.len(), 1, "{name}");
+            if let Some(position) = position {
+                abandon_marker_at(&dir, "build", position);
+            } else {
+                abandon_marker(&dir, Some("build"));
+            }
+            let mut request = json!({"op":"done","session":"s-1"});
+            if named {
+                request["step"] = json!("build");
+            }
+            let reply = ask(&engine, request);
+            if let Some(expected) = expected {
+                assert_eq!(reply["refusal"]["code"], expected, "{name}: {reply}");
+                assert!(
+                    crate::done_running::interrupted(&dir).unwrap().is_some(),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(reply["step"], "build", "{name}: {reply}");
+                assert!(
+                    crate::done_running::interrupted(&dir).unwrap().is_none(),
+                    "{name}"
+                );
+            }
+            assert_eq!(state::load_from_dir(&dir, run).unwrap().open, 2, "{name}");
+            assert!(!dir.join("repeated-check-ran").exists(), "{name}");
+            assert_eq!(
+                adlc_evidence::checked_chain(&top, run).unwrap(),
+                chain,
+                "{name}"
+            );
+        }
+        fn advisory_fixture_check(ctx: &crate::steps::CheckCtx) -> crate::steps::Outcome {
+            if ctx.on_done {
+                std::fs::write(ctx.state_dir.join("advisory-check-ran"), "ran").unwrap();
+                std::fs::write(
+                    ctx.state_dir.join(crate::advisory_step::RECORD_FILE),
+                    "overwritten",
+                )
+                .unwrap();
+            }
+            crate::steps::Outcome::Continue
+        }
+        for outcome in ["verdict", "not-run"] {
+            let top = temp_repo(outcome);
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic base",
+                ],
+            )
+            .unwrap();
+            let table = crate::steps::StepTable::new(vec![crate::steps::Step {
+                id: "advisory-check",
+                instruction: "Check advisories.",
+                may_write: &[],
+                why: "Synthetic",
+                check: advisory_fixture_check,
+                dispatch: None,
+            }])
+            .unwrap();
+            let engine = Engine::new(top.to_path_buf(), table);
+            let started = ask(
+                &engine,
+                json!({"op":"start","session":"s-1","request":"Add a note"}),
+            );
+            let run = started["run"].as_str().unwrap();
+            let repo = git::discover(&top).unwrap();
+            let dir = state::run_dir(&repo.common_dir, run);
+            let record = json!({"result": if outcome == "verdict" { "pass" } else { "not-run" }, "reason":"Synthetic", "blocking":[], "advice":[], "accepted":[]}).to_string();
+            std::fs::write(dir.join(crate::advisory_step::RECORD_FILE), &record).unwrap();
+            if outcome == "not-run" {
+                adlc_evidence::not_run(&adlc_evidence::NotRun {
+                    repo: &top,
+                    ticket: run,
+                    step: "advisory-check",
+                    reason: "Synthetic",
+                    signals: &[],
+                    signer: &adlc_evidence::Signer::Unsigned,
+                })
+                .unwrap();
+            }
+            let chain = adlc_evidence::checked_chain(&top, run).unwrap();
+            if outcome == "not-run" {
+                let statement: adlc_evidence::Statement =
+                    serde_json::from_slice(&chain.last().expect("not-run statement").1).unwrap();
+                assert_eq!(statement.predicate.step, "advisory-check");
+                assert!(matches!(
+                    statement.predicate.result,
+                    adlc_evidence::StepResult::NotRun { .. }
+                ));
+            }
+            abandon_marker_at(&dir, "advisory-check", 0);
+            for named in [false, true] {
+                let mut request = json!({"op":"done","session":"s-1"});
+                if named {
+                    request["step"] = json!("advisory-check");
+                }
+                let reply = ask(&engine, request);
+                assert_eq!(
+                    reply["refusal"]["code"], "interrupted-evidence",
+                    "{outcome} named={named}: {reply}"
+                );
+                assert_eq!(
+                    std::fs::read_to_string(dir.join(crate::advisory_step::RECORD_FILE)).unwrap(),
+                    record,
+                    "{outcome}"
+                );
+                assert!(!dir.join("advisory-check-ran").exists(), "{outcome}");
+                assert_eq!(
+                    state::load_from_dir(&dir, run).unwrap().open,
+                    0,
+                    "{outcome}"
+                );
+                assert_eq!(
+                    adlc_evidence::checked_chain(&top, run).unwrap(),
+                    chain,
+                    "{outcome}"
+                );
+                assert!(
+                    crate::done_running::interrupted(&dir).unwrap().is_some(),
+                    "{outcome}"
+                );
+            }
+        }
+        for (name, active, saved) in [("corrupt", "{", None), ("conflict", "{}", Some("{}"))] {
+            let (_top, engine, dir, _run) = started(name);
+            std::fs::write(dir.join("done-running.json"), active).unwrap();
+            if let Some(saved) = saved {
+                std::fs::write(dir.join("done-interrupted.json"), saved).unwrap();
+            }
+            for op in ["status", "next", "turn-ended", "done"] {
+                let reply = ask(&engine, json!({"op":op,"session":"s-1"}));
+                assert_eq!(reply["refusal"]["code"], "state-io", "{name} {op}: {reply}");
+            }
+            assert!(dir.join("done-interrupted.json").exists(), "{name}");
+        }
     }
 
     /// A real `done` whose check waits: its marker exists while it runs, the turn ends meanwhile
@@ -2121,6 +2982,67 @@ mod done_running_tests {
     #[cfg(unix)]
     #[test]
     fn a_done_in_another_thread_marks_itself_while_it_runs() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
+        use std::os::unix::process::CommandExt;
+
+        const CHILD_TOP: &str = "ADLC_TEST_INTERRUPTED_DONE_TOP";
+        const EVIDENCE_CHILD: &str = "ADLC_TEST_INTERRUPTED_EVIDENCE_TOP";
+        const SUPERVISED: &str = "ADLC_TEST_DONE_RUNNING_SUPERVISED";
+        const TEST: &str = "engine::adapter::done_running_tests::a_done_in_another_thread_marks_itself_while_it_runs";
+        if let Some(top) = std::env::var_os(EVIDENCE_CHILD) {
+            let engine = Engine::new(PathBuf::from(top), evidence_crash_table());
+            let reply = ask(&engine, json!({"op":"done","session":"s-1"}));
+            panic!("the evidence child returned before it was killed: {reply}");
+        }
+        if let Some(top) = std::env::var_os(CHILD_TOP) {
+            let engine = Engine::new(PathBuf::from(top), crate::steps::stubs());
+            let reply = ask(&engine, json!({"op":"done","session":"s-1"}));
+            panic!("the child done returned before it was killed: {reply}");
+        }
+        if std::env::var_os(SUPERVISED).is_none() {
+            struct SupervisedChild {
+                child: std::process::Child,
+                finished: bool,
+            }
+            impl Drop for SupervisedChild {
+                fn drop(&mut self) {
+                    if !self.finished {
+                        // The test and its child core share this new process group. Kill both,
+                        // including any blocked FIFO reader, before waiting for the test.
+                        let group = format!("-{}", self.child.id());
+                        let _ = std::process::Command::new("/bin/kill")
+                            .args(["-s", "KILL", "--", &group])
+                            .status();
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                    }
+                }
+            }
+            let mut child = SupervisedChild {
+                child: std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(SUPERVISED, "1")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap(),
+                finished: false,
+            };
+            let started = std::time::Instant::now();
+            loop {
+                if let Some(status) = child.child.try_wait().unwrap() {
+                    child.finished = true;
+                    assert!(status.success(), "supervised test failed: {status}");
+                    return;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(120),
+                    "supervised test timed out"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let (top, engine, dir, run) = started("done-running-thread");
         let notes = top
             .join(".adlc/changes")
@@ -2134,8 +3056,21 @@ mod done_running_tests {
             .unwrap();
         assert!(made.success());
 
+        let call = format!(
+            "{}-{}-{}-{}-{}",
+            "a".repeat(8),
+            "b".repeat(4),
+            "c".repeat(4),
+            "d".repeat(4),
+            "e".repeat(12)
+        );
         std::thread::scope(|scope| {
-            let done = scope.spawn(|| ask(&engine, json!({"op":"done","session":"s-1"})));
+            let done = scope.spawn(|| {
+                ask(
+                    &engine,
+                    json!({"op":"done","session":"s-1","checkCallId":call.as_str()}),
+                )
+            });
             let started = std::time::Instant::now();
             while crate::done_running::running_step(&dir).is_none() {
                 assert!(
@@ -2152,11 +3087,28 @@ mod done_running_tests {
                     "{reply}"
                 );
             }
+            for op in ["status", "status-snapshot"] {
+                for (name, requested_run) in [("implicit", None), ("explicit", Some(run.as_str()))]
+                {
+                    let mut request = json!({"op":op,"session":"s-1"});
+                    if let Some(requested_run) = requested_run {
+                        request["run"] = json!(requested_run);
+                    }
+                    let reply = ask(&engine, request);
+                    assert_eq!(reply["run"], run, "{op} {name}: {reply}");
+                    assert_eq!(
+                        reply["runningCheck"]["callId"], call,
+                        "{op} {name}: {reply}"
+                    );
+                }
+            }
             std::fs::write(&note, "done\n").unwrap();
             let reply = done.join().unwrap();
             assert_eq!(reply["step"], "stub-two", "{reply}");
         });
         assert_eq!(crate::done_running::running_step(&dir), None);
+        let status = ask(&engine, json!({"op":"status","session":"s-1"}));
+        assert!(status.get("interruptedCheck").is_none(), "{status}");
         let st = state::load_from_dir(&dir, &run).unwrap();
         assert!(st.questions.is_empty());
         assert_eq!(st.nudges.get("stub-one"), None);
@@ -2167,6 +3119,180 @@ mod done_running_tests {
                 .is_some_and(|nudge| nudge.starts_with("The open step is `stub-two`.")),
             "{reply}"
         );
+
+        // Kill a separate core process while it holds the run lock, then use a new engine.
+        let (top, engine, dir, run) = started("done-running-killed");
+        let notes = top
+            .join(".adlc/changes")
+            .join(state::folder_in_dir(&dir, &run));
+        std::fs::create_dir_all(&notes).unwrap();
+        let note = notes.join("stub-one.md");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&note)
+                .status()
+                .unwrap()
+                .success()
+        );
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut child = ChildGuard(
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(CHILD_TOP, top.as_os_str())
+                .spawn()
+                .unwrap(),
+        );
+        let started = std::time::Instant::now();
+        while !crate::done_running::lock_busy(&dir)
+            || crate::done_running::running_step(&dir).is_none()
+        {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "child ended before done ran"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "child done never started"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for op in ["status", "status-snapshot", "next", "next-snapshot"] {
+            let live = ask(&engine, json!({"op":op,"session":"s-1"}));
+            assert_eq!(live["runningCheck"]["step"], "stub-one", "{op}: {live}");
+            assert!(live.get("dispatch").is_none(), "{op}: {live}");
+        }
+        child.0.kill().unwrap();
+        child.0.wait().unwrap();
+        // Another operation now holds the state lock while the old marker remains.
+        // None of the busy paths may attribute that lock to the dead done.
+        let other = state::lock(&dir).unwrap();
+        let marker = std::fs::read(dir.join("done-running.json")).unwrap();
+        for op in ["status", "status-snapshot", "next", "next-snapshot"] {
+            let reply = ask(&engine, json!({"op":op,"session":"s-1"}));
+            assert!(reply.get("runningCheck").is_none(), "{op}: {reply}");
+            assert!(
+                !reply["instruction"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("A done call is running"),
+                "{op}: {reply}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("done-running.json")).unwrap(),
+                marker,
+                "{op}"
+            );
+        }
+        let stop = ask(&engine, claude_stop(false));
+        let nudge = stop["nudge"].as_str().unwrap();
+        assert!(nudge.contains("uncertain"), "{stop}");
+        assert!(!nudge.contains("is still running"), "{stop}");
+        drop(other);
+        let restarted = Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let status = ask(&restarted, json!({"op":"status","session":"s-1"}));
+        assert_eq!(status["interruptedCheck"]["step"], "stub-one", "{status}");
+        assert!(status.get("runningCheck").is_none(), "{status}");
+        let next = ask(&restarted, json!({"op":"next","session":"s-1"}));
+        assert_eq!(next["interruptedCheck"]["step"], "stub-one", "{next}");
+        assert!(next["dispatch"].is_null(), "{next}");
+        std::thread::scope(|scope| {
+            let retry = scope.spawn(|| {
+                ask(
+                    &restarted,
+                    json!({"op":"done","session":"s-1","checkCallId":call.as_str()}),
+                )
+            });
+            let started = std::time::Instant::now();
+            loop {
+                if let Some(check) = crate::done_running::running_check(&dir, now_millis()) {
+                    assert_eq!(check["callId"], call, "unexpected active marker: {check}");
+                    break;
+                }
+                assert!(!retry.is_finished(), "retry ended before its check");
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "retry never started"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let status = ask(&restarted, json!({"op":"status","session":"s-1"}));
+            assert_eq!(status["runningCheck"]["callId"], call, "{status}");
+            std::fs::write(&note, "done\n").unwrap();
+            let reply = retry.join().unwrap();
+            assert_eq!(reply["step"], "stub-two", "{reply}");
+        });
+        assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
+
+        // A real child leaves a pass statement or closing certificate, then dies before the
+        // run state is saved. A retry must not rerun or append duplicate evidence.
+        for evidence_step in ["stub-one", "certificate"] {
+            let top = temp_repo("done-running-evidence-killed");
+            crate::testutil::git(
+                &top,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic base",
+                ],
+            )
+            .unwrap();
+            let engine = Engine::new(top.to_path_buf(), evidence_crash_table());
+            let started = ask(
+                &engine,
+                json!({"op":"start","session":"s-1","request":"Add a note"}),
+            );
+            let run = started["run"].as_str().unwrap().to_owned();
+            let repo = git::discover(&top).unwrap();
+            let dir = state::run_dir(&repo.common_dir, &run);
+            let mut child = ChildGuard(
+                std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", TEST, "--nocapture"])
+                    .env(EVIDENCE_CHILD, top.as_os_str())
+                    .env("ADLC_TEST_INTERRUPTED_EVIDENCE_STEP", evidence_step)
+                    .spawn()
+                    .unwrap(),
+            );
+            let started = std::time::Instant::now();
+            while !dir.join("evidence-check-ready").exists() {
+                assert!(
+                    child.0.try_wait().unwrap().is_none(),
+                    "evidence child ended before its pass"
+                );
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "evidence child never recorded its pass"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let before = adlc_evidence::checked_chain(&top, &run).unwrap();
+            assert_eq!(before.len(), 1);
+            child.0.kill().unwrap();
+            child.0.wait().unwrap();
+            assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 0);
+            let restarted = Engine::new(top.to_path_buf(), evidence_crash_table());
+            for request in [
+                json!({"op":"done","session":"s-1"}),
+                json!({"op":"done","session":"s-1","step":"stub-one"}),
+            ] {
+                let reply = ask(&restarted, request);
+                assert_eq!(reply["refusal"]["code"], "interrupted-evidence", "{reply}");
+                assert_eq!(state::load_from_dir(&dir, &run).unwrap().open, 0);
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("evidence-check-attempts")).unwrap(),
+                    "1"
+                );
+                assert_eq!(adlc_evidence::checked_chain(&top, &run).unwrap(), before);
+                assert!(crate::done_running::interrupted(&dir).unwrap().is_some());
+            }
+        }
     }
 
     /// A slow Cargo test command runs in a `build` check while the check holds the run lock.
@@ -2179,7 +3305,7 @@ mod done_running_tests {
     fn status_names_the_command_that_a_running_check_runs() {
         use adlc_packs::command::{self, Kind, Limits};
         use std::os::unix::fs::PermissionsExt;
-        let (top, engine, dir, _run) = started("done-running-status");
+        let (top, engine, dir, run) = started("done-running-status");
         let target = "tests/report.rs (target/debug/deps/report-0a1b)";
         // The first run ends at once. The second one waits until the test releases it.
         let script = top.join("cargo");
@@ -2250,8 +3376,25 @@ mod done_running_tests {
             assert_eq!(cancel["cancelled"], false, "{cancel}");
             // The title names the running check after the phase, with no wait mark.
             let title = reply["sessionTitle"].as_str().unwrap_or_default();
-            assert!(title.contains(" · Checks · "), "{reply}");
+            assert!(
+                title.contains(" · Build · Test · 0/1 targets finished · "),
+                "{reply}"
+            );
+            assert!(!title.contains("./cargo test"), "{reply}");
+            assert!(!title.contains(target), "{reply}");
             assert!(!title.contains('⏳'), "{reply}");
+            let snapshot = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+            assert_eq!(
+                snapshot["sessionTitle"], reply["sessionTitle"],
+                "{snapshot}"
+            );
+            assert_eq!(snapshot["runningCheck"]["step"], "build", "{snapshot}");
+            for op in ["status", "status-snapshot"] {
+                let child = ask(&engine, json!({"op":op,"session":"child"}));
+                assert_eq!(child["runningCheck"]["command"]["kind"], "test", "{child}");
+                assert!(child.get("sessionTitle").is_none(), "{child}");
+                assert!(child.get("taskName").is_none(), "{child}");
+            }
             let running = &check["command"];
             assert_eq!(running["text"], "./cargo test", "{reply}");
             assert_eq!(running["kind"], "test", "{reply}");
@@ -2280,10 +3423,28 @@ mod done_running_tests {
             assert_eq!(exits, [command::Exit::Code(0); 2]);
         });
         assert!(!record.exists(), "the command record outlived its check");
+        // Offering a remote answer normally records a question generation. A status while
+        // done holds the lock must neither create it nor run remote decision pickup.
+        crate::testutil::git(&top, &["remote", "add", "origin", "."]).unwrap();
+        let mut st = state::load_from_dir(&dir, &run).unwrap();
+        st.waiting_for = WaitingFor::Owner;
+        st.questions.push(state::Question {
+            id: "handover-stub-one".into(),
+            text: "Choose how to continue.".into(),
+            options: vec!["retry".into(), "stop".into()],
+            ..Default::default()
+        });
+        state::save_atomic(&dir, &st).unwrap();
+        let state_before = std::fs::read(dir.join("state.json")).unwrap();
+        let log_before = std::fs::read(dir.join("log.jsonl")).unwrap();
         let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
+        assert!(reply.get("answerElsewhere").is_none(), "{reply}");
+        assert!(!dir.join("remote-questions.json").exists());
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), state_before);
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), log_before);
         assert_eq!(reply["runningCheck"]["command"], Value::Null, "{reply}");
         // A marker that a process left beside a free lock is ignored.
-        std::mem::forget(marker);
+        drop(marker);
         drop(lock);
         let reply = ask(&engine, json!({"op":"status","session":"s-1"}));
         assert_eq!(reply["ok"], true, "{reply}");
@@ -2319,7 +3480,7 @@ mod done_running_tests {
             (true, "s-2", "evt-marker-other"),
             (false, "s-1", "evt-locked-other-branch"),
         ] {
-            let marker = with_marker
+            let mut marker = with_marker
                 .then(|| crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one")));
             let reply = ask(
                 &sibling_engine,
@@ -2327,6 +3488,9 @@ mod done_running_tests {
             );
             assert_eq!(reply["ok"], true, "{turn_id}: {reply}");
             assert_eq!(reply["nudge"], Value::Null, "{turn_id}: {reply}");
+            if let Some(marker) = &mut marker {
+                marker.complete();
+            }
             drop(marker);
         }
         drop(lock);
@@ -2342,9 +3506,431 @@ mod done_running_tests {
     /// `done` removes its marker when it returns.
     #[test]
     fn done_leaves_no_marker() {
-        let (_top, engine, dir, _run) = started("done-running-after-done");
+        let (_top, engine, dir, run) = started("done-running-after-done");
         let reply = ask(&engine, json!({"op":"done","session":"s-1"}));
         assert_eq!(reply["ok"], false, "{reply}");
         assert_eq!(crate::done_running::running_step(&dir), None);
+        let before_state = std::fs::read(dir.join("state.json")).unwrap();
+        let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+        let group = dir.join(adlc_packs::command::GROUPS_DIR).join("stale.json");
+        std::fs::create_dir_all(group.parent().unwrap()).unwrap();
+        std::fs::write(&group, "{}").unwrap();
+        let snapshot = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+        assert_eq!(snapshot["ok"], true, "{snapshot}");
+        assert!(snapshot.get("interruptedCheck").is_none(), "{snapshot}");
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+        assert_eq!(std::fs::read(&group).unwrap(), b"{}");
+        let mut newer: Value = serde_json::from_slice(&before_state).unwrap();
+        newer["writer"] = json!({"version":"999.0.0","build":"synthetic"});
+        std::fs::write(dir.join("state.json"), newer.to_string()).unwrap();
+        let newer_bytes = std::fs::read(dir.join("state.json")).unwrap();
+        let refused = ask(
+            &engine,
+            json!({"op":"status-snapshot","session":"s-1","run":run.as_str()}),
+        );
+        assert_eq!(refused["refusal"]["code"], "core-too-old", "{refused}");
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), newer_bytes);
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+        for (name, writer, expected) in [
+            (
+                "newer",
+                Some(json!({"version":"999.0.0","build":"synthetic"})),
+                Some("core-too-old"),
+            ),
+            (
+                "invalid",
+                Some(json!({"version":false})),
+                Some("state-unreadable"),
+            ),
+            (
+                "older",
+                Some(json!({"version":"0.0.1","build":"synthetic"})),
+                None,
+            ),
+            ("legacy", None, None),
+        ] {
+            let mut state: Value = serde_json::from_slice(&before_state).unwrap();
+            if let Some(writer) = writer {
+                state["writer"] = writer;
+            } else {
+                state.as_object_mut().unwrap().remove("writer");
+            }
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+            let before = std::fs::read(dir.join("state.json")).unwrap();
+            for busy in [false, true] {
+                let lock = busy.then(|| state::lock(&dir).unwrap());
+                let mut marker =
+                    busy.then(|| crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one")));
+                let marker_before =
+                    busy.then(|| std::fs::read(dir.join("done-running.json")).unwrap());
+                for op in ["status-snapshot", "next-snapshot"] {
+                    let reply = ask(&engine, json!({"op":op,"session":"s-1","run":run.as_str()}));
+                    if let Some(code) = expected {
+                        assert_eq!(
+                            reply["refusal"]["code"], code,
+                            "{name} {op} busy={busy}: {reply}"
+                        );
+                    } else {
+                        assert_eq!(reply["ok"], true, "{name} {op} busy={busy}: {reply}");
+                    }
+                    assert_eq!(
+                        std::fs::read(dir.join("state.json")).unwrap(),
+                        before,
+                        "{name} {op}"
+                    );
+                    assert_eq!(
+                        std::fs::read(dir.join("log.jsonl")).unwrap(),
+                        before_log,
+                        "{name} {op}"
+                    );
+                    assert_eq!(std::fs::read(&group).unwrap(), b"{}", "{name} {op}");
+                    if let Some(marker_before) = &marker_before {
+                        assert_eq!(
+                            &std::fs::read(dir.join("done-running.json")).unwrap(),
+                            marker_before,
+                            "{name} {op}"
+                        );
+                    }
+                }
+                if let Some(marker) = &mut marker {
+                    marker.complete();
+                }
+                drop(marker);
+                drop(lock);
+            }
+        }
+        // A newer core saves between the initial lookup and the busy snapshot reply.
+        for op in ["status-snapshot", "next-snapshot"] {
+            std::fs::write(dir.join("state.json"), &before_state).unwrap();
+            let lock = state::lock(&dir).unwrap();
+            let mut marker = crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one"));
+            let marker_before = std::fs::read(dir.join("done-running.json")).unwrap();
+            std::thread::scope(|scope| {
+                let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+                let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                let engine = &engine;
+                let run = run.as_str();
+                scope.spawn(move || {
+                    crate::engine::dispatch::before_wait_writer_read(move || {
+                        arrived_tx.send(()).unwrap();
+                        resume_rx.recv().unwrap();
+                    });
+                    reply_tx
+                        .send(ask(engine, json!({"op":op,"session":"s-1","run":run})))
+                        .unwrap();
+                });
+                arrived_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                std::fs::write(dir.join("state.json"), &newer_bytes).unwrap();
+                resume_tx.send(()).unwrap();
+                let reply = reply_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                assert_eq!(reply["refusal"]["code"], "core-too-old", "{op}: {reply}");
+                assert_eq!(
+                    std::fs::read(dir.join("state.json")).unwrap(),
+                    newer_bytes,
+                    "{op}"
+                );
+                assert_eq!(
+                    std::fs::read(dir.join("log.jsonl")).unwrap(),
+                    before_log,
+                    "{op}"
+                );
+                assert_eq!(
+                    std::fs::read(dir.join("done-running.json")).unwrap(),
+                    marker_before,
+                    "{op}"
+                );
+            });
+            marker.complete();
+            drop(marker);
+            drop(lock);
+        }
+        let mut eval_state: Value = serde_json::from_slice(&before_state).unwrap();
+        eval_state["eval"] = json!(true);
+        std::fs::write(dir.join("state.json"), eval_state.to_string()).unwrap();
+        let eval_bytes = std::fs::read(dir.join("state.json")).unwrap();
+        let refused = ask(
+            &engine,
+            json!({"op":"status-snapshot","session":"s-1","run":run.as_str()}),
+        );
+        assert_eq!(refused["refusal"]["code"], "eval-mismatch", "{refused}");
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), eval_bytes);
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+        std::fs::write(dir.join("state.json"), &before_state).unwrap();
+        std::fs::rename(dir.join("state.lock"), dir.join("saved-lock")).unwrap();
+        let missing = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+        assert_eq!(missing["refusal"]["code"], "state-io", "{missing}");
+        assert!(!dir.join("state.lock").exists());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("saved-lock"), dir.join("state.lock")).unwrap();
+            let linked = ask(&engine, json!({"op":"status-snapshot","session":"s-1"}));
+            assert_eq!(linked["refusal"]["code"], "state-io", "{linked}");
+            assert!(
+                std::fs::symlink_metadata(dir.join("state.lock"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+            assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+            std::fs::remove_file(dir.join("state.lock")).unwrap();
+        }
+        std::fs::rename(dir.join("saved-lock"), dir.join("state.lock")).unwrap();
+
+        for (name, expected) in [
+            ("eval", "eval-mismatch"),
+            ("adoption", "resume-confirmation-required"),
+            ("binding", "table-unknown"),
+        ] {
+            let (_top, engine, dir, run) = started(name);
+            match name {
+                "eval" => {
+                    let mut state: Value =
+                        serde_json::from_slice(&std::fs::read(dir.join("state.json")).unwrap())
+                            .unwrap();
+                    state["eval"] = json!(true);
+                    std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+                }
+                "adoption" => {
+                    let st = state::load_from_dir(&dir, &run).unwrap();
+                    let mut policy = crate::adoption::Policy::load(&dir).unwrap();
+                    policy.record(&st, "s-1").unwrap();
+                    policy.save(&dir).unwrap();
+                }
+                "binding" => std::fs::remove_file(dir.join("step-table.json")).unwrap(),
+                _ => unreachable!(),
+            }
+            let reply = ask(&engine, json!({"op":"done","session":"s-1","run":run}));
+            assert_eq!(reply["refusal"]["code"], expected, "{name}: {reply}");
+            assert!(
+                crate::done_running::interrupted(&dir).unwrap().is_none(),
+                "{name}"
+            );
+        }
+
+        for (name, failure, retry) in [
+            ("initial-log", "log", false),
+            ("retry-log", "log", true),
+            ("initial-state", "state", false),
+            ("retry-state", "state", true),
+            ("initial-marker", "marker", false),
+            ("retry-marker", "marker", true),
+        ] {
+            let (top, engine, dir, run) = started(name);
+            let notes = top
+                .join(".adlc/changes")
+                .join(state::folder_in_dir(&dir, &run));
+            std::fs::create_dir_all(&notes).unwrap();
+            std::fs::write(notes.join("stub-one.md"), "done\n").unwrap();
+            if retry {
+                abandon_marker(&dir, Some("stub-one"));
+            }
+            let blocked = match failure {
+                "log" => {
+                    std::fs::rename(dir.join("log.jsonl"), dir.join("saved-log")).unwrap();
+                    dir.join("log.jsonl")
+                }
+                "state" => dir.join("state.json.tmp"),
+                "marker" if retry => dir.join("done-interrupted.json.tmp"),
+                "marker" => dir.join("done-running.json.tmp"),
+                _ => unreachable!(),
+            };
+            std::fs::create_dir(&blocked).unwrap();
+            let reply = ask(&engine, json!({"op":"done","session":"s-1"}));
+            assert_eq!(reply["refusal"]["code"], "state-io", "{name}: {reply}");
+            let state = state::load_from_dir(&dir, &run).unwrap();
+            if failure == "log" {
+                assert_eq!(state.open, 1, "{name}: {reply}");
+            } else {
+                assert_eq!(state.open, 0, "{name}: {reply}");
+            }
+            std::fs::remove_dir(&blocked).unwrap();
+            if failure == "log" {
+                std::fs::rename(dir.join("saved-log"), dir.join("log.jsonl")).unwrap();
+            }
+            let marker = crate::done_running::interrupted(&dir).unwrap();
+            if failure == "marker" && !retry {
+                assert!(marker.is_none(), "{name}");
+            } else {
+                assert_eq!(marker.unwrap()["step"], "stub-one", "{name}");
+                let status = ask(&engine, json!({"op":"status","session":"s-1"}));
+                assert_eq!(
+                    status["interruptedCheck"]["step"], "stub-one",
+                    "{name}: {status}"
+                );
+            }
+        }
+
+        // A snapshot that found the lock busy remains read-only even after it becomes free.
+        let (_top, engine, dir, _run) = started("snapshot-unlocks");
+        let before_state = std::fs::read(dir.join("state.json")).unwrap();
+        let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
+        let group = dir.join(adlc_packs::command::GROUPS_DIR).join("stale.json");
+        std::fs::create_dir_all(group.parent().unwrap()).unwrap();
+        std::fs::write(&group, "{}").unwrap();
+        let lock = state::lock(&dir).unwrap();
+        let marker = crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one"));
+        let marker_bytes = std::fs::read(dir.join("done-running.json")).unwrap();
+        std::thread::scope(|scope| {
+            let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+            let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+            let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+            let engine = &engine;
+            scope.spawn(move || {
+                crate::engine::dispatch::after_status_snapshot_busy(move || {
+                    arrived_tx.send(()).unwrap();
+                    resume_rx.recv().unwrap();
+                });
+                reply_tx
+                    .send(ask(engine, json!({"op":"status-snapshot","session":"s-1"})))
+                    .unwrap();
+            });
+            arrived_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            drop(marker);
+            drop(lock);
+            resume_tx.send(()).unwrap();
+            let reply = reply_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+            assert_eq!(reply["ok"], true, "{reply}");
+            assert!(reply.get("runningCheck").is_none(), "{reply}");
+            assert_eq!(reply["interruptedCheck"]["step"], "stub-one", "{reply}");
+        });
+        assert_eq!(
+            std::fs::read(dir.join("done-running.json")).unwrap(),
+            marker_bytes
+        );
+        assert!(!dir.join("done-interrupted.json").exists());
+        assert_eq!(std::fs::read(&group).unwrap(), b"{}");
+        assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before_state);
+        assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), before_log);
+
+        // Route updates acquire the lock before the main dispatch lock. They must also
+        // return a wait packet when done wins the race after the first probe.
+        for name in ["route-changed", "route-restored"] {
+            let (_top, engine, dir, run) = started(name);
+            let mut st = state::load_from_dir(&dir, &run).unwrap();
+            let mut routes = adlc_models::stub::without_provider_env(crate::routes::for_run);
+            if name == "route-changed" {
+                routes.insert(
+                    crate::routes::CURL_PROGRAM.into(),
+                    json!(format!("sha256:{}", "a".repeat(64))),
+                );
+            } else {
+                st.route_change = Some(state::RouteChange {
+                    snapshot_digest: format!("sha256:{}", "b".repeat(64)),
+                    changed: vec![crate::routes::CURL_PROGRAM.into()],
+                    notified: false,
+                    at: 1,
+                });
+            }
+            st.routes = Some(routes);
+            state::save_atomic(&dir, &st).unwrap();
+            let before = std::fs::read(dir.join("state.json")).unwrap();
+            let log = std::fs::read(dir.join("log.jsonl")).unwrap();
+            let reply = race_prelock(&engine, &dir, "next");
+            assert_eq!(reply["runningCheck"]["step"], "stub-one", "{name}: {reply}");
+            assert!(reply["dispatch"].is_null(), "{name}: {reply}");
+            assert_eq!(
+                std::fs::read(dir.join("state.json")).unwrap(),
+                before,
+                "{name}"
+            );
+            assert_eq!(std::fs::read(dir.join("log.jsonl")).unwrap(), log, "{name}");
+        }
+
+        // An unseen remote decision is not applied or marked seen if done takes the run
+        // before fetch or just after it. It remains eligible after the check ends.
+        for (op, fetched) in [
+            ("status", false),
+            ("next", false),
+            ("status", true),
+            ("next", true),
+        ] {
+            let (top, engine, dir, run) = started(op);
+            let remote = temp_repo("view-remote-origin");
+            crate::testutil::git(
+                &remote,
+                &[
+                    "commit",
+                    "--allow-empty",
+                    "--no-gpg-sign",
+                    "-m",
+                    "Synthetic",
+                ],
+            )
+            .unwrap();
+            let name = format!("20260101T000000Z-remote-{}", "a".repeat(12));
+            let reference = format!("refs/adlc/remote/{run}/{name}");
+            crate::testutil::git(&remote, &["update-ref", &reference, "HEAD"]).unwrap();
+            crate::testutil::git(&top, &["remote", "add", "origin", remote.to_str().unwrap()])
+                .unwrap();
+            let mut st = state::load_from_dir(&dir, &run).unwrap();
+            st.waiting_for = WaitingFor::Owner;
+            state::save_atomic(&dir, &st).unwrap();
+            let before = std::fs::read(dir.join("state.json")).unwrap();
+            let log = std::fs::read(dir.join("log.jsonl")).unwrap();
+            let reply = if fetched {
+                race_decision_lock(&engine, &dir, op)
+            } else {
+                race_prelock(&engine, &dir, op)
+            };
+            assert_eq!(
+                reply["runningCheck"]["step"], "stub-one",
+                "{op} {fetched}: {reply}"
+            );
+            assert!(!dir.join("remote.json").exists(), "{op} {fetched}");
+            assert_eq!(
+                std::fs::read(dir.join("state.json")).unwrap(),
+                before,
+                "{op} {fetched}"
+            );
+            assert_eq!(
+                std::fs::read(dir.join("log.jsonl")).unwrap(),
+                log,
+                "{op} {fetched}"
+            );
+            assert_eq!(
+                crate::testutil::git(&top, &["show-ref", "--verify", "--quiet", &reference])
+                    .is_ok(),
+                fetched,
+                "{op} {fetched}"
+            );
+            // With the lock free, pickup checks the same ref and records its invalid fixture.
+            let _ = ask(&engine, json!({"op":op,"session":"s-1"}));
+            assert!(dir.join("remote.json").exists(), "{op} {fetched}");
+        }
+
+        // The run becomes busy after the first probe but before the actual view lock.
+        for op in ["status", "next"] {
+            let (_top, engine, dir, _run) = started(op);
+            std::thread::scope(|scope| {
+                let (arrived_tx, arrived_rx) = std::sync::mpsc::channel();
+                let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+                let (reply_tx, reply_rx) = std::sync::mpsc::channel();
+                let engine = &engine;
+                scope.spawn(move || {
+                    crate::engine::dispatch::before_view_lock(move || {
+                        arrived_tx.send(()).unwrap();
+                        resume_rx.recv().unwrap();
+                    });
+                    reply_tx
+                        .send(ask(engine, json!({"op":op,"session":"s-1"})))
+                        .unwrap();
+                });
+                arrived_rx.recv_timeout(Duration::from_secs(20)).unwrap();
+                let lock = state::lock(&dir).unwrap();
+                let mut marker = crate::done_running::Marker::begin(&dir, "s-1", Some("stub-one"));
+                resume_tx.send(()).unwrap();
+                let reply = reply_rx
+                    .recv_timeout(Duration::from_secs(20))
+                    .expect("view waited behind done");
+                assert_eq!(reply["runningCheck"]["step"], "stub-one", "{op}: {reply}");
+                assert!(reply["dispatch"].is_null(), "{op}: {reply}");
+                marker.complete();
+                drop(marker);
+                drop(lock);
+            });
+        }
     }
 }

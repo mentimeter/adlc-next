@@ -241,32 +241,163 @@ fn status_with_an_unknown_run_does_not_offer_to_start_one() {
 
 #[test]
 fn next_without_run_on_a_dirty_tree_names_the_files() {
-    let mut f = Fixture::new("existing-next-dirty", "Add CSV export for invoices");
-    std::fs::write(f.repo.join("README.md"), "dirty").unwrap();
-    std::fs::write(f.repo.join("notes.txt"), "local notes").unwrap();
-    let reply = f.ask("next", json!({}));
-    refused(&reply, "no-run");
-    assert_eq!(
-        reply["refusal"]["message"],
-        "This branch already has 1 commits that no run has checked. Cannot start with uncommitted changes: README.md, notes.txt."
-    );
-    let next = reply["refusal"]["next"].as_str().unwrap();
-    let dirty = adlc_core::existing_work::entry::DIRTY_NEXT;
-    assert_eq!(
-        next,
-        format!(
-            "{}Then call start with no request.",
-            dirty.strip_suffix("Then call start again.").unwrap()
-        )
-    );
-    for part in [
-        "git stash push -u",
-        "git commit",
-        "Do not move, delete or revert",
+    for (case, nested, ignored, flagged) in [
+        ("ordinary", false, false, false),
+        ("ignored-run-file", false, true, false),
+        ("configured-exclude", false, true, false),
+        ("ignored-nested-run", true, true, false),
+        ("nested-and-file", true, false, false),
+        ("nested-run-and-eligible", true, true, false),
+        ("flagged-and-ignored", false, true, true),
     ] {
-        assert!(next.contains(part), "{part}: {next}");
+        let mut f = Fixture::new("existing-next-dirty", "Add CSV export for invoices");
+        if flagged {
+            git(&f.repo, &["update-index", "--skip-worktree", "README.md"]);
+        }
+        std::fs::write(f.repo.join("README.md"), "dirty").unwrap();
+        std::fs::write(f.repo.join("notes.txt"), "local notes").unwrap();
+        let path = if ignored {
+            ".adlc/changes/old/item"
+        } else {
+            "cache/nested"
+        };
+        if ignored {
+            let exclude = if case == "configured-exclude" {
+                git(
+                    &f.repo,
+                    &["config", "core.excludesFile", ".git/local-ignore"],
+                );
+                ".git/local-ignore"
+            } else {
+                ".git/info/exclude"
+            };
+            std::fs::write(f.repo.join(exclude), ".adlc/changes/old/\n").unwrap();
+        }
+        if nested {
+            std::fs::create_dir_all(f.repo.join(path)).unwrap();
+            git(&f.repo.join(path), &["init", "--quiet"]);
+        } else if ignored {
+            std::fs::create_dir_all(f.repo.join(".adlc/changes/old")).unwrap();
+            std::fs::write(f.repo.join(path), "run file\n").unwrap();
+        }
+        if ignored {
+            git(&f.repo, &["check-ignore", "--no-index", "--", path]);
+        }
+        if case == "nested-run-and-eligible" {
+            let other = f.repo.join("cache/nested");
+            std::fs::create_dir_all(&other).unwrap();
+            git(&other, &["init", "--quiet"]);
+        }
+
+        for (op, args, code) in [
+            ("start", json!({}), "uncommitted-changes"),
+            (
+                "start",
+                json!({"request":"Edit the invoice export"}),
+                "uncommitted-changes",
+            ),
+            ("next", json!({}), "no-run"),
+        ] {
+            let reply = f.ask(op, args);
+            assert_eq!(reply["refusal"]["code"], code, "{case}, {op}: {reply}");
+            let message = reply["refusal"]["message"].as_str().unwrap();
+            assert!(message.contains("README.md"), "{case}: {reply}");
+            if case == "ordinary" && op == "next" {
+                assert_eq!(
+                    message,
+                    "This branch already has 1 commits that no run has checked. Cannot start with uncommitted changes: README.md, notes.txt."
+                );
+            }
+            if !flagged {
+                assert!(message.contains("notes.txt"), "{case}: {reply}");
+                if ignored || nested {
+                    assert!(message.contains(path), "{case}: {reply}");
+                }
+            }
+            let next = reply["refusal"]["next"].as_str().unwrap();
+            let dirty = if flagged {
+                adlc_core::existing_work::entry::DIRTY_HIDDEN_NEXT
+            } else {
+                adlc_core::existing_work::entry::DIRTY_NEXT
+            };
+            let expected = if op == "next" {
+                format!(
+                    "{}Then call start with no request.",
+                    dirty.strip_suffix("Then call start again.").unwrap()
+                )
+            } else {
+                dirty.to_owned()
+            };
+            if matches!(case, "nested-and-file" | "nested-run-and-eligible") {
+                assert!(next.ends_with(&expected), "{case}, {op}: {next}");
+                assert!(next.contains(".git/info/exclude"), "{case}, {op}: {next}");
+                if case == "nested-run-and-eligible" {
+                    assert!(next.contains("cache/nested/"), "{case}, {op}: {next}");
+                    assert!(!next.contains(".adlc/changes/"), "{case}, {op}: {next}");
+                }
+            } else {
+                assert_eq!(next, expected, "{case}, {op}");
+                if case == "ignored-nested-run" {
+                    assert!(!next.contains(".git/info/exclude"), "{case}, {op}: {next}");
+                }
+            }
+            for part in [
+                "owner",
+                "commit",
+                "Ignored files",
+                "nested repositories",
+                "Do not move, delete or revert",
+            ] {
+                assert!(next.contains(part), "{case}, {op}: {part}: {next}");
+            }
+            assert!(!next.contains("git stash push -u"), "{case}, {op}: {next}");
+            assert!(!next.contains("<request>"), "{case}, {op}: {next}");
+        }
+        if matches!(case, "nested-and-file" | "nested-run-and-eligible") {
+            let rules = if case == "nested-run-and-eligible" {
+                ".adlc/changes/old/\ncache/nested/\n"
+            } else {
+                "cache/nested/\n"
+            };
+            std::fs::write(f.repo.join(".git/info/exclude"), rules).unwrap();
+            git(
+                &f.repo,
+                &["check-ignore", "--no-index", "--", "cache/nested/"],
+            );
+            let reply = f.ask("start", json!({}));
+            refused(&reply, "uncommitted-changes");
+            let message = reply["refusal"]["message"].as_str().unwrap();
+            assert!(!message.contains("cache/nested/"), "{case}: {reply}");
+            assert!(message.contains("notes.txt"), "{case}: {reply}");
+            if case == "nested-run-and-eligible" {
+                assert!(message.contains(path), "{case}: {reply}");
+                assert!(
+                    !reply["refusal"]["next"]
+                        .as_str()
+                        .unwrap()
+                        .contains(".git/info/exclude"),
+                    "{case}: {reply}"
+                );
+            }
+        }
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join("README.md")).unwrap(),
+            "dirty"
+        );
+        assert_eq!(
+            std::fs::read_to_string(f.repo.join("notes.txt")).unwrap(),
+            "local notes"
+        );
+        if ignored && !nested {
+            assert_eq!(
+                std::fs::read_to_string(f.repo.join(path)).unwrap(),
+                "run file\n"
+            );
+        }
+        if nested {
+            assert!(f.repo.join(path).join(".git").exists(), "{case}");
+        }
     }
-    assert!(!next.contains("<request>"), "{next}");
 }
 
 #[test]

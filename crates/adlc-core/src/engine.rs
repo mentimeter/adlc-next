@@ -1421,12 +1421,15 @@ impl Engine {
         recorded
     }
 
-    /// Puts back the state from before a failed answer. A committed test command stays:
+    /// Puts back the state from before a failed answer. A committed test command or test scopes stays:
     /// its Git commit cannot roll back. The request file gets its earlier text again.
     fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
-        if crate::test_command::pending(&before)
+        if (crate::test_command::pending(&before)
             && crate::test_command::answered(st)
-            && !crate::test_command::pending(st)
+            && !crate::test_command::pending(st))
+            || (crate::test_scopes::pending(&before)
+                && crate::test_scopes::answered(st)
+                && !crate::test_scopes::pending(st))
         {
             return;
         }
@@ -1448,6 +1451,13 @@ impl Engine {
             crate::test_command::validate_answer(text)?;
             return Ok(crate::answer_choice::Chosen {
                 text: text.to_string(),
+                reply: None,
+            });
+        }
+        if question.id == crate::test_scopes::QUESTION {
+            let choice = crate::test_scopes::validate_answer(text)?;
+            return Ok(crate::answer_choice::Chosen {
+                text: choice.as_str().to_string(),
                 reply: None,
             });
         }
@@ -1503,6 +1513,11 @@ impl Engine {
         if id == crate::test_command::QUESTION {
             crate::test_command::answer(repo, st, text)?;
         }
+        let scopes_notice = if id == crate::test_scopes::QUESTION {
+            crate::test_scopes::answer(repo, st, text)?
+        } else {
+            None
+        };
         if crate::test_command::is_legacy_handover(&question) && choice == "retry" {
             st.test_command_recovery = true;
         }
@@ -1587,6 +1602,9 @@ impl Engine {
         if id == crate::test_command::QUESTION {
             crate::test_command::persist(repo, st)?;
         }
+        if id == crate::test_scopes::QUESTION {
+            crate::test_scopes::persist(repo, st)?;
+        }
         // Check the tentative answer's dispatch before the probe records it in ticket.json.
         // At plan approval, the probe's change file is rewritten on retry and used only
         // when its contents match the recorded answer.
@@ -1603,7 +1621,11 @@ impl Engine {
             crate::away::write_answer(repo, st, &question, text, by, false)?;
         }
         self.probe(st, repo);
-        self.packet(st, repo)
+        let mut reply = self.packet(st, repo)?;
+        if let Some(notice) = scopes_notice {
+            reply["notice"] = json!(notice);
+        }
+        Ok(reply)
     }
 
     /// Retry the issue read, or add the owner's description to the request.
@@ -1695,6 +1717,7 @@ impl Engine {
         for question in questions {
             if question.recommended.is_some()
                 && question.id != crate::test_command::QUESTION
+                && question.id != crate::test_scopes::QUESTION
                 && question.id != crate::settle_question::QUESTION
             {
                 st.planning_questions
@@ -1756,6 +1779,15 @@ impl Engine {
     }
 
     fn status(&self, st: &RunState, repo: &Repo) -> Value {
+        let dir = state::run_dir(&repo.common_dir, &st.run);
+        // A core that does not know the check groups can end a run and leave
+        // their records: clear those whose core is dead (§13).
+        adlc_packs::command::end_recorded_groups(&dir);
+        self.status_snapshot(st, repo, false)
+    }
+
+    /// With `read_only`, skip fields whose construction can write run state.
+    fn status_snapshot(&self, st: &RunState, repo: &Repo, read_only: bool) -> Value {
         let step = self.open_step(st, repo);
         let count = step.map_or(0, |s| st.flail.get(s.id).copied().unwrap_or(0));
         let handover = st
@@ -1764,9 +1796,6 @@ impl Engine {
             .find(|q| q.id.starts_with(HANDOVER_PREFIX))
             .map(|q| q.text.clone());
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        // A core that does not know the check groups can end a run and leave
-        // their records: clear those whose core is dead (§13).
-        adlc_packs::command::end_recorded_groups(&dir);
         let log = std::fs::read_to_string(dir.join("log.jsonl"))
             .ok()
             .map(|log| {
@@ -1816,7 +1845,7 @@ impl Engine {
         }
         // The same commands as the packet, for an owner who asks for the run's state
         // (contract §7.2, "Packet field: `answerElsewhere`").
-        if let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
+        if !read_only && let Some(elsewhere) = crate::remote_decision::answer_elsewhere(repo, st) {
             reply["answerElsewhere"] = elsewhere;
         }
         // The owner's command to install a release here from another machine (contract §7.2,
@@ -1837,7 +1866,7 @@ impl Engine {
         if let Some(mutation) = adlc_packs::mutation::totals(&dir) {
             reply["mutation"] = mutation;
         }
-        if let Some(leftover) = crate::mutant_leftover::status(repo, st, &dir) {
+        if !read_only && let Some(leftover) = crate::mutant_leftover::status(repo, st, &dir) {
             reply["mutantLeftover"] = leftover;
         }
         if let Some(findings) = crate::review_findings::groups(&dir) {
@@ -3082,10 +3111,16 @@ mod tests {
         let groups = dir.join(adlc_packs::command::GROUPS_DIR);
 
         let group = left_group(&dir, "left-by-done");
+        drop(crate::done_running::Marker::begin(
+            &dir,
+            "s-1",
+            Some("build"),
+        ));
         let reply = ask(&engine, "done", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
         assert!(ended(group), "done left the recorded group");
         assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+        assert!(crate::done_running::interrupted(&dir).unwrap().is_none());
 
         let group = left_group(&dir, "left-by-stop");
         let mut st = state::load(&repo.common_dir, run).unwrap();
@@ -3118,10 +3153,17 @@ mod tests {
         let groups = dir.join(adlc_packs::command::GROUPS_DIR);
 
         let group = left_group(&dir, "left-by-status");
+        drop(crate::done_running::Marker::begin(
+            &dir,
+            "s-1",
+            Some("build"),
+        ));
         let reply = ask(&engine, "status", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["interruptedCheck"]["step"], "build", "{reply}");
         assert!(ended(group), "status left the recorded group");
         assert_eq!(std::fs::read_dir(&groups).unwrap().count(), 0);
+        assert!(crate::done_running::interrupted(&dir).unwrap().is_some());
     }
 
     #[test]

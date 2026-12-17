@@ -2,9 +2,9 @@ use crate::refusal::Refusal;
 use serde::Deserialize;
 
 /// The next action for uncommitted changes at `start`, with or without a request.
-pub const DIRTY_NEXT: &str = "These changes are not committed, so a run cannot start. Ask the owner to choose. To include them, the owner runs `git add -- <paths>`, then `git commit -m \"<message>\" -- <paths>`. To set them aside, the owner runs `git stash push -u`. Do not move, delete or revert these files yourself. Then call start again.";
+pub const DIRTY_NEXT: &str = "These changes are not committed, so a run cannot start. Ask the owner to choose how to handle each change. The owner can commit changes, or preserve them elsewhere and restore tracked files or move untracked files out of the checkout. Ignored files may need to be unignored or deliberately force-added before committing. The owner can relocate nested repositories safely outside the checkout; `git stash` does not save nested repositories. Do not move, delete or revert these files yourself. Then call start again.";
 /// The next action at `start` when index flags hide tracked paths.
-pub const DIRTY_HIDDEN_NEXT: &str = "Run git update-index --no-skip-worktree / --no-assume-unchanged on them. Then ask the owner to commit the changes or to set them aside with `git stash push -u`. Do not move, delete or revert these files yourself. Then call start again.";
+pub const DIRTY_HIDDEN_NEXT: &str = "Run git update-index --no-skip-worktree / --no-assume-unchanged on them. Then ask the owner to choose how to handle each change. The owner can commit changes, or preserve them elsewhere and restore tracked files or move untracked files out of the checkout. Ignored files may need to be unignored or deliberately force-added before committing. The owner can relocate nested repositories safely outside the checkout; `git stash` does not save nested repositories. Do not move, delete or revert these files yourself. Then call start again.";
 
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
