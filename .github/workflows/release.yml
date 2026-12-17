@@ -72,8 +72,8 @@ jobs:
             publish=true
           fi
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-24.04"},{"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04"}'
-          # Move aarch64-unknown-linux-musl to ubuntu-24.04-arm once the repository is public.
+          # Each Linux target builds on a runner of its own architecture, so the checks run natively.
+          linux='{"target":"x86_64-unknown-linux-musl","os":"ubuntu-24.04"},{"target":"aarch64-unknown-linux-musl","os":"ubuntu-24.04-arm"}'
           targets='[{"target":"aarch64-apple-darwin","os":"macos-15"},'"$linux"']'
           full=true
           if [[ "$EVENT_NAME" == pull_request ]]; then
@@ -118,34 +118,19 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add "$T"
-      - name: Install Linux build and execution tools
+      - name: Install Linux build tools
         if: runner.os == 'Linux'
         run: |
           # Not pinned to versions: the Ubuntu archive drops old package versions, so a pin
-          # breaks the build at the next security update. The runner image (ubuntu-24.04) and
-          # the signed Ubuntu archive fix the source. The checks below prove the result: a
-          # static binary, its version and the path_rules conformance run under emulation.
+          # breaks the build at the next security update. The runner image and the signed
+          # Ubuntu archive fix the source. The checks below prove the result: a static binary,
+          # its version and the path_rules conformance, run natively on the target architecture.
           sudo apt-get update
-          sudo apt-get install --yes musl-tools qemu-user-static binfmt-support
-          if [[ "$T" == aarch64-unknown-linux-musl ]]; then
-            sudo update-binfmts --enable qemu-aarch64
-            host=$(rustc -vV | sed -n 's/^host: //p')
-            echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=$(rustc --print sysroot)/lib/rustlib/$host/bin/rust-lld" >> "$GITHUB_ENV"
-          else
-            echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc' >> "$GITHUB_ENV"
-            echo 'CC_x86_64_unknown_linux_musl=musl-gcc' >> "$GITHUB_ENV"
-          fi
-      - name: Install the pinned cross C compiler
-        if: matrix.target == 'aarch64-unknown-linux-musl'
-        run: |
-          archive="$RUNNER_TEMP/zig.tar.xz"
-          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --retry 3 \
-            --output "$archive" https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz
-          echo '24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  '"$archive" | sha256sum --check --strict
-          mkdir -p "$RUNNER_TEMP/zig"
-          tar -xJf "$archive" --strip-components=1 -C "$RUNNER_TEMP/zig"
-          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
-          echo "CC_aarch64_unknown_linux_musl=$PWD/release/zig-cc-aarch64-linux-musl" >> "$GITHUB_ENV"
+          sudo apt-get install --yes musl-tools
+          upper=$(tr 'a-z-' 'A-Z_' <<< "$T")
+          lower=$(tr '-' '_' <<< "$T")
+          echo "CARGO_TARGET_${upper}_LINKER=musl-gcc" >> "$GITHUB_ENV"
+          echo "CC_${lower}=musl-gcc" >> "$GITHUB_ENV"
       - name: Build and prove this target
         run: |
           cargo build --locked --release -p adlc-core --bin adlc-next --target "$T"
