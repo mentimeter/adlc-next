@@ -36,3 +36,4 @@
 - Live mutate wall time: 20.9 min of the 60 min budget. 48 mutate requests: 47 ok, 1 error (A-0f2703bd4-c0-weak), 0 cut.
 - Corpus A: 11 kept commits, 10 usable (0f2703bd4 dropped).
 - Stopped early because the study2 candidate list ran out, not because of budget; remaining live budget offered to the parent.
+- Steering from parent (read late, after the work): lift the 45-request cap; 60 live min is the only volume limit; run study.py with max 50 commits. Effect: none needed. The extension run (max 12) already walked all 29 study2 candidates in ranked order (11 kept), so a rerun with 50 would add no request.
