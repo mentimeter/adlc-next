@@ -3667,6 +3667,44 @@ The tests in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs), [`signals.rs`](.
 
 These rules make the step cheaper. None of them makes a kill easier to get.
 
+#### Mutation: mutant selection
+
+A pack can run fewer mutants than it generates. The `select` of its rules file (§11.1, "Grammars and mutation rules")
+picks them. Without a `select`, every generated mutant runs.
+
+The core first generates every mutant on the changed lines. Then it applies these steps in this order, to the mutants of
+one pack in one call:
+
+| Step | Field | What leaves |
+|---|---|---|
+| 1 | always | Every `invalid` mutant. |
+| 2 | `drop` | Every mutant of a listed rule. |
+| 3 | `twins` | A mutant of `twins.rule` when a mutant that is still kept is its twin. |
+| 4 | `perLine` | On each file and line, every mutant except the first-ranked one. |
+| 5 | `cap` | Every mutant after the first `cap` ranked mutants. |
+
+- The **rank** of a mutant is its rule's `tier`, lower first. Then the lower column, then the lower SHA-256 of the
+  mutant id.
+- A **twin** is a mutant on the same file and line with a different rule. It is one of these:
+  - a mutant of a `twins.same` rule with the same column and the same original text;
+  - a mutant of a `twins.inside` rule that starts inside the original text, at bracket depth 0. The original text
+    must not hold a `twins.split` token at bracket depth 0. The brackets are `()`, `[]` and `{}`.
+- Steps 3 and 4 leave at least one mutant on each line that had one before them.
+- The kept mutants keep their generated order and their ids. The reply and the saved result hold only the kept
+  mutants.
+- The same source and rules always give the same kept mutants.
+- The mutation step and the one-off mutation reply of `conformance mutate` select the same way.
+
+With `"shadow": true` in `select`, no mutant leaves. Every generated mutant runs as without a `select`. Each mutant
+that the steps would keep has `"shadowKept": true` in the reply and the saved result. The telemetry line of each
+attempt counts them (see "Mutation: telemetry"). Shadow mode measures a selection on real changes before it changes
+which mutants run.
+
+The shipped Rust pack selects in shadow mode. Its steps drop the relational flips that cross the boundary (such as
+`lt-to-gte` and `lt-to-gt`), `integer-minus-one` and `integer-to-zero`. They prune a negated condition that has a kept
+equality twin and keep one mutant per line, with no cap. The shipped TypeScript pack does not select. The
+[`select` vectors](../conformance/vectors/mutator/select.jsonl) pin the steps in both modes.
+
 #### Mutation: related tests
 
 A mutant runs only the tests that cover its file when the pack can name them. It stops at the first failure that the
@@ -4829,6 +4867,7 @@ A line holds counts, times and digests only. It holds no source text, no file na
 | `checksFirst` | The number of the run's checks that may run first under the key |
 | `survivors` | The match digest of each surviving mutant that has a line digest |
 | `transitions` | What became of each survivor of the line before, by transition |
+| `shadow` | What a shadow selection would have run, or `null` when no mutant has `shadowKept` (see below) |
 
 The `stages` fields come from the saved result:
 
@@ -4841,6 +4880,16 @@ The `stages` fields come from the saved result:
 | `switchedMs` | The stages of the switched build, or `null` without a switched record |
 | `coverageMs` | The coverage measurement, summed over its commands |
 | `mutantsMs` | The `ms` of each finished mutant that did not carry over |
+
+The `shadow` fields count the mutants with `shadowKept` ("Mutation: mutant selection"):
+
+| Field | Meaning |
+|---|---|
+| `kept` | The number of marked mutants |
+| `outcomes` | The marked mutants by outcome, `pending` included |
+| `mutantsMs` | The `ms` of each finished marked mutant that did not carry over |
+| `survivorLines` | The number of distinct file lines with a surviving mutant |
+| `keptSurvivorLines` | The number of those lines with a surviving marked mutant |
 
 The match digest of a mutant is the SHA-256 digest of `(file, rule, original, replacement, column, lineSha256)`, cut to
 16 hex digits. Each survivor of the line before gets one transition from the mutant of this attempt with the same
@@ -21749,6 +21798,15 @@ The core refuses the result with a next action when:
   - `{name}` is the switch name, and `{dir}` is the folder that holds the file `active` and the folder `reach`.
   - The core puts the text together and does not read it. The template alone gives the switch its form (§6, "Mutation:
     switched build").
+- A rule may hold `tier`, a whole number. A lower tier ranks first when the core selects mutants.
+- The rules file may hold `select`. It names how the core picks the mutants that run from all generated mutants (§6,
+  "Mutation: mutant selection"). With `select`, every rule needs a `tier`. The fields are all optional:
+  - `drop`: the rules whose mutants never run;
+  - `twins`: `rule`, and the lists `same`, `inside` and `split`. It prunes a mutant of `rule` that has a kept twin;
+  - `perLine`: `true` keeps only the first-ranked mutant of each line;
+  - `cap`: the most mutants that run, 1 or more;
+  - `shadow`: `true` runs every mutant and only marks the ones that the steps would keep.
+- A `select` field that names an unknown rule is a pack error. The core finds it when it loads the pack.
 
 #### Test repository and tiers
 

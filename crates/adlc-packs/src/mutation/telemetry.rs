@@ -125,6 +125,46 @@ fn stages(result: &Value, call: Duration) -> Value {
     })
 }
 
+/// What the pack's shadow selection would have run (contract, "Mutation: mutant selection"):
+/// the marked mutants by outcome, their mutant time, and the survivor lines that they still
+/// cover. `null` when no mutant is marked.
+fn shadow(mutants: &[Value]) -> Value {
+    let kept = mutants
+        .iter()
+        .filter(|m| m["shadowKept"] == true)
+        .collect::<Vec<_>>();
+    if kept.is_empty() {
+        return Value::Null;
+    }
+    let outcomes = OUTCOMES
+        .iter()
+        .map(|outcome| {
+            let n = kept.iter().filter(|m| m["outcome"] == *outcome).count();
+            ((*outcome).to_owned(), json!(n))
+        })
+        .collect::<Map<_, _>>();
+    let mutants_ms = kept
+        .iter()
+        .filter(|m| m["carried"] != true && m["outcome"] != "pending")
+        .filter_map(|m| m["ms"].as_u64())
+        .fold(0u64, u64::saturating_add);
+    let survivor_lines = |only_kept: bool| {
+        mutants
+            .iter()
+            .filter(|m| m["outcome"] == "survived" && (!only_kept || m["shadowKept"] == true))
+            .map(|m| (m["file"].to_string(), m["line"].as_u64()))
+            .collect::<BTreeSet<_>>()
+            .len()
+    };
+    json!({
+        "kept": kept.len(),
+        "outcomes": outcomes,
+        "mutantsMs": mutants_ms,
+        "survivorLines": survivor_lines(false),
+        "keptSurvivorLines": survivor_lines(true),
+    })
+}
+
 /// The line of one attempt. `earlier` is the survivor digests of the line before it.
 fn line(
     attempt: usize,
@@ -165,6 +205,7 @@ fn line(
         "checksFirst": result["checksFirst"].as_array().map_or(0, Vec::len),
         "survivors": survivors,
         "transitions": transitions(earlier, mutants, explained),
+        "shadow": shadow(mutants),
     })
 }
 
@@ -228,6 +269,34 @@ mod tests {
         json!({"id": id, "file": "src/lib.rs", "rule": "integer-plus-one", "line": 3,
             "column": column, "lineSha256": "ab", "original": "0", "replacement": "1",
             "outcome": outcome, "ms": 5, "path": "classic", "tests": "selected"})
+    }
+
+    #[test]
+    fn shadow_counts_only_the_marked_mutants() {
+        let marked = |mut m: Value, line: u64| {
+            m["shadowKept"] = json!(true);
+            m["line"] = json!(line);
+            m
+        };
+        // A run without marks has no shadow record.
+        assert!(shadow(&[mutant("a", 1, "survived")]).is_null());
+        let mutants = [
+            marked(mutant("kept-survivor", 1, "survived"), 3),
+            marked(mutant("kept-killed", 2, "killed"), 4),
+            mutant("lost-survivor", 3, "survived"),
+            {
+                let mut m = mutant("other-line-survivor", 4, "survived");
+                m["line"] = json!(9);
+                m
+            },
+        ];
+        let got = shadow(&mutants);
+        assert_eq!(got["kept"], 2, "{got}");
+        assert_eq!(got["outcomes"]["survived"], 1, "{got}");
+        assert_eq!(got["outcomes"]["killed"], 1, "{got}");
+        assert_eq!(got["mutantsMs"], 10, "{got}");
+        assert_eq!(got["survivorLines"], 2, "{got}");
+        assert_eq!(got["keptSurvivorLines"], 1, "{got}");
     }
 
     #[test]

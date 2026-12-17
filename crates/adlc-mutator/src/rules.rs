@@ -4,7 +4,7 @@ use crate::{
     substitute::{Compiled, Substitute},
 };
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tree_sitter::Query;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,6 +16,52 @@ struct Document {
     code: Option<String>,
     /// Named templates that put one mutant behind a switch. A rule names one in `switch`.
     switch: Option<std::collections::BTreeMap<String, String>>,
+    /// How the core picks the mutants it runs from all generated mutants. Without it, it runs all.
+    select: Option<SelectDoc>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct SelectDoc {
+    #[serde(default)]
+    drop: Vec<String>,
+    twins: Option<TwinsDoc>,
+    #[serde(default)]
+    per_line: bool,
+    cap: Option<usize>,
+    #[serde(default)]
+    shadow: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TwinsDoc {
+    rule: String,
+    #[serde(default)]
+    same: Vec<String>,
+    #[serde(default)]
+    inside: Vec<String>,
+    #[serde(default)]
+    split: Vec<String>,
+}
+/// The loaded `select` of the rules file. See `Mutator::select`.
+pub(crate) struct Selection {
+    /// The tier of each rule. A lower tier ranks first.
+    pub tiers: BTreeMap<String, u32>,
+    pub drop: BTreeSet<String>,
+    pub twins: Option<Twins>,
+    pub per_line: bool,
+    pub cap: Option<usize>,
+    /// Keep every mutant and only mark the ones that the steps would keep.
+    pub shadow: bool,
+}
+/// A mutant of `rule` is dropped when a kept twin exists on its line.
+pub(crate) struct Twins {
+    pub rule: String,
+    /// Twin rules whose mutant has the same column and original text.
+    pub same: BTreeSet<String>,
+    /// Twin rules whose mutant lies at bracket depth 0 inside the original text.
+    pub inside: BTreeSet<String>,
+    /// Tokens that, at bracket depth 0 in the original text, stop an `inside` twin.
+    pub split: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +73,8 @@ struct Rule {
     grammars: Option<Vec<String>>,
     /// The name of the switch template. The query then also captures `@wrap`.
     switch: Option<String>,
+    /// The rank of the rule's mutants in selection. A lower tier ranks first.
+    tier: Option<u32>,
 }
 pub(crate) struct LoadedRule {
     pub name: String,
@@ -136,6 +184,7 @@ fn text_predicates_only(source: &str) -> bool {
 pub(crate) struct LoadedRules {
     pub rules: Vec<LoadedRule>,
     pub code: Vec<Option<Query>>,
+    pub select: Option<Selection>,
 }
 fn code_queries(text: &str, grammars: &[Loaded]) -> Result<Vec<Option<Query>>, MutatorError> {
     let error = |message: String| MutatorError::new(format!("The code query: {message}"));
@@ -197,6 +246,7 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
         templates.insert(name, template);
     }
     let mut names = BTreeSet::new();
+    let mut tiers = BTreeMap::new();
     let mut out = Vec::new();
     for rule in document.rules {
         let error = |message: String| MutatorError::new(format!("Rule `{}`: {message}", rule.name));
@@ -274,6 +324,9 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
                     .ok_or_else(|| error(format!("unknown switch template `{name}`.")))
             })
             .transpose()?;
+        if let Some(tier) = rule.tier {
+            tiers.insert(rule.name.clone(), tier);
+        }
         out.push(LoadedRule {
             name: rule.name,
             replacement: rule.replacement,
@@ -282,5 +335,58 @@ pub(crate) fn load(text: &str, grammars: &[Loaded]) -> Result<LoadedRules, Mutat
             switch,
         });
     }
-    Ok(LoadedRules { rules: out, code })
+    let select = document
+        .select
+        .map(|select| selection(select, &names, tiers))
+        .transpose()?;
+    Ok(LoadedRules {
+        rules: out,
+        code,
+        select,
+    })
+}
+fn selection(
+    select: SelectDoc,
+    names: &BTreeSet<String>,
+    tiers: BTreeMap<String, u32>,
+) -> Result<Selection, MutatorError> {
+    let error = |message: String| MutatorError::new(format!("The select of the rules: {message}"));
+    if let Some(missing) = names.iter().find(|name| !tiers.contains_key(*name)) {
+        return Err(error(format!(
+            "rule `{missing}` has no tier. Give every rule a tier, so selection can rank it."
+        )));
+    }
+    let known = |list: &[String], field: &str| -> Result<BTreeSet<String>, MutatorError> {
+        match list.iter().find(|name| !names.contains(*name)) {
+            Some(name) => Err(error(format!("{field} names unknown rule `{name}`."))),
+            None => Ok(list.iter().cloned().collect()),
+        }
+    };
+    let drop = known(&select.drop, "drop")?;
+    let twins = select
+        .twins
+        .map(|twins| {
+            known(std::slice::from_ref(&twins.rule), "twins.rule")?;
+            if twins.split.iter().any(String::is_empty) {
+                return Err(error("twins.split holds an empty token.".into()));
+            }
+            Ok(Twins {
+                same: known(&twins.same, "twins.same")?,
+                inside: known(&twins.inside, "twins.inside")?,
+                rule: twins.rule,
+                split: twins.split,
+            })
+        })
+        .transpose()?;
+    if select.cap == Some(0) {
+        return Err(error("cap must be 1 or more, or absent.".into()));
+    }
+    Ok(Selection {
+        tiers,
+        drop,
+        twins,
+        per_line: select.per_line,
+        cap: select.cap,
+        shadow: select.shadow,
+    })
 }
