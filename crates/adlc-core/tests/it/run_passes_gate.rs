@@ -1677,6 +1677,80 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
     assert_eq!(entry["answer"], "stop", "{entry}");
 }
 
+/// Section 6, "A locked file in the plan": the locked-file report vectors. Each reports at
+/// build from the same state, and a report that names a locked file asks the owner unless a
+/// test outside the change failed.
+#[test]
+fn locked_file_report_vectors_pass() {
+    if fixture::isolated("run_passes_gate::locked_file_report_vectors_pass") {
+        return;
+    }
+    const FILE: &str = "run-state/locked-file-report.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/run-state/locked-file-report.jsonl"),
+    )
+    .expect("read the locked-file report vectors");
+    let run = Run::behavior_change_open();
+    run.repo.commit("tests/expected.rs", WRONG_TEST);
+    assert_eq!(run.call(&["done"])["step"], "build");
+    let at_build = Snapshot::take(&run);
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        at_build.restore(&run);
+        let expect = case.get("expect");
+        let report = case.str("report");
+        if case.str("failure") == "untouched" {
+            failed_at_build(&run, &[], &["report"]);
+        }
+        let tries = |run: &Run| run.call(&["status"])["flail"]["count"].clone();
+        let spent = tries(&run);
+        let reply = run.call(&["done", "--test-report", report]);
+        let mut check = |ok: bool, what: &str| {
+            if !ok {
+                failures.push(format!("{}: {what}: {reply}", case.at()));
+            }
+        };
+        check(tries(&run) == spent, "a report spends no try");
+        if let Some(code) = expect["refusal"].as_str() {
+            check(reply["refusal"]["code"] == code, "refusal code");
+            let message = reply["refusal"]["message"].as_str().unwrap_or_default();
+            check(
+                message.contains(expect["message"].as_str().unwrap()),
+                "message",
+            );
+            check(reply["questions"].is_null(), "no question");
+            continue;
+        }
+        let question = &reply["questions"][0];
+        check(question["id"] == "handover-build", "question id");
+        check(question["options"] == expect["options"], "options");
+        let text = question["text"].as_str().unwrap_or_default();
+        check(text.contains(report), "the question shows the report");
+        for name in expect["names"].as_array().into_iter().flatten() {
+            check(text.contains(name.as_str().unwrap()), "names");
+        }
+        let Some(answer) = case.value.get("answer").and_then(Value::as_str) else {
+            continue;
+        };
+        let answered = run.call(&["answer", "handover-build", answer]);
+        let status = run.state()["status"].clone();
+        if status != expect["status"] {
+            failures.push(format!("{}: status {status}: {answered}", case.at()));
+        }
+        if let Some(again) = expect["again"].as_str() {
+            let refused = run.call(&["done", "--test-report", report]);
+            let message = refused["refusal"]["message"].as_str().unwrap_or_default();
+            if refused["refusal"]["code"] != "not-ready" || !message.contains(again) {
+                failures.push(format!("{}: a second report: {refused}", case.at()));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 #[test]
 fn build_statement_records_tests_of_test_first_that_the_core_did_not_prove() {
     if fixture::isolated(

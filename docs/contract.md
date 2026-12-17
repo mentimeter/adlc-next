@@ -2738,6 +2738,46 @@ The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fi
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `decision-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry.
 
+#### A locked file in the plan
+
+Every builder keeps `.adlc/config.json` and the run's `ticket.json` unchanged. These are the locked files. An approved
+plan can still need a change to one of them, for example a done-when check that needs a new block in the config. The
+owner decides how the run goes on. Which files stay locked does not change.
+
+- The build brief says so: when the approved plan needs a change to a locked file, the builder does not change it and
+  does not look for a way around the rule. It calls `done` with a report that names the file and the plan line, the
+  same way as "A test outside the change fails" says. The brief also says not to propose a change to the rule in the
+  run. The brief is in [`build_steps.rs`](../crates/adlc-core/src/build_steps.rs).
+- The core reads the report in [`test_report.rs`](../crates/adlc-core/src/test_report.rs). It runs no check and spends
+  no try.
+- A report that names a locked file is a test report when the last `build` check at HEAD failed only in tests outside
+  the change. The core then asks as "A test outside the change fails" says.
+- Otherwise a report that names a locked file opens the handover question `handover-build` at once. A report that
+  names no locked file refuses as "A test outside the change fails" says.
+- After the owner chose `drop`, a report that names a locked file refuses `not-ready`: "The owner chose to drop the
+  change to … from this run." The next action tells the builder to keep the locked files unchanged and build the rest
+  of the plan.
+
+The question `handover-build` for a locked file:
+
+- names the locked files that the report names, and shows the report;
+- says that the builder did not change the file and did not look for a way around the rule;
+- says that the locked files do not change and that no answer skips a check: `build` passes only when its test
+  command and every done-when check pass;
+- says that a change to the rule itself goes into its own issue, never into the run;
+- offers `existing-work`, `drop` or `stop`, and recommends none.
+
+| Answer | What the core does |
+| --- | --- |
+| `existing-work` | Stops the run. The owner commits the change on the branch and starts again as existing work (§6, "Existing work"). |
+| `drop` | The builder goes on at `build` without the change. The owner adds it later in a separate config-only run (§6, "`base-proof`"). |
+| `stop` | Stops the run. |
+
+The answer policy never answers this question, because it has no `retry`. A remote answer can only give `stop`, the
+one option of this question in the remote answers (§7.2, "Remote run actions"). The
+`locked-file-report` vectors in
+[`locked-file-report.jsonl`](../conformance/vectors/run-state/locked-file-report.jsonl) pin the question and the answers.
+
 #### The base test run
 
 A test outside the change can already fail on the run base, or on this machine. The base test run finds that before a
@@ -9629,7 +9669,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails, or that the approved plan needs a change to a locked file, asks the owner instead (§6, "A test outside the change fails" and "A locked file in the plan"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |

@@ -1192,17 +1192,21 @@ impl Engine {
         Some(Self::open_handover(st, step, text))
     }
 
-    /// `done build` with the builder's report that a test outside the change fails. The core
-    /// runs no check and spends no try: it asks the owner at once (contract §6, "A test outside
-    /// the change fails"). The question only asks.
+    /// `done build` with the builder's report that a test outside the change fails, or that
+    /// the approved plan needs a change to a locked file. The core runs no check and spends no
+    /// try: it asks the owner at once (contract §6, "A test outside the change fails" and "A
+    /// locked file in the plan"). The question only asks.
     fn test_report(&self, st: &mut RunState, repo: &Repo, report: &str) -> Result<Value, Refusal> {
-        let question = crate::test_report::report_text(repo, st, report)?;
+        let question = crate::test_report::question(repo, st, report)?;
         let (id, _) = Self::open_handover(st, "build", question.text);
-        if let Some((answer, reason)) = question.recommended
-            && let Some(open) = st.questions.iter_mut().find(|q| q.id == id)
-        {
-            open.recommended = Some(answer);
-            open.reason = Some(reason);
+        if let Some(open) = st.questions.iter_mut().find(|q| q.id == id) {
+            if let Some((answer, reason)) = question.recommended {
+                open.recommended = Some(answer);
+                open.reason = Some(reason);
+            }
+            if let Some(options) = question.options {
+                open.options = options;
+            }
         }
         self.packet(st, repo)
     }
@@ -1561,7 +1565,14 @@ impl Engine {
                     st.plan_problems.remove(step);
                     st.waits.remove(step);
                 }
-                "stop" => st.status = RunStatus::Stopped,
+                // The owner commits the locked file's change and starts again as existing work.
+                "stop" | crate::test_report::EXISTING_WORK => st.status = RunStatus::Stopped,
+                // The builder builds the rest without the locked file's change.
+                crate::test_report::DROP => {
+                    st.flail.remove(step);
+                    st.nudges.remove(step);
+                    st.waits.remove(step);
+                }
                 _ => {}
             }
         }
@@ -1587,8 +1598,13 @@ impl Engine {
                 &state::run_dir(&repo.common_dir, &st.run),
                 st.open,
             ));
+            let reason = if choice == crate::test_report::EXISTING_WORK {
+                "The owner chose to commit the locked file's change and start again as existing work.".to_string()
+            } else {
+                format!("The owner chose to stop at {id}.")
+            };
             st.stopped = Some(
-                json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":format!("The owner chose to stop at {id}.")}),
+                json!({"by":"owner","moment":id,"policy":"stop","question":id,"reason":reason}),
             );
             st.questions.clear();
         }

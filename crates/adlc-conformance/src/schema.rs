@@ -644,6 +644,54 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/locked-file-report.jsonl",
+        id_prefix: "locked-file-report.",
+        fields: &[
+            // The builder's report on `done` at `build`.
+            req("report", Ty::NonEmptyStr),
+            // The record of the last `build` check at HEAD: no failure, or a failed test that
+            // the run did not write or change.
+            req("failure", Ty::OneOf(&["none", "untouched"])),
+            // The owner's answer to the question that the report opens.
+            opt("answer", Ty::OneOf(&["existing-work", "drop", "stop"])),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // The options of the question `handover-build`.
+                    opt("options", Ty::StrList),
+                    // Parts of the question text that name the files or tests.
+                    opt("names", Ty::StrList),
+                    // The refusal code when the report opens no question.
+                    opt("refusal", Ty::NonEmptyStr),
+                    // A part of the refusal message.
+                    opt("message", Ty::NonEmptyStr),
+                    // The run status after the answer.
+                    opt("status", Ty::OneOf(&["open", "stopped"])),
+                    // A part of the refusal message when the builder reports again after the answer.
+                    opt("again", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            let expect = &v["expect"];
+            if expect.get("options").is_some() == expect.get("refusal").is_some() {
+                return Err("expect holds options or refusal, not both".into());
+            }
+            if expect.get("refusal").is_some() != expect.get("message").is_some() {
+                return Err("a refusal names a part of its message".into());
+            }
+            if v.get("answer").is_some() != expect.get("status").is_some() {
+                return Err("an answer names the run status after it".into());
+            }
+            if expect.get("again").is_some() && v["answer"] != "drop" {
+                return Err("only a `drop` answer refuses a second report".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "run-state/premortem-cover.jsonl",
         id_prefix: "premortem-cover.",
         fields: &[

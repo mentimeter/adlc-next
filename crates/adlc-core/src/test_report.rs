@@ -1,5 +1,6 @@
 //! The builder's report on `done` at `build` that a test outside the change fails (contract
-//! §6, "A test outside the change fails").
+//! §6, "A test outside the change fails"), or that the approved plan needs a change to a file
+//! that the builder keeps unchanged (contract §6, "A locked file in the plan").
 use crate::{
     git::Repo,
     refusal::Refusal,
@@ -10,11 +11,82 @@ use std::path::Path;
 /// The longest report that `done build` takes.
 pub(crate) const REPORT_LIMIT: usize = 2000;
 
+/// The files that the builder briefs tell the builder to keep unchanged. A report that names
+/// one of them can be a locked-file report. The briefs, not this list, set what stays locked.
+pub(crate) const LOCKED_FILES: [&str; 2] = [".adlc/config.json", "ticket.json"];
+
+/// The owner's choice for a locked-file report that ends this run, so that the owner can
+/// commit the change and start again as existing work.
+pub(crate) const EXISTING_WORK: &str = "existing-work";
+/// The owner's choice for a locked-file report that drops the change from this run.
+pub(crate) const DROP: &str = "drop";
+
 /// The `build` handover question for the builder's report: its text and, when the core
 /// recommends an answer, that answer and why.
 pub(crate) struct ReportQuestion {
     pub(crate) text: String,
     pub(crate) recommended: Option<(String, String)>,
+    /// The options when they are not `retry` and `stop`.
+    pub(crate) options: Option<Vec<String>>,
+}
+
+/// The owner's question for the builder's report. A report that names a locked file asks
+/// about that file, unless the last `build` check at HEAD failed only in tests outside the
+/// change: then the report is a test report that happens to name the file.
+pub(crate) fn question(
+    repo: &Repo,
+    st: &RunState,
+    report: &str,
+) -> Result<ReportQuestion, Refusal> {
+    let tested = report_text(repo, st, report);
+    let named = locked_files(report);
+    if tested.is_ok() || named.is_empty() {
+        return tested;
+    }
+    locked_file_text(st, report, &named)
+}
+
+/// The locked files that `report` names, in the order of [`LOCKED_FILES`].
+fn locked_files(report: &str) -> Vec<&'static str> {
+    LOCKED_FILES
+        .into_iter()
+        .filter(|file| report.contains(file))
+        .collect()
+}
+
+/// The owner's question for the builder's report that the approved plan needs a change to a
+/// locked file (contract §6, "A locked file in the plan"). After the owner chose `drop`, the
+/// core asks no more: the builder builds the rest without the change.
+fn locked_file_text(
+    st: &RunState,
+    report: &str,
+    named: &[&str],
+) -> Result<ReportQuestion, Refusal> {
+    let files = backticked(
+        &named
+            .iter()
+            .map(|file| file.to_string())
+            .collect::<Vec<_>>(),
+    );
+    if st
+        .answers
+        .iter()
+        .any(|answer| answer.question == "handover-build" && answer.text.trim() == DROP)
+    {
+        return Err(Refusal::new(
+            "not-ready",
+            format!("The owner chose to drop the change to {files} from this run."),
+            "Keep .adlc/config.json and ticket.json unchanged. Build the rest of the approved plan, then call done. The owner adds the dropped change in a separate config-only run.",
+        ));
+    }
+    let block = crate::engine::handover::text_block(report);
+    Ok(ReportQuestion {
+        text: format!(
+            "The builder reports that the approved plan needs a change to {files}. Every builder keeps the locked files unchanged, so the builder did not change them and did not look for a way around the rule. It needs your decision before build can go on.\n\nReport:\n\n{block}\n\nWhich files stay locked does not change, and no answer skips a check: build passes only when its test command and every done-when check pass. A change to the rule itself goes into its own issue, never into this run.\n\nReply with one choice:\n\n- `{EXISTING_WORK}`: end this run. Commit the change yourself on this branch, then start again as existing work; the new run takes the branch's commits as its change.\n- `{DROP}`: the builder goes on at build without the change. Add the change later in a separate config-only run for existing work. Choose it only when no done-when check needs the change.\n- `stop`: end the run."
+        ),
+        recommended: None,
+        options: Some(vec![EXISTING_WORK.into(), DROP.into(), "stop".into()]),
+    })
 }
 
 /// The owner's question for the builder's report that a test outside the change fails. The
@@ -73,6 +145,7 @@ pub(crate) fn report_text(
             "retry".into(),
             "The failed tests are outside the change, so load or setup on this machine can cause the failure. A retry runs every check again and skips none.".into(),
         )),
+        options: None,
     })
 }
 
