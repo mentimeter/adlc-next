@@ -154,6 +154,7 @@ pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
 pub(crate) mod related;
 pub(crate) mod saved_baselines;
 pub(crate) mod scope_fallback;
+pub use scope_fallback::{ScopeCover, scope_cover};
 pub(crate) mod switched;
 pub(crate) mod switched_workers;
 pub(crate) mod syntax_covered;
@@ -2824,10 +2825,10 @@ fn mutation_check(
         .ok_or_else(missing)?;
     // Mutation runs one command. Several selected commands or a derived related-test
     // command run test.command instead; the result and the summary name a fallback.
-    let (command, fallback) = scope_fallback::choose(selected, || {
+    let choice = scope_fallback::choose(selected, || {
         config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
     })?;
-    scope_fallback::notice(&command, &fallback);
+    let command = choice.command.clone();
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.
     let snapshot = without_notes(ctx, before.clone());
@@ -3121,7 +3122,7 @@ fn mutation_check(
             }
             Ok(())
         };
-        let (prepared, related_unavailable) = related::prepare_plans(
+        let (mut prepared, related_unavailable) = related::prepare_plans(
             ctx.top,
             Some(&base),
             packs,
@@ -3134,6 +3135,21 @@ fn mutation_check(
             },
             verify_related,
         )?;
+        // Each file of a selected scope runs that scope's command, after its one baseline.
+        let fallback = scope_fallback::prepare(
+            &choice,
+            &generated.mutants,
+            scope_fallback::Prepare {
+                top: ctx.top,
+                packs,
+                key: &key,
+                deadline: ctx.deadline,
+                records: &mut related_baselines,
+                related: &mut prepared.related,
+            },
+            verify_related,
+        )?;
+        scope_fallback::notice(&command, &fallback);
         let mut recheck_baselines = cached
             .as_ref()
             .filter(|_| reuse)

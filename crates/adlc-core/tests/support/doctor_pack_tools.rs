@@ -266,14 +266,17 @@ fn doctor_warns_when_mutation_cannot_find_the_coverage_tools() {
 }
 
 #[test]
-fn doctor_warns_that_mutation_runs_test_command_for_a_change_across_scopes() {
-    let warning = |count: &str| {
+fn doctor_warns_when_a_code_file_is_outside_every_test_scope() {
+    let warning = |files: &str| {
         format!(
-            "mutation-scopes: warning: .adlc/config.json has {count}, and mutation runs one command. A change that needs several entries, or changes a file that no entry covers, runs every mutant with test.command (`cargo test --offline`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: keep each change inside one test.scopes entry, or add an entry that covers it."
+            "mutation-scopes: warning: no test.scopes entry covers {files}. A change to them runs every mutant with test.command (`cargo test --offline`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them."
         )
     };
     let scope =
         |path: &str| serde_json::json!({"paths":[path],"command":"cargo test --offline -p a"});
+    let config = |scopes: Vec<serde_json::Value>| {
+        Some(serde_json::json!({"test":{"command":"cargo test --offline","scopes":scopes}}))
+    };
     for (name, config, expected) in [
         ("no config", None, None),
         (
@@ -282,25 +285,40 @@ fn doctor_warns_that_mutation_runs_test_command_for_a_change_across_scopes() {
             None,
         ),
         (
-            "one scope",
-            Some(
-                serde_json::json!({"test":{"command":"cargo test --offline","scopes":[scope("a/**")]}}),
-            ),
-            Some(warning("1 test.scopes entry")),
+            "scopes that cover every code file",
+            config(vec![scope("a/**"), scope("b/**"), scope("c/src/**")]),
+            Some("mutation-scopes: ok (3 test.scopes entries cover every code file)".to_owned()),
+        ),
+        // A test file and a file that no pack owns need no scope.
+        (
+            "one scope that leaves code files out",
+            config(vec![scope("a/**")]),
+            Some(warning(
+                "2 code files, such as `b/src/lib.rs`, `c/src/lib.rs`",
+            )),
         ),
         (
-            "two scopes",
-            Some(
-                serde_json::json!({"test":{"command":"cargo test --offline","scopes":[scope("a/**"),scope("b/**")]}}),
-            ),
-            Some(warning("2 test.scopes entries")),
+            "scopes that leave one code file out",
+            config(vec![scope("a/**"), scope("b/**")]),
+            Some(warning("1 code file, such as `c/src/lib.rs`")),
         ),
     ] {
-        let top = crate::testutil::temp_dir("doctor-mutation-scopes");
+        let top = crate::testutil::temp_repo("doctor-mutation-scopes");
+        for (path, text) in [
+            ("a/src/lib.rs", "pub fn a() {}\n"),
+            ("b/src/lib.rs", "pub fn b() {}\n"),
+            ("c/src/lib.rs", "pub fn c() {}\n"),
+            ("c/tests/it.rs", "#[test]\nfn it() {}\n"),
+            ("notes.txt", "notes\n"),
+        ] {
+            std::fs::create_dir_all(top.join(path).parent().unwrap()).unwrap();
+            std::fs::write(top.join(path), text).unwrap();
+        }
         if let Some(config) = config {
             std::fs::create_dir_all(top.join(".adlc")).unwrap();
             std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
         }
+        crate::testutil::git(&top, &["add", "."]).unwrap();
         assert_eq!(super::mutation_scope_line(&top), expected, "{name}");
     }
 }

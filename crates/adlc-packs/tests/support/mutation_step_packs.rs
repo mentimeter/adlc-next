@@ -1042,7 +1042,7 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
         "{}",
         summary(&scenario)
     );
-    // A change that needs two scopes runs test.command, and the result names both commands.
+    // A change that needs two scopes has no fallback: each file runs its scope's command.
     let scenario = Scenario::with_test(
         false,
         Some(json!({
@@ -1055,17 +1055,66 @@ fn mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back() {
     );
     assert_eq!(scenario.check(false), Verdict::Pass);
     assert_eq!(scenario.report()["testCommand"], fallback);
-    assert_eq!(
-        scenario.report()["testCommandFallback"],
-        json!({"reason":"several-scopes","commands":[command, other]})
-    );
-    assert!(
-        summary(&scenario).contains(&format!(
-            "because the change needs several test.scopes commands (`{command}`, `{other}`)."
-        )),
-        "{}",
-        summary(&scenario)
-    );
+    assert_eq!(scenario.report()["testCommandFallback"], Value::Null);
+    assert!(!summary(&scenario).contains("test command fallback"));
+}
+
+#[test]
+fn mutation_runs_the_mutants_of_each_scope_with_its_command() {
+    let scope = "git diff --no-index --quiet -- .git/green .git/green";
+    let tests = "git diff --no-index --quiet --exit-code -- .git/green .git/green";
+    let full = "git --version";
+    // The scope baseline passes, or fails at mutation, when `.git/green` is gone.
+    for scope_passes in [true, false] {
+        let scenario = Scenario::with_test(
+            true,
+            Some(json!({
+                "command":full,
+                "scopes":[
+                    {"paths":["src/lib.rs"],"command":scope},
+                    {"paths":["src/*.unit","tests/**"],"command":tests}
+                ]
+            })),
+        );
+        if !scope_passes {
+            fs::remove_file(scenario.scratch.path.join(".git/green")).unwrap();
+        }
+        let (_, trace) = crate::trace::recording(|| scenario.check(true));
+        let report = scenario.report();
+        let mutants = report["mutants"].as_array().unwrap();
+        assert!(!mutants.is_empty(), "{report}");
+        assert_eq!(report["testCommand"], full, "{report}");
+        let ran = if scope_passes { scope } else { full };
+        assert!(
+            mutants.iter().all(|m| m["command"] == ran),
+            "{scope_passes}: {report}"
+        );
+        // One baseline for the scope with mutants; none for the scope without them.
+        let record = &report["relatedBaselines"][scope];
+        assert_eq!(record["scope"], true, "{report}");
+        assert_eq!(record["passed"], scope_passes, "{report}");
+        assert!(report["relatedBaselines"][tests].is_null(), "{report}");
+        let baselines = trace
+            .commands
+            .iter()
+            .filter(|call| call["kind"] == "baseline")
+            .count();
+        assert_eq!(baselines, 2, "classic and scope: {:?}", trace.commands);
+        let fallback = if scope_passes {
+            Value::Null
+        } else {
+            json!({"reason":"scope-baseline","files":["src/lib.rs"]})
+        };
+        assert_eq!(report["testCommandFallback"], fallback, "{report}");
+        // A second call reuses the scope baseline of the key.
+        let (_, trace) = crate::trace::recording(|| scenario.check(true));
+        assert_eq!(scenario.report()["relatedBaselines"][scope], *record);
+        assert!(
+            !trace.commands.iter().any(|call| call["kind"] == "baseline"),
+            "{:?}",
+            trace.commands
+        );
+    }
 }
 
 #[test]

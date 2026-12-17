@@ -4893,6 +4893,9 @@ The checks are `each_earlier_survivor_gets_one_transition` in
   worker's value. It writes to `stray`, so each later mutant of the call runs alone. That costs time, not a verdict.
 - **Tests that cannot run alone.** A documentation test of the Rust pack cannot run alone by its name. So a mutant that
   only such a test kills runs the whole command on the copy and then the classic path.
+- **Several scopes and the whole suite.** When a change selects several scopes, the selected command is still
+  `test.command`. Its baseline runs one time per key, the per-mutant limit comes from it, and a classic kill needs it.
+  So the change runs the whole suite one time per key, not one time per mutant. Each mutant runs its scope's command.
 - **Files outside Git.** The copy holds no ignored file. A test command that needs one fails on the copy, and then
   every mutant runs the classic path.
 - **The toolchain and reuse.** The `inputs` of a switched build do not hold the toolchain or files outside the copy. A
@@ -6720,18 +6723,23 @@ does: with `tools`, it runs the `tools.dir` command, with a limit of 5 seconds, 
 `doctor_finds_the_coverage_tools_of_a_pack_where_the_measurement_looks` in
 [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) pin this.
 
-**Mutation scopes.** Mutation runs one command for every mutant (§11, "Scoped test commands"). So in a repository
-whose `.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the mutation coverage lines:
+**Mutation scopes.** Mutation runs the mutants of each file with the command of its `test.scopes` entry (§11,
+"Scoped test commands"). A change to a code file that no entry covers runs every mutant with `test.command`. So in a
+repository whose working-tree `.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the
+mutation coverage lines. It reads the files that `git ls-files` lists and keeps those that a built-in pack owns, that
+are not test files and that no entry covers.
 
-- `mutation-scopes: warning: .adlc/config.json has <n> test.scopes entries, and mutation runs one command. A change
-  that needs several entries, or changes a file that no entry covers, runs every mutant with test.command
-  (`<command>`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix:
-  keep each change inside one test.scopes entry, or add an entry that covers it.`
-- A config that doctor cannot read prints `mutation-scopes: warning: <error>`.
+| Line | When |
+|---|---|
+| `mutation-scopes: ok (<n> test.scopes entries cover every code file)` | No such file. |
+| `mutation-scopes: warning: no test.scopes entry covers <k> code files, such as <up to 3 files>. A change to them runs every mutant with test.command (<command>), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: add a test.scopes entry that covers them.` | At least one such file. |
+| `mutation-scopes: warning: <error>` | Doctor cannot read the config or list the files. |
+
 - A repository without `test.scopes` gets no line. The warning does not fail doctor.
-
-`doctor_warns_that_mutation_runs_test_command_for_a_change_across_scopes` in
-[`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
+- A scope that the core derives during a run (§11, "Scoped test commands", rule 7) can still cover a file that this
+  line names.
+- `doctor_warns_when_a_code_file_is_outside_every_test_scope` in
+  [`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
 
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
@@ -21133,22 +21141,36 @@ Several selected commands count as one command. The selection passes when every 
 first command that fails. A proof run stops at that command. `build` runs every command.
 
 The core does not save the choice in run state. Mutation selects from the same snapshot that its cache key hashes.
-Mutation runs one command for every mutant: the selected command, or `test.command` when several are selected. A
-derived related-test command (rule 7) also runs `test.command`, so that mutation can apply its own related tests per
-file. That command is part of the key. When `test.command` runs because the scopes do not give one command, the
-mutation result says why in `testCommandFallback`:
+Mutation's selected command is the one selected command, or `test.command` when several are selected. A derived
+related-test command (rule 7) also gives `test.command`, so that mutation can apply its own related tests per file.
+The selected command is part of the key, and its baseline runs as described in "Mutation: the per-mutant limit and
+the cache".
+
+When rules 6 and 7 select several commands, each file runs the mutants of its own scope:
+
+- A file's scope command is the command of the first selected entry, in run order, whose paths cover the file.
+- A file with a related command (see "Mutation: related tests") keeps that command.
+- Each scope command runs one baseline under the key, the first time that a file with pending mutants needs it. The
+  baseline is saved in `relatedBaselines` under the command, with `"scope": true`. A later call of the same key reuses
+  it.
+- When the baseline passes, every mutant of the file runs that command, as a related command does.
+- When it fails, or no time is left for it, the mutants of the file run the selected command.
+
+When mutants run `test.command` for another reason than one selected command, the mutation result says why in
+`testCommandFallback`:
 
 | `testCommandFallback` | When |
 |---|---|
-| `{"reason":"several-scopes","commands":[…]}` | Rules 6 and 7 selected several commands. `commands` lists them in run order. |
 | `{"reason":"uncovered","files":[…]}` | Rule 8 ran `test.command` for changed files that no entry covers. `files` lists them. |
-| `null` | Every other case, a derived related-test command included. |
+| `{"reason":"scope-baseline","files":[…]}` | The scope baseline of `files` failed or had no time, so their mutants run `test.command`. |
+| `null` | Every other case. |
 
 - With a fallback, mutation prints a `test command fallback:` line to stderr before the first mutant runs. The line
-  names `test.command` and the reason. The passing step summary holds the same line.
-- `doctor` warns about this fallback in a repository with `test.scopes` (§7.1, "Mutation scopes").
-- `mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back` in
-  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
+  names `test.command`, the files and the reason. The passing step summary holds the same line.
+- `doctor` warns about code files that no entry covers (§7.1, "Mutation scopes").
+- The checks are `mutation_runs_the_mutants_of_each_scope_with_its_command` and
+  `mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs).
 
 - Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
 - The run reads the whole config at the run base (§6, "The run's config").
