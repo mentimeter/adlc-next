@@ -26,6 +26,7 @@ fn mutant(id: &str, line: usize, hash: &str, outcome: &str) -> Mutant {
         syntax_check: None,
         stopped_at: None,
         subset: None,
+        shadow_kept: false,
         start: 0,
         end: 0,
     }

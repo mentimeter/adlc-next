@@ -20,6 +20,12 @@ fn fixture_input() -> Input {
         lines: None,
     }
 }
+fn engine_copy(out: &adlc_mutator::Generated) -> adlc_mutator::Generated {
+    adlc_mutator::Generated {
+        mutants: out.mutants.clone(),
+        ..Default::default()
+    }
+}
 #[test]
 fn rust_pack_from_its_data_files_only() {
     let scratch = adlc_conformance::target_scratch!("pack-data");
@@ -35,6 +41,21 @@ fn rust_pack_from_its_data_files_only() {
         .unwrap()
         .generate(vec![fixture_input()])
         .unwrap();
+    // The Rust pack selects in shadow mode: every generated mutant still runs, and one mutant on
+    // each of the five code lines is marked.
+    let engine = mutation::builtin("rust").unwrap();
+    let ids = |out: &adlc_mutator::Generated| {
+        out.mutants.iter().map(|m| m.id.clone()).collect::<Vec<_>>()
+    };
+    let selected = engine.select(engine_copy(&builtin));
+    assert_eq!(ids(&selected), ids(&builtin));
+    let marked = selected
+        .mutants
+        .iter()
+        .filter(|m| m.shadow_kept)
+        .map(|m| m.line)
+        .collect::<Vec<_>>();
+    assert_eq!(marked, [13, 14, 16, 17, 23]);
     assert_eq!(
         serde_json::to_value(&out.mutants).unwrap(),
         serde_json::to_value(builtin.mutants).unwrap()

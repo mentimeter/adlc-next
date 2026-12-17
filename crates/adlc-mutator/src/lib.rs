@@ -103,6 +103,13 @@ pub struct Mutant {
     /// What the reach map of the switched build holds for this mutant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Reach>,
+    /// True when the pack's selection runs in shadow mode and would keep this mutant.
+    #[serde(
+        default,
+        rename = "shadowKept",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub shadow_kept: bool,
     #[serde(skip)]
     pub start: usize,
     #[serde(skip)]
@@ -137,6 +144,7 @@ pub struct Mutator {
     grammars: Vec<grammar::Loaded>,
     rules: Vec<rules::LoadedRule>,
     code: Vec<Option<tree_sitter::Query>>,
+    select: Option<rules::Selection>,
 }
 impl Mutator {
     pub fn load(grammars: Vec<Grammar>, text: &str) -> Result<Self, MutatorError> {
@@ -149,6 +157,7 @@ impl Mutator {
             grammars,
             rules: loaded.rules,
             code: loaded.code,
+            select: loaded.select,
         })
     }
 }

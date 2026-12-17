@@ -3239,6 +3239,37 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "mutator/select.jsonl",
+        id_prefix: "select.",
+        fields: &[
+            req("source", Ty::Str),
+            opt("lines", Ty::Lines),
+            opt("select", Ty::Obj),
+            req("expect", Ty::StrList),
+        ],
+        check: |v| {
+            if v["select"].is_null() {
+                return Ok(());
+            }
+            // `null` removes a field of the pack's own select.
+            let mut select = v["select"].clone();
+            if let Some(fields) = select.as_object_mut() {
+                fields.retain(|_, value| !value.is_null());
+            }
+            check_fields(
+                &select,
+                &[
+                    opt("drop", Ty::StrList),
+                    opt("twins", Ty::Obj),
+                    opt("perLine", Ty::Bool),
+                    opt("cap", Ty::Count),
+                    opt("shadow", Ty::Bool),
+                ],
+                "select",
+            )
+        },
+    },
+    Spec {
         file: "mutator/switch-verdict.jsonl",
         id_prefix: "switch-verdict.",
         fields: &[req("observed", Ty::Obj), req("expect", Ty::Obj)],
