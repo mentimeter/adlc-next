@@ -106,6 +106,10 @@ impl Engine {
             return Ok(None);
         }
         crate::decision_record::refresh_follow_ups(st, dir, true);
+        // The settings that can add time are kept with the stats (contract §7.2, "Run stats").
+        if st.stats.is_none() || st.decision_record.is_none() {
+            crate::run_stats::log_slow_settings(repo, st, dir);
+        }
         crate::run_stats::refresh(st, dir);
         // A record with no decision and no finding holds the run stats only. The core writes it on a
         // branch that already holds the run folder, and a failed write never stops the finish.
