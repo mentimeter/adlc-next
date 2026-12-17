@@ -2514,7 +2514,8 @@ usually broken, for example a `tsc` override that prints its usage text. The che
 
 #### `test-first`: lint
 
-The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`.
+The Rust and TypeScript packs run `security-lint` on changed tests at `test-first`. The Ruby pack has no lint rules of
+its own, so only the common text rules run on Ruby tests.
 
 - A replaced lint check runs its replacement command for the changed tests. The always-on common rules still run in
   process.
@@ -3702,7 +3703,7 @@ which mutants run.
 
 The shipped Rust pack selects in shadow mode. Its steps drop the relational flips that cross the boundary (such as
 `lt-to-gte` and `lt-to-gt`), `integer-minus-one` and `integer-to-zero`. They prune a negated condition that has a kept
-equality twin and keep one mutant per line, with no cap. The shipped TypeScript pack does not select. The
+equality twin and keep one mutant per line, with no cap. The shipped TypeScript and Ruby packs do not select. The
 [`select` vectors](../conformance/vectors/mutator/select.jsonl) pin the steps in both modes.
 
 #### Mutation: related tests
@@ -4470,9 +4471,10 @@ When the cache key changes, a `killed` outcome from the saved result carries ove
 - At least one test file was added.
 - No test file is a symbolic link or resolves outside the repository.
 - Each added file is named like a test. For a pack with `mutation.addedTestNames`, the name matches those globs, such as
-  the TypeScript pack's `*.test.*` and `*.spec.*`. For other packs, the pack's `testFiles` match the file.
+  the TypeScript pack's `*.test.*` and `*.spec.*`, and the Ruby pack's `*_spec.rb` and `*_test.rb`. For other packs, the
+  pack's `testFiles` match the file.
 - No added file sits under a folder that its pack lists in `mutation.addedTestForbiddenDirs`. The TypeScript pack lists
-  `__mocks__`.
+  `__mocks__`. The Ruby pack lists `support`, `factories`, `fixtures` and `helpers`.
 - No added file shares its path without the extension, ignoring ASCII case, with another file. A runner may load it in
   that file's place.
 
@@ -4622,7 +4624,8 @@ The repository setting `mutation.workers` in `.adlc/config.json` at the run base
 Workers in copies run only when all of these hold:
 
 - The setting gives at least 2 workers.
-- The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust pack does not.
+- The pack that owns the mutant's file has `mutation.parallel`. The TypeScript pack has it; the Rust and Ruby packs do
+  not.
 - The mutant is `pending` and has no recheck plan and no covering tests.
 - At least two such mutants are pending, the machine has at least two cores, and it supports symbolic links.
 
@@ -4786,7 +4789,8 @@ in [`test_imports.rs`](../crates/adlc-packs/src/test_imports.rs).
 
 A changed line holds code when it holds a token inside a `@code` capture of the pack's `code` query (§11.1). Comments
 and other grammar extras never count. The Rust and TypeScript packs capture statements and tail expressions inside
-function bodies. So changes only to comments, blank lines, attributes, imports, declarations or signatures hold no code.
+function bodies. The Ruby pack captures statements inside method and block bodies. So changes only to comments, blank
+lines, attributes, imports, declarations or signatures hold no code.
 
 When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
 reports `not-run`:
@@ -20464,7 +20468,7 @@ A path names a test of test-first only when it is exactly that test's path from 
 no test of test-first counts for none. The [test results vectors](../conformance/vectors/packs/test-results.jsonl) pin
 each format. The reader is in [`test_results.rs`](../crates/adlc-packs/src/test_results.rs).
 
-The shipped Rust and TypeScript packs name no format, so they set `test.results` to `null`:
+The shipped Rust, TypeScript and Ruby packs name no format, so they set `test.results` to `null`:
 
 - Stable `cargo test` writes no per-test results file. Its JSON output needs an unstable flag and does not name the
   source file of a test.
@@ -20472,6 +20476,9 @@ The shipped Rust and TypeScript packs name no format, so they set `test.results`
   would refuse every repository whose command does not write that file. So the TypeScript pack names runner forms
   instead. The core asks a vitest or jest command for results itself
   ([runner results at `build`](#runner-results-at-build)).
+- RSpec writes no results file without a gem. A Ruby repository can add the `rspec_junit_formatter` gem and opt in to
+  `junit`. That reporter names the spec file in the `file` attribute of each `testcase`. The Ruby pack names no runner
+  form, so the core never asks for results itself.
 
 With no format, `build` proves the tests of test-first from the test command's exit code and from the checks of [tests
 of test-first without a results file](#tests-of-test-first-without-a-results-file). Beyond those checks, a filter or a
@@ -21632,13 +21639,15 @@ A pack may set `versionChecks`: tools that doctor checks with `<program> --versi
 | `fix` | How the reader fixes it. |
 | `minimumMajor` | Optional. The lowest first number of the version. |
 
-The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. Only
+The Rust pack checks `rustfmt` and `cargo-clippy`. The TypeScript pack checks `node`, with `minimumMajor` 24. The Ruby
+pack checks `ruby` and `bundle`. Only
 doctor reads the field; a run never runs these probes.
 
 #### Check outputs
 
 A pack may set `checkOutputs`: exact relative paths that its tools create, with no glob and no `.` or `..` part. The
-Rust pack declares `Cargo.lock`. The core reads the list from all built-in packs.
+Rust pack declares `Cargo.lock`, and the Ruby pack declares `Gemfile.lock`. The core reads the list from all built-in
+packs.
 
 When the core runs a check in the working checkout, it compares the tree before and after. A declared path is a check
 output when all of these hold:
@@ -22788,6 +22797,10 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 `init` fills settings as follows:
 
 - Root Cargo and package test commands are suggestions. When both exist, `init` names both and writes neither.
+- A root `Gemfile` detects the Ruby pack. A `Gemfile` names no test runner, so `init` suggests `bundle exec rspec` only
+  when the root holds an `.rspec` file or the `Gemfile` declares a gem whose name starts with `rspec`. Otherwise it
+  suggests no command. The test `a_gemfile_names_a_test_command_only_when_it_shows_rspec` in
+  [`init.rs`](../crates/adlc-core/tests/it/init.rs) pins this.
 - When the package `test` script is one plain Vitest or Jest call, the package suggestion is the direct runner
   (`npx vitest run` or `npx jest`). Mutation selects related tests only for a direct runner.
 - `init` also scans the folders below the root that hold a package file (the scan of §11.1, Tool setup). A package

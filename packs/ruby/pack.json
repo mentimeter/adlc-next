@@ -1,0 +1,39 @@
+{
+  "schema": "adlc.pack/1",
+  "id": "ruby",
+  "files": ["**/*.rb"],
+  "testFiles": ["spec/**/*.rb", "**/spec/**/*.rb", "test/**/*.rb", "**/test/**/*.rb", "**/*_spec.rb", "**/*_test.rb"],
+  "testFocusSkipMarkers": [
+    "focus", "fit", "fdescribe", "fcontext", "fspecify", "fexample", "fscenario",
+    "xit", "xdescribe", "xcontext", "xspecify", "xexample", "xscenario",
+    "skip", "pending \"", "pending '", "pending("
+  ],
+  "mutation": {
+    "addedTestNames": ["*_spec.rb", "*_test.rb"],
+    "addedTestForbiddenDirs": ["support", "factories", "fixtures", "helpers"]
+  },
+  "test": { "command": null, "results": null },
+  "staticChecks": [
+    {
+      "id": "rubocop",
+      "command": "bundle exec rubocop --force-exclusion {files}",
+      "testFirst": {}
+    }
+  ],
+  "versionChecks": [
+    {
+      "program": "ruby",
+      "missing": "Ruby",
+      "fix": "Install the Ruby version that the repository names, and put it first on PATH."
+    },
+    {
+      "program": "bundle",
+      "missing": "Bundler",
+      "fix": "Run gem install bundler, then bundle install in the repository."
+    }
+  ],
+  "checkOutputs": ["Gemfile.lock"],
+  "syntaxCheck": "ruby -e \"ARGV.each { |file| RubyVM::InstructionSequence.compile_file(file) }\" {files}",
+  "grammars": [{ "files": ["**/*.rb"], "wasm": "ruby.wasm" }],
+  "rules": "rules.json"
+}
