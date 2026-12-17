@@ -3327,7 +3327,8 @@ path decides (see "Mutation: switched build"). The switched build never uses the
 
 - A call that runs it and sees it pass saves `"syntaxPassed": true` in `result.json`.
 - A later call of the same key skips it only when the saved result holds that value. Any other value, a result of
-  another key and a failed check run it again.
+  another key and a failed check run it again. A call with no time left runs it too, so it refuses before it saves
+  anything.
 - The key holds every input of the check: the source snapshot with the tests, the pack assets with `syntaxCheck`, and
   the binary. So a call after an added test runs it again.
 - A per-mutant `syntaxCheck` still runs for each mutant that it classifies.

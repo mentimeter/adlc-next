@@ -2955,7 +2955,9 @@ fn mutation_check(
         };
         // A call of the same key reuses the baseline syntax check that passed under it: the key
         // holds every input of it (contract, "Mutation: the per-mutant limit and the cache").
+        // A call with no time left still runs it, so it refuses before it saves anything.
         let syntax_saved = reuse
+            && Instant::now() < ctx.deadline
             && cached
                 .as_ref()
                 .is_some_and(|saved| saved["syntaxPassed"] == true);
