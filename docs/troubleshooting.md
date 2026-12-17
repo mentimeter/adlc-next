@@ -182,7 +182,6 @@ branch leaves origin's default branch. `start` never fetches the history by itse
 
 In OpenCode, type `/adlc-next bug-report`, or ask the agent to report a problem.
 The skill asks what happened, shows you the full issue and files it only when you agree. It links related issues.
-When `.adlc/config.json` sets `next.slackSupportChannel`, it also posts a short summary to that Slack channel.
 
 You can also open an issue yourself. Run `adlc-next report` on the run's branch and paste its output.
 It lists the run, the step, the refusal and the versions, with secrets removed.
