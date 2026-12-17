@@ -22,6 +22,7 @@ const BAD = "adlc-next sent a reply that is not JSON or breaks the protocol, so 
 // A new install replaced the core's file, so the old serve stopped without handling the request.
 const REPLACED = "adlc-next was replaced by a new install, so its old serve stopped without handling the request.";
 // A reply whose code says that the core may not handle the request, while a newer core may.
+const CANCELLED = "The done call was cancelled, so adlc-next ended the core process that ran it.";
 const replacedReply = r => r?.ok === false && r?.refusal?.code === "core-replaced";
 const tooOldReply = r => r?.ok === false && r?.refusal?.code === "core-too-old";
 // A line with no request id and a refusal: the core refused to serve, for example at its launch check. The error
@@ -110,7 +111,7 @@ export function plugin(ctx, url, shared = {}) {
     judgeDispatch: ctx.options?.judgeDispatch !== false,
   };
   const tool = () => agentTool(ctx, {
-    ask: core.ask, checking: core.checking, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
+    ask: core.ask, checking: core.checking, cancelled: core.cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec: specOpener(ctx),
   });
   const command = () => ({
     name: "adlc-next",
@@ -153,7 +154,7 @@ const FIRST_ANSWER = 60000;
 // Keep usage, turn ends, and other workflow calls on the main process. A quick check goes to a second process
 // while the main process holds a done, a turn end or a request that announced an extended limit, so a long done
 // cannot hold up the tool checks of parallel subagents, even before done announces its limit.
-const quickCheck = (op, args = {}) => op === "tool-before" || op === "status" || (op === "session-reverted" && args.event === false);
+const quickCheck = (op, args = {}) => op === "tool-before" || op === "status" || op === "cancel" || (op === "session-reverted" && args.event === false);
 function coreRouter(bin, opts, wakes, notices, signal) {
   const main = coreConnection(bin, opts, notices, signal, wakes);
   let quick, serial = 0;
@@ -186,7 +187,9 @@ function coreRouter(bin, opts, wakes, notices, signal) {
   };
   // A done that announced its work limit is running its checks.
   const checking = () => [...main.pending.values()].some(p => p.op === "done" && p.budgetPhase > 0);
-  return { connection, ask, checking, stop: () => { main.stop(); quick?.stop(); } };
+  // A cancel ended the main process on purpose: the next call starts a new core at once.
+  const cancelled = () => main.restart();
+  return { connection, ask, checking, cancelled, stop: () => { main.stop(); quick?.stop(); } };
 }
 
 // The `adlc-next serve` process and its replies. Each request waits for its reply in order. The core may
@@ -312,13 +315,17 @@ function coreConnection(bin, opts, notices, signal, wakes) {
   start();
   const connection = async () => {
     const due = core.retired || (core.failure && (core.failure.replaced || Date.now() - core.failedAt >= 5000));
-    if (due && !signal.aborted) start();
+    if ((due || core.failure?.restart) && !signal.aborted) start();
     const c = core;
     await c.ready;
     return c;
   };
   return {
     connection, get pending() { return core.pending; },
+    restart: () => {
+      core.stop(CANCELLED, "", { restart: true });
+      if (core.failure) core.failure.restart = true;
+    },
     stop: () => {
       for (const c of retired) c.stop();
       core.stop();
@@ -506,7 +513,7 @@ function chatCommand(bin, opts) {
 
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
-function agentTool(ctx, { ask, checking, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
+function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, openSpec }) {
   const text = () => ({ type: "string" });
   const execute = async ({ action, ...args }, context) => {
     const { sessionID } = context;
@@ -540,7 +547,8 @@ function agentTool(ctx, { ask, checking, look, calls, undo, titles, tasks, reque
       const stopPolling = action === "done" ? pollCheckTitle(ctx, ask, checking, titles, sessionID, context.signal) : () => {};
       let r;
       try {
-        r = await ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+        const asked = ask(sessionID, action, { ...args, ...captured }, undefined, settle);
+        r = action === "done" ? await cancellable(asked, context.signal, () => cancelDone(ask, cancelled, sessionID)) : await asked;
       } finally {
         stopPolling();
       }
@@ -575,6 +583,41 @@ function agentTool(ctx, { ask, checking, look, calls, undo, titles, tasks, reque
     },
     execute,
   };
+}
+
+// The reply of `asked`, unless `signal` aborts first: then `cancel` runs and the call throws what it says.
+async function cancellable(asked, signal, cancel) {
+  if (!signal) return asked;
+  let onAbort;
+  const aborted = new Promise(resolve => {
+    onAbort = resolve;
+    if (signal.aborted) resolve();
+    else signal.addEventListener("abort", resolve, { once: true });
+  });
+  try {
+    const first = await Promise.race([asked.then(r => ({ r })), aborted.then(() => undefined)]);
+    if (first) return first.r;
+  } finally {
+    signal.removeEventListener?.("abort", onAbort);
+  }
+  // The ended core fails the done request; that failure is expected.
+  asked.catch(() => {});
+  throw new Error(await cancel());
+}
+
+// A cancelled done: the second core process ends the process that runs done, its check commands with it, and
+// restores a mutant before it replies (contract section 8, "Cancel a running done"). The text says what happened.
+async function cancelDone(ask, cancelled, sessionID) {
+  const text = "The call was cancelled. Call next to resume.";
+  try {
+    const r = await ask(sessionID, "cancel");
+    if (r?.cancelled === true) cancelled();
+    if (r?.leftover) return `${text} ${r.leftover.message} ${r.leftover.next}`;
+    if (r?.ok === false && r.refusal) return `${text} ${r.refusal.message} ${r.refusal.next}`;
+  } catch {
+    // A core that cannot cancel leaves done running; its reply still comes to no one.
+  }
+  return text;
 }
 
 // While a done call runs longer than 5 s, ask for status every 10 s and set the title that names the running

@@ -186,6 +186,41 @@ pub(crate) fn programs(
     }
 }
 
+/// The coverage tools of a pack, as `doctor` reports them (contract §9, "doctor").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tools {
+    /// The pack has no coverage form.
+    NoForm,
+    /// The measurement finds every program.
+    Found,
+    /// The programs that the measurement cannot find, with the fix of the form.
+    Missing { programs: Vec<String>, fix: String },
+}
+
+/// The coverage tools of `pack` in `top`. Finding them may run the form's `tools.dir`
+/// command, within `timeout`.
+pub fn tools(top: &Path, pack: &Pack, timeout: Duration) -> Tools {
+    let mut forms = pack
+        .mutation
+        .related
+        .iter()
+        .filter_map(|related| related.coverage.as_ref())
+        .peekable();
+    if forms.peek().is_none() {
+        return Tools::NoForm;
+    }
+    forms
+        .find_map(|form| {
+            programs(top, form, timeout)
+                .err()
+                .map(|programs| Tools::Missing {
+                    programs,
+                    fix: form.fix.clone(),
+                })
+        })
+        .unwrap_or(Tools::Found)
+}
+
 /// What one measurement needs from its caller.
 pub(crate) struct Measure<'a> {
     pub top: &'a Path,

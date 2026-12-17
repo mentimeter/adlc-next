@@ -323,6 +323,34 @@ pub fn pack_tools_with(
     Ok(lines)
 }
 
+/// One `mutation-coverage` line for each detected pack that can measure covering tests for
+/// mutation. Without the pack's coverage tools, a mutant that the switched build cannot
+/// decide runs every test of its command (§9, "doctor"). `tools` finds the pack's tools.
+pub fn mutation_coverage_lines(
+    top: &Path,
+    is_file: impl Fn(&Path) -> bool,
+    tools: impl Fn(&adlc_packs::manifest::Pack) -> adlc_packs::mutation::CoverageTools,
+) -> Result<Vec<String>, adlc_packs::PackError> {
+    use adlc_packs::mutation::CoverageTools;
+    let detected = crate::init::detected_pack_ids(top, &is_file);
+    let mut lines = Vec::new();
+    for pack in adlc_packs::manifest::builtin()?
+        .iter()
+        .filter(|pack| detected.contains(&pack.id))
+    {
+        let id = &pack.id;
+        match tools(pack) {
+            CoverageTools::NoForm => {}
+            CoverageTools::Found => lines.push(format!("mutation-coverage {id}: ok")),
+            CoverageTools::Missing { programs, fix } => lines.push(format!(
+                "mutation-coverage {id}: warning: {} not found, so mutation cannot measure which tests reach a mutant. A mutant that the switched build cannot decide then runs every test of its command, which can take hours. Fix: {fix}",
+                programs.join(" and ")
+            )),
+        }
+    }
+    Ok(lines)
+}
+
 /// One `external-pack` line for each external rule pack in the config of `HEAD` (§11.2,
 /// "External rule packs"). A run reads its packs from its base, so doctor reads the
 /// committed state and never the working tree.
@@ -1919,6 +1947,16 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
                 }
             }
             Err(error) => writeln!(out, "pack-tools: warning: {error}")?,
+        }
+        match mutation_coverage_lines(&repo.top, Path::is_file, |pack| {
+            adlc_packs::mutation::coverage_tools(&repo.top, pack, VERSION_LIMIT)
+        }) {
+            Ok(lines) => {
+                for line in lines {
+                    writeln!(out, "{line}")?;
+                }
+            }
+            Err(error) => writeln!(out, "mutation-coverage: warning: {error}")?,
         }
         let node = node_minimum(&repo.top).map(|minimum| {
             let found = match tool_probes.iter().find(|(name, _)| name == "node") {

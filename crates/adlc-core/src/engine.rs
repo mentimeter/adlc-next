@@ -39,7 +39,7 @@ const WAIT_LIMIT: u32 = 10;
 const FREE_PLAN_REFUSALS: u32 = 3;
 
 /// The ops the engine answers.
-pub const OPS: [&str; 10] = [
+pub const OPS: [&str; 11] = [
     "confirm",
     "start",
     "next",
@@ -50,6 +50,7 @@ pub const OPS: [&str; 10] = [
     "why",
     "rebase",
     "tool-before",
+    "cancel",
 ];
 
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
@@ -1095,8 +1096,8 @@ impl Engine {
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "mutation" if adlc_packs::trace::noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some((
-                "Mutation stopped before its first mutant so you can decide how to proceed.",
-                "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged.",
+                "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
+                "the agent calls done again, and the core continues the saved mutation run if the inputs are unchanged. The next pause comes when the run takes one more limit beyond the estimate.",
             )),
             _ => None,
         }

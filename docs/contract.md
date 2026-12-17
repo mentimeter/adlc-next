@@ -3217,23 +3217,43 @@ not suggest that a mutant hung. `no_time_for_mutants_explains_setup_and_the_save
 
 #### Mutation: runaway pause
 
-A fresh mutation run with pending mutants pauses before its first mutant if the estimate exceeds the limit. The
-estimate adds the passing related baseline time for each pending mutant that has one. For each other pending mutant,
-it uses `baselineMs`, or `switchedBaselineMs` if the classic baseline did not run.
+The runaway pause keeps a slow mutation run from going on for hours without the owner. It counts the wall time of the
+cache key over all its calls: `ms` in `result.json`, which a call that the budget cuts in a stage of the switched build
+also adds to.
+
+- **The first check.** The first call of a cache key that reaches the mutants checks the estimate. This holds also when
+  an earlier call of the key ran only the stages of the switched build. It pauses when the estimate exceeds the limit.
+  The estimate adds the passing related baseline time for each pending mutant that has one. For each other pending
+  mutant, it uses `baselineMs`, or `switchedBaselineMs` if the classic baseline did not run.
+- **The wall-time cap.** Each check saves `runawayAllowedMs`: the wall time spent, the time that the estimate of
+  "Mutation: progress and tries" leaves, and one more limit. The first check takes the larger of the two estimates. A
+  later call of the key pauses when the wall time spent reaches `runawayAllowedMs`.
+- The checks run after the covering-tests measurement and before the first mutant of the call.
 
 The limit defaults to two step budgets (50 minutes with the default step budget). The repository can set
 [`mutation.runawayMinutes`](configuration.md#other-repository-settings) at the run base to a whole number from 0 to
-1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero.
+1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero, and then sets no
+wall-time cap.
 
-The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. The message
-names the pending count, estimated minutes, the limit and, when known, why related tests were unavailable. The refusal
-adds no try and opens `handover-mutation` with `retry` and `stop` at once.
+The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. No mutated
+file is left in the tree. The message names:
 
-`retry` continues the saved run without repeating the pause or the passing classic baseline. A new cache key, such as
-one from changed files, a different selected test command or a new binary, can pause again.
+- the pending count and, at the first check, the estimated minutes; at a later check, the minutes spent and the count
+  of mutants done,
+- the limit,
+- why each path that chooses the tests of a mutant was not used, with its fix: the `note` of a switched build that is
+  not used, the `note` of each unavailable covering-tests record, such as the one that names
+  `rustup component add llvm-tools` for missing coverage tools, and why related tests were unavailable,
+- the estimate of the time left, as "Mutation: progress and tries" gives it.
+
+The refusal adds no try and opens `handover-mutation` with `retry` and `stop` at once. `retry` continues the saved run
+without repeating the passing classic baseline. The next pause comes only at the new `runawayAllowedMs`. A new cache
+key, such as one from changed files, a different selected test command or a new binary, checks the estimate again.
 
 The pinning tests are `mutation_pauses_before_the_first_mutant_when_the_estimate_is_too_long` in
-[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
+`the_runaway_pause_checks_the_estimate_once_and_then_the_wall_time_of_the_key` in
+[`runaway_tests.rs`](../crates/adlc-packs/src/mutation/runaway_tests.rs) and
 `a_mutation_run_over_the_runaway_limit_asks_the_owner_without_a_try` in
 [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
@@ -3755,7 +3775,7 @@ The core saves the related baselines with `baselineMs` under the cache key. A fo
 
 This can add survivors. A kill needs a related command that passed on the unmutated tree, and its same-build checks.
 
-Each attempted mutant records `tests` (`related`, `selected`, `recheck` or `covering`) and the command that decided
+Each attempted mutant records `tests` (`related`, `selected`, `recheck`, `covering` or `checks`) and the command that decided
 its outcome.
 
 When no file of the call has a related command, `result.json` saves why under `relatedUnavailable`. The step summary
@@ -3878,7 +3898,7 @@ over:
 | Copy | Nothing | `name`, `numbers` and `copied` |
 | Build | The full command with the form's `list` words | `units`, for each full command |
 | Reach map | Each test unit alone, with the switch off and its own record, up to the first unit that fails. Then, when every unit passed, the full command with the form's `rest` words, with the record `0` | `reach`, one unit at a time |
-| Baseline | The full command with the record `0`, only when a part of the reach map did not pass | `baseline`, with `passedTests` and `reached` |
+| Baseline | The full command with the record `0`, only when a part of the reach map did not pass and no unit failed twice | `baseline`, with `passedTests` and `reached` |
 | Test map | Nothing. The core reads the records of the units again, line by line | `testMap` |
 
 - Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
@@ -3933,15 +3953,39 @@ A dropped mutant is recorded in `dropped` and runs the classic path, so the full
   runs the documentation tests.
 - When every unit passed alone and the `rest` run passed, these runs are the baseline. Together they ran every test of
   the full command.
+- A unit whose run prints failed-test lines (`mutation.stopAt`) runs those tests once more, with the pack's
+  `stopAt.alone` words after the unit's words and the same record. At most 20 failed tests are run again. When each of
+  them passes, the unit passed: `passedTests` adds them, and the unit records their names in `retried`. A test that
+  failed only under load keeps the reach map.
 - The reach map stops at the first unit that fails alone. Then no record is complete, so the other units cannot change
   a verdict. `reach` holds that unit's words in `stoppedAt`, the other units and the `rest` run do not run, and the
   whole full command runs next.
+- When the failed tests of that unit failed again in the run of them once more, the whole full command does not run.
+  It runs the same test program, so it cannot pass. The switched build is not used.
 - Otherwise the whole full command must pass on the copy with the switch off. This holds when a unit failed alone, when
   the `rest` run failed, such as for a package without documentation tests to build, and when the form has no `rest`
   words.
 - The baseline must name at least one passed test (see "Mutation: stopping at the first failed test"). `passedTests`
   holds the names from the runs that made the baseline.
 - When the baseline does not pass, the switched build is not used and every mutant runs the classic path.
+
+**A run that fails on the copy.** The record keeps why, so the owner can tell a fault of the copy from a test that
+failed under load:
+
+- A unit that fails alone records `failure`. The whole full command that fails records `baselineFailure`.
+- Each holds the `exit`, the tests that the failed-test lines name in `failedTests` (at most 20, with the count of the
+  others in `moreFailed`), and `tail`: the end of the output without colour codes, at most 4000 characters.
+- A unit whose failed tests ran once more and failed again also holds that run's `failure` in `retry`.
+- The `note` of a switched build that is not used names the failed tests. The core prints the note on stderr, so the
+  mutation log holds it too.
+- A switched build that is not used after its stages ran is `tried`. A later call with the same cache key does not run
+  the stages again, also when another input changed, such as a mutant that a call decided. A new cache key starts
+  again.
+
+The pinning tests are `a_unit_whose_tests_fail_once_runs_them_again_and_keeps_its_reach_map`,
+`a_unit_whose_tests_fail_again_records_them_and_skips_the_whole_command` and
+`a_whole_command_baseline_that_fails_names_its_failed_tests` in
+[`switched_tests.rs`](../crates/adlc-packs/src/mutation/switched_tests.rs).
 
 The pack needs `syntaxCheck` for a switched build, and `mutation.stopAt` for a form without `files`.
 
@@ -4247,6 +4291,40 @@ The checks are:
   checks.
 - `coverage_contract_matches_the_rust_pack` and `coverage_contract_names_its_checks` in
   [`mutation_coverage_contract.rs`](../crates/adlc-conformance/tests/it/mutation_coverage_contract.rs).
+
+#### Mutation: the run's checks first
+
+A mutant on the classic path can first run the run's own checks. These are the `### Checks` commands of the run's
+`spec.md`. Build ran each of them green, and a test-first test is often one of them. A check that kills the mutant
+saves the run of the full command.
+
+A check runs first only when all of these are true:
+
+- It runs the same test runner as the selected command. The runner is the first two words after any `NAME=value` words,
+  such as `cargo test`.
+- It and the selected command have plain words only: no quotes, operators, expansions, redirects or `--`.
+- It is not the selected command itself.
+- At most 8 checks run first, in spec order, without duplicates.
+
+The eligible checks of a call are saved in `result.json` under `checksFirst`. A mutant that has covering tests or a
+recheck does not run them.
+
+A check only kills. It kills under the same rules as the covering tests in "Mutation: covering tests". The run stops at
+the failed-test line of a test that passed in the full command's baseline. That test passes alone on the unmutated tree
+and fails alone with the mutant. The kill records `tests: "checks"`, the check as its command and `stoppedAt`. Without
+such a kill, the full command runs with `min(per-mutant limit, time left)` and decides the outcome. The checks share
+one per-mutant limit.
+
+A kill by a check counts as verified only when `checksFirst` of the same key names its command and the kill names a
+failed test. The step summary then adds `Checks first: <n> killed by <m> of the run's own checks before the full
+command.`
+
+These tests pin this behaviour:
+
+- `the_checks_that_run_first_run_the_selected_test_runner_with_plain_words` in
+  [`command_runner_tests.rs`](../crates/adlc-packs/src/mutation/command_runner_tests.rs).
+- `a_check_of_the_run_kills_a_mutant_before_the_full_command_with_the_proof_of_the_covering_tests` in
+  [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs).
 
 #### Mutation: carry-over
 
@@ -6469,8 +6547,25 @@ host, the selected model and the gateway fallback.
 - It runs these `--version` probes only for a program at an absolute path outside the repository, from the program's
   folder, with a limit of 5 seconds. The probes and `git --version` run at the same time. A program that doctor does
   not run adds nothing to the line.
-- It never runs a pack command.
+- It never runs a pack command, apart from the coverage `tools.dir` command below.
 - Missing tools do not fail doctor.
+
+**Mutation coverage tools.** Mutation measures which tests reach a mutant with the pack's coverage form (see "Mutation:
+covering tests"). Without its programs, a mutant that the switched build cannot decide runs every test of its command.
+For each detected pack with a coverage form, doctor finds the form's merge and report programs as the measurement
+does: with `tools`, it runs the `tools.dir` command, with a limit of 5 seconds, and looks in the folder that it prints.
+
+- It prints `mutation-coverage <id>: ok` when it finds both programs.
+- Otherwise it prints `mutation-coverage <id>: warning: <programs> not found, so mutation cannot measure which tests
+  reach a mutant. A mutant that the switched build cannot decide then runs every test of its command, which can take
+  hours. Fix: <fix>`. For the `rust` pack, the programs are `llvm-profdata` and `llvm-cov`, and the fix names
+  `rustup component add llvm-tools`.
+- A pack without a coverage form prints no line. The warning does not fail doctor.
+
+`doctor_warns_when_mutation_cannot_find_the_coverage_tools` in
+[`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) and
+`doctor_finds_the_coverage_tools_of_a_pack_where_the_measurement_looks` in
+[`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) pin this.
 
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
@@ -9469,6 +9564,7 @@ the lock, writes nothing and adds `runningCheck`. See [done_running.rs](../crate
 |---|---|
 | `step` | The step that the running `done` checks, from its marker. |
 | `since` | When the `done` call took the lock. |
+| `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
 | `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
@@ -9495,9 +9591,11 @@ While a `done` runs, the MCP server's still-running reply and the Claude Code tu
 answers what runs and how long it takes.
 
 The `sessionTitle` of such a `status` names the running check after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · Export rows`. The check is `Mutation` with `mutants`, the step id as words, such as
-`Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. It has no `⏳`: that mark is only for a wait for
-a person. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
+`#242 · P4 Build · Mutation 4/14 · 1h 05m · Export rows`. The check is `Mutation` with `mutants`, the step id as
+words, such as `Static checks` or `Base proof`, or `Checks` at `build` and `minimal`. From the first full minute of
+`elapsedMs`, the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It has no `⏳`: that mark
+is only for a wait for a person. The test `check_labels_name_the_running_check_its_mutant_progress_and_its_time` in
+[session_title.rs](../crates/adlc-core/src/session_title.rs) pins these words. The OpenCode adapter asks for `status` every 10 s while a `done` that announced its work limit runs longer
 than 5 s, and sets that title. The reply of `done` sets the usual title again.
 
 #### Time limits for `start` and `done`
@@ -13679,6 +13777,7 @@ start" below. The adapter has these duties:
 | Ask before every tool call, subagents' calls included | `tool-before` with the tool name and its raw arguments | `allow` or `deny` with a reason and the next action |
 | Report that a turn ended | `turn-ended` | A nudge text, or nothing |
 | Report a session undo | `session-reverted` | A stop, a manual-stop notice, or nothing |
+| Cancel a running `done` of the session | `cancel` | What the cancel ended and restored |
 | Supply the command text | `command`, with `name` `adlc-next-update` for that command | The text of `/adlc-next` or `/adlc-next-update` |
 | Forward completed questions and rendered pages | `adlc-next approve --chat` with the session, tool, arguments and result | Text that replaces the tool result, or `null` |
 | Under Claude Code, forward each completed `AskUserQuestion` call | `adlc-next hook post-tool-use` with the hook input | Text for the agent, or nothing |
@@ -13967,6 +14066,38 @@ The adapter writes titles by these rules:
 - It skips a name that it already sent for the session. A refused or failed call is tried again with a later reply.
 - Naming runs in the background, in order. Its failures do not delay or change replies. OpenChamber keeps a name that
   the person gave.
+
+#### Cancel a running done
+
+A harness can cancel a tool call while `done` runs its check. The adapter then sends `cancel` with the same
+`session` on a second core process, because the first one holds the run lock. The core does this:
+
+1. When no `done` holds the run lock, or the `done` marker names another session, it changes nothing. The reply is
+   `{ok: true, cancelled: false, text}`, where `text` says why.
+2. It also changes nothing when the marker names its own process, or a process that no longer runs. The marker holds
+   `pid` and `pidStart`, so a reused process id does not count.
+3. Otherwise it sends `SIGKILL` to the process of that `done`. The watchdog of each check command then ends the
+   command's group ("Check command groups").
+4. It waits up to 5 s for the run lock. A `done` that keeps the lock refuses `cancel-timeout`.
+5. With the lock, it ends each recorded group that is left and removes the `done` marker.
+6. It restores a mutant from the mutation journal as `done` does ("Mutation: restoring the source").
+
+The reply is `{ok: true, cancelled: true, endedGroups, restored, text}`. `endedGroups` lists the groups that step 5
+ended. `restored` is the file that went back, or null. When the source changed after the mutant, the mutant stays,
+and `leftover` holds the `mutant-leftover` refusal.
+
+The OpenCode adapter sends `cancel` when the `signal` of a `done` call aborts. The call then fails with "The call was
+cancelled. Call next to resume.", followed by the text of `leftover` or of a refusal. After `cancelled: true`, the
+next call starts a new core at once.
+
+These tests pin this behaviour:
+
+- `cancel_ends_the_done_of_the_same_session_and_its_check_commands` in
+  [done_cancel.rs](../crates/adlc-core/src/done_cancel.rs).
+- `status_names_the_command_that_a_running_check_runs` in [adapter.rs](../crates/adlc-core/src/engine/adapter.rs),
+  for a `cancel` that the process of the `done` itself receives.
+- "a cancelled done ends its core through cancel, and the next call starts a new core at once" in
+  [phased-budget.test.mjs](../adapters/opencode/test/phased-budget.test.mjs).
 
 #### Turn ended and nudges
 
@@ -23138,8 +23269,9 @@ request can end it.
 - On Unix, a watchdog joins each group. The watchdog is a `/bin/sh` that reads a pipe from the core.
   - When the command ends under the core's control, the core writes one line and the watchdog exits. It ends no
     process.
-  - When the pipe reaches end of file first, the core has ended. The watchdog sends `SIGKILL` to the whole group,
-    itself included.
+  - When the pipe reaches end of file first, the core has ended. The watchdog starts a job in a group of its own,
+    and that job sends `SIGKILL` to the whole group, the watchdog included. On macOS, a `SIGKILL` that a member sends
+    to its own group can miss the other members.
   - If the watchdog cannot start, the core ends the command's group and the command fails to start.
   - While the watchdog lives, no other process can take the group id.
 - A process that calls `setsid` or `setpgid` leaves the group. No watchdog, record or later request ends it.

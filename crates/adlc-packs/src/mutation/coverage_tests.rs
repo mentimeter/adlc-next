@@ -741,3 +741,142 @@ fn a_mutant_without_a_covering_unit_runs_the_full_command_at_once() {
     );
     assert_eq!(fs::read_to_string(top.join("calls")).unwrap(), "full\n");
 }
+
+#[test]
+fn doctor_finds_the_coverage_tools_of_a_pack_where_the_measurement_looks() {
+    let scratch = scratch("coverage-doctor-tools");
+    let top = &scratch.path;
+    script(top, "folder", "printf '%s\\n' \"$PWD/tools\"");
+    fs::create_dir_all(top.join("tools/bin")).unwrap();
+    let packs = manifest::builtin().unwrap();
+    let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
+    let form = pack.mutation.related[0].coverage.as_mut().unwrap();
+    form.tools = Some(manifest::CoverageTools {
+        dir: words("./folder"),
+        relative: "bin".into(),
+    });
+    let names = [form.merge[0].clone(), form.report[0].clone()];
+    let fix = form.fix.clone();
+    assert_eq!(fix, "Run `rustup component add llvm-tools`.");
+    let found = |pack: &Pack| tools(top, pack, Duration::from_secs(10));
+    for (name, present, expected) in [
+        (
+            "neither tool",
+            &[][..],
+            Tools::Missing {
+                programs: names.to_vec(),
+                fix: fix.clone(),
+            },
+        ),
+        (
+            "only the merge tool",
+            &names[..1],
+            Tools::Missing {
+                programs: names[1..].to_vec(),
+                fix: fix.clone(),
+            },
+        ),
+        ("both tools", &names[..], Tools::Found),
+    ] {
+        for tool in present {
+            fs::write(top.join("tools/bin").join(tool), "").unwrap();
+        }
+        assert_eq!(found(&pack), expected, "{name}");
+    }
+    // A pack whose related forms have no coverage form needs no tools.
+    for related in &mut pack.mutation.related {
+        related.coverage = None;
+    }
+    assert_eq!(found(&pack), Tools::NoForm);
+}
+
+#[test]
+fn a_check_of_the_run_kills_a_mutant_before_the_full_command_with_the_proof_of_the_covering_tests()
+{
+    // What the run's check does, what the full command does, the outcome of the second
+    // mutant and whether the check killed it. The first mutant always runs the full command:
+    // no test is proven yet.
+    let fake = format!("if [ \"$2\" = -- ]; then exit 0; fi; {FAILED_TEST}");
+    let cases = [
+        (FAILED_TEST, "exit 0", "killed", true),
+        // A test that prints the failed line itself passes alone, so it proves nothing.
+        (fake.as_str(), "exit 0", "survived", false),
+        // A failure without a failed test proves nothing either: the full command decides.
+        ("exit 101", FAILED_TEST, "killed", false),
+        ("exit 0", "exit 0", "survived", false),
+    ];
+    for (index, (check, full, outcome, by_check)) in cases.into_iter().enumerate() {
+        let scratch = scratch(&format!("checks-first-{index}"));
+        let top = &scratch.path;
+        let mut mutants = two_mutants(top);
+        check_script(top, PASSED_TEST, check, full);
+        let packs = manifest::builtin().unwrap();
+        let mut pack = packs.iter().find(|p| p.id == "rust").unwrap().clone();
+        pack.syntax_check = Some("true".into());
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let limit = Duration::from_secs(2);
+        let mut runner = CommandRunner {
+            switched: None,
+            top,
+            command: "./check full",
+            related: BTreeMap::new(),
+            packs: std::slice::from_ref(&pack),
+            log: None,
+            setup_error: None,
+            killing_file: None,
+            syntax_check: None,
+            rechecks: Rechecks {
+                limit,
+                deadline: Some(deadline),
+                checks_first: vec!["./check subset".into()],
+                ..Default::default()
+            },
+            decided_by: None,
+            stopped_at: None,
+            classic: Classic::default(),
+            passed_tests: [(
+                "./check full".to_owned(),
+                std::sync::Arc::new(["a".to_owned()].into()),
+            )]
+            .into(),
+        };
+        adlc_mutator::run(
+            top,
+            &top.join("state"),
+            &mut mutants,
+            deadline,
+            limit,
+            &mut runner,
+        )
+        .unwrap();
+        let calls = fs::read_to_string(top.join("calls")).unwrap();
+        assert_eq!(mutants[0].tests, Some(TestSelection::Selected), "{index}");
+        let mutant = &mutants[1];
+        assert_eq!(mutant.outcome, outcome, "{index}: {calls}");
+        assert!(mutant.subset.is_none(), "{index}");
+        if by_check {
+            assert_eq!(mutant.tests, Some(TestSelection::Checks), "{index}");
+            assert_eq!(mutant.command.as_deref(), Some("./check subset"), "{index}");
+            assert_eq!(mutant.stopped_at.as_deref(), Some("test a ... FAILED"));
+            // The second mutant ran the check and its failed test alone: no full command.
+            assert_eq!(
+                calls,
+                "mutant subset\nmutant full\nclean subset -- --exact a\nmutant subset\nmutant subset -- --exact a\n",
+                "{index}"
+            );
+            // The saved kill holds only with the check under this key.
+            let result = json!({
+                "baselineMs": 1,
+                "checksFirst": ["./check subset"],
+            });
+            let saved = serde_json::to_value(mutant).unwrap();
+            assert!(related::verified_kill(&result, &saved), "{saved}");
+            let other = json!({"baselineMs": 1, "checksFirst": []});
+            assert!(!related::verified_kill(&other, &saved), "{saved}");
+        } else {
+            assert_eq!(mutant.tests, Some(TestSelection::Selected), "{index}");
+            assert_eq!(mutant.command.as_deref(), Some("./check full"), "{index}");
+            assert!(calls.lines().any(|line| line.starts_with("mutant full")));
+        }
+    }
+}

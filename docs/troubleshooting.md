@@ -43,6 +43,7 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `plugin-binary: warning:` | A plugin binary record names another binary than the one doctor pins. The two binaries can refuse each other's runs with `table-mismatch`. | Follow the printed fix, then restart the harness. |
 | `opencode-path:` | The desktop app's `PATH` would not find the binary, so doctor pinned its path. | Nothing. |
 | `pack-tools …` | The tools for each language pack. | On `missing`, follow the printed fix. |
+| `mutation-coverage …: warning:` | Mutation cannot find the coverage tools of a pack, so a mutant that the switched build cannot decide runs every test. Mutation can then take hours. | Follow the printed fix, such as `rustup component add llvm-tools`. Then run doctor again. |
 | `curl:` | The curl version. | On a warning, install a newer curl. |
 | `git:` | The git version. `missing` means git is older than 2.39 or did not answer. | Install git 2.39 or later. Then run doctor again. |
 | `origin: warning:` | The clone has no remote named `origin`. A run cannot publish its evidence or open its pull request. | Run the commands that the line prints. |

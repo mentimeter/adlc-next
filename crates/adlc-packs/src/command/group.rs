@@ -88,9 +88,11 @@ struct Watchdog {
 }
 
 /// Reads one line from the core. End of file before the line means that the
-/// core ended: the group, the watchdog with it, gets `SIGKILL`.
+/// core ended: the group, the watchdog with it, gets `SIGKILL`. The kill runs
+/// as a job of its own group (`set -m`): on macOS a `SIGKILL` that a member
+/// sends to its own group ends the sender and can miss the other members.
 #[cfg(unix)]
-const WATCHDOG_SCRIPT: &str = r#"read -r line || kill -s KILL -- "-$1""#;
+const WATCHDOG_SCRIPT: &str = r#"read -r line || { set -m; kill -s KILL -- "-$1" & wait; }"#;
 
 #[cfg(unix)]
 impl Watchdog {

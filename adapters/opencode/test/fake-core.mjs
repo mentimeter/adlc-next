@@ -1,4 +1,5 @@
 // A real child process with deliberately broken protocol replies. No model or shell wrapper.
+import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const mode = process.argv[2];
 if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
@@ -102,6 +103,17 @@ for await (const line of createInterface({ input: process.stdin })) {
   // Longer than the shortened limit of the slow-confirmation test, by a wide margin.
   if (mode === "late-confirm" && r.op === "confirm") await new Promise(resolve => setTimeout(resolve, 3000));
   if (mode === "budgeted-silent-done" && r.op === "done") continue;
+  // A done that runs until a cancel on the second process ends this process.
+  if (mode === "slow-done-cancel" && r.op === "done") {
+    writeFileSync("done.pid", String(process.pid));
+    continue;
+  }
+  if (mode === "slow-done-cancel" && r.op === "cancel") {
+    process.kill(Number(readFileSync("done.pid", "utf8")), "SIGKILL");
+    const leftover = { code: "mutant-leftover", message: "Synthetic leftover.", next: "Restore it." };
+    console.log(JSON.stringify({ id: r.id, ok: true, cancelled: true, restored: null, session: r.session, leftover }));
+    continue;
+  }
   if (mode.startsWith("slow-done") && r.op === "done") {
     process.send?.("slow-done");
     await new Promise(resolve => setTimeout(resolve, 4000));

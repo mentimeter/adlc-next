@@ -33,6 +33,7 @@ impl Marker {
             "session": session,
             "step": step,
             "pid": std::process::id(),
+            "pidStart": adlc_packs::command::process_start(std::process::id()),
             "startedAt": crate::engine::now_millis(),
         });
         let _ = std::fs::write(&path, marker.to_string());
@@ -94,6 +95,7 @@ pub(crate) fn running_check(dir: &Path, now: u64) -> Option<Value> {
     let mut check = json!({
         "step": marker["step"],
         "since": marker["startedAt"],
+        "elapsedMs": marker["startedAt"].as_u64().map(|since| now.saturating_sub(since)),
         "command": command,
         "finished": finished,
     });
@@ -161,6 +163,14 @@ fn cargo_progress(dir: &Path, log: &Path) -> Option<adlc_packs::test_targets::Ca
         progress.line(line);
     }
     Some(progress)
+}
+
+/// The marker of the running `done`, as [`Marker::begin`] wrote it. `None` when no marker
+/// exists or it cannot be read.
+pub(crate) fn marker(dir: &Path) -> Option<Value> {
+    let bytes = std::fs::read(path(dir)).ok()?;
+    let marker: Value = serde_json::from_slice(&bytes).ok()?;
+    marker.is_object().then_some(marker)
 }
 
 /// The step of the running `done`, from its marker. The caller found the run lock busy, so
@@ -231,8 +241,13 @@ mod tests {
         assert_eq!(running_step(&dir), None);
     }
 
+    fn marker_started(dir: &Path) -> u64 {
+        let marker: Value = serde_json::from_slice(&std::fs::read(path(dir)).unwrap()).unwrap();
+        marker["startedAt"].as_u64().unwrap()
+    }
+
     #[test]
-    fn the_running_check_carries_the_mutant_progress_when_the_record_has_it() {
+    fn the_running_check_carries_the_mutant_progress_and_the_time_since_it_began() {
         for (record, expected) in [
             (
                 json!({"running": null, "finished": [], "mutants": {"completed": 4, "total": 14}}),
@@ -251,8 +266,11 @@ mod tests {
                 record.to_string(),
             )
             .unwrap();
-            let check = running_check(&dir, crate::engine::now_millis()).unwrap();
+            let since = marker_started(&dir);
+            let check = running_check(&dir, since + 252 * 60_000).unwrap();
             assert_eq!(check["mutants"], expected, "{record}");
+            assert_eq!(check["since"], since);
+            assert_eq!(check["elapsedMs"], 252 * 60_000);
             assert_eq!(check["step"], "mutation");
         }
     }

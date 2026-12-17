@@ -372,6 +372,102 @@ fn output_start(output: &str) -> String {
         .collect()
 }
 
+/// The most characters of a failed run's output that the record keeps.
+const FAILURE_TAIL: usize = 4000;
+/// The most failed tests that the record names. A unit with more failed tests is not
+/// retried.
+const MAX_FAILED: usize = 20;
+
+/// The end of a failed command's output for the record: its last lines without colour, at
+/// most [`FAILURE_TAIL`] characters.
+fn output_end(output: &str) -> String {
+    let plain = without_colour(output);
+    let lines = plain
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect::<Vec<_>>();
+    let mut kept = Vec::new();
+    let mut size = 0;
+    for line in lines.iter().rev() {
+        size += line.chars().count() + 1;
+        if size > FAILURE_TAIL {
+            break;
+        }
+        kept.push(*line);
+    }
+    kept.reverse();
+    kept.join("\n")
+}
+
+/// The tests that the failed-test lines of `output` name, in order and without repeats.
+fn failed_tests(stop: Option<&manifest::StopAt>, output: &str) -> Vec<String> {
+    let Some(stop) = stop else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for line in without_colour(output).lines() {
+        if let Some(name) = stop.failed_name(line.strip_suffix('\r').unwrap_or(line))
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+/// What the record keeps of a test run that did not pass: its exit, the tests that it names
+/// as failed, at most [`MAX_FAILED`], and the end of its output.
+fn failure_of(stop: Option<&manifest::StopAt>, ran: &command::Ran) -> Value {
+    let exit = match ran.exit {
+        Exit::Code(code) => json!(code),
+        Exit::Signal => json!("signal"),
+        Exit::TimedOut => json!("timeout"),
+    };
+    let failed = failed_tests(stop, &ran.tail);
+    json!({
+        "exit": exit,
+        "failedTests": failed.iter().take(MAX_FAILED).collect::<Vec<_>>(),
+        "moreFailed": failed.len().saturating_sub(MAX_FAILED),
+        "tail": output_end(&ran.tail),
+    })
+}
+
+/// The words that run only the `failed` tests of a unit, from the pack's `stopAt.alone`
+/// words. `None` when a name cannot stand as one plain word.
+fn retry_words(stop: &manifest::StopAt, failed: &[String]) -> Option<String> {
+    let mut words = Vec::new();
+    for word in &stop.alone {
+        if word == "{test}" {
+            for name in failed {
+                words.push(related::literal(name)?);
+            }
+        } else {
+            words.push(related::literal(word)?);
+        }
+    }
+    Some(words.join(" "))
+}
+
+/// The failed tests of a failure record, for a note: ` Failed tests: a, b.` or nothing.
+fn failed_text(failure: &Value) -> String {
+    let names = failure["failedTests"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        return String::new();
+    }
+    let more = failure["moreFailed"].as_u64().unwrap_or(0);
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
+    format!(" Failed tests: {}{more}.", names.join(", "))
+}
+
 /// The file, line and column of an error's place: `<file>:<line>:<column>` or
 /// `<file>(<line>,<column>)`.
 fn place(head: &str) -> Option<(&str, usize, usize)> {
@@ -965,6 +1061,11 @@ pub(crate) fn prepare(
         }
         return Ok(Stages::Done);
     }
+    // The stages already ran for this key and the build was not usable. Another try spends the
+    // same build and test runs again, also when an input such as a decided mutant changed.
+    if record["key"] == ctx.key && record["status"] == "unavailable" && record["tried"] == true {
+        return Ok(Stages::Done);
+    }
     if !wanted && !same {
         *record = json!({"key": ctx.key, "inputs": inputs, "status": "unavailable",
             "note": "no pending mutant of this change can stand behind a switch.", "ms": 0});
@@ -980,6 +1081,9 @@ pub(crate) fn prepare(
     let started = Instant::now();
     let earlier_ms = record["ms"].as_u64().unwrap_or(0);
     let result = stages(ctx, &commands, mutants, record, render);
+    if record["status"] == "unavailable" {
+        record["tried"] = json!(true);
+    }
     record["ms"] = json!(
         earlier_ms.saturating_add(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
     );
@@ -1387,10 +1491,55 @@ fn stages(
                     // The time ran out, so this says nothing about the unit.
                     return cut("the reach map", advanced);
                 }
-                let names = match ran {
-                    Some(Ok((ran, watched))) => passed_names(form, &ran, watched),
-                    _ => None,
-                };
+                let (mut names, mut failure, mut retried) = (None, Value::Null, Value::Null);
+                if let Some(Ok((ran, watched))) = ran {
+                    let earlier = watched.passed.clone();
+                    names = passed_names(form, &ran, watched);
+                    if names.is_none() {
+                        failure = failure_of(stop, &ran);
+                        // A unit whose own tests failed runs those tests once more, alone in
+                        // the unit and with the same record. A test that failed under load
+                        // passes then, and the unit keeps its reach map.
+                        let failed = failed_tests(stop, &ran.tail);
+                        let again = stop
+                            .filter(|_| {
+                                ran.exit != Exit::TimedOut
+                                    && !failed.is_empty()
+                                    && failed.len() <= MAX_FAILED
+                            })
+                            .and_then(|stop| retry_words(stop, &failed))
+                            .zip(unit_command.as_deref());
+                        if let Some((words, unit)) = again {
+                            if left().is_zero() {
+                                return cut("the reach map", advanced);
+                            }
+                            layout.set_unit(&token)?;
+                            layout.set_active(RECORD)?;
+                            let rerun = run(
+                                &format!("{unit} {words}"),
+                                "switched-retry",
+                                left(),
+                                Some(&token),
+                                collect(),
+                            );
+                            layout.set_active(OFF)?;
+                            layout.set_unit("")?;
+                            retried = json!(failed);
+                            match rerun {
+                                Ok((rerun, watched)) => match passed_names(form, &rerun, watched) {
+                                    Some(more) if failed.iter().all(|name| more.contains(name)) => {
+                                        let mut all = earlier;
+                                        all.extend(more);
+                                        names = Some(all);
+                                        failure = Value::Null;
+                                    }
+                                    _ => failure["retry"] = failure_of(stop, &rerun),
+                                },
+                                Err(_) => failure["retry"] = json!({"exit": "not started"}),
+                            }
+                        }
+                    }
+                }
                 let ids = reached(&layout.reach(&token))
                     .filter(|_| names.is_some())
                     .map(|records| numbers_of(&records));
@@ -1398,6 +1547,7 @@ fn stages(
                     "select": select, "passed": ids.is_some(),
                     "ms": began.elapsed().as_millis(), "reached": ids,
                     "passedTests": names.filter(|_| ids.is_some()),
+                    "failure": failure, "retried": retried,
                 }));
                 record["commands"][command]["reach"]["units"] = json!(saved);
                 save_record(ctx.state, record)?;
@@ -1410,6 +1560,30 @@ fn stages(
             if let Some(failed) = &failed {
                 // The map stops here. The other units and the `rest` run do not run.
                 record["commands"][command]["reach"]["stoppedAt"] = failed.clone();
+                // The same tests failed alone and again on the retry. The whole command runs
+                // the same test program, so it cannot pass, and it does not run.
+                let unit = saved
+                    .iter()
+                    .find(|unit| unit["passed"] != true)
+                    .cloned()
+                    .unwrap_or_default();
+                if unit["failure"]["retry"].is_object() {
+                    let words = failed
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    unavailable(
+                        record,
+                        format!(
+                            "`{command}` does not pass on the switched copy with the switch off: the unit `{words}` failed alone and again when its failed tests ran once more.{}",
+                            failed_text(&unit["failure"])
+                        ),
+                    );
+                    return Ok(Stages::Done);
+                }
             }
             // The tests that are no unit run once, with the record of the whole command.
             let rest_command = (!form.rest.is_empty() && failed.is_none())
@@ -1500,6 +1674,9 @@ fn stages(
                     }
                     Ok((ran, watched)) => {
                         passed = passed_names(form, &ran, watched).unwrap_or_default();
+                        if passed.is_empty() {
+                            record["commands"][command]["baselineFailure"] = failure_of(stop, &ran);
+                        }
                     }
                     _ => {}
                 }
@@ -1518,10 +1695,16 @@ fn stages(
             }
             let others = reached(&layout.reach("0"));
             let (false, Some(others)) = (passed.is_empty(), others) else {
+                let failure = &record["commands"][command]["baselineFailure"];
+                let failure = if failure.is_object() {
+                    failed_text(failure)
+                } else {
+                    String::new()
+                };
                 unavailable(
                     record,
                     format!(
-                        "`{command}` does not pass on the switched copy with the switch off, or names no passed test."
+                        "`{command}` does not pass on the switched copy with the switch off, or names no passed test.{failure}"
                     ),
                 );
                 return Ok(Stages::Done);

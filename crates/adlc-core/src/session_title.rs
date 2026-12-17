@@ -102,15 +102,21 @@ pub(crate) struct Open<'a> {
 }
 
 /// The words of the check that a running `done` runs at `step`, with the mutant progress of
-/// `mutation`: `Mutation 4/14`, `Static checks` or `Base proof`.
-pub(crate) fn check_label(step: &str, mutants: Option<(u64, u64)>) -> String {
-    let name = match step {
+/// `mutation` and the time that the check has run from its first minute: `Mutation 4/14 ·
+/// 1h 05m`, `Static checks · 3m` or `Base proof`.
+pub(crate) fn check_label(step: &str, mutants: Option<(u64, u64)>, elapsed_ms: u64) -> String {
+    let mut label = match step {
         "build" | "minimal" => "Checks".to_owned(),
         step => sentence(step),
     };
-    match mutants {
-        Some((completed, total)) if step == "mutation" => format!("{name} {completed}/{total}"),
-        _ => name,
+    if let Some((completed, total)) = mutants.filter(|_| step == "mutation") {
+        label = format!("{label} {completed}/{total}");
+    }
+    let minutes = elapsed_ms / 60_000;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => label,
+        (0, minutes) => format!("{label} · {minutes}m"),
+        (hours, minutes) => format!("{label} · {hours}h {minutes:02}m"),
     }
 }
 
@@ -798,15 +804,39 @@ mod tests {
     }
 
     #[test]
-    fn check_labels_name_the_running_check_and_the_mutant_progress() {
-        for (step, mutants, expected) in [
-            ("mutation", Some((4, 14)), "Mutation 4/14"),
-            ("mutation", None, "Mutation"),
-            ("static-checks", Some((4, 14)), "Static checks"),
-            ("base-proof", None, "Base proof"),
-            ("build", None, "Checks"),
+    fn check_labels_name_the_running_check_its_mutant_progress_and_its_time() {
+        for (step, mutants, elapsed_ms, expected) in [
+            ("mutation", Some((4, 14)), 0, "Mutation 4/14"),
+            ("mutation", None, 59_999, "Mutation"),
+            ("static-checks", Some((4, 14)), 0, "Static checks"),
+            ("base-proof", None, 0, "Base proof"),
+            ("build", None, 0, "Checks"),
+            (
+                "static-checks",
+                None,
+                3 * 60_000 + 59_999,
+                "Static checks · 3m",
+            ),
+            (
+                "mutation",
+                Some((30, 46)),
+                59 * 60_000,
+                "Mutation 30/46 · 59m",
+            ),
+            (
+                "mutation",
+                Some((30, 46)),
+                65 * 60_000,
+                "Mutation 30/46 · 1h 05m",
+            ),
+            (
+                "mutation",
+                Some((30, 46)),
+                252 * 60_000,
+                "Mutation 30/46 · 4h 12m",
+            ),
         ] {
-            assert_eq!(check_label(step, mutants), expected);
+            assert_eq!(check_label(step, mutants, elapsed_ms), expected);
         }
     }
 

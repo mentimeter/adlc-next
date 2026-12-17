@@ -369,3 +369,90 @@ fn main() {
     assert_eq!(mutants[0].outcome, "timeout");
     assert_eq!(mutants[0].timeout_ms, 2000);
 }
+
+#[test]
+fn the_checks_that_run_first_run_the_selected_test_runner_with_plain_words() {
+    let spec = |checks: &[&str]| {
+        let lines = checks
+            .iter()
+            .enumerate()
+            .map(|(n, check)| format!("Check {}: `{check}`\n", n + 1))
+            .collect::<String>();
+        let outcomes = checks
+            .iter()
+            .enumerate()
+            .map(|(n, _)| format!("Outcome {}.\n", n + 1))
+            .collect::<String>();
+        format!(
+            "# Checks\n\n## Intent\nCheck shipping.\n\n## Done when\n{outcomes}\n## Out of scope\n\n---\n\n## Appendix\n### Checks\n{lines}"
+        )
+    };
+    let selected = "cargo test --offline -p adlc-core";
+    let many = (0..10)
+        .map(|n| format!("cargo test -p adlc-core case_{n}"))
+        .collect::<Vec<_>>();
+    let many = many.iter().map(String::as_str).collect::<Vec<_>>();
+    for (name, command, checks, expected) in [
+        (
+            "a check of the same runner runs first",
+            selected,
+            &["cargo test -p adlc-core --test it mutation_"][..],
+            &["cargo test -p adlc-core --test it mutation_"][..],
+        ),
+        (
+            "variables before the runner do not count",
+            selected,
+            &["RUST_LOG=off cargo test -p adlc-core waits"],
+            &["RUST_LOG=off cargo test -p adlc-core waits"],
+        ),
+        (
+            "another runner does not run first",
+            selected,
+            &[
+                "cargo nextest run -p adlc-core",
+                "grep -q done docs/contract.md",
+            ],
+            &[],
+        ),
+        (
+            "the selected command itself does not run first",
+            selected,
+            &[selected],
+            &[],
+        ),
+        (
+            "options for the test program stop the early stop, so they do not run first",
+            selected,
+            &["cargo test -p adlc-core -- --nocapture"],
+            &[],
+        ),
+        (
+            "a shell operator makes more than one command",
+            selected,
+            &["cargo test -p adlc-core a && cargo test -p adlc-core b"],
+            &[],
+        ),
+        (
+            "a quoted word is not plain",
+            selected,
+            &["cargo test -p adlc-core 'a b'"],
+            &[],
+        ),
+        (
+            "a repeated check runs once",
+            selected,
+            &["cargo test -p adlc-core a", "cargo test -p adlc-core a"],
+            &["cargo test -p adlc-core a"],
+        ),
+        ("at most eight run first", selected, &many[..], &many[..8]),
+        (
+            "a selected command with an operator has no checks first",
+            "cargo test || true",
+            &["cargo test -p adlc-core a"],
+            &[],
+        ),
+    ] {
+        assert_eq!(checks_of_spec(&spec(checks), command), expected, "{name}");
+    }
+    assert!(checks_of_spec("not a spec", selected).is_empty());
+}

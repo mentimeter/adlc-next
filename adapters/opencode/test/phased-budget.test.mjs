@@ -23,7 +23,7 @@ async function exercise(t, mode, scenario, config) {
   const replied = Promise.withResolvers();
   const mock = t.mock.method(childProcess, "spawn", (bin, args, opts) => {
     const child = spawn(process.execPath, [fixture, mode, ...args], opts);
-    if (mode === "slow-done" && closed.length === 0) {
+    if ((mode === "slow-done" || mode === "slow-done-cancel") && closed.length === 0) {
       const lines = createInterface({ input: child.stdout });
       lines.on("line", line => {
         if (JSON.parse(line).replyTimeoutMs === 600000) budget.resolve();
@@ -125,6 +125,22 @@ test("a long done shows the running check in the title, and its reply restores t
     assert.equal(titles.at(-1), "#123 · P4 Build");
     assert.ok(titles.every(title => !title.includes("⏳")), JSON.stringify(titles));
   }, { checkTitlePoll: { after: 200, every: 300 } });
+});
+
+test("a cancelled done ends its core through cancel, and the next call starts a new core at once", async t => {
+  await exercise(t, "slow-done-cancel", async (fake, budget, serveSpawns) => {
+    const cancel = new AbortController();
+    const done = fake.drive({ session: "main", args: { action: "done" }, signal: cancel.signal });
+    await budget;
+    cancel.abort();
+    await assert.rejects(done, /^Error: The call was cancelled\. Call next to resume\. Synthetic leftover\. Restore it\.$/);
+    assert.equal(serveSpawns(), 2);
+    const started = performance.now();
+    const status = await fake.drive({ session: "main", args: { action: "status" } });
+    assert.equal(status.result.ok, true);
+    assert.equal(serveSpawns(), 3);
+    assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+  });
 });
 
 test("a slow turn-ended does not hold up tool checks or status", async t => {

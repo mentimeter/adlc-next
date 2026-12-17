@@ -140,6 +140,7 @@ struct Classic<'a> {
 }
 pub(crate) mod carry;
 pub(crate) mod coverage;
+pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod parallel;
@@ -490,7 +491,7 @@ impl Runner for CommandRunner<'_> {
             return self.classify(&mutant.file, command, timeout);
         }
         let Some(recheck) = self.rechecks.by_id.get(&mutant.id).cloned() else {
-            return self.classify(&mutant.file, command, timeout);
+            return self.checks_first(&mutant.file, command, timeout);
         };
         if let Some(killed) = self.recheck(&recheck, timeout)? {
             return Ok(killed);
@@ -500,6 +501,34 @@ impl Runner for CommandRunner<'_> {
     }
 }
 impl CommandRunner<'_> {
+    /// Runs the run's own checks that run the same test runner before the full command
+    /// (contract, "Mutation: the run's checks first"). A check kills only as the covering
+    /// tests do: it stops at the failed-test line of a test that passed in the full
+    /// command's baseline, that test passes alone without the mutant and fails alone with it.
+    /// Without such a kill, the full command decides, with its full limit.
+    fn checks_first(
+        &mut self,
+        file: &str,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<RunResult, MutatorError> {
+        if self.rechecks.checks_first.is_empty() {
+            return self.classify(file, command, timeout);
+        }
+        let started = Instant::now();
+        for check in self.rechecks.checks_first.clone() {
+            let left = timeout.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            if self.covering(file, command, &check, left)? {
+                self.decided_by = Some((check, TestSelection::Checks));
+                return Ok(RunResult::Failed);
+            }
+        }
+        self.full(file, command)
+    }
+
     /// Runs the full command after a first phase, with `min(per-mutant limit, time left)`.
     /// A run that gets less than the limit and times out, or gets no time, is cut.
     fn full(&mut self, file: &str, command: &str) -> Result<RunResult, MutatorError> {
@@ -1877,6 +1906,23 @@ fn reuse_outcome(mutant: &mut adlc_mutator::Mutant, old: &Value) -> Result<(), P
 /// Each pending mutant counts at the mean time of the mutants that this result finished.
 /// Before any finished, it counts at the selected baseline, which leaves out the rebuild.
 pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> String {
+    let (total, each, basis) = remaining_ms(result, pending);
+    // The work after the mutants keeps a 60 s reserve in each call.
+    let per_call = u64::try_from(budget.as_millis())
+        .unwrap_or(u64::MAX)
+        .saturating_sub(60_000)
+        .max(1);
+    format!(
+        " Estimated time left: about {} min for {pending} pending mutants at about {} s each ({basis}), over about {} more done calls.",
+        total.div_ceil(60_000).max(1),
+        each.div_ceil(1000),
+        total.div_ceil(per_call).max(1)
+    )
+}
+
+/// The time left for `pending` mutants, as [`estimate`] counts it: the total, the time of
+/// each, and what that time comes from.
+fn remaining_ms(result: &Value, pending: usize) -> (u64, u64, String) {
     let finished = result["mutants"]
         .as_array()
         .into_iter()
@@ -1905,17 +1951,10 @@ pub(crate) fn estimate(result: &Value, pending: usize, budget: Duration) -> Stri
             format!("the mean of {} finished mutants", finished.len()),
         )
     };
-    let total = each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX));
-    // The work after the mutants keeps a 60 s reserve in each call.
-    let per_call = u64::try_from(budget.as_millis())
-        .unwrap_or(u64::MAX)
-        .saturating_sub(60_000)
-        .max(1);
-    format!(
-        " Estimated time left: about {} min for {pending} pending mutants at about {} s each ({basis}), over about {} more done calls.",
-        total.div_ceil(60_000).max(1),
-        each.div_ceil(1000),
-        total.div_ceil(per_call).max(1)
+    (
+        each.saturating_mul(u64::try_from(pending).unwrap_or(u64::MAX)),
+        each,
+        basis,
     )
 }
 
@@ -1955,6 +1994,98 @@ fn baseline_of(result: &Value) -> (u64, bool) {
         Some(ms) => (ms, true),
         None => (result["switchedBaselineMs"].as_u64().unwrap_or(0), false),
     }
+}
+
+const MS_PER_MINUTE: u64 = 60_000;
+
+/// The runaway pause of one call that reaches the mutants (contract, "Mutation: runaway
+/// pause"). All times are wall-clock milliseconds of the cache key, over all its calls.
+struct Runaway {
+    /// The limit: `mutation.runawayMinutes`, or two step budgets.
+    limit_ms: u64,
+    /// The wall time that the key may reach before the next pause, once a call checked it.
+    allowed_ms: Option<u64>,
+    /// The wall time that the key has spent, this call's included.
+    spent_ms: u64,
+    /// The baseline time of each pending mutant, added up.
+    estimate_ms: u64,
+}
+
+impl Runaway {
+    /// The refusal that pauses the run, or `None`. Either way, `result` gets the wall time that
+    /// the key may reach before the next pause: the time spent, the time that the estimate
+    /// leaves and one more limit.
+    fn check(&self, result: &mut Value, budget: Duration) -> Option<PackError> {
+        let mutants = result["mutants"].as_array().cloned().unwrap_or_default();
+        let total = mutants.len();
+        let pending = mutants.iter().filter(|m| m["outcome"] == "pending").count();
+        let left_ms = remaining_ms(result, pending).0;
+        let (pause, projected_ms) = match self.allowed_ms {
+            // The first check of the key: the estimate decides.
+            None => (
+                self.limit_ms == 0 || self.estimate_ms > self.limit_ms,
+                self.estimate_ms,
+            ),
+            // A later call: the wall time decides. A limit of 0 asked before the first
+            // mutant, and asks no more.
+            Some(allowed) => (self.limit_ms > 0 && self.spent_ms >= allowed, left_ms),
+        };
+        result["runawayAllowedMs"] = json!(
+            self.spent_ms
+                .saturating_add(projected_ms.max(left_ms))
+                .saturating_add(self.limit_ms)
+        );
+        if !pause {
+            return None;
+        }
+        let minutes = |ms: u64| ms.div_ceil(MS_PER_MINUTE);
+        let limit_minutes = self.limit_ms as f64 / MS_PER_MINUTE as f64;
+        let progress = if self.allowed_ms.is_none() {
+            format!(
+                "Mutation paused before running {pending} pending mutants. Estimated time: {} min; limit: {limit_minutes:.2} min.",
+                minutes(self.estimate_ms)
+            )
+        } else {
+            format!(
+                "Mutation paused after about {} min of wall time, with {} of {total} mutants done and {pending} pending; limit: {limit_minutes:.2} min beyond the estimate.",
+                minutes(self.spent_ms),
+                total - pending
+            )
+        };
+        Some(
+            PackError::new(
+                format!(
+                    "{progress}{}{}",
+                    slow_reasons(result),
+                    estimate(result, pending, budget)
+                ),
+                "Decide whether the estimated time is acceptable before retrying.",
+            )
+            .with_cause(RUNAWAY_CAUSE),
+        )
+    }
+}
+
+/// Why the paths that choose the tests of a mutant were not used, each with its fix, for the
+/// runaway pause. Empty when every path was used or none was tried.
+fn slow_reasons(result: &Value) -> String {
+    let mut text = String::new();
+    if result["switched"]["status"] == "unavailable"
+        && let Some(note) = result["switched"]["note"].as_str()
+    {
+        text.push_str(&format!(" Switched build not used: {note}"));
+    }
+    for (command, record) in result["coverage"].as_object().into_iter().flatten() {
+        if record["status"] == "unavailable"
+            && let Some(note) = record["note"].as_str()
+        {
+            text.push_str(&format!(" Covering tests not used for `{command}`: {note}"));
+        }
+    }
+    if let Some(reason) = result["relatedUnavailable"].as_str() {
+        text.push_str(&format!(" Related tests unavailable: {reason}."));
+    }
+    text
 }
 
 pub(crate) fn pending_result(
@@ -2984,6 +3115,13 @@ fn mutation_check(
             && cached
                 .as_ref()
                 .is_some_and(|saved| saved["classicNeeded"] == true);
+        // The checks of the run's own spec that run first on the classic path.
+        let checks_first = checks_first(ctx, &command);
+        // The wall time that the runaway pause allows this key, from an earlier call.
+        let runaway_allowed = cached
+            .as_ref()
+            .filter(|_| reuse)
+            .and_then(|saved| saved["runawayAllowedMs"].as_u64());
         let mut value = json!({
             "schema":"adlc.mutation-result/1","key":key,"base":base,"binaryVersion":crate::binary_version(),
             "baselineMs":classic.as_ref().map(|b| b.took.as_millis()),
@@ -2992,7 +3130,8 @@ fn mutation_check(
             "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
             "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
-            "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed
+            "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
+            "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
@@ -3035,6 +3174,8 @@ fn mutation_check(
         };
         value["switched"] = switched_record.clone();
         if let switched::Stages::Cut { stage, advanced } = stages {
+            // The time of the stages counts toward the wall time of the key.
+            value["ms"] = json!(elapsed_ms());
             adlc_mutator::save(&state, &value).map_err(engine_error)?;
             crate::trace::cause("mutants-pending");
             let mut error = PackError::new(
@@ -3073,46 +3214,6 @@ fn mutation_check(
         // baseline on the switched copy. Only the switched build decides with it.
         let switched_baseline = switched::baseline_ms(&switched_record);
         value["switchedBaselineMs"] = json!(switched_baseline);
-        let pending = generated.mutants.len() - completed_before;
-        if !reuse && pending > 0 {
-            const MS_PER_MINUTE: u128 = 60_000;
-            let limit_ms = runaway_minutes.map_or_else(
-                || 2 * crate::steps::step_budget(ctx.top, ctx.run_dir).as_millis(),
-                |minutes| u128::from(minutes) * MS_PER_MINUTE,
-            );
-            let fallback_ms = baseline_of(&value).0;
-            let estimate_ms: u128 = generated
-                .mutants
-                .iter()
-                .filter(|mutant| mutant.outcome == "pending")
-                .map(|mutant| {
-                    let baseline = prepared
-                        .related
-                        .get(&mutant.file)
-                        .and_then(|command| related_baselines[command]["baselineMs"].as_u64())
-                        .unwrap_or(fallback_ms);
-                    u128::from(baseline)
-                })
-                .sum();
-            if limit_ms == 0 || estimate_ms > limit_ms {
-                value["ms"] = json!(elapsed_ms());
-                adlc_mutator::save(&state, &value).map_err(engine_error)?;
-                let estimate_minutes = estimate_ms.div_ceil(MS_PER_MINUTE);
-                let limit_minutes = limit_ms as f64 / MS_PER_MINUTE as f64;
-                let related = value["relatedUnavailable"]
-                    .as_str()
-                    .map_or_else(String::new, |reason| {
-                        format!(" Related tests unavailable: {reason}.")
-                    });
-                return Err(PackError::new(
-                    format!(
-                        "Mutation paused before running {pending} pending mutants. Estimated time: {estimate_minutes} min; limit: {limit_minutes:.2} min.{related}"
-                    ),
-                    "Decide whether the estimated time is acceptable before retrying.",
-                )
-                .with_cause(RUNAWAY_CAUSE));
-            }
-        }
         let limit = match &classic {
             Some(baseline) => timeout(baseline.took),
             None => timeout(Duration::from_millis(switched_baseline.unwrap_or(0))),
@@ -3172,6 +3273,39 @@ fn mutation_check(
         let subsets = coverage::subsets(&prepared, &command, &unswitched, &key, &coverage);
         value["coverage"] = json!(coverage);
         adlc_mutator::save(&state, &value).map_err(engine_error)?;
+        // The runaway pause: the first call that reaches the mutants checks the estimate, and
+        // each later call the wall time of the key (contract, "Mutation: runaway pause").
+        if generated.mutants.iter().any(|m| m.outcome == "pending") {
+            let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);
+            let estimate_ms = generated
+                .mutants
+                .iter()
+                .filter(|mutant| mutant.outcome == "pending")
+                .map(|mutant| {
+                    prepared
+                        .related
+                        .get(&mutant.file)
+                        .and_then(|command| related_baselines[command]["baselineMs"].as_u64())
+                        .unwrap_or(baseline_of(&value).0)
+                })
+                .fold(0u64, u64::saturating_add);
+            value["mutants"] = serde_json::to_value(&generated.mutants).expect("mutants JSON");
+            let runaway = Runaway {
+                limit_ms: runaway_minutes.map_or_else(
+                    || 2 * u64::try_from(budget.as_millis()).unwrap_or(u64::MAX / 2),
+                    |minutes| minutes.saturating_mul(MS_PER_MINUTE),
+                ),
+                allowed_ms: value["runawayAllowedMs"].as_u64(),
+                spent_ms: elapsed_ms(),
+                estimate_ms,
+            };
+            let paused = runaway.check(&mut value, budget);
+            value["ms"] = json!(elapsed_ms());
+            adlc_mutator::save(&state, &value).map_err(engine_error)?;
+            if let Some(paused) = paused {
+                return Err(paused);
+            }
+        }
         let recorded_before = generated
             .mutants
             .iter()
@@ -3273,6 +3407,7 @@ fn mutation_check(
                 limit,
                 deadline: Some(ctx.deadline),
                 subsets,
+                checks_first: checks_first.clone(),
                 ..Default::default()
             },
             decided_by: None,
@@ -3434,7 +3569,8 @@ fn mutation_check(
                 String::new()
             } else {
                 format!(" Ignored explanations: {}.", ignored.join(", "))
-            } + &coverage::summary(&result)
+            } + &checks_summary(&result)
+                + &coverage::summary(&result)
                 + &switched::summary(&result)
                 + &related::summary(&result)
         ),
@@ -3457,6 +3593,78 @@ fn mutation_check(
 const NO_MUTANT_LINES_SHOWN: usize = 20;
 /// The most paths that a `code-changed` refusal of `mutation` names.
 const CODE_CHANGED_SHOWN: usize = 20;
+
+/// The part of the step summary about the run's checks first. Empty when no check ran first.
+fn checks_summary(result: &Value) -> String {
+    let Some(checks) = result["checksFirst"]
+        .as_array()
+        .filter(|checks| !checks.is_empty())
+    else {
+        return String::new();
+    };
+    let killed = result["mutants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|mutant| mutant["tests"] == "checks" && mutant["outcome"] == "killed")
+        .count();
+    format!(
+        " Checks first: {killed} killed by {} of the run's own checks before the full command.",
+        checks.len()
+    )
+}
+
+/// The most checks of the run's own spec that run first for one mutant.
+const CHECKS_FIRST: usize = 8;
+
+/// The words of a command that runs one program with plain words: no quotes, operators,
+/// expansions or redirects, and no `--`. `None` for any other command.
+fn plain_words(command: &str) -> Option<Vec<String>> {
+    if command.contains(|c: char| "|&;<>()$`\\\"'*?[]{}~!#\n\r".contains(c)) {
+        return None;
+    }
+    let words = command::words(command);
+    (!words.iter().any(|word| word == "--")).then_some(words)
+}
+
+/// The test runner of a command: its first two words after any `NAME=value` words, such as
+/// `./runner test`.
+fn runner_of(words: &[String]) -> Option<&[String]> {
+    let start = words.iter().position(|word| !word.contains('='))?;
+    words.get(start..start + 2)
+}
+
+/// The `### Checks` commands of the run's spec that run first for a mutant on the classic
+/// path: each runs the same test runner as `command`, with plain words only (contract,
+/// "Mutation: the run's checks first"). Build ran each of them green. Empty when the spec
+/// cannot be read.
+fn checks_first(ctx: &Ctx, command: &str) -> Vec<String> {
+    fs::read_to_string(crate::steps::change_dir(ctx).join("spec.md"))
+        .map(|spec| checks_of_spec(&spec, command))
+        .unwrap_or_default()
+}
+
+/// The checks of the spec text `spec` that run first, as [`checks_first`] chooses them.
+fn checks_of_spec(spec: &str, command: &str) -> Vec<String> {
+    let Some(selected) = plain_words(command) else {
+        return Vec::new();
+    };
+    let Some(selected) = runner_of(&selected) else {
+        return Vec::new();
+    };
+    let Ok(spec) = adlc_ticket::spec::parse(spec) else {
+        return Vec::new();
+    };
+    let mut checks = Vec::new();
+    for check in spec.checks() {
+        let check = check.command.trim().to_owned();
+        let same = plain_words(&check).is_some_and(|words| runner_of(&words) == Some(selected));
+        if same && check != command && !checks.contains(&check) && checks.len() < CHECKS_FIRST {
+            checks.push(check);
+        }
+    }
+    checks
+}
 
 /// The not-run reason when changed executable code produced no mutant at all.
 /// Comment, blank, attribute, import and declaration-only changes hold no code, so they give no reason.
@@ -3500,6 +3708,9 @@ mod name_tests;
 
 #[cfg(test)]
 mod explained_tests;
+
+#[cfg(test)]
+mod runaway_tests;
 
 #[cfg(all(test, unix))]
 mod coverage_tests;
