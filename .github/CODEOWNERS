@@ -1,0 +1,3 @@
+# The main-branch ruleset requires code-owner review. These paths hold the workflows,
+# which run with write tokens and secrets, and this file. Keep the list to that.
+/.github/    @mentimeter/staff-engineers

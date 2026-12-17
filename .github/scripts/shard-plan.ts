@@ -1,0 +1,125 @@
+// Splits the Rust tests across the CI shards by their measured time, not by their count.
+//
+// - `timings <dir> <shards>` reads the JUnit reports of a finished run and prints the time of
+//   each test as JSON. CI saves this file from main.
+// - `filter <list.json> <timings.json> <shard> <shards>` prints the nextest filterset of one shard.
+//
+// Every shard runs `filter` with the same list and timings, so each one computes the same plan.
+// The shard coverage check proves afterwards that each listed test ran exactly once.
+import { readFileSync } from "node:fs";
+import { junitTests, listTests, readShards } from "./shard-coverage.ts";
+
+export type Timings = Map<string, number>;
+
+// One shell argument holds at most 128 KiB on Linux. This keeps a margin below it.
+export const MAX_FILTER_BYTES = 100_000;
+// The time of a test with no recorded time, when no test has one.
+const DEFAULT_SECONDS = 1;
+
+export function readTimings(json: string): Timings {
+  let parsed: unknown;
+  try { parsed = JSON.parse(json); } catch { throw new Error("Invalid timings JSON."); }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("Invalid timings JSON: the root must be an object.");
+  }
+  const timings: Timings = new Map();
+  for (const [identity, seconds] of Object.entries(parsed)) {
+    if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds < 0) {
+      throw new Error(`Invalid timings JSON: ${identity} needs a time of zero or more seconds.`);
+    }
+    timings.set(identity, seconds);
+  }
+  return timings;
+}
+
+export function collectTimings(junits: string[]): Timings {
+  const timings: Timings = new Map();
+  for (const junit of junits) junitTests(junit, timings);
+  return timings;
+}
+
+function median(values: number[]): number {
+  if (!values.length) return DEFAULT_SECONDS;
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+// Longest-first: each test goes to the shard with the least time so far. Ties go to the lower
+// shard and the lower identity, so the plan depends only on its inputs.
+export function plan(tests: string[], timings: Timings, shards: number): string[][] {
+  if (!Number.isSafeInteger(shards) || shards < 1) throw new Error(`Invalid shard count ${shards}.`);
+  const fallback = median(tests.flatMap((test) => timings.has(test) ? [timings.get(test)!] : []));
+  const weighted = tests.map((test) => ({ test, seconds: timings.get(test) ?? fallback }));
+  weighted.sort((a, b) => b.seconds - a.seconds || (a.test < b.test ? -1 : a.test > b.test ? 1 : 0));
+  const loads = new Array<number>(shards).fill(0);
+  const result: string[][] = Array.from({ length: shards }, () => []);
+  for (const { test, seconds } of weighted) {
+    let least = 0;
+    for (let index = 1; index < shards; index++) if (loads[index] < loads[least]) least = index;
+    loads[least] += seconds;
+    result[least].push(test);
+  }
+  return result;
+}
+
+// A nextest filterset that matches exactly these tests: one group for each test binary.
+export function filterset(tests: string[]): string {
+  if (!tests.length) return "none()";
+  const binaries = new Map<string, string[]>();
+  for (const identity of [...tests].sort()) {
+    const space = identity.indexOf(" ");
+    const binary = identity.slice(0, space);
+    const name = identity.slice(space + 1);
+    // Rust test names hold only these characters, so they need no escaping in a filterset.
+    if (space < 1 || !/^[\w:-]+$/.test(binary) || !/^\w+(?:::\w+)*$/.test(name)) {
+      throw new Error(`Test ${JSON.stringify(identity)} has a name that shard-plan.ts cannot put in a filterset. Add escaping for it.`);
+    }
+    binaries.set(binary, [...(binaries.get(binary) ?? []), name]);
+  }
+  return [...binaries].map(([binary, names]) =>
+    `(binary_id(${binary}) & (${names.map((name) => `test(=${name})`).join(" | ")}))`).join(" | ");
+}
+
+export function shardFilter(list: string, timings: Timings, shard: number, shards: number): string {
+  if (!Number.isSafeInteger(shard) || shard < 1 || shard > shards) throw new Error(`Invalid shard ${shard} of ${shards}.`);
+  const filter = filterset(plan([...listTests(list).keys()], timings, shards)[shard - 1]);
+  const bytes = Buffer.byteLength(filter);
+  if (bytes > MAX_FILTER_BYTES) {
+    throw new Error(`The filterset of shard ${shard} is ${bytes} bytes, over ${MAX_FILTER_BYTES}. Add shards in ci.yml.`);
+  }
+  return filter;
+}
+
+function count(raw: string | undefined, what: string): number {
+  if (!raw || !/^[1-9]\d*$/.test(raw)) throw new Error(`Invalid ${what} ${JSON.stringify(raw)}.`);
+  return Number(raw);
+}
+
+if (import.meta.main) {
+  try {
+    const [command, ...args] = process.argv.slice(2);
+    if (command === "timings" && args.length === 2) {
+      const shards = count(args[1], "shard count");
+      const timings = collectTimings(readShards(args[0], shards).map((shard) => shard!.junit!));
+      const sorted = [...timings].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+      console.log(JSON.stringify(Object.fromEntries(sorted.map(([test, seconds]) => [test, Math.round(seconds * 1000) / 1000]))));
+    } else if (command === "filter" && args.length === 4) {
+      const [listPath, timingsPath, rawShard, rawShards] = args;
+      let timings: Timings = new Map();
+      try {
+        timings = readTimings(readFileSync(timingsPath, "utf8"));
+      } catch (error) {
+        // Without timings, every test weighs the same, so the shards split by count.
+        // The plan stays complete, so CI still runs every test.
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`::warning::No usable test timings (${reason}). The shards split the tests by count.`);
+      }
+      console.log(shardFilter(readFileSync(listPath, "utf8"), timings, count(rawShard, "shard"), count(rawShards, "shard count")));
+    } else {
+      throw new Error("Usage: node .github/scripts/shard-plan.ts timings <dir> <shards> | filter <list.json> <timings.json> <shard> <shards>");
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : "Shard planning failed.");
+    process.exitCode = 1;
+  }
+}

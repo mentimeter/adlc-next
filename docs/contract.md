@@ -11713,7 +11713,20 @@ The core reads the issue by these rules:
 - When no trusted `gh` is found, the reason keeps the lookup's own message and next action. These name the skipped
   file or folder. The reason also names `ADLC_NEXT_GH`.
 - It saves the title, URL, body and comments in `issue.md` beside `request.txt`. The file is not in the working tree.
+- It keeps only comments from people inside the repository (below). The body stays, with its author and the author's
+  association.
 - A failed read does not stop `start`. The file gives a short reason instead.
+
+The core reads each author's `author_association` from the REST reply. A comment is from inside the repository when
+the association is `OWNER`, `MEMBER` or `COLLABORATOR`, or when the author is `github-actions[bot]`, which posts for
+the repository's own workflows.
+
+- Every other comment is left out, also one with another or no association. Its text and its links never reach
+  `issue.md`, so they never reach `links.txt` (Linked material, below).
+- When it leaves comments out, `issue.md` says how many, after the body.
+- Each kept comment shows its author and association.
+- The `pull-request` step reads the issue again into `issue-now.md` by the same rules
+  ([the issue comment](#pull-request-the-issue-comment)).
 - A reason comes from the core. It never copies `gh` output, parser errors or shell errors.
 
 When the read fails, the next action depends on the request:

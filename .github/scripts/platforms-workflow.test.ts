@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -129,7 +129,9 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   // The build job archives the tests once, and every shard runs its slice of that archive.
   assert.match(build, /^ {4}timeout-minutes: 30$/m);
   assert.match(build, /^ {8}run: cargo nextest archive --locked --workspace --profile ci --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst"$/m);
-  assert.match(build, /^ {10}name: nextest-archive\n {10}path: \$\{\{ runner\.temp \}\}\/nextest-archive\.tar\.zst$/m);
+  assert.match(build, /^ {10}name: nextest-archive\n(?: {10}#.*\n)* {10}path: \|\n {12}\$\{\{ runner\.temp \}\}\/nextest-archive\.tar\.zst\n {12}\$\{\{ runner\.temp \}\}\/shard-plan\/$/m);
+  assert.match(build, /^ {10}cargo nextest list --locked --workspace --profile ci --message-format json > "\$RUNNER_TEMP\/shard-plan\/list\.json"$/m);
+  assert.match(build, /^ {10}path: \$\{\{ runner\.temp \}\}\/shard-plan\/timings\.json\n {10}key: test-timings-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\n {10}restore-keys: test-timings-$/m);
   assert.match(build, /if-no-files-found: error/);
   assert.match(shards, /^ {10}name: nextest-archive\n {10}path: \$\{\{ runner\.temp \}\}$/m);
   assert.match(shards, /^ {4}timeout-minutes: 30$/m);
@@ -139,7 +141,7 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.ok(numbers.length > 0);
   assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_, index) => index + 1));
   assert.match(shards, /^ {6}fail-fast: false$/m);
-  assert.match(shards, /run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" --workspace-remap \. --extract-to \. --extract-overwrite --profile ci --partition "\$SHARD_PARTITION" -E "\$SHARD_FILTER"$/m);
+  assert.match(shards, /run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" --workspace-remap \. --extract-to \. --extract-overwrite --profile ci -E "\$SHARD_FILTER"$/m);
   assert.match(shards, /run: cargo nextest list --binaries-metadata target\/nextest\/binaries-metadata\.json --cargo-metadata target\/nextest\/cargo-metadata\.json --workspace-remap \. --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
   assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
   assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
@@ -151,9 +153,9 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.match(job(platforms, "macos"), /^ {4}runs-on: macos-latest$/m);
 });
 
-// The last shard runs the heavy test group of .config/nextest.toml. Every other shard runs one
-// slice of the remaining tests, so together the shards run each test once.
-test("the last shard runs the heavy tests and the others slice the rest", () => {
+// Each shard runs the step's script on the same list and timings, so together they run each test once,
+// and the longest tests land in different shards.
+test("the shards pick disjoint tests that cover the list, split by time", () => {
   const shards = job(ci, "rust-tests");
   const start = shards.indexOf("      - name: Pick the shard's tests\n");
   assert.notEqual(start, -1, "missing step Pick the shard's tests");
@@ -161,33 +163,37 @@ test("the last shard runs the heavy tests and the others slice the rest", () => 
   assert.match(step, /^ {10}SHARD: \$\{\{ matrix\.shard \}\}\n {10}SHARDS: \$\{\{ strategy\.job-total \}\}$/m);
   const script = step.slice(step.indexOf("        run: |\n") + "        run: |\n".length)
     .split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const dir = mkdtempSync(join(tmpdir(), "shard-pick-"));
   try {
+    mkdirSync(join(dir, "shard-plan"));
+    const names = ["slow_a", "slow_b", ...Array.from({ length: 10 }, (_, index) => `fast_${index}`)];
+    writeFileSync(join(dir, "shard-plan", "list.json"), JSON.stringify({ "rust-suites": { bin: {
+      "binary-id": "bin", testcases: Object.fromEntries(names.map((name) => [name, { "filter-match": { status: "matches" } }])),
+    } } }));
+    writeFileSync(join(dir, "shard-plan", "timings.json"), JSON.stringify(Object.fromEntries(
+      names.map((name) => [`bin ${name}`, name.startsWith("slow") ? 60 : 1]))));
     const pick = (shard: number, total: number) => {
       const env = join(dir, `env-${shard}-${total}`);
-      execFileSync("bash", ["-e", "-c", script], { env: { ...process.env, SHARD: `${shard}`, SHARDS: `${total}`, GITHUB_ENV: env } });
-      return readFileSync(env, "utf8");
+      execFileSync("bash", ["-e", "-c", script], { cwd: root, env: { ...process.env, SHARD: `${shard}`, SHARDS: `${total}`, RUNNER_TEMP: dir, GITHUB_ENV: env } });
+      const line = readFileSync(env, "utf8");
+      assert.match(line, /^SHARD_FILTER=[^\n]+\n$/);
+      return [...line.matchAll(/test\(=(\w+)\)/g)].map((match) => match[1]);
     };
-    for (const [shard, total, expected] of [
-      [1, 8, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:1/7\n"],
-      [7, 8, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:7/7\n"],
-      [8, 8, "SHARD_FILTER=group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
-      [1, 2, "SHARD_FILTER=not group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
-      [2, 2, "SHARD_FILTER=group(heavy)\nSHARD_PARTITION=slice:1/1\n"],
-    ] as const) {
-      assert.equal(pick(shard, total), expected, `shard ${shard} of ${total}`);
+    for (const total of [1, 2, 3]) {
+      const picked = Array.from({ length: total }, (_, index) => pick(index + 1, total));
+      assert.deepEqual(picked.flat().sort(), [...names].sort(), `${total} shards`);
+      if (total > 1) assert.ok(picked.every((tests) => tests.filter((name) => name.startsWith("slow")).length <= 1), `${total} shards`);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  const config = readFileSync(new URL("../../.config/nextest.toml", import.meta.url), "utf8");
-  assert.match(config, /^\[test-groups\]\nheavy = /m, "nextest.toml must define the heavy test group");
 });
 
-test("the Linux tests run in 8 shards", () => {
+test("the Linux tests run in 12 shards", () => {
   const matrix = job(ci, "rust-tests").match(/^ {8}shard: \[([\d, ]+)\]$/m);
   assert.ok(matrix);
-  assert.deepEqual(matrix[1].split(",").map((value) => Number(value.trim())), [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(matrix[1].split(",").map((value) => Number(value.trim())), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 });
 
 // A shard compiles nothing, so it frees no disk and its tests start as soon as the archive is
@@ -201,7 +207,7 @@ test("the test shards watch the free disk and start the tests without a cleanup"
     assert.notEqual(index, -1, `missing step ${name}`);
     return index;
   };
-  const order = ["Watch the free disk", "Hostile global git config", "Hostile personal settings", "Download the test archive", "Make the scratch folder", "cargo nextest", "Disk use after the tests"];
+  const order = ["Watch the free disk", "Hostile global git config", "Hostile personal settings", "Download the test archive", "Pick the shard's tests", "Make the scratch folder", "cargo nextest", "Disk use after the tests"];
   for (let index = 1; index < order.length; index++) {
     assert.equal(at(order[index]), at(order[index - 1]) + 1, `${order[index]} must follow ${order[index - 1]}`);
   }
