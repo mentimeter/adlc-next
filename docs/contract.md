@@ -6669,6 +6669,19 @@ does: with `tools`, it runs the `tools.dir` command, with a limit of 5 seconds, 
 `doctor_finds_the_coverage_tools_of_a_pack_where_the_measurement_looks` in
 [`coverage_tests.rs`](../crates/adlc-packs/src/mutation/coverage_tests.rs) pin this.
 
+**Mutation scopes.** Mutation runs one command for every mutant (§11, "Scoped test commands"). So in a repository
+whose `.adlc/config.json` has `test.scopes`, doctor prints one `mutation-scopes` line after the mutation coverage lines:
+
+- `mutation-scopes: warning: .adlc/config.json has <n> test.scopes entries, and mutation runs one command. A change
+  that needs several entries, or changes a file that no entry covers, runs every mutant with test.command
+  (`<command>`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix:
+  keep each change inside one test.scopes entry, or add an entry that covers it.`
+- A config that doctor cannot read prints `mutation-scopes: warning: <error>`.
+- A repository without `test.scopes` gets no line. The warning does not fail doctor.
+
+`doctor_warns_that_mutation_runs_test_command_for_a_change_across_scopes` in
+[`doctor_pack_tools.rs`](../crates/adlc-core/tests/support/doctor_pack_tools.rs) pins this.
+
 **Node version.** In a repository whose root `package.json` sets `engines.node`, doctor prints one `node` line after
 the pack tool lines. The tests need the first number of that range, such as 24 for `>=24`. With alternatives, the
 lowest counts.
@@ -20990,8 +21003,22 @@ Several selected commands count as one command. The selection passes when every 
 first command that fails. A proof run stops at that command. `build` runs every command.
 
 The core does not save the choice in run state. Mutation selects from the same snapshot that its cache key hashes.
-Mutation runs one command: the selected command, or `test.command` when several are selected. That command is part
-of the key.
+Mutation runs one command for every mutant: the selected command, or `test.command` when several are selected. A
+derived related-test command (rule 7) also runs `test.command`, so that mutation can apply its own related tests per
+file. That command is part of the key. When `test.command` runs because the scopes do not give one command, the
+mutation result says why in `testCommandFallback`:
+
+| `testCommandFallback` | When |
+|---|---|
+| `{"reason":"several-scopes","commands":[…]}` | Rules 6 and 7 selected several commands. `commands` lists them in run order. |
+| `{"reason":"uncovered","files":[…]}` | Rule 8 ran `test.command` for changed files that no entry covers. `files` lists them. |
+| `null` | Every other case, a derived related-test command included. |
+
+- With a fallback, mutation prints a `test command fallback:` line to stderr before the first mutant runs. The line
+  names `test.command` and the reason. The passing step summary holds the same line.
+- `doctor` warns about this fallback in a repository with `test.scopes` (§7.1, "Mutation scopes").
+- `mutation_runs_the_scope_build_passed_and_new_tests_outside_fall_back` in
+  [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 
 - Each command after the first logs to `<id>-<n>.log`, such as `test-2.log` or `run-a-2.log`.
 - The run reads the whole config at the run base (§6, "The run's config").

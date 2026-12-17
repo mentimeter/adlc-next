@@ -264,3 +264,43 @@ fn doctor_warns_when_mutation_cannot_find_the_coverage_tools() {
         assert_eq!(lines, expected, "{name}");
     }
 }
+
+#[test]
+fn doctor_warns_that_mutation_runs_test_command_for_a_change_across_scopes() {
+    let warning = |count: &str| {
+        format!(
+            "mutation-scopes: warning: .adlc/config.json has {count}, and mutation runs one command. A change that needs several entries, or changes a file that no entry covers, runs every mutant with test.command (`cargo test --offline`), the whole suite, which can take hours. The mutation result names this in testCommandFallback. Fix: keep each change inside one test.scopes entry, or add an entry that covers it."
+        )
+    };
+    let scope =
+        |path: &str| serde_json::json!({"paths":[path],"command":"cargo test --offline -p a"});
+    for (name, config, expected) in [
+        ("no config", None, None),
+        (
+            "a test command without scopes",
+            Some(serde_json::json!({"test":{"command":"cargo test --offline"}})),
+            None,
+        ),
+        (
+            "one scope",
+            Some(
+                serde_json::json!({"test":{"command":"cargo test --offline","scopes":[scope("a/**")]}}),
+            ),
+            Some(warning("1 test.scopes entry")),
+        ),
+        (
+            "two scopes",
+            Some(
+                serde_json::json!({"test":{"command":"cargo test --offline","scopes":[scope("a/**"),scope("b/**")]}}),
+            ),
+            Some(warning("2 test.scopes entries")),
+        ),
+    ] {
+        let top = crate::testutil::temp_dir("doctor-mutation-scopes");
+        if let Some(config) = config {
+            std::fs::create_dir_all(top.join(".adlc")).unwrap();
+            std::fs::write(top.join(".adlc/config.json"), config.to_string()).unwrap();
+        }
+        assert_eq!(super::mutation_scope_line(&top), expected, "{name}");
+    }
+}

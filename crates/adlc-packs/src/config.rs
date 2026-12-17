@@ -181,6 +181,11 @@ pub fn test_command(top: &Path, at: At<'_>) -> Result<Option<String>, PackError>
     Ok(test_config(top, at)?.map(|test| test.command))
 }
 
+/// The number of `test.scopes` entries. Zero without a test config.
+pub fn test_scope_count(top: &Path, at: At<'_>) -> Result<usize, PackError> {
+    Ok(test_config(top, at)?.map_or(0, |test| test.scopes.len()))
+}
+
 pub fn test_commands(top: &Path, at: At<'_>) -> Result<Vec<String>, PackError> {
     Ok(commands(test_config(top, at)?))
 }
