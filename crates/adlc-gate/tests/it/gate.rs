@@ -4151,30 +4151,52 @@ fn run_owned_test_grown_without_a_passing_mutation_shows_in_the_comment() {
 }
 
 #[test]
-fn base_test_grown_at_mutation_shows_in_the_comment() {
-    let mut f = Fixture::standard();
-    // Rebuild the branch so that the base already holds the test that test-first edits.
-    let old_head = f.head.clone();
-    let ticket = format!("{}^", f.first);
-    git(&f.repo.0, &["checkout", "--quiet", "--detach", &f.base]);
-    std::fs::create_dir_all(f.repo.0.join("tests")).unwrap();
+fn base_test_grown_at_mutation_passes_verify() {
     let at_base = "#[test] fn base() { assert!(true); }\n";
-    f.base = f.repo.commit("tests/behavior.rs", at_base);
-    git(&f.repo.0, &["cherry-pick", &ticket]);
-    f.first = f
-        .repo
-        .commit("tests/behavior.rs", &format!("{at_base}{FROZEN_TEST}"));
-    git(&f.repo.0, &["cherry-pick", &old_head]);
-    git(&f.repo.0, &["checkout", "--quiet", "-B", "main"]);
-    f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
-    let grown = format!("{at_base}{FROZEN_TEST}{MORE_TEST}");
-    let report = stale_after_mutation_in(
-        f,
-        &[("tests/behavior.rs", Some(&grown))],
-        STEPS,
-        Mutation::Covers,
-    );
-    assert_changed_test(&report);
+    // Each row: the test at mutation, and whether the comment names it.
+    for (late, named) in [
+        (format!("{at_base}{FROZEN_TEST}{MORE_TEST}"), false),
+        (format!("{at_base}{MORE_TEST}{FROZEN_TEST}"), false),
+        (format!("{FROZEN_TEST}{MORE_TEST}"), true),
+        (
+            format!(
+                "{}{FROZEN_TEST}{MORE_TEST}",
+                at_base.replace("true", "false")
+            ),
+            true,
+        ),
+    ] {
+        let mut f = Fixture::standard();
+        // Rebuild the branch so that the base already holds the test that test-first edits.
+        let old_head = f.head.clone();
+        let ticket = format!("{}^", f.first);
+        git(&f.repo.0, &["checkout", "--quiet", "--detach", &f.base]);
+        std::fs::create_dir_all(f.repo.0.join("tests")).unwrap();
+        f.base = f.repo.commit("tests/behavior.rs", at_base);
+        git(&f.repo.0, &["cherry-pick", &ticket]);
+        f.first = f
+            .repo
+            .commit("tests/behavior.rs", &format!("{at_base}{FROZEN_TEST}"));
+        git(&f.repo.0, &["cherry-pick", &old_head]);
+        git(&f.repo.0, &["checkout", "--quiet", "-B", "main"]);
+        f.head = git(&f.repo.0, &["rev-parse", "HEAD"]);
+        let report = stale_after_mutation_in(
+            f,
+            &[("tests/behavior.rs", Some(&late))],
+            STEPS,
+            Mutation::Covers,
+        );
+        if named {
+            assert_changed_test(&report);
+        } else {
+            assert_eq!(report.verdict, Verdict::Pass, "{late}: {}", report.text);
+            assert!(
+                !report.text.contains("Tests changed after test-first"),
+                "{late}: {}",
+                report.text
+            );
+        }
+    }
 }
 
 #[test]

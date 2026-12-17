@@ -1203,7 +1203,8 @@ fn tests_reviewer_packet_lists_the_files_added_at_mutation() {
             std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
         let (instructions, data) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
         let data: serde_json::Value = serde_json::from_str(data).unwrap();
-        let rule = "Mutation must put the tests that kill surviving mutants in new test files, or add or change tests in a test file that this run created at test-first.";
+        let rule =
+            "It never changes or removes a line of a test file that existed at the run base.";
         if id == "tests" {
             assert_eq!(data["mutationTests"], json!(["tests/base_mutation.rs"]));
             assert!(instructions.contains(rule), "{instructions}");

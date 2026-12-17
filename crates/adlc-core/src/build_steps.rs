@@ -135,7 +135,7 @@ pub(crate) fn existing_build_brief(request: bool, cover: bool) -> &'static str {
 }
 macro_rules! mutation_brief {
     ($label:literal, $task:literal) => {
-        concat!("Strengthen tests for run {run}. Keep implementation, test files that existed at the run base, .adlc/config.json and ticket.json unchanged. ", $task, "; name each new test file after the neighboring test of the mutated file, as the input suggests. Or give a reason for each in .adlc/changes/{folder}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
+        concat!("Strengthen tests for run {run}. Keep implementation, each line of the test files that existed at the run base, .adlc/config.json and ticket.json unchanged. ", $task, "; name each new test file after the neighboring test of the mutated file, as the input suggests. Or give a reason for each in .adlc/changes/{folder}/mutation.json. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done to rerun mutation. ", done_checks_note!(), " ", $label, ":\n{request}")
     };
 }
 macro_rules! continue_mutation_brief {
@@ -149,19 +149,19 @@ macro_rules! continue_mutation_brief {
 // The survivors exist only once mutation ran; until then the brief carries the request.
 const MUTATION_BRIEF: &str = mutation_brief!(
     "Request",
-    "Mutation has not run yet. Call done to run it; if mutants survive, add tests that kill them to a test file that this run created at test-first, after or between its lines, or in new test files"
+    "Mutation has not run yet. Call done to run it; if mutants survive, add tests that kill them in new test files, or after or between the lines of a test file. A test file that existed at the run base may only gain lines; when a test harness file must name a new test file, add that line to it"
 );
 const SURVIVORS_MUTATION_BRIEF: &str = mutation_brief!(
     "Survivors",
-    "Add tests that kill the surviving mutants listed below to a test file that this run created at test-first, after or between its lines, or in new test files"
+    "Add tests that kill the surviving mutants listed below in new test files, or after or between the lines of a test file. A test file that existed at the run base may only gain lines; when a test harness file must name a new test file, add that line to it"
 );
 const CONTINUE_MUTATION_BRIEF: &str = continue_mutation_brief!(
     "Request",
-    "Mutation has not run yet. Call done to run it; if mutants survive, add tests that kill them to a test file that this run created at test-first, after or between its lines, or in new test files"
+    "Mutation has not run yet. Call done to run it; if mutants survive, add tests that kill them in new test files, or after or between the lines of a test file. A test file that existed at the run base may only gain lines; when a test harness file must name a new test file, add that line to it"
 );
 const CONTINUE_SURVIVORS_MUTATION_BRIEF: &str = continue_mutation_brief!(
     "Survivors",
-    "Add tests that kill the surviving mutants listed below to a test file that this run created at test-first, after or between its lines, or in new test files"
+    "Add tests that kill the surviving mutants listed below in new test files, or after or between the lines of a test file. A test file that existed at the run base may only gain lines; when a test harness file must name a new test file, add that line to it"
 );
 
 /// The signals that keep `test-first` and `build` in two builder sessions. With them the builder
@@ -247,7 +247,7 @@ pub fn table() -> StepTable {
         Step { id: "test-first", instruction: concat!("Dispatch the builder to write a failing test for the approved plan. ", format_tests!(), "Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and records the test files. A skip needs tests.skipReason in the ticket. ", done_checks_note!()), may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
         Step { id: "build", instruction: concat!("Dispatch the builder to change the implementation, not the test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Write each commit subject as `type(scope): summary`. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and every Appendix check itself. ", done_checks_note!(), " When the builder returns, call next and follow that packet. If the builder reports that a test outside the change fails and the packet still offers the dispatch, do not dispatch again: call done with its report as `text`, and the core asks the owner."), may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
         Step { id: "static-checks", instruction: concat!("Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
-        Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them to a test file that this run created at test-first, or in new test files, or to write a reason for each in `.adlc/changes/{folder}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
+        Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or after or between the lines of a test file, or to write a reason for each in `.adlc/changes/{folder}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
 }
 fn test_builder(_: &CheckCtx) -> Option<Dispatch> {

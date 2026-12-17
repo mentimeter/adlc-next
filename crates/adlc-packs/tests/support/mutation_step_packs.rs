@@ -64,11 +64,26 @@ impl Scenario {
         helper: Option<&str>,
         lib_change: Option<(&str, &str)>,
     ) -> Self {
+        Self::with_base_files(mixed, config, helper, lib_change, &[])
+    }
+    /// A scenario whose run base also holds `base_files`, each a path and its text.
+    fn with_base_files(
+        mixed: bool,
+        config: Value,
+        helper: Option<&str>,
+        lib_change: Option<(&str, &str)>,
+        base_files: &[(&str, &str)],
+    ) -> Self {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let scratch = Scratch::new(&root.join("target/tmp"), "pack-step-unmatched").unwrap();
         let top = &scratch.path;
         fixture::copy_tree(&root.join("conformance/packs/rust/test-repo"), top).unwrap();
         fs::write(top.join(".gitignore"), "/target\n").unwrap();
+        for (path, text) in base_files {
+            let path = top.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
         for args in [
             vec!["init", "--quiet", "--initial-branch=master"],
             vec!["add", "."],
@@ -626,18 +641,198 @@ fn mutation_refuses_a_data_file_outside_the_base_test_data() {
     }
 }
 
-#[test]
-fn mutation_test_added_to_a_base_test_file_is_refused() {
-    let scenario = Scenario::new(false);
-    let path = scenario.scratch.path.join("tests/passing.rs");
-    let mut grown = fs::read(&path).unwrap();
-    grown.extend_from_slice(b"// added test\n");
-    fs::write(&path, grown).unwrap();
-    let verdict = rust_lint_check(&scenario, crate::steps::STEP_BUDGET);
-    let Verdict::NotReady { message, .. } = verdict else {
-        panic!("a base test must stay unchanged: {verdict:?}")
+/// The tree of the working tree, as the `build` statement records it.
+fn working_tree(top: &Path) -> String {
+    let index = top.join(".git/built-index");
+    let git = |args: &[&str]| {
+        let output = adlc_conformance::test_env::git()
+            .args(args)
+            .env("GIT_INDEX_FILE", &index)
+            .current_dir(top)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
-    assert!(message.contains("Restore the implementation"), "{message}");
+    git(&["add", "-A"]);
+    git(&["write-tree"])
+}
+
+#[test]
+fn mutation_accepts_only_added_lines_in_a_test_of_the_run_base() {
+    // A test harness of the run base. Its earlier lines break a lint rule that added lines
+    // must keep, so lint reads only the added lines.
+    let harness = format!("mod alpha;\n{}", run_data_reference());
+    fn append(top: &Path, path: &str, text: &str) {
+        let mut bytes = fs::read(top.join(path)).unwrap();
+        bytes.extend_from_slice(text.as_bytes());
+        fs::write(top.join(path), bytes).unwrap();
+    }
+    let reference = run_data_reference();
+    type Edit<'a> = Box<dyn Fn(&Path) + 'a>;
+    // How build left `tests/passing.rs`, and whether mutation knows the checked tree.
+    #[derive(Clone, Copy)]
+    enum Built {
+        AsAtBase,
+        Edited,
+        EditedWithoutTree,
+    }
+    use Built::*;
+    // Each row: what mutation changes, how build left the test, and the refused file or the
+    // lint finding, or `None` for a pass.
+    let rows: Vec<(&str, Edit, Built, Option<&str>)> = vec![
+        (
+            "a test appended to a base test",
+            Box::new(|top: &Path| {
+                append(
+                    top,
+                    "tests/passing.rs",
+                    "\n#[test]\nfn a_heavy_parcel_costs_more() {\n    assert!(shipping_fee(9, false) > 500);\n}\n",
+                )
+            }),
+            AsAtBase,
+            None,
+        ),
+        (
+            "a module line in the harness and its new file",
+            Box::new(|top: &Path| {
+                append(top, "tests/it/main.rs", "mod gamma;\n");
+                fs::write(top.join("tests/it/gamma.rs"), "#[test]\nfn gamma() {}\n").unwrap();
+            }),
+            AsAtBase,
+            None,
+        ),
+        (
+            "a module line between the lines of the harness",
+            Box::new(|top: &Path| {
+                let text = fs::read_to_string(top.join("tests/it/main.rs")).unwrap();
+                fs::write(
+                    top.join("tests/it/main.rs"),
+                    text.replacen("mod alpha;\n", "mod alpha;\nmod gamma;\n", 1),
+                )
+                .unwrap();
+                fs::write(top.join("tests/it/gamma.rs"), "#[test]\nfn gamma() {}\n").unwrap();
+            }),
+            AsAtBase,
+            None,
+        ),
+        (
+            "an added line that breaks lint",
+            Box::new(|top: &Path| append(top, "tests/passing.rs", &reference)),
+            AsAtBase,
+            Some("run-data-reference"),
+        ),
+        (
+            "a changed line of a base test",
+            Box::new(|top: &Path| {
+                let text = fs::read_to_string(top.join("tests/passing.rs")).unwrap();
+                let text = text.replace("500);", "0);");
+                fs::write(
+                    top.join("tests/passing.rs"),
+                    format!("{text}// added test\n"),
+                )
+                .unwrap();
+            }),
+            AsAtBase,
+            Some("tests/passing.rs"),
+        ),
+        (
+            "a removed line of a base test",
+            Box::new(|top: &Path| {
+                let text = fs::read_to_string(top.join("tests/passing.rs")).unwrap();
+                let text = text.replace("use shipping::shipping_fee;\n", "");
+                fs::write(
+                    top.join("tests/passing.rs"),
+                    format!("{text}// added\n// test\n"),
+                )
+                .unwrap();
+            }),
+            AsAtBase,
+            Some("tests/passing.rs"),
+        ),
+        (
+            "a line added to the implementation",
+            Box::new(|top: &Path| append(top, "src/lib.rs", "// added line\n")),
+            AsAtBase,
+            Some("src/lib.rs"),
+        ),
+        (
+            "a test target added to the manifest",
+            Box::new(|top: &Path| append(top, "Cargo.toml", "\n[[test]]\nname = \"it\"\n")),
+            AsAtBase,
+            Some("Cargo.toml"),
+        ),
+        (
+            "a test appended to a base test that build changed",
+            Box::new(|top: &Path| append(top, "tests/passing.rs", "// added test\n")),
+            Edited,
+            None,
+        ),
+        (
+            "a changed line that build added to a base test",
+            Box::new(|top: &Path| {
+                let text = fs::read_to_string(top.join("tests/passing.rs")).unwrap();
+                let text = text.replace("// edited at build\n", "// edited\n");
+                fs::write(
+                    top.join("tests/passing.rs"),
+                    format!("{text}// added test\n"),
+                )
+                .unwrap();
+            }),
+            Edited,
+            Some("tests/passing.rs"),
+        ),
+        (
+            "a test appended to a base test that build changed, without the checked tree",
+            Box::new(|top: &Path| append(top, "tests/passing.rs", "// added test\n")),
+            EditedWithoutTree,
+            Some("tests/passing.rs"),
+        ),
+    ];
+    for (row, edit, built, refused) in rows {
+        let scenario = Scenario::with_base_files(
+            false,
+            json!({
+                "test":{"command":"git diff --no-index --quiet -- .git/green .git/green"},
+                "staticChecks":{
+                    "rust/format":"git diff --no-index --quiet -- .git/green .git/green",
+                    "rust/clippy":"git --version",
+                },
+            }),
+            None,
+            None,
+            &[
+                ("tests/it/main.rs", &harness),
+                ("tests/it/alpha.rs", "#[test]\nfn alpha() {}\n"),
+            ],
+        );
+        let top = &scenario.scratch.path;
+        if !matches!(built, AsAtBase) {
+            append(top, "tests/passing.rs", "// edited at build\n");
+            assert_eq!(crate::steps::build(&scenario.ctx()), Verdict::Pass, "{row}");
+        }
+        let tree = working_tree(top);
+        edit(top);
+        let pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "rust")
+            .unwrap();
+        let mut ctx = scenario.ctx();
+        ctx.built_tree = (!matches!(built, EditedWithoutTree)).then_some(tree);
+        let verdict = check_with_packs(&ctx, std::slice::from_ref(pack), |pack, name| {
+            Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+        });
+        match refused {
+            None => assert_eq!(verdict, Verdict::Pass, "{row}"),
+            Some(named) => {
+                let Verdict::NotReady { message, .. } = &verdict else {
+                    panic!("{row}: {verdict:?}")
+                };
+                assert!(message.contains(named), "{row}: {message}");
+            }
+        }
+    }
 }
 
 #[test]

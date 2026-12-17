@@ -10,7 +10,7 @@ use adlc_lint::{Doc, Grammar};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io::{BufRead, BufReader, Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -87,6 +87,28 @@ pub(crate) struct File {
     pub path: String,
     pub digest: String,
     pub group: usize,
+    /// The one-based lines that mutation added to a test of the run base. `None` lints
+    /// every line of a new test.
+    pub added: Option<BTreeSet<usize>>,
+}
+
+impl File {
+    /// What `lint-clean.json` keeps for a clean file: its digest, and its added lines when
+    /// only those were linted.
+    pub fn clean_record(&self) -> String {
+        match &self.added {
+            None => self.digest.clone(),
+            Some(lines) => format!(
+                "{} lines {}",
+                self.digest,
+                lines
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+        }
+    }
 }
 
 /// The new tests that have no clean record for their current bytes.
@@ -174,7 +196,14 @@ pub(crate) fn lint_files(
         };
         #[cfg(test)]
         hold(work, "lint", path);
-        let report = crate::lint::run_new_test(&work.top, linter, path, &file.digest, deadline)?;
+        let report = crate::lint::run_new_test(
+            &work.top,
+            linter,
+            path,
+            &file.digest,
+            file.added.as_ref(),
+            deadline,
+        )?;
         if report.cut.is_some() {
             return Ok(End::Cut);
         }
@@ -267,7 +296,14 @@ fn request(work: &Work, deadline: Duration, reserve: Duration) -> Value {
     let files = work
         .files
         .iter()
-        .map(|file| json!({"path": file.path, "digest": file.digest, "group": file.group}))
+        .map(|file| {
+            json!({
+                "path": file.path,
+                "digest": file.digest,
+                "group": file.group,
+                "added": file.added,
+            })
+        })
         .collect::<Vec<_>>();
     #[allow(unused_mut)]
     let mut request = json!({
@@ -348,10 +384,15 @@ fn parse(input: &[u8], top: PathBuf) -> Result<(Work, Duration, Duration), PackE
         if group >= groups.len() {
             return Err(bad());
         }
+        let added = match &file["added"] {
+            Value::Null => None,
+            lines => Some(serde_json::from_value(lines.clone()).map_err(|_| bad())?),
+        };
         files.push(File {
             path: file["path"].as_str().ok_or_else(bad)?.into(),
             digest: file["digest"].as_str().ok_or_else(bad)?.into(),
             group,
+            added,
         });
     }
     let work = Work {

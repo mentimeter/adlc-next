@@ -14,7 +14,7 @@ use adlc_mutator::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -2238,6 +2238,7 @@ fn lint_new_tests(
     ctx: &Ctx,
     packs: &[Pack],
     paths: &[String],
+    grown: &BTreeMap<String, BTreeSet<usize>>,
     before: &Value,
     base: &str,
 ) -> Result<(), PackError> {
@@ -2349,7 +2350,13 @@ fn lint_new_tests(
             .find(|file| file["path"] == *path)
             .and_then(|file| file["sha256"].as_str())
             .ok_or_else(|| error(format!("Cannot identify new test `{path}`.")))?;
-        if clean.get(path).is_some_and(|saved| saved == digest) {
+        let file = lint_worker::File {
+            path: path.clone(),
+            digest: digest.to_owned(),
+            group: 0,
+            added: grown.get(path).cloned(),
+        };
+        if clean.get(path) == Some(&file.clean_record()) {
             continue;
         }
         let members = group_for(path);
@@ -2369,11 +2376,7 @@ fn lint_new_tests(
             });
             work.groups.len() - 1
         });
-        work.files.push(lint_worker::File {
-            path: path.clone(),
-            digest: digest.to_owned(),
-            group,
-        });
+        work.files.push(lint_worker::File { group, ..file });
     }
     let mut record = LintProgress {
         ctx,
@@ -2420,7 +2423,7 @@ struct LintProgress<'a> {
 
 impl LintProgress<'_> {
     fn save(&mut self, file: &lint_worker::File) -> Result<(), PackError> {
-        self.clean.insert(file.path.clone(), file.digest.clone());
+        self.clean.insert(file.path.clone(), file.clean_record());
         fs::create_dir_all(&self.state).map_err(|e| error(e.to_string()))?;
         adlc_evidence::write_atomic(
             &self.cache_path,
@@ -2488,6 +2491,45 @@ fn check_inner(
     })
 }
 
+/// The one-based lines that a test of the run base gained since build, when it only gained
+/// lines (contract §6, "Mutation: tests in run-owned files"). `None` refuses the change.
+///
+/// `built.json` names only the files that differ from the run base. A file that it leaves
+/// out was built as the run base holds it. For a file that it names, the old text is the
+/// file in the checked tree, and its digest must match.
+fn grown_base_test(
+    ctx: &Ctx,
+    built: &Value,
+    base: &str,
+    path: &str,
+) -> Result<Option<BTreeSet<usize>>, PackError> {
+    if test_record::no_symlink(ctx.top, path).is_err() {
+        return Ok(None);
+    }
+    let entry = built["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|file| file["path"] == path);
+    let (commit, digest) = match entry {
+        None => (base, None),
+        Some(file) => match (&ctx.built_tree, file["sha256"].as_str()) {
+            (Some(tree), Some(digest)) => (tree.as_str(), Some(digest)),
+            _ => return Ok(None),
+        },
+    };
+    let out = changes::git(ctx.top, &["cat-file", "blob", &format!("{commit}:{path}")])?;
+    if !out.status.success()
+        || digest
+            .is_some_and(|digest| adlc_evidence::lower_hex(&Sha256::digest(&out.stdout)) != digest)
+    {
+        return Ok(None);
+    }
+    let now = fs::read(ctx.top.join(path))
+        .map_err(|e| error(format!("Cannot read the changed test `{path}`: {e}.")))?;
+    Ok(test_record::added_lines(&out.stdout, &now))
+}
+
 fn mutation_check(
     ctx: &Ctx,
     packs: &[Pack],
@@ -2540,13 +2582,25 @@ fn mutation_check(
     let base = changes::base(ctx.run_dir)?;
     let differences = changes::differ(&built, &before);
     let mut refused = Vec::new();
+    // A test of the run base may only gain lines. Lint reads only the added lines.
+    let mut grown = BTreeMap::new();
     for file in &differences {
-        if file != &notes
-            && (changes::existed_at_base(ctx.top, &base, file)?
-                || !test_or_data(file)
-                || !ctx.top.join(file).is_file())
-        {
+        if file == &notes {
+            continue;
+        }
+        if !test_or_data(file) || !ctx.top.join(file).is_file() {
             refused.push(file.as_str());
+        } else if changes::existed_at_base(ctx.top, &base, file)? {
+            match is_test(packs, file)
+                .then(|| grown_base_test(ctx, &built, &base, file))
+                .transpose()?
+                .flatten()
+            {
+                Some(added) => {
+                    grown.insert(file.clone(), added);
+                }
+                None => refused.push(file.as_str()),
+            }
         }
     }
     if !refused.is_empty() {
@@ -2560,8 +2614,8 @@ fn mutation_check(
             named.push_str(&format!(" and {} more", refused.len() - CODE_CHANGED_SHOWN));
         }
         return Err(PackError::new(
-            format!("Restore the implementation; in this step only tests that this run wrote, new test files and mutation.json may change. Changed since build: {named}."),
-            "Restore the changed implementation files and the tests that existed at the run base, then add tests to new test files or to test files that this run wrote, or explain each survivor in mutation.json.",
+            format!("Restore the implementation; in this step only tests that this run wrote, new test files, lines added to the tests of the run base and mutation.json may change. Changed since build: {named}."),
+            "Restore the changed implementation files and each changed or removed line of the tests that existed at the run base, then add tests to new test files, to test files that this run wrote or as added lines in the tests of the run base, or explain each survivor in mutation.json.",
         ).with_cause("code-changed"));
     }
     let new_tests = differences
@@ -2575,7 +2629,7 @@ fn mutation_check(
     watched.sort();
     watched.dedup();
     let watched = test_record::freeze(ctx.top, &watched)?;
-    lint_new_tests(ctx, packs, &new_tests, &before, &base)?;
+    lint_new_tests(ctx, packs, &new_tests, &grown, &before, &base)?;
     // The signed static-checks tree, not built.json, determines which files need checks.
     let mut changed = changes::ChangeSnapshot::read_in(
         ctx.top,
@@ -3327,7 +3381,7 @@ fn mutation_check(
         return Err(PackError::new(
             format!("Surviving mutants need tests or explanations:\n{message}"),
             format!(
-                "Dispatch the builder to add tests that kill the survivors, or write a reason for each in mutation.json. Add the tests to a test file that this run created, as the input suggests, or in new test files. Use {NOTES_EXAMPLE} with {{mutant, reason}} entries. Reasons must be non-blank and at most 2000 characters. Then call done again."
+                "Dispatch the builder to add tests that kill the survivors, or write a reason for each in mutation.json. Add the tests in new test files, or after or between the lines of a test file, as the input suggests. Use {NOTES_EXAMPLE} with {{mutant, reason}} entries. Reasons must be non-blank and at most 2000 characters. Then call done again."
             ),
         ).with_cause("mutants-survived"));
     }
