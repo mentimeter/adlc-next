@@ -95,6 +95,11 @@ for (const version of ['0.1.0-alpha.1', '1.2.3']) {
 
 const allTargets = ['aarch64-apple-darwin', 'x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'];
 const linuxTargets = ['x86_64-unknown-linux-musl', 'aarch64-unknown-linux-musl'];
+const runnerFor = {
+  'aarch64-apple-darwin': 'macos-15',
+  'x86_64-unknown-linux-musl': 'ubuntu-24.04',
+  'aarch64-unknown-linux-musl': 'ubuntu-24.04-arm',
+};
 
 for (const [event, ref, full] of [
   ['push', 'refs/tags/v1.2.3', true],
@@ -109,7 +114,7 @@ for (const [event, ref, full] of [
     if (event !== 'push') assert.match(result.output, /^publish=false$/m);
     const targets = JSON.parse(result.output.match(/^targets=(.+)$/m)[1]);
     assert.deepEqual(targets.map((entry) => entry.target), full ? allTargets : linuxTargets);
-    for (const entry of targets) assert.equal(entry.os, entry.target.includes('apple') ? 'macos-15' : 'ubuntu-24.04');
+    for (const entry of targets) assert.equal(entry.os, runnerFor[entry.target]);
   });
 }
 
