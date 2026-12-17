@@ -326,7 +326,7 @@ mod tests {
     fn lines_fall_into_sections_with_a_mark_and_a_fix_on_its_own_line() {
         let text = view(
             "plugin: up to date (/c/plugins/adlc-next)\n\
-             claude-code-hooks: not installed. Nothing is guarded there. Fix: run adlc-next enable\n\
+             claude-code-hooks: not installed. Nothing is guarded there. Fix: run adlc-next setup claude-code\n\
              git: 2.56.1\n\
              gh-auth: ok (reads example/repo)\n\
              runs: ok (1 open)\n\
@@ -341,7 +341,7 @@ mod tests {
 🔌 Integration
   ✅ plugin                  up to date (/c/plugins/adlc-next)
   ⚠️ claude-code-hooks       not installed. Nothing is guarded there.
-                             → Fix: run adlc-next enable
+                             → Fix: run adlc-next setup claude-code
 
 🧰 Tools
   ▫️ git                     2.56.1

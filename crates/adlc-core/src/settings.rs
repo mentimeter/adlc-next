@@ -1513,6 +1513,105 @@ pub fn set(cwd: &Path, key: &str, answer: &str) -> Result<Value, Refusal> {
     Ok(json!({"ok":true,"key":key,"from":resolved.current,"to":value}))
 }
 
+/// The `harnesses` object of the personal settings file: the harnesses that `setup` connected,
+/// each `"on"` or `"off"`. It is a record, not a setting: `settings` neither lists nor sets it.
+/// Returns the object, or an empty one when there is no personal file, it is not JSON, or it
+/// has no record.
+pub(crate) fn harness_record() -> std::io::Result<serde_json::Map<String, Value>> {
+    let Some(file) = configured_path() else {
+        return Ok(serde_json::Map::new());
+    };
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(serde_json::Map::new());
+        }
+        Err(error) => {
+            return Err(std::io::Error::other(format!(
+                "Cannot read {}: {error}. Check its permissions",
+                file.display()
+            )));
+        }
+    };
+    let bad = || {
+        std::io::Error::other(format!(
+            "{} has a `harnesses` value that is not an object of \"on\" or \"off\". Fix or remove it by hand",
+            file.display()
+        ))
+    };
+    // A file that is not JSON has no record. `settings` reports the file itself.
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Ok(serde_json::Map::new());
+    };
+    match value.get("harnesses") {
+        None => Ok(serde_json::Map::new()),
+        Some(Value::Object(record))
+            if record
+                .values()
+                .all(|state| matches!(state.as_str(), Some("on" | "off"))) =>
+        {
+            Ok(record.clone())
+        }
+        Some(_) => Err(bad()),
+    }
+}
+
+/// Writes `record` as the `harnesses` object of the personal settings file, and keeps every
+/// other key and its order. An empty record removes the key. Returns `false`, and writes
+/// nothing, when there is no personal settings file to write.
+pub(crate) fn write_harness_record(
+    record: &serde_json::Map<String, Value>,
+) -> std::io::Result<bool> {
+    let Some(file) = configured_path().filter(|file| file.is_absolute()) else {
+        return Ok(false);
+    };
+    let file = match fs::symlink_metadata(&file) {
+        Ok(metadata) if metadata.is_symlink() => file
+            .canonicalize()
+            .ok()
+            .filter(|target| target.is_file())
+            .ok_or_else(|| {
+                std::io::Error::other(format!(
+                    "Cannot write {} through its symlink. Point it at a regular file",
+                    file.display()
+                ))
+            })?,
+        _ => file,
+    };
+    let original = match fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let mut object: Ordered =
+        serde_json::from_str(original.as_deref().unwrap_or("{}")).map_err(|error| {
+            std::io::Error::other(format!(
+                "{} is not a JSON object ({error}). Fix it by hand",
+                file.display()
+            ))
+        })?;
+    if record.is_empty() {
+        object.0.retain(|(name, _)| name != "harnesses");
+    } else {
+        object.put(
+            "harnesses",
+            RawValue::from_string(serde_json::to_string(record).expect("JSON object"))
+                .expect("JSON object"),
+        );
+    }
+    let text = serde_json::to_string_pretty(&object).expect("JSON object") + "\n";
+    if original.as_deref() == Some(text.as_str()) {
+        return Ok(true);
+    }
+    atomic_write(&file, original.as_deref(), text.as_bytes()).map_err(|error| {
+        std::io::Error::other(format!(
+            "Cannot write {}: {error}. Check that it is a regular file and its folder is writable",
+            file.display()
+        ))
+    })?;
+    Ok(true)
+}
+
 // Keep unknown values as raw JSON, and only reconstruct the two object levels we touch.
 // preserve_order would also change packet bytes throughout the workspace.
 #[derive(Default)]

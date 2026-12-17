@@ -358,23 +358,24 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         // Update replaces the binary; it needs no repository, run or eval settings.
         return crate::update::main(&rest).map_err(usage);
     }
-    if matches!(verb.as_str(), "enable" | "disable" | "uninstall") {
-        let enable = if verb == "enable" {
-            enable_options(&rest)
-        } else {
-            rest.is_empty().then_some((false, None))
+    if matches!(verb.as_str(), "setup" | "disable" | "uninstall") {
+        let usage_text = "Use adlc-next setup [claude-code] [opencode] [--project] [--detect], adlc-next disable [claude-code] [opencode] or adlc-next uninstall, without --session or --run. --project needs Claude Code, and --detect takes nothing else.";
+        if explicit_session || run_id.is_some() {
+            return Err(usage(usage_text));
+        }
+        let out = &mut io::stdout().lock();
+        return match verb.as_str() {
+            "setup" => {
+                let options = setup_options(&rest).ok_or_else(|| usage(usage_text))?;
+                Ok(crate::harness_setup::setup(&options, out))
+            }
+            "disable" => {
+                let harnesses = harness_names(&rest).ok_or_else(|| usage(usage_text))?;
+                Ok(crate::harness_setup::disable(&harnesses, out))
+            }
+            _ if rest.is_empty() => Ok(crate::harness_setup::uninstall(out)),
+            _ => Err(usage(usage_text)),
         };
-        let Some((project, only)) = enable.filter(|_| !explicit_session && run_id.is_none()) else {
-            return Err(usage(&format!(
-                "Use adlc-next {verb} without arguments, --session or --run. Only enable takes --project and --only claude-code|opencode, and --project needs Claude Code."
-            )));
-        };
-        return Ok(crate::doctor::lifecycle(
-            &verb,
-            project,
-            only,
-            &mut io::stdout().lock(),
-        ));
     }
     if verb == "completion" {
         if explicit_session || run_id.is_some() {
@@ -1215,25 +1216,44 @@ fn explain_unknown_harness(reply: &mut Value, unknown: Value) {
     reply["harnessUnknown"] = unknown;
 }
 
-/// The options of `enable`: `--project`, and `--only` with one adapter. `None` is a usage
-/// error. `--project` adds Claude Code hooks, so it cannot go with `--only opencode`.
-fn enable_options(rest: &[String]) -> Option<(bool, Option<crate::doctor::Adapter>)> {
-    let mut project = false;
-    let mut only = None;
-    let mut args = rest.iter();
-    while let Some(arg) = args.next() {
+/// Harness names, each once. `None` is a usage error.
+fn harness_names(rest: &[String]) -> Option<Vec<crate::harness_setup::Harness>> {
+    let mut harnesses = Vec::new();
+    for arg in rest {
+        let harness = crate::harness_setup::Harness::parse(arg)?;
+        if harnesses.contains(&harness) {
+            return None;
+        }
+        harnesses.push(harness);
+    }
+    Some(harnesses)
+}
+
+/// The options of `setup`: harness names, `--project` and `--detect`. `None` is a usage error.
+/// `--project` adds Claude Code hooks, so named harnesses must include Claude Code.
+fn setup_options(rest: &[String]) -> Option<crate::harness_setup::SetupOptions> {
+    let mut options = crate::harness_setup::SetupOptions::default();
+    let mut names = Vec::new();
+    for arg in rest {
         match arg.as_str() {
-            "--project" if !project => project = true,
-            "--only" if only.is_none() => {
-                only = Some(crate::doctor::Adapter::parse(args.next()?)?);
-            }
-            _ => return None,
+            "--project" if !options.project => options.project = true,
+            "--detect" if !options.detect => options.detect = true,
+            _ => names.push(arg.clone()),
         }
     }
-    if project && only == Some(crate::doctor::Adapter::OpenCode) {
+    options.harnesses = harness_names(&names)?;
+    if options.detect && (options.project || !options.harnesses.is_empty()) {
         return None;
     }
-    Some((project, only))
+    if options.project
+        && !options.harnesses.is_empty()
+        && !options
+            .harnesses
+            .contains(&crate::harness_setup::Harness::ClaudeCode)
+    {
+        return None;
+    }
+    Some(options)
 }
 
 /// Only verbs that accept `--json` get a readable view, so every caller can opt out.
@@ -1950,6 +1970,7 @@ fn hook_stdio(
     if event == "session-start" {
         record_launch(&input);
     }
+    stamp_activity(event, &input, folder.as_deref());
     let env_path = std::env::var_os("CLAUDE_ENV_FILE").map(std::path::PathBuf::from);
     let mut env_file = env_path.as_deref().map(crate::claude_code::ClaudeEnvFile);
     // The merged learnings of the default branch, for the session-start context only.
@@ -2044,6 +2065,30 @@ fn stop_with_parent() {
 
 #[cfg(not(unix))]
 fn stop_with_parent() {}
+
+/// Stamps the session's last tool call or turn end for the dashboard
+/// ([`crate::claude_code::activity`]). A failure changes nothing.
+fn stamp_activity(event: &str, input: &str, folder: Option<&std::path::Path>) {
+    let Some(stamp) = crate::claude_code::activity::Stamp::of_event(event) else {
+        return;
+    };
+    let Some(session) = serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|input| input["session_id"].as_str().map(str::to_string))
+        .filter(|session| !session.trim().is_empty())
+    else {
+        return;
+    };
+    let Some(repo) = folder.and_then(|folder| crate::git::discover(folder).ok()) else {
+        return;
+    };
+    crate::claude_code::activity::stamp(
+        &repo.common_dir,
+        &session,
+        stamp,
+        crate::engine::now_millis(),
+    );
+}
 
 /// Records what the session-start hook sees in Claude Code's launch environment. Without a
 /// record, the command line accepts no launch grant and no eval mode, so a failure only warns.

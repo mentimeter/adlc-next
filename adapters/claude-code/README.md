@@ -7,31 +7,34 @@ no workflow logic. Each hook runs `adlc-next hook <event>`, the server is `adlc-
 ## Install
 
 Install the `adlc-next` binary first, and put it on `PATH`. Claude Code needs Node on `PATH` to run the hook file.
-Then run `adlc-next enable --only claude-code`. Without `--only`, `enable` also installs the OpenCode plugin.
+Then run `adlc-next setup claude-code`. A bare `adlc-next setup` finds Claude Code and OpenCode and asks for each.
 
-A person runs `adlc-next enable` in a terminal before the Claude Code session starts. Claude Code loads hooks at
+A person runs `adlc-next setup` in a terminal before the Claude Code session starts. Claude Code loads hooks at
 `SessionStart`, so a hook that is added later does not run in a session that is already open. An agent also cannot
 install its own guard: Claude Code can deny the write to `.claude/settings.json`. Restart the session after you install.
 
-| What `enable` installs | Where |
+| What `setup claude-code` installs | Where |
 |---|---|
 | [`hook.mjs`](hook.mjs) | `~/.claude/adlc-next/hook.mjs` |
-| `binary.json`, the absolute path of the core that runs `enable` | `~/.claude/adlc-next/binary.json` |
+| `binary.json`, the absolute path of the core that runs `setup` | `~/.claude/adlc-next/binary.json` |
 | [`commands/adlc-next.md`](commands/adlc-next.md) | `~/.claude/commands/adlc-next.md` |
 | [`commands/adlc-next-update.md`](commands/adlc-next-update.md) | `~/.claude/commands/adlc-next-update.md` |
+| The [`adlc-next-report-issue`](../opencode/skills/adlc-next-report-issue/SKILL.md) skill, to report a problem | `~/.claude/skills/adlc-next-report-issue/SKILL.md` |
+| The `adlc-next-user-config` skill, to change your [personal settings](../../docs/configuration.md) | `~/.claude/skills/adlc-next-user-config/SKILL.md` |
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 
-- `adlc-next enable --project` also merges the hooks into `.claude/settings.json` of the current repository, and the
+- `adlc-next setup --project` also merges the hooks into `.claude/settings.json` of the current repository, and the
   MCP server into `.mcp.json` at its root.
-- `adlc-next enable --only claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not
-  exist.
-- `adlc-next disable` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
-  hooks and servers stay. A server named `adlc-next` that you changed stays too.
+- `adlc-next setup claude-code` reads no OpenCode folder, and creates the Claude Code folder when it does not exist.
+- Setup records Claude Code as set up in your personal settings file. Doctor, and so `adlc-next update`, then keeps
+  these files current with the core. Its `claude-code-adapter:` line says when it rewrote one.
+- `adlc-next disable claude-code` and `adlc-next uninstall` remove only these files, hook entries and the server entry. Your own
+  hooks, servers and skills stay. A server named `adlc-next` that you changed stays too.
 - Before a change to a settings file, the old file goes to `<file>.adlc-next.bak`.
 - With `CLAUDE_CONFIG_DIR`, that folder replaces `~/.claude`, and `.claude.json` in it replaces `~/.claude.json`.
 
-The rules are in [the contract](../../docs/contract.md#disable-enable-or-uninstall). Then start a new Claude Code
+The rules are in [the contract](../../docs/contract.md#setup-disable-or-uninstall). Then start a new Claude Code
 session and ask the agent to run `adlc-next doctor`. Four lines are about Claude Code:
 
 | Line | What it says |
@@ -54,11 +57,11 @@ runs in each new container, before the session starts.
 
 1. Open the settings of the cloud environment, and add a setup script. See the
    [Claude Code on the web documentation](https://code.claude.com/docs/en/claude-code-on-the-web) for where.
-2. In the script, install the binary and run `adlc-next enable --only claude-code`:
+2. In the script, install the binary and run `adlc-next setup claude-code`:
 
    ```sh
    npm install -g @mentimeter/adlc-next
-   adlc-next enable --only claude-code
+   adlc-next setup claude-code
    ```
 
    To install a release archive instead, use the checked download of
@@ -98,7 +101,7 @@ server, so the tool can appear late.
 Doctor's `claude-code-mcp` line says `unsure` in this case. To load the server in every cloud session, add it to the
 repository's `.mcp.json`, which a cloud session always loads:
 
-1. In a terminal in the repository, run `adlc-next enable --only claude-code --project`. It adds the `adlc-next`
+1. In a terminal in the repository, run `adlc-next setup claude-code --project`. It adds the `adlc-next`
    entry of [mcp.json](mcp.json) under `mcpServers` in `.mcp.json` at the repository root, and keeps the other
    servers. While a run is open, the guard denies an agent write to this file, so a person runs the command.
 2. Commit `.mcp.json`, and start a new session.
@@ -107,7 +110,7 @@ repository's `.mcp.json`, which a cloud session always loads:
 The setup script must still install the binary, because the server entry runs `adlc-next mcp`. In a local session,
 Claude Code asks once whether to use a server of `.mcp.json`.
 
-`adlc-next enable --project` also writes the hooks to the repository's `.claude/settings.json`, and the MCP server
+`adlc-next setup --project` also writes the hooks to the repository's `.claude/settings.json`, and the MCP server
 to its `.mcp.json`, so each clone has them. The hooks still need the binary and `hook.mjs` in the container, so keep the setup script.
 
 Do not run `adlc-next hook session-start` from the agent's shell to repair a running session. The session-start
@@ -222,7 +225,7 @@ environment:
 
 ```sh
 cargo install --locked --git https://github.com/mentimeter/adlc-next --branch <branch> adlc-core
-adlc-next enable --only claude-code
+adlc-next setup claude-code
 ```
 
 Use `main` as the branch to get the newest reviewed core. If the environment reuses a container, change the setup
@@ -324,6 +327,19 @@ See [Guarded sessions](../../docs/contract.md#guarded-sessions) for the exact ru
 | `/adlc-next <request>` | Starts a run for the request. |
 | `/adlc-next` | Continues the run on this branch. |
 
+## The dashboard
+
+`adlc-next dashboard` shows Claude Code runs beside OpenCode runs. For a Claude Code run:
+
+- `o` opens the session again with `claude --resume <session-id>` in the run's worktree. A cloud session has no open
+  command, because it runs in a container that your computer cannot open.
+- The session name, the cost and the token total come from the session's transcript. Without a transcript, the row
+  shows the session as gone.
+- The hooks stamp each tool call and each turn end. The row shows the session as busy when its last tool call is newer
+  than its last turn end.
+
+See [the dashboard](../../docs/contract.md#dashboard) for the exact rules.
+
 ## The `adlc_next` tool
 
 The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` through the `adlc_next` MCP tool.
@@ -375,4 +391,4 @@ guard cannot check calls until the core answers. With `ADLC_NEXT_EVAL` set, ever
 answer within 45 seconds counts as not available. Restore the core with `adlc-next doctor`.
 
 `hook.mjs` runs `ADLC_NEXT_BIN`, else the path in `binary.json`, else `adlc-next` from an absolute `PATH` folder. It
-never runs a bare program name. Run `adlc-next enable` again after you move the binary.
+never runs a bare program name. Run `adlc-next setup claude-code` again after you move the binary.

@@ -11,6 +11,7 @@
 //! - `doctor`: doctor's `claude-code-hooks` line.
 //! - `transcript`: the session model, read from the session's own transcript.
 
+pub mod activity;
 mod doctor;
 mod hook;
 mod session;

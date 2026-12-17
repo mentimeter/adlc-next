@@ -557,6 +557,7 @@ fn json_shape_has_every_field() {
         "times",
         "questions",
         "handover",
+        "harness",
         "session",
         "folder",
         "open",
@@ -687,6 +688,109 @@ fn worktrees_share_one_repo_and_open_the_recorded_root() {
     assert_eq!(open.command, ["opencode", "--session", "root"]);
     assert_eq!(open.cwd.as_os_str(), folder.as_os_str());
     assert_eq!(open.cwd.canonicalize().unwrap(), worktree);
+}
+
+#[test]
+fn claude_code_runs_open_with_resume_and_read_their_own_files() {
+    use adlc_core::claude_code::activity::{Stamp, stamp};
+    const ID: &str = "0b9f1c2e-1d2a-4c55-9a77-6f3c2a1b0e9d";
+    struct Case {
+        label: &'static str,
+        /// The name recorded on the run; `None` is a run file from an older core.
+        harness_name: Option<&'static str>,
+        remote: bool,
+        transcript: Option<&'static str>,
+        stamps: &'static [(Stamp, u64)],
+        open: bool,
+        expected: Value,
+    }
+    let title = r#"{"type":"ai-title","aiTitle":"Synthetic task","sessionId":"0b9f1c2e-1d2a-4c55-9a77-6f3c2a1b0e9d"}
+{"type":"assistant","sessionId":"0b9f1c2e-1d2a-4c55-9a77-6f3c2a1b0e9d","message":{"id":"m1","usage":{"input_tokens":1000,"output_tokens":234}}}
+{"type":"cost-state","sessionId":"0b9f1c2e-1d2a-4c55-9a77-6f3c2a1b0e9d","totalCostUSD":0.5}
+"#;
+    let table = [
+        Case {
+            label: "busy",
+            harness_name: Some("claude-code"),
+            remote: false,
+            transcript: Some(title),
+            stamps: &[(Stamp::Stop, NOW - 9), (Stamp::Tool, NOW - 5)],
+            open: true,
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":true,"cost":0.5,"title":"Synthetic task","tokens":1234}),
+        },
+        Case {
+            label: "idle-old-run",
+            harness_name: None,
+            remote: false,
+            transcript: Some(""),
+            stamps: &[(Stamp::Tool, NOW - 9), (Stamp::Stop, NOW - 5)],
+            open: true,
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":false,"cost":null}),
+        },
+        Case {
+            label: "gone",
+            harness_name: Some("claude-code"),
+            remote: false,
+            transcript: None,
+            stamps: &[(Stamp::Tool, NOW - 5)],
+            open: true,
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":true,"busy":false,"cost":null}),
+        },
+        Case {
+            label: "cloud",
+            harness_name: Some("claude-code"),
+            remote: true,
+            transcript: Some(""),
+            stamps: &[],
+            open: false,
+            expected: json!({"holder":format!("{ID}:agent"),"open":ID,"gone":false,"busy":null,"cost":null}),
+        },
+    ];
+    for case in table {
+        let (path, common, mut st) = fixture(&format!("dashboard-claude-{}", case.label));
+        st.branch = git::discover(&path).unwrap().branch;
+        st.session = format!("{ID}:agent");
+        st.harness_name = case.harness_name.map(str::to_string);
+        save(&common, &st, NOW);
+        let transcript = path
+            .join("home/projects/synthetic")
+            .join(format!("{ID}.jsonl"));
+        if let Some(text) = case.transcript {
+            std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+            std::fs::write(&transcript, text).unwrap();
+        }
+        adlc_core::launch_env::record(
+            &common,
+            ID,
+            &adlc_core::launch_env::Launch {
+                grant: None,
+                eval: None,
+                env_file: None,
+                routes: Default::default(),
+                project: Some(&path),
+                transcript: Some(&transcript),
+                remote: case.remote,
+            },
+        )
+        .unwrap();
+        for (kind, at) in case.stamps {
+            stamp(&common, ID, *kind, *at);
+        }
+        let value = serde_json::to_value(snapshot(&path, false)).unwrap();
+        let row = &value["runs"][0];
+        assert_eq!(row["harness"], "claude-code", "{}", case.label);
+        assert_eq!(row["session"], case.expected, "{}", case.label);
+        if case.open {
+            assert_eq!(
+                row["open"]["command"],
+                json!(["claude", "--resume", ID]),
+                "{}",
+                case.label
+            );
+        } else {
+            assert!(row["open"].is_null(), "{}", case.label);
+        }
+    }
 }
 
 #[test]

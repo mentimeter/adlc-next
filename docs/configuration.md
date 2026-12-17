@@ -291,6 +291,10 @@ each change.
 Only you can turn on `owner.away`, in a terminal or through an exact confirmation prompt. An agent can only turn it
 off.
 
+The same file also holds `harnesses`: the harnesses that `adlc-next setup` connected, each `on` or `off`. It is a
+record, not a setting, so `adlc-next settings` does not list it. Change it with `adlc-next setup` and
+`adlc-next disable`. See [setup, disable or uninstall](contract.md#setup-disable-or-uninstall).
+
 ## Environment variables
 
 Set secrets in a safe way, for example from a password manager. Never commit them.

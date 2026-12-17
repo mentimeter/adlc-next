@@ -63,6 +63,9 @@ case $1 in
     echo "$0" >> "$LOG/doctor"
     printf '%b' "\${FAKE_DOCTOR:-plugin: up to date (/config/plugins/adlc-next)\\nOK\\n}"
     exit "\${FAKE_DOCTOR_EXIT:-0}" ;;
+  setup)
+    echo "$*" >> "$LOG/setup"
+    printf '%b' "\${FAKE_DETECT:-no harness}" ;;
   *) exit 90 ;;
 esac
 `;
@@ -312,6 +315,37 @@ const rows: Row[] = [
     env: { FAKE_BUILT_VERSION: "0.1.0-alpha.10", FAKE_BUILT_TIME: ", 2026-11-20 20:33 UTC" },
     code: 0,
     check: ({ home }) => assert.match(readFileSync(join(home, ".local/bin/adlc-next"), "utf8"), new RegExp(main)),
+  },
+  {
+    name: "with no harness set up and no terminal, the agent is told to ask which harnesses to set up",
+    env: {
+      FAKE_DOCTOR: "plugin: not set up, so doctor wrote nothing under /config. Fix: run adlc-next setup opencode\\nOK\\n",
+      FAKE_DETECT: '{\\n  "found": [\\n    "claude-code",\\n    "opencode"\\n  ]\\n}\\n',
+    },
+    code: 0,
+    check: ({ out, calls }) => {
+      // Setup only detects: without a terminal, nothing is set up without the person's choice.
+      assert.equal(calls("setup"), "setup --detect\n");
+      assert.match(
+        facts(out).at(-1) ?? "",
+        /^adlc-next: next: no agent harness is set up\. Ask the person which of these to set up: claude-code, opencode\. .*adlc-next setup claude-code opencode$/,
+      );
+    },
+  },
+  {
+    name: "with no harness set up and none found, the reader is told to install one",
+    env: { FAKE_DOCTOR: "plugin: not set up, so doctor wrote nothing under /config.\\nOK\\n" },
+    code: 0,
+    check: ({ out }) => assert.match(facts(out).at(-1) ?? "", /^adlc-next: next: .*none was found\. Install OpenCode or Claude Code/),
+  },
+  {
+    name: "an updated Claude Code adapter says to start a new session",
+    env: { FAKE_DOCTOR: "plugin: not set up, so doctor wrote nothing.\\nclaude-code-adapter: updated; start a new Claude Code session to load it (/h/.claude/adlc-next)\\nOK\\n" },
+    code: 0,
+    check: ({ out, calls }) => {
+      assert.equal(calls("setup"), undefined);
+      assert.match(facts(out).at(-1) ?? "", /^adlc-next: next: start a new Claude Code session/);
+    },
   },
   { name: "an Intel Mac is not supported", env: { FAKE_OS: "Darwin", FAKE_ARCH: "x86_64" }, code: 3 },
   { name: "a shell under Rosetta on Apple silicon is supported", env: { FAKE_OS: "Darwin", FAKE_ARCH: "x86_64", FAKE_ARM64: "1" }, code: 0 },

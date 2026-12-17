@@ -10,6 +10,7 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
     let mut c = support::command();
     c.arg("doctor")
         .env("HOME", root)
+        .env("ADLC_NEXT_SETTINGS", settings_file(root))
         .env_remove("USERPROFILE")
         .env_remove("OPENCODE_CONFIG_DIR")
         .env_remove("GH_CONFIG_DIR")
@@ -25,6 +26,19 @@ fn doctor(root: &Path, xdg: bool, path: &Path) -> Output {
 /// The folder of the binary under test. It also holds a stand-in `opencode`, so doctor sees OpenCode.
 fn binary_dir() -> &'static Path {
     support::opencode_beside_binary()
+}
+
+/// The personal settings file under the scratch home, which holds the harness record.
+fn settings_file(root: &Path) -> std::path::PathBuf {
+    root.join(".config/adlc/settings.json")
+}
+
+/// Records OpenCode as set up, as `adlc-next setup opencode` does. Doctor refreshes only the
+/// harnesses that are set up.
+fn set_up_opencode(root: &Path) {
+    let file = settings_file(root);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, r#"{"harnesses":{"opencode":"on"}}"#).unwrap();
 }
 
 /// Puts a stand-in `opencode` in `dir`, so a PATH that holds only `dir` finds OpenCode.
@@ -507,6 +521,7 @@ fn doctor_checks_the_curl_version_without_failing() {
 #[test]
 fn doctor_installs_then_reports_ok() {
     let root = scratch_repo("doctor-install");
+    set_up_opencode(&root);
     let r = doctor(&root, true, binary_dir());
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
     let plugin = root.join("config/opencode/plugins/adlc-next");
@@ -544,6 +559,7 @@ fn doctor_installs_then_reports_ok() {
 #[test]
 fn doctor_installs_and_updates_the_report_skill() {
     let root = scratch_repo("doctor-report-skill");
+    set_up_opencode(&root);
     let skill = root.join("config/opencode/skills/adlc-next-report-issue/SKILL.md");
     let run = |expected: &str, ok: bool| {
         let output = doctor(&root, true, binary_dir());
@@ -571,6 +587,7 @@ fn doctor_installs_and_updates_the_report_skill() {
 #[test]
 fn doctor_does_not_install_the_report_skill_if_plugin_install_fails() {
     let root = scratch_repo("doctor-report-skill-blocked");
+    set_up_opencode(&root);
     let config = root.join("config/opencode");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join("plugins"), "not a directory").unwrap();
@@ -617,11 +634,13 @@ fn report_skill_uses_single_quoted_arguments_and_tilde_fences() {
 #[test]
 fn doctor_warns_when_opencode_reads_an_override_folder() {
     let root = scratch_repo("doctor-override");
+    set_up_opencode(&root);
     let reads = root.join("override");
     let installs = root.join("config").join("opencode");
     let output = support::command()
         .arg("doctor")
         .env("HOME", &root)
+        .env("ADLC_NEXT_SETTINGS", settings_file(&root))
         .env_remove("USERPROFILE")
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env("OPENCODE_CONFIG_DIR", &reads)
@@ -667,9 +686,11 @@ fn doctor_does_not_warn_when_override_matches_install_folder() {
 #[test]
 fn doctor_warns_when_opencode_reads_relative_xdg() {
     let root = scratch_repo("doctor-relative-xdg");
+    set_up_opencode(&root);
     let output = support::command()
         .arg("doctor")
         .env("HOME", &root)
+        .env("ADLC_NEXT_SETTINGS", settings_file(&root))
         .env_remove("USERPROFILE")
         .env_remove("OPENCODE_CONFIG_DIR")
         .env("XDG_CONFIG_HOME", "relative-config")
@@ -785,6 +806,7 @@ fn doctor_explains_how_to_fix_an_unsafe_config_folder() {
 #[test]
 fn doctor_installs_and_refreshes_the_settings_skill() {
     let root = scratch_repo("doctor-settings-skill");
+    set_up_opencode(&root);
     let skill = root.join("config/opencode/skills/adlc-next-user-config/SKILL.md");
     let output = doctor(&root, true, binary_dir());
     let text = String::from_utf8_lossy(&output.stdout);
@@ -819,6 +841,7 @@ fn doctor_installs_and_refreshes_the_settings_skill() {
 #[test]
 fn doctor_updates_and_reports_the_binary_pin() {
     let root = scratch_repo("doctor-binary-pin");
+    set_up_opencode(&root);
     let pin = root.join("config/opencode/plugins/adlc-next/binary.json");
     std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
     std::fs::write(&pin, r#""stale""#).unwrap();
@@ -841,6 +864,7 @@ fn doctor_updates_and_reports_the_binary_pin() {
 #[test]
 fn doctor_pins_the_symlink_that_selects_the_running_binary() {
     let root = scratch_repo("doctor-binary-link");
+    set_up_opencode(&root);
     let bin = root.join("bin");
     std::fs::create_dir(&bin).unwrap();
     let link = bin.join("adlc-next");
@@ -861,6 +885,7 @@ fn doctor_pins_the_symlink_that_selects_the_running_binary() {
 #[test]
 fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() {
     let root = scratch_repo("doctor-relative-binary-path");
+    set_up_opencode(&root);
     std::fs::create_dir(root.join("bin")).unwrap();
     std::os::unix::fs::symlink(BIN, root.join("bin/adlc-next")).unwrap();
     stub_opencode(&root.join("bin"));
@@ -868,6 +893,7 @@ fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() 
         .arg("doctor")
         .current_dir(&root)
         .env("HOME", &root)
+        .env("ADLC_NEXT_SETTINGS", settings_file(&root))
         .env("XDG_CONFIG_HOME", root.join("config"))
         .env_remove("OPENCODE_CONFIG_DIR")
         .env("PATH", "bin")
@@ -890,6 +916,7 @@ fn doctor_pins_the_canonical_binary_when_path_selects_it_via_a_relative_entry() 
 #[test]
 fn doctor_pins_the_canonical_binary_before_reporting_a_different_binary_on_path() {
     let root = scratch_repo("doctor-different-binary");
+    set_up_opencode(&root);
     let other = root.join(Path::new(BIN).file_name().unwrap());
     support::write_executable(&other, "#!/bin/sh\nexit 0\n", 0o700);
     stub_opencode(&root);
@@ -1434,7 +1461,7 @@ fn doctor_names_missing_gh_a_gh_without_login_and_a_stalled_gh() {
 
 #[cfg(unix)]
 #[test]
-fn doctor_skips_the_opencode_install_when_opencode_is_not_on_path() {
+fn doctor_refreshes_only_an_opencode_that_is_set_up() {
     const NOTE: &str = "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only.";
     let root = scratch_repo("doctor-no-opencode");
     // A PATH folder that holds the binary under test and no `opencode`.
@@ -1442,32 +1469,23 @@ fn doctor_skips_the_opencode_install_when_opencode_is_not_on_path() {
     std::fs::create_dir(&bare).unwrap();
     std::os::unix::fs::symlink(BIN, bare.join("adlc-next")).unwrap();
     let plugin = root.join("config/opencode/plugins/adlc-next/index.ts");
-    let skills = root.join("config/opencode/skills");
 
-    let output = doctor(&root, true, &bare);
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}");
-    assert!(text.lines().any(|line| line == NOTE), "{text}");
-    let skipped = line_with(&text, "plugin:");
-    assert!(
-        skipped.starts_with("plugin: skipped (opencode is not on PATH"),
-        "{text}"
-    );
-    assert!(skipped.contains("Fix: install OpenCode"), "{text}");
-    assert!(!plugin.exists(), "doctor must not install the plugin");
-    assert!(!skills.exists(), "doctor must not install the skills");
-    assert!(!root.join("config/opencode").exists(), "{text}");
-    assert!(!text.lines().any(|line| line.starts_with("eval")), "{text}");
+    // Doctor sets up no harness, even when opencode is on PATH.
+    for path in [&bare, binary_dir()] {
+        let output = doctor(&root, true, path);
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{text}");
+        let line = line_with(&text, "plugin:");
+        assert!(line.starts_with("plugin: not set up"), "{text}");
+        assert!(line.contains("Fix: run adlc-next setup opencode"), "{text}");
+        assert!(!text.contains("opencode: note:"), "{text}");
+        assert!(!root.join("config/opencode").exists(), "{text}");
+        assert!(!text.lines().any(|line| line.starts_with("eval")), "{text}");
+    }
 
-    // With opencode on PATH, doctor installs the plugin and prints no note.
-    let opencode = support::tool_dir("doctor-opencode");
-    support::write_executable(
-        &opencode.path.join("opencode"),
-        "#!/bin/sh\nexit 0\n",
-        0o700,
-    );
-    let path = std::env::join_paths([binary_dir(), opencode.path.as_path()]).unwrap();
-    let output = doctor(&root, true, Path::new(&path));
+    // Set up, with opencode on PATH: doctor installs the plugin and prints no note.
+    set_up_opencode(&root);
+    let output = doctor(&root, true, binary_dir());
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(!text.contains("opencode: note:"), "{text}");
@@ -1479,7 +1497,6 @@ fn doctor_skips_the_opencode_install_when_opencode_is_not_on_path() {
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");
     assert!(text.lines().any(|line| line == NOTE), "{text}");
-    assert!(!text.contains("plugin: skipped"), "{text}");
     assert_ne!(std::fs::read_to_string(&plugin).unwrap(), "stale");
 }
 
@@ -1645,7 +1662,8 @@ fn doctor_checks_the_claude_code_hooks_only_when_settings_name_adlc_next() {
         "{text}"
     );
     assert!(
-        line_with(&text, "claude-code-hooks:").contains("a person runs adlc-next enable"),
+        line_with(&text, "claude-code-hooks:")
+            .contains("a person runs adlc-next setup claude-code"),
         "{text}"
     );
     let settings = root.path.join(".claude/settings.json");

@@ -30,7 +30,7 @@ const guard = event === "pre-tool-use";
 // boundary without the core.
 const evalMode = !!process.env.ADLC_NEXT_EVAL;
 try {
-  // The core is ADLC_NEXT_BIN, else the absolute path that enable pinned beside this file, else
+  // The core is ADLC_NEXT_BIN, else the absolute path that setup pinned beside this file, else
   // adlc-next in an absolute PATH folder. A bare name is never run: Windows would look in the
   // working folder first, which the agent can write.
   const bin = process.env.ADLC_NEXT_BIN || pinned() || onPath();

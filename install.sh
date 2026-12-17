@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install or update adlc-next from source. An agent can run it: it never asks a question and needs no terminal.
+# Install or update adlc-next from source. An agent can run it: without a terminal it never asks a question.
 #
 #   curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | sh
 #
@@ -9,7 +9,10 @@
 #   Without one, it installs into the bin folder of CARGO_HOME (~/.cargo/bin).
 # - It never installs a build that is older than the installed core. The owner does that with adlc-next update in a
 #   terminal, or with /adlc-next-update.
-# - Then it runs adlc-next doctor. Run the script again to update.
+# - Then it runs adlc-next doctor, which updates the harnesses that are set up. Run the script again to update.
+# - When no harness is set up, it offers adlc-next setup. In a terminal, setup asks for each harness that it finds.
+#   Without a terminal, as in an agent's chat, it asks nothing: a next: line names the harnesses it found, so the
+#   agent asks the person in its own way and runs adlc-next setup with the chosen names.
 # - Each line for the reader starts with "adlc-next:". The last lines say what happened and what to do next.
 #
 # Safe to stop at any time:
@@ -311,13 +314,40 @@ report_restart() {
     else
       say "restart OpenCode: quit every opencode window, stop the OpenCode servers with: $linux_stop , then start OpenCode or OpenChamber again."
     fi
-  elif grep -q '^plugin: skipped ' "$log"; then
-    say "next: opencode is not on PATH, so doctor did not install the OpenCode plugin. Install OpenCode, or for the OpenChamber app run adlc-next enable --only opencode, then restart OpenCode or OpenChamber once."
+  elif grep -q '^claude-code-adapter: updated' "$log"; then
+    say "next: start a new Claude Code session, so that it loads the updated adlc-next hooks. Running sessions keep the old ones."
   elif grep -q '^plugin: disabled' "$log"; then
-    say "next: the adlc-next integration is disabled. Run adlc-next enable to turn it on, then restart OpenCode once."
+    say "next: the OpenCode integration is disabled. Run adlc-next setup opencode to turn it back on, then restart OpenCode once."
   else
     say "next: none. Running OpenCode sessions switch to the new core on their next adlc_next call, so no restart is needed."
   fi
+}
+
+# Whether doctor found no harness set up: no OpenCode plugin and no Claude Code adapter.
+nothing_set_up() {
+  grep -q '^plugin: not set up' "$1" && ! grep -q '^claude-code-adapter:' "$1"
+}
+
+# Offer adlc-next setup. A person in a terminal answers setup's own questions. An agent gets the harnesses that setup
+# found, and asks the person in whatever way its harness can.
+offer_setup() {
+  harnesses=$("$target" setup --detect </dev/null 2>/dev/null | tr -d ' \n' |
+    sed -n 's/.*"found":\[\([^]]*\)\].*/\1/p' | tr -d '"' | tr ',' ' ')
+  if [ -z "$harnesses" ]; then
+    say "next: no agent harness is set up, and none was found. Install OpenCode or Claude Code, then run adlc-next setup."
+    return
+  fi
+  names=$(printf '%s' "$harnesses" | sed 's/ /, /g')
+  if [ -t 1 ] && { : </dev/tty; } 2>/dev/null; then
+    say "setup: adlc-next works through an agent harness. Found: $names."
+    if "$target" setup </dev/tty; then
+      say "next: restart each harness that setup set up, as its lines above say."
+    else
+      say "next: setup did not finish. Fix what its last line says, then run adlc-next setup."
+    fi
+    return
+  fi
+  say "next: no agent harness is set up. Ask the person which of these to set up: $names. Then run adlc-next setup with the chosen names, for example: adlc-next setup $harnesses"
 }
 
 main() {
@@ -385,7 +415,11 @@ main() {
   else
     say "doctor: some checks are not OK yet. Fix each doctor line above that says missing, then run adlc-next doctor again."
   fi
-  report_restart "$work/doctor.log"
+  if nothing_set_up "$work/doctor.log"; then
+    offer_setup
+  else
+    report_restart "$work/doctor.log"
+  fi
   exit 0
 }
 

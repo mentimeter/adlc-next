@@ -30,14 +30,15 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 | `run-branch: warning:` | The current branch is under `adlc/`, and runs on this remote publish to the branch mirror there. `start` refuses on this branch. | See [a branch under adlc/](#a-branch-under-adlc). |
 | `git-history: warning:` | The clone is shallow, so `start` can fail to find the run base. | See [a shallow clone](#a-shallow-clone). |
 | `run-base: warning:` | The clone has a remote named `origin`, but no local ref of origin's default branch. `start` refuses here, because it cannot find the run base. | Run `git fetch origin`, then `git remote set-head origin --auto`. |
-| `plugin:` | The folder of the OpenCode plugin. | On `installed` or `updated, restart OpenCode once`, restart OpenCode. |
+| `plugin:` | The folder of the OpenCode plugin. | On `installed` or `updated, restart OpenCode once`, restart OpenCode. On `not set up` or `disabled`, run `adlc-next setup opencode` if you use OpenCode. |
+| `claude-code-adapter:` | Whether the Claude Code adapter files match this core. Doctor shows it only while Claude Code is set up. | On `updated`, start a new Claude Code session. |
 | `claude-code-hooks:` | Whether the Claude Code hooks are in place and can run. | On `not installed`, `missing` or `not active`, follow the printed fix. Then start a new Claude Code session. |
 | `harness:` | The harness whose shell runs doctor: `claude-code`, `opencode`, `openchamber` or `none detected`. | Nothing. |
-| `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next enable`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |
+| `claude-code-session:` | Whether the session-start hook recorded the Claude Code session that runs doctor. | On `missing`, start a new session after `adlc-next setup claude-code`. For a cloud session, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions). |
 | `claude-code-mcp:` | Whether Claude Code loads the `adlc-next` MCP server, which gives the agent the `adlc_next` tool. | On `missing` or `unsure`, follow the printed steps. For a cloud session, see [the tool in a cloud session](../adapters/claude-code/README.md#the-adlc_next-tool-in-a-cloud-session). |
 | `skill:`, `settings-skill:` | The installed skills. | Nothing. |
 | `opencode: warning:` | OpenCode reads a different config folder. | Unset the variable it names, then run doctor again. |
-| `opencode: note:` | `opencode` is not on `PATH`. Doctor did not install the plugin. | Install OpenCode and run doctor again, or ignore the line when you use only the command line. |
+| `opencode: note:` | OpenCode is set up, but `opencode` is not on `PATH`. | Install OpenCode, or ignore the line when you use only the OpenChamber app or the command line. |
 | `binary:` | The binary that this shell finds. | Check that it is the version you expect. `adlc-next --version` also names the branch and commit of a branch build. Run `adlc-next update` to change it. |
 | `plugin-binary:` | The binary path that the plugin is pinned to. | Nothing. |
 | `plugin-binary: warning:` | A plugin binary record names another binary than the one doctor pins. The two binaries can refuse each other's runs with `table-mismatch`. | Follow the printed fix, then restart the harness. |
@@ -92,8 +93,8 @@ every line. In a terminal, doctor groups the lines under headings and marks each
 
 ## OpenCode does not load the plugin
 
-- If you disabled the integration, run `adlc-next enable` and restart OpenCode. Doctor will not reinstall it while it
-  is disabled.
+- If OpenCode is not set up or you disabled it, run `adlc-next setup opencode` and restart OpenCode. Doctor does not
+  install it while it is off.
 - Doctor installs the plugin in one OpenCode config folder. A server that reads another folder does not see it.
 - Unset `OPENCODE_CONFIG_DIR`, or point it at the folder that doctor names.
 - Use an absolute `HOME` or `XDG_CONFIG_HOME`, without `..`. Then run `adlc-next doctor` again and restart OpenCode.

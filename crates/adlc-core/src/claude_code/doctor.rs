@@ -280,7 +280,7 @@ pub fn doctor_line(
         .collect();
     if mentioned.is_empty() {
         return Some(
-            "claude-code-hooks: not installed. Claude Code runs no adlc-next hook, so nothing is guarded there. Fix: a person runs adlc-next enable before the Claude Code session starts, then restarts the session".into(),
+            "claude-code-hooks: not installed. Claude Code runs no adlc-next hook, so nothing is guarded there. Fix: a person runs adlc-next setup claude-code before the Claude Code session starts, then restarts the session".into(),
         );
     }
     let where_ = mentioned

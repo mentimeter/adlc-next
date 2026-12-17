@@ -77,7 +77,7 @@ pub fn tool_call(tool: &str, input: &Value) -> (String, Value) {
 /// `stop`, `grant` and `update`, are not among them.
 pub const AGENT_VERBS: &[&str] = adlc_paths::shell::AGENT_VERBS;
 
-/// The name of the MCP server that `adlc-next enable` adds to Claude Code.
+/// The name of the MCP server that `adlc-next setup` adds to Claude Code.
 pub const MCP_SERVER: &str = "adlc-next";
 /// The one tool of the MCP server.
 pub const MCP_TOOL: &str = "adlc_next";

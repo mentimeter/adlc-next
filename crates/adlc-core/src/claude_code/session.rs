@@ -102,6 +102,16 @@ pub fn cli_harness(get: impl Fn(&str) -> Option<String>) -> Result<Option<CliHar
     }
 }
 
+/// Whether Claude Code started `session`: the session-start hook recorded it. A subagent's
+/// child session `<session_id>:<agent_id>` shares the record of `<session_id>`.
+pub fn started_by_claude_code(common_dir: &Path, session: &str) -> bool {
+    let base = super::activity::stamped_session(session);
+    matches!(
+        crate::launch_env::read_record(common_dir, base),
+        Ok(Some(_))
+    )
+}
+
 /// Claude Code sets this variable to `1` in the shell of every Bash tool call.
 pub const CLAUDE_CODE_ENV: &str = "CLAUDECODE";
 /// The id of the Claude Code session, which recent Claude Code versions set in the shell.
@@ -113,7 +123,7 @@ pub fn inside_claude_code(get: &dyn Fn(&str) -> Option<String>) -> bool {
 }
 
 /// What a person does when the session-start hook did not run in a session.
-pub const SESSION_START_FIX: &str = "a person runs adlc-next enable before the Claude Code session starts, then starts a new session; a running session does not load new hooks. In a cloud session, install adlc-next and run adlc-next enable --only claude-code in the environment's setup script. See adapters/claude-code/README.md, section Cloud sessions";
+pub const SESSION_START_FIX: &str = "a person runs adlc-next setup claude-code before the Claude Code session starts, then starts a new session; a running session does not load new hooks. In a cloud session, install adlc-next and run adlc-next setup claude-code in the environment's setup script. See adapters/claude-code/README.md, section Cloud sessions";
 
 /// Why the core does not know the harness, when Claude Code runs the shell but the
 /// session-start hook left no `ADLC_NEXT_HARNESS`. `None` outside Claude Code, or when the
@@ -263,7 +273,7 @@ pub fn model_line(
 const CLAUDE_REMOTE_ENV: &str = "CLAUDE_CODE_REMOTE";
 
 /// What a person does when a cloud session does not load the adapter's MCP server.
-pub const CLOUD_MCP_FIX: &str = "a person runs adlc-next enable --only claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions";
+pub const CLOUD_MCP_FIX: &str = "a person runs adlc-next setup claude-code --project in the repository, which adds the adlc-next entry of adapters/claude-code/mcp.json under mcpServers in .mcp.json at the repository root, commits .mcp.json, and starts a new session; until then the agent runs the agent verbs in the shell. See adapters/claude-code/README.md, section Cloud sessions";
 
 /// Whether the shell is a Claude Code cloud session: Claude Code runs it, and
 /// `CLAUDE_CODE_REMOTE` is `true`. The agent can set both variables, so the answer only
@@ -388,7 +398,7 @@ pub fn mcp_line(
             cloud_load_hint()
         ),
         (false, false) if inside => format!(
-            "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in {}, so the agent gets no {MCP_TOOL} tool and runs the agent verbs in the shell. Fix: a person runs adlc-next enable, then starts a new Claude Code session",
+            "claude-code-mcp: missing: no MCP server `{MCP_SERVER}` in {}, so the agent gets no {MCP_TOOL} tool and runs the agent verbs in the shell. Fix: a person runs adlc-next setup claude-code, then starts a new Claude Code session",
             user.0.display()
         ),
         (false, false) => return None,

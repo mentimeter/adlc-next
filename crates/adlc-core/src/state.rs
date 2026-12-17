@@ -527,6 +527,10 @@ pub struct RunState {
     pub capabilities: BTreeMap<String, bool>,
     #[serde(default)]
     pub harness: Option<Value>,
+    /// The harness that started the run: `claude-code` or `opencode`. Older run files have
+    /// none, and the dashboard treats those as OpenCode runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_name: Option<String>,
     /// Whether the reported provider-prefix base matched the gateway at report time.
     #[serde(default)]
     pub harness_base_gateway: bool,
@@ -1872,6 +1876,7 @@ mod tests {
             planning_questions: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             harness: None,
+            harness_name: None,
             harness_base_gateway: false,
             nudges: BTreeMap::new(),
             ended_turns: BTreeMap::new(),

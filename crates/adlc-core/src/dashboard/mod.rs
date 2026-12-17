@@ -1,4 +1,5 @@
 //! Read-only snapshots of local runs across registered repositories.
+pub mod claude_code;
 pub mod derive;
 pub mod keys;
 pub mod live;
@@ -137,6 +138,9 @@ pub struct Row {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutant_leftover: Option<Value>,
     pub handover: Option<String>,
+    /// The harness that started the run: `claude-code` or `opencode`. A run file from an
+    /// older core names none, so a run with no session-start record counts as OpenCode.
+    pub harness: Option<&'static str>,
     pub session: Session,
     #[serde(serialize_with = "lossy_optional_path")]
     pub folder: Option<PathBuf>,
@@ -170,13 +174,20 @@ pub struct Question {
     pub id: String,
     pub text: String,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct Session {
     pub holder: String,
     pub open: String,
     pub gone: Option<bool>,
     pub busy: Option<bool>,
     pub cost: Option<f64>,
+    /// The session name. Claude Code sessions only: the live view gets OpenCode names from
+    /// the OpenCode server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// The input, cache and output tokens of the session. Claude Code sessions only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Open {
@@ -481,11 +492,46 @@ pub(crate) fn row(
         }
         open_session = parent;
     }
+    let claude = match st.harness_name.as_deref() {
+        Some(crate::claude_code::HARNESS) => true,
+        Some(_) => false,
+        None => crate::claude_code::started_by_claude_code(&repo.common_dir, &st.session),
+    };
+    let mut session = Session {
+        holder: st.session.clone(),
+        open: open_session.clone(),
+        ..Session::default()
+    };
+    let mut remote = false;
+    if claude {
+        // A subagent's child session belongs to the Claude Code session that runs it.
+        open_session = claude_code::session(&open_session).to_string();
+        session.open = open_session.clone();
+        if follow_sessions {
+            let info = claude_code::load(&repo.common_dir, &open_session, now);
+            remote = info.remote;
+            session.gone = info.gone;
+            session.busy = info.busy;
+            session.cost = info.summary.cost;
+            session.title = info.summary.title;
+            session.tokens = info.summary.tokens;
+        }
+    }
+    // A Claude Code cloud session runs in a container that this computer cannot open.
     let open = folder
         .as_ref()
-        .filter(|_| !open_session.is_empty())
+        .filter(|_| !open_session.is_empty() && !remote)
+        .filter(|_| !claude || claude_code::plain(&open_session))
         .map(|cwd| Open {
-            command: vec!["opencode".into(), "--session".into(), open_session.clone()],
+            command: if claude {
+                vec![
+                    claude_code::PROGRAM.into(),
+                    claude_code::RESUME_FLAG.into(),
+                    open_session.clone(),
+                ]
+            } else {
+                vec!["opencode".into(), "--session".into(), open_session.clone()]
+            },
             cwd: cwd.clone(),
         });
     Some(Row {
@@ -533,13 +579,12 @@ pub(crate) fn row(
             .then(|| crate::done_running::running_check(dir, now))
             .flatten(),
         mutant_leftover: crate::mutant_leftover::status_in(worktrees, st, dir),
-        session: Session {
-            holder: st.session.clone(),
-            open: open_session,
-            gone: None,
-            busy: None,
-            cost: None,
-        },
+        harness: Some(if claude {
+            crate::claude_code::HARNESS
+        } else {
+            "opencode"
+        }),
+        session,
         folder,
         open,
         branch_url: None,
@@ -575,13 +620,8 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         running_check: None,
         mutant_leftover: None,
         handover: None,
-        session: Session {
-            holder: String::new(),
-            open: String::new(),
-            gone: None,
-            busy: None,
-            cost: None,
-        },
+        harness: None,
+        session: Session::default(),
         folder: None,
         open: None,
         branch_url: None,
@@ -643,8 +683,8 @@ pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
     result
 }
 
-/// Fill `session.cost`, `gone` and `busy` when a compatible OpenCode server runs; otherwise
-/// leave them null.
+/// Fill `session.cost`, `gone` and `busy` of OpenCode runs when a compatible OpenCode server
+/// runs; otherwise leave them null. Claude Code runs get them from their own files.
 pub fn enrich_from_opencode(view: &mut Dashboard) {
     if let Some(infos) = opencode::load(&opencode::session_ids(&view.runs)) {
         opencode::apply(&mut view.runs, &infos);

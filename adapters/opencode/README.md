@@ -7,8 +7,10 @@ To install it and make a first change, follow [getting started](../../docs/getti
 
 ## Install
 
-`adlc-next doctor` installs the plugin and its skills in your OpenCode config folder. `adlc-next update` runs doctor
-after it replaces the binary. Both respect a disabled integration. See
+`adlc-next setup opencode` installs the plugin and its skills in your OpenCode config folder, and records OpenCode as
+set up. A bare `adlc-next setup` finds OpenCode and asks. From then on, `adlc-next doctor` keeps the files current,
+and `adlc-next update` runs doctor after it replaces the binary. Neither sets up OpenCode, and both leave it alone
+after `adlc-next disable`. See
 [disable or uninstall](../../docs/getting-started.md#disable-or-uninstall).
 
 | File | Installed at |

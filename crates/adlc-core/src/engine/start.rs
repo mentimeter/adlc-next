@@ -240,6 +240,16 @@ fn failed_start_refs_note(
 /// a new id is minted. An id whose code a change folder in `top` or an existing
 /// run in `common_dir` already uses is skipped too, so each run folder belongs
 /// to one run (contract §2, "Run folders").
+/// The harness that starts a run for `session`. A Claude Code session has a session-start
+/// record. Any other harness report comes from the OpenCode adapter. A start with no report names no harness.
+fn harness_name(common_dir: &Path, session: &str, reported: bool) -> Option<String> {
+    if crate::claude_code::started_by_claude_code(common_dir, session) {
+        Some(crate::claude_code::HARNESS.to_string())
+    } else {
+        reported.then(|| "opencode".to_string())
+    }
+}
+
 fn new_run_dir(common_dir: &Path, top: &Path) -> Result<(String, PathBuf), Refusal> {
     let runs = state::runs_dir(common_dir);
     std::fs::create_dir_all(&runs).map_err(|e| state_io(&runs, &e))?;
@@ -989,6 +999,7 @@ impl Engine {
                 asked: BTreeMap::new(),
                 planning_questions: BTreeMap::new(),
                 capabilities,
+                harness_name: harness_name(&repo.common_dir, session, harness.is_some()),
                 harness,
                 harness_base_gateway,
                 nudges: BTreeMap::new(),

@@ -360,6 +360,9 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec
     if !session.trim().is_empty() {
         place.extend(item("Session", &session, None, cols, style));
     }
+    if let Some(tokens) = row.session.tokens {
+        place.extend(item("Tokens", &tokens_text(tokens), None, cols, style));
+    }
     // Sections in the order they are shown, and how soon each gives way.
     let mut sections: Vec<(&str, Vec<String>, usize)> = vec![
         ("Questions", questions, 2),
@@ -408,6 +411,19 @@ fn expanded_lines(row: &Row, cols: usize, style: Style, max_lines: usize) -> Vec
         lines.extend(content);
     }
     lines
+}
+
+/// A token count with thousands grouped, such as `1,234,567`.
+pub fn tokens_text(tokens: u64) -> String {
+    let digits = tokens.to_string();
+    let mut out = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {

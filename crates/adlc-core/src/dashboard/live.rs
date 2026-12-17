@@ -19,8 +19,14 @@ fn checked_open(row: &Row) -> Option<(&Open, &str)> {
     let [program, flag, session] = open.command.as_slice() else {
         return None;
     };
-    if program != "opencode"
-        || flag != "--session"
+    let known = match program.as_str() {
+        "opencode" => flag == "--session",
+        super::claude_code::PROGRAM => {
+            flag == super::claude_code::RESUME_FLAG && super::claude_code::plain(session)
+        }
+        _ => false,
+    };
+    if !known
         || session.is_empty()
         || session.starts_with('-')
         || session.len() > 512
@@ -73,8 +79,14 @@ pub fn open_session(row: &Row) -> io::Result<std::process::ExitStatus> {
             "No valid session command is available. Check the run's session and worktree.",
         )
     })?;
-    std::process::Command::new("opencode")
-        .arg("--session")
+    // The program and its flag are fixed strings. Only the checked session id comes from the row.
+    let (program, flag) = if open.command[0] == super::claude_code::PROGRAM {
+        (super::claude_code::PROGRAM, super::claude_code::RESUME_FLAG)
+    } else {
+        ("opencode", "--session")
+    };
+    std::process::Command::new(program)
+        .arg(flag)
         .arg(session)
         .current_dir(&open.cwd)
         .status()
@@ -337,11 +349,16 @@ mod unix {
     }
 
     fn open(row: &Row) -> String {
+        let harness = if row.harness == Some(crate::claude_code::HARNESS) {
+            "Claude Code"
+        } else {
+            "OpenCode"
+        };
         match open_session(row) {
             Ok(status) if status.success() => "Session closed.".into(),
-            Ok(status) => format!("Session exited with {status}. Check OpenCode and try again."),
+            Ok(status) => format!("Session exited with {status}. Check {harness} and try again."),
             Err(error) => format!(
-                "Cannot open session: {error}. Check OpenCode and the worktree, then try again."
+                "Cannot open session: {error}. Check {harness} and the worktree, then try again."
             ),
         }
     }

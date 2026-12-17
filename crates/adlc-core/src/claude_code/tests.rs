@@ -808,7 +808,10 @@ fn doctor_names_missing_claude_code_hooks_only_when_adlc_next_is_configured() {
             line.starts_with("claude-code-hooks: not installed."),
             "{line}"
         );
-        assert!(line.contains("a person runs adlc-next enable"), "{line}");
+        assert!(
+            line.contains("a person runs adlc-next setup claude-code"),
+            "{line}"
+        );
     };
     not_installed(doctor_line(&[(path.clone(), None)], &synthetic_var, &any));
     not_installed(doctor_for("{\"hooks\":{}}"));

@@ -77,9 +77,12 @@ impl View {
         self.titles = titles;
     }
 
-    /// The session name of `row`, when the OpenCode server gave one.
-    pub fn title(&self, row: &Row) -> Option<&str> {
-        self.titles.get(&row.session.open).map(String::as_str)
+    /// The session name of `row`, when the OpenCode server or the Claude Code transcript gave one.
+    pub fn title<'a>(&'a self, row: &'a Row) -> Option<&'a str> {
+        self.titles
+            .get(&row.session.open)
+            .or(row.session.title.as_ref())
+            .map(String::as_str)
     }
 
     pub fn is_expanded(&self, row: &Row) -> bool {

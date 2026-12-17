@@ -93,6 +93,7 @@ pub fn record_from_env(
             project: Some(project),
             transcript: transcript
                 .filter(|path| crate::claude_code::transcript::check_path(path, session).is_ok()),
+            remote: crate::claude_code::remote(&|name| std::env::var(name).ok()),
         },
     )
 }
@@ -126,6 +127,9 @@ pub struct Launch<'a> {
     /// The session's transcript, which Claude Code names in the hook input. `start` and
     /// `next` read the session model from it ([`crate::claude_code::transcript`]).
     pub transcript: Option<&'a Path>,
+    /// Whether the session runs in a Claude Code cloud container
+    /// ([`crate::claude_code::remote`]). The dashboard offers no open command for it.
+    pub remote: bool,
 }
 
 /// Records what the session-start hook of `session` saw. A later record replaces an
@@ -142,6 +146,7 @@ pub fn record(common_dir: &Path, session: &str, launch: &Launch<'_>) -> std::io:
         "harness": crate::claude_code::HARNESS,
         "project": launch.project.and_then(Path::to_str),
         "transcript": launch.transcript.and_then(Path::to_str),
+        "remote": launch.remote,
     });
     let path = record_file(common_dir, session);
     adlc_evidence::write_atomic(&path, body.to_string().as_bytes())
@@ -170,7 +175,7 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
     };
     // A record from an older core has no `routes`. It still holds the grant and eval digests.
     let routes_ok = record.get("routes").is_none_or(crate::routes::valid);
-    // A record from an older core has no `harness`, `project` or `transcript`.
+    // A record from an older core has no `harness`, `project`, `transcript` or `remote`.
     let text_ok = |key: &str| record[key].is_null() || record[key].is_string();
     if record["schema"] != SCHEMA
         || !field_ok("grant")
@@ -179,6 +184,7 @@ pub(crate) fn read_record(common_dir: &Path, session: &str) -> Result<Option<Val
         || !text_ok("harness")
         || !text_ok("project")
         || !text_ok("transcript")
+        || !(record["remote"].is_null() || record["remote"].is_boolean())
     {
         return Err(format!("{} is not a session-start record", path.display()));
     }
@@ -342,6 +348,20 @@ pub(crate) fn recorded_transcript(common_dir: &Path, session: &str) -> Result<Pa
                 format!("the session-start record of session `{session}` names no transcript")
             }),
     }
+}
+
+/// Whether the session-start hook of `session` recorded a Claude Code cloud session.
+pub(crate) fn recorded_remote(common_dir: &Path, session: &str) -> bool {
+    read_record(common_dir, session)
+        .ok()
+        .flatten()
+        .is_some_and(|record| record["remote"] == true)
+}
+
+/// Where the hooks of `session` stamp its last tool call and its last turn end
+/// ([`crate::claude_code::activity`]). It is beside the session-start record.
+pub(crate) fn activity_file(common_dir: &Path, session: &str) -> PathBuf {
+    record_file(common_dir, session).with_extension("activity.json")
 }
 
 /// The shell environment file that the session-start hook of `session` recorded.
@@ -1165,6 +1185,7 @@ mod tests {
             routes: Default::default(),
             project: None,
             transcript: None,
+            remote: false,
         }
     }
 

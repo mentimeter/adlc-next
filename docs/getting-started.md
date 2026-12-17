@@ -44,7 +44,9 @@ What the script does:
 - It builds the newest commit of `main`. The first build takes 3 to 5 minutes.
 - To build another branch, a tag or a commit, set `ADLC_REF`, for example
   `curl -fsSL https://raw.githubusercontent.com/mentimeter/adlc-next/main/install.sh | ADLC_REF=<commit> sh`.
-- It never asks a question, so an agent can run it without a terminal.
+- Without a terminal it never asks a question, so an agent can run it.
+- At the end, when no harness is set up, it offers `adlc-next setup`. In a terminal, setup asks which harnesses to set
+  up. An agent gets a `next:` line with the harnesses that setup found, and asks you in its own way.
 - It never installs Rust. When git, cargo or rustc is missing or too old, it prints the command that installs it, and
   stops.
 - It replaces the `adlc-next` that `PATH` finds. Without one, it installs into `~/.cargo/bin`. When that folder is not
@@ -79,8 +81,8 @@ chat sessions, so do it yourself, not through the agent. The script prints the r
 - **OpenCode in a terminal.** Quit `opencode`, then start it again.
 - **OpenChamber.** Stop the app and its background server. The server keeps running after a normal quit. On macOS,
   the script prints one command that quits the app, stops the servers and opens the app again.
-- **OpenChamber without `opencode` on `PATH`.** Doctor then skips the plugin. Run
-  `adlc-next enable --only opencode`, then restart OpenChamber.
+- **OpenChamber without `opencode` on `PATH`.** Setup finds OpenCode by its config folder. If it does not, run
+  `adlc-next setup opencode`, then restart OpenChamber.
 
 <details>
 <summary>Download a release instead</summary>
@@ -226,21 +228,24 @@ Claude Code. Set it in a safe way, for example from your password manager. Do no
 > An app that you start from the Dock or a launcher may not see your shell profile.
 > Start OpenCode or Claude Code from a terminal where the key is set.
 
-## 3. Connect the harness and run doctor
+## 3. Set up your harness and run doctor
 
-**OpenCode.** Doctor installs the OpenCode plugin. The install script runs doctor once for you. Go on to
-[run doctor](#run-doctor) in your repository.
-
-**Claude Code.** Claude Code loads hooks only when a session starts. So install them in a terminal, before you start
-the session:
+`adlc-next setup` connects the core to your agent harnesses. The install script offers it when no harness is set up.
 
 ```sh
-adlc-next enable --only claude-code
+adlc-next setup                       # finds OpenCode and Claude Code, and asks for each one
+adlc-next setup claude-code opencode  # sets up the named harnesses, without asking
+adlc-next setup --detect              # prints what setup finds, and changes nothing
 ```
 
-This installs the hooks, the `/adlc-next` command and the `adlc_next` MCP tool. `adlc-next enable` without `--only`
-installs the OpenCode plugin too. Then start a new Claude Code session in your repository. For a cloud session, which
-you cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
+- **OpenCode.** Setup installs the plugin and its skills. Restart OpenCode once.
+- **Claude Code.** Setup installs the hooks, the `/adlc-next` command, the `adlc_next` MCP tool, and the
+  `adlc-next-report-issue` and `adlc-next-user-config` skills. Claude Code loads hooks only when a session starts,
+  so run setup in a terminal before you start the session. For a cloud session, which you cannot restart, see
+  [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
+
+Setup records each harness in your personal settings file. Doctor and `adlc-next update` then keep exactly those
+harnesses current. `setup` sets up the machine; `adlc-next init` sets up a repository.
 
 ### Run doctor
 
@@ -250,8 +255,8 @@ In your repository, run:
 adlc-next doctor
 ```
 
-Doctor installs or updates the OpenCode plugin and its skills, unless you disabled the integration. It also installs
-Tab completion for your shell: zsh, bash or fish. Then it checks your machine.
+Doctor updates the adapters of the harnesses that you set up, and only those. It also installs Tab completion for
+your shell: zsh, bash or fish. Then it checks your machine.
 
 - Run doctor a second time. A healthy install ends with `OK`.
 - Read every line. A missing prerequisite or pack tool prints `missing` and a fix, but doctor still exits with zero.
@@ -414,19 +419,17 @@ See [how it works](how-it-works.md#the-pull-request-gate) for what it checks.
 
 ## Disable or uninstall
 
-Run `adlc-next disable` to remove the OpenCode plugin and the `adlc-next-report-issue` and `adlc-next-user-config`
-skills, and the Claude Code hooks, command and MCP server. It records that the integration is disabled; your settings
-and run data stay. Disabling is not `stop` and does not stop an existing run. Doctor and update leave the integration
-disabled. Run `adlc-next enable` to reinstall it, or `adlc-next enable --only claude-code` or `--only opencode` for one
-harness.
+Run `adlc-next disable` to remove the adapters of every harness that is set up, or `adlc-next disable claude-code` or
+`opencode` for one. It records them as off; your settings and run data stay. Disabling is not `stop` and does not stop
+an existing run. Doctor and update leave a harness that is off alone. Run `adlc-next setup` to turn it back on.
 
-Run `adlc-next uninstall` to remove the integration and disabled marker. Your settings and run data stay. On a terminal,
+Run `adlc-next uninstall` to remove every adapter and the harness record. Your settings and run data stay. On a terminal,
 it asks whether to remove the binary: enter `y` or `yes` to remove it. The default is no.
 
 Without a terminal, uninstall keeps the binary. For a package-managed binary, it uses the package manager when safe,
 or gives removal instructions instead. These commands preserve unrelated files.
 
-Restart OpenCode, and start a new Claude Code session, after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
+Restart OpenCode, and start a new Claude Code session, after setup, disable or uninstall. Existing sessions may continue with the loaded integration
 until the restart. If OpenCode reads a different config folder from doctor's install folder, align the folders first.
 
 ## Useful commands
