@@ -38,22 +38,16 @@ fn repo_with_runs(label: &str) -> (adlc_conformance::fixture::Scratch, String) {
     state["questions"] =
         json!([{"id": "D1", "text": "Keep the old export?", "options": ["retry", "stop"]}]);
     std::fs::write(&state_path, serde_json::to_vec(&state).unwrap()).unwrap();
-    let mut made = 0;
-    for n in 0..30 {
-        if made == 20 {
-            break;
-        }
-        let id = format!("{}{n:02}", &run[..run.len() - 2]);
-        if id == run {
-            continue;
-        }
+    // The other runs have a zero time part, so they are older than the branch run whatever
+    // its random end is. Completion lists the newest run first.
+    for n in 0..20 {
+        let id = format!("T-{}{n:02}", "0".repeat(24));
         let dir = runs.join(&id);
         std::fs::create_dir_all(&dir).unwrap();
         let mut copy = state.clone();
         copy["run"] = json!(id);
         copy["branch"] = json!(format!("other-{n}"));
         std::fs::write(dir.join("state.json"), serde_json::to_vec(&copy).unwrap()).unwrap();
-        made += 1;
     }
     (repo, run)
 }
