@@ -79,9 +79,14 @@ pub fn open_session(row: &Row) -> io::Result<std::process::ExitStatus> {
             "No valid session command is available. Check the run's session and worktree.",
         )
     })?;
-    // `checked_open` allows only a known program and flag.
-    std::process::Command::new(&open.command[0])
-        .arg(&open.command[1])
+    // The program and its flag are fixed strings. Only the checked session id comes from the row.
+    let (program, flag) = if open.command[0] == super::claude_code::PROGRAM {
+        (super::claude_code::PROGRAM, super::claude_code::RESUME_FLAG)
+    } else {
+        ("opencode", "--session")
+    };
+    std::process::Command::new(program)
+        .arg(flag)
         .arg(session)
         .current_dir(&open.cwd)
         .status()
