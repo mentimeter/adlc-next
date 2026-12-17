@@ -3,7 +3,7 @@ use crate::support;
 use adlc_conformance::test_paths::fixture_path;
 use adlc_core::{
     dashboard::{
-        Dashboard, Group, Hidden, Open, Progress, Row, Session, State, Step, Times,
+        Dashboard, Group, Hidden, Open, Progress, Question, Row, Session, State, Step, Times,
         keys::{Decoder, Key},
         live,
         render::Style,
@@ -58,6 +58,7 @@ fn row(n: usize, state: State) -> Row {
             ],
             cwd: PathBuf::from("/example"),
         }),
+        branch_url: None,
     }
 }
 fn snapshot(rows: Vec<Row>) -> Dashboard {
@@ -291,41 +292,42 @@ fn realigned_percentages_keep_each_wrapped_request_line() {
     let selected: Vec<_> = drawn
         .lines()
         .skip(first)
-        .take(3)
+        .take(4)
         .map(|l| visible(l).0)
         .collect();
-    assert_eq!(selected.len(), 3, "{drawn}");
+    assert_eq!(selected.len(), 4, "{drawn}");
     assert!(
         selected[0].contains("topic/12") && selected[0].contains("10%"),
         "{drawn}"
     );
-    for line in &selected[1..] {
+    assert_eq!(selected[1], "    Request", "{drawn}");
+    for line in &selected[2..] {
         assert!(!line.contains("topic/12") && !line.contains('%'), "{drawn}");
         assert!(
-            line.starts_with("  ") && line.trim_start().starts_with(|c: char| c.is_alphanumeric()),
+            line.starts_with("      ")
+                && line.trim_start().starts_with(|c: char| c.is_alphanumeric()),
             "{drawn}"
         );
     }
     assert!(
-        selected[1].starts_with("  Request 12 with words"),
+        selected[2].starts_with("      Request 12 with words"),
         "{drawn}"
     );
-    // Every visible row is whole: its first line, then its two request lines.
+    // Every visible row is whole: its first line, then its Request section, and
+    // no expanded line without its row above it.
     for (i, line) in shown.iter().enumerate() {
-        let part = line.starts_with("  Request")
-            || (line.starts_with("  ") && line.contains("wrap over lines"));
         if line.contains("topic/") {
-            assert!(shown[i + 1].starts_with("  Request"), "{drawn}");
-            assert!(
-                shown[i + 2].starts_with("  ") && !shown[i + 2].contains("topic/"),
-                "{drawn}"
-            );
-        } else if part {
+            assert_eq!(shown[i + 1], "    Request", "{drawn}");
+            assert!(shown[i + 2].starts_with("      Request"), "{drawn}");
+        } else if line.starts_with("    ") && !line.contains("Repo") {
             let row = shown[..i]
                 .iter()
                 .rposition(|l| l.contains("topic/"))
                 .expect("row line");
-            assert!(i - row <= 2, "orphan request line: {drawn}");
+            assert!(
+                shown[row + 1..i].iter().all(|l| l.starts_with("    ")),
+                "orphan expanded line: {drawn}"
+            );
         }
     }
 }
@@ -595,7 +597,10 @@ fn footer_ends_with_prompt_and_keys_without_a_timestamp() {
     view.message = "Example result".into();
     let screen = view.draw(120, 30, style);
     let lines: Vec<_> = screen.split("\r\n").collect();
-    assert_eq!(lines[lines.len() - 2], "Example result");
+    // A shown prompt has a blank line above and below it.
+    assert_eq!(lines[lines.len() - 4], "");
+    assert_eq!(lines[lines.len() - 3], "Example result");
+    assert_eq!(lines[lines.len() - 2], "");
     assert_eq!(
         lines[lines.len() - 1],
         "12 runs | o open | w wait | / find | a all | x stop | q quit"
@@ -663,9 +668,11 @@ fn stop_asks_below_the_table_and_names_the_selected_run() {
     let screen = view.draw(100, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
     assert!(
-        lines[lines.len() - 2].starts_with("Stop #2 in example on topic/2? y/n:"),
+        lines[lines.len() - 3].starts_with("Stop #2 in example on topic/2? y/n:"),
         "{screen:?}"
     );
+    assert_eq!(lines[lines.len() - 2], "", "{screen:?}");
+    assert_eq!(lines[lines.len() - 4], "", "{screen:?}");
     type_text(&mut view, "y");
     assert!(matches!(view.handle(Key::Enter), Action::Stop(r) if r.n == 2));
     assert_eq!(view.dashboard.runs.len(), 12);
@@ -929,7 +936,7 @@ fn every_group_repeats_the_column_header_with_dim_headers_and_bold_titles() {
         screen.contains("\x1b[1mWaiting for you (1)\x1b[0m"),
         "{screen:?}"
     );
-    assert!(screen.contains("\x1b[2mRepo\x1b[0m"), "{screen:?}");
+    assert!(screen.contains("\x1b[2mRepository\x1b[0m"), "{screen:?}");
     assert!(!screen.contains("\x1b[1mRepo"), "{screen:?}");
 }
 
@@ -1133,8 +1140,9 @@ fn selection_highlights_only_the_caret_for_collapsed_and_expanded_rows() {
                 "{screen:?}"
             );
             if expanded {
-                assert!(lines[selected + 1].contains("Request 1"), "{screen:?}");
-                assert!(!lines[selected + 1].contains("\x1b[7m"), "{screen:?}");
+                assert_eq!(lines[selected + 1], "    Request", "{screen:?}");
+                assert!(lines[selected + 2].contains("Request 1"), "{screen:?}");
+                assert!(!lines[selected + 2].contains("\x1b[7m"), "{screen:?}");
             }
         }
     }
@@ -1206,7 +1214,7 @@ fn open_key_opens_expanded_or_not_and_enter_expands_first() {
 }
 
 #[test]
-fn expanded_content_shows_the_full_request_and_a_linked_folder() {
+fn expanded_content_shows_sections_with_the_request_progress_and_linked_places() {
     let mut first = row(1, State::Working);
     first.request = format!(
         "Fix the thing in {} and see https://example.test/a/very/long/path/{}",
@@ -1215,17 +1223,31 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
     );
     let folder = fixture_path("/work/tree with space");
     first.folder = Some(PathBuf::from(&folder));
-    let mut view = View::new(snapshot(vec![first]), false);
+    first.steps = vec!["build".into(); 10];
+    first.step = Some(Step {
+        index: 2,
+        label: "P4 (Build)".into(),
+        id: "build".into(),
+    });
+    first.progress = Progress { done: 2, total: 10 };
+    first.questions = vec![Question {
+        id: "handover-1".into(),
+        text: "Retry\nor stop?".into(),
+    }];
+    let branch = "https://github.com/acme/widgets/tree/topic/1";
+    first.branch_url = Some(branch.into());
+    let mut view = View::new(snapshot(vec![first.clone()]), false);
     // Collapsed, the Session column shows the start of the request, cut.
-    let screen = view.draw(60, 20, plain_style());
+    let screen = view.draw(80, 30, plain_style());
     assert!(!screen.contains("https://"), "{screen:?}");
-    assert!(screen.contains("Fix th~"), "{screen:?}");
+    assert!(screen.contains("Fix the t~"), "{screen:?}");
     view.handle(Key::Enter);
-    let screen = view.draw(60, 20, plain_style());
+    let screen = view.draw(80, 30, plain_style());
     let lines: Vec<_> = screen.split("\r\n").collect();
     let start = lines.iter().position(|l| l.contains("topic/1")).unwrap();
+    assert_eq!(lines[start + 1], "    Request", "{screen:?}");
     assert!(
-        lines[start + 1].starts_with("  Fix the thing in /tmp/a b/file.md"),
+        lines[start + 2].starts_with("      Fix the thing in /tmp/a b/file.md"),
         "{screen:?}"
     );
     let joined: String = lines[start + 1..]
@@ -1235,44 +1257,93 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         .join("\n");
     assert!(joined.contains(&"x".repeat(20)), "{screen:?}");
     assert!(!joined.contains('~'), "{screen:?}");
-    assert!(joined.contains(&format!("\n  - {folder}")), "{screen:?}");
+    for expected in [
+        "\n    Questions\n      - Retry or stop?\n",
+        "\n    Progress\n      - Step    P4 (Build) | build | step 3 of 10\n      - Started ",
+        &format!("\n    Where\n      - Folder  {folder}\n"),
+        &format!("\n      - Branch  {branch}\n      - Session session-1"),
+    ] {
+        assert!(joined.contains(expected), "{expected:?}: {screen:?}");
+    }
+    // Sections keep their order.
+    let at = |title: &str| joined.find(&format!("\n    {title}\n")).unwrap();
+    assert!(at("Questions") < at("Progress") && at("Progress") < at("Where"));
 
-    // On a capable terminal the folder is a file link and URLs stay linked.
+    // On a capable terminal the folder is a file link, the branch links its
+    // GitHub page and URLs in the request stay linked.
     let style = Style {
         cursor_moves: true,
         ..plain_style()
     };
-    let screen = view.draw(60, 20, style);
+    let screen = view.draw(80, 30, style);
     // On Windows, the drive is the first segment of the URL's path: `file:///C:/work/…`.
     let url = format!(
         "file://{}{}",
         if cfg!(windows) { "/" } else { "" },
         fixture_path("/work/tree%20with%20space")
     );
-    assert!(
-        screen.contains(&format!("\x1b]8;;{url}\x1b\\{folder}")),
-        "{screen:?}"
-    );
-    assert!(
-        screen.contains("\x1b]8;;https://example.test/a/very"),
-        "{screen:?}"
-    );
+    for expected in [
+        format!("\x1b]8;;{url}\x1b\\{folder}"),
+        "\x1b]8;;https://example.test/a/very".into(),
+        format!("\x1b]8;;{branch}\x1b\\{branch}\x1b]8;;\x1b\\"),
+        // The row's own Branch cell links the same page.
+        format!("\x1b]8;;{branch}\x1b\\topic/1\x1b]8;;\x1b\\"),
+    ] {
+        assert!(screen.contains(&expected), "{expected:?}: {screen:?}");
+    }
     let emoji = Style {
         emoji: true,
         ..style
     };
-    let screen = view.draw(60, 20, emoji);
+    let screen = view.draw(80, 30, emoji);
     assert!(
-        screen.contains("\n  Fix the thing in /tmp/a b/file.md"),
+        screen.contains("\n      Fix the thing in /tmp/a b/file.md"),
         "{screen:?}"
     );
     assert!(
-        screen.contains(&format!("\n  ◦ \x1b]8;;{url}")),
+        screen.contains(&format!("\n      ◦ Folder  \x1b]8;;{url}")),
         "{screen:?}"
     );
     assert!(!screen.contains("\n• "), "{screen:?}");
+    // Without a GitHub origin, neither the cell nor the section has a branch link.
+    let mut view = View::new(
+        snapshot(vec![Row {
+            branch_url: None,
+            ..first.clone()
+        }]),
+        false,
+    );
+    view.handle(Key::Right);
+    let screen = view.draw(80, 30, style);
+    assert!(!screen.contains("github.com"), "{screen:?}");
+    assert!(!screen.contains("Branch  "), "{screen:?}");
 
-    // A run without a folder has no folder bullet.
+    // When lines run short, Progress gives way first, then Questions, then
+    // Where. Request always keeps its title and a line.
+    let short = Row {
+        request: "Short".into(),
+        ..first.clone()
+    };
+    let mut view = View::new(snapshot(vec![short]), false);
+    view.handle(Key::Right);
+    // The row's group title, header and line, plus two control lines, take five.
+    for (lines, shown) in [
+        (11, ["Request", "Questions", "Progress", "Where"].as_slice()),
+        (9, &["Request", "Questions", "Where"]),
+        (6, &["Request", "Where"]),
+        (5, &["Request"]),
+    ] {
+        let screen = view.draw(80, lines + 5, plain_style());
+        let titles: Vec<_> = screen
+            .split("\r\n")
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with(' ') && !line.contains("Repo"))
+            .collect();
+        assert_eq!(titles, shown, "{lines}: {screen:?}");
+        assert!(screen.contains("\n      Short\r\n"), "{lines}: {screen:?}");
+    }
+
+    // A run without a folder has no folder item.
     let mut view = View::new(
         snapshot(vec![Row {
             folder: None,
@@ -1281,9 +1352,9 @@ fn expanded_content_shows_the_full_request_and_a_linked_folder() {
         false,
     );
     view.handle(Key::Right);
-    let screen = view.draw(60, 20, plain_style());
-    assert!(screen.contains("  Request 1"), "{screen:?}");
-    assert!(!screen.contains("  - "), "{screen:?}");
+    let screen = view.draw(80, 20, plain_style());
+    assert!(screen.contains("      Request 1"), "{screen:?}");
+    assert!(!screen.contains("Folder"), "{screen:?}");
 }
 
 #[test]

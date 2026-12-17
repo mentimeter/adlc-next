@@ -76,7 +76,8 @@ fn snapshot() -> Dashboard {
                     total,
                 },
                 times: Times {
-                    started: 1,
+                    // Unknown, so the Started at cell is `--` in every time zone.
+                    started: 0,
                     last_event: NOW - 60_000,
                     step_since: NOW - 60_000,
                     waiting_since: None,
@@ -97,6 +98,7 @@ fn snapshot() -> Dashboard {
                 },
                 folder: None,
                 open: None,
+                branch_url: None,
             }
         })
         .collect();
@@ -240,8 +242,8 @@ fn progress_and_phase_start_at_same_columns() {
                 if line.ends_with("1m") || line.ends_with("--") {
                     let clock =
                         width::display_width(line.trim_end_matches("1m").trim_end_matches("--"));
-                    // From 80 columns the Step column fits: `build` and a column gap.
-                    let id = if cols >= 80 { 6 } else { 0 };
+                    // From 80 columns the Started at column fits: its ten-cell header and a column gap.
+                    let id = if cols >= 80 { 11 } else { 0 };
                     let step = clock - id - 12; // Four percentage cells, separator, P100 and a column gap.
                     let at = |col| {
                         line.char_indices()
@@ -252,16 +254,11 @@ fn progress_and_phase_start_at_same_columns() {
                     let step_text = &line[at(step)..at(clock - id)];
                     let id_text = &line[at(clock - id)..at(clock)];
                     let number: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
-                    assert_eq!(
-                        line.matches("build").count(),
-                        usize::from(id > 0 && number != 9),
-                        "{cols}: {line}"
-                    );
+                    assert!(!line.contains("build"), "{cols}: {line}");
+                    assert_eq!(id_text, if id > 0 { "--         " } else { "" }, "{line}");
                     if number == 9 {
                         assert!(step_text.trim().is_empty(), "{line}");
-                        assert!(id_text.trim().is_empty(), "{line}");
                     } else {
-                        assert_eq!(id_text, if id > 0 { "build " } else { "" }, "{line}");
                         let (percent, phase) = match number {
                             1 | 4 => ("  5%", "P0"),
                             2 => ("  5%", "P1"),
@@ -425,15 +422,14 @@ fn progress_floors_clamps_and_leaves_zero_total_blank() {
                     .unwrap()
             };
             // The longest visible phase is P11, so the phase cell is ten cells wide.
-            // The Step cell holds `build` and a column gap.
-            let cell = &row[at(clock - 17)..at(clock - 6)];
-            let id = &row[at(clock - 6)..at(clock)];
+            // The Started at cell holds `--`, padding to its header and a column gap.
+            let cell = &row[at(clock - 22)..at(clock - 11)];
+            let started = &row[at(clock - 11)..at(clock)];
+            assert_eq!(started, "--         ", "{row}");
             if let Some((percent, phase)) = expected {
                 assert_eq!(cell, format!("{percent} {separator} {phase:<3} "), "{row}");
-                assert_eq!(id, "build ", "{row}");
             } else {
                 assert!(cell.trim().is_empty(), "{row}");
-                assert!(id.trim().is_empty(), "{row}");
             }
         }
     }
@@ -589,9 +585,8 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(out.status.success(), "{out:?}");
         assert!(!out.stdout.contains(&27));
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(text.contains("Phase") && text.contains("Step"));
+        assert!(text.contains("Phase") && text.contains("Started at"));
         assert!(text.contains("P4 (Build)"));
-        assert!(text.contains("build"));
         assert!(text.contains("1h 5m"));
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
     }
@@ -633,7 +628,7 @@ fn colour_only_on_terminal_and_no_color() {
             assert!(out.status.success(), "{out:?}");
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(
-                text.contains("P4 (Build)") && text.contains("build"),
+                text.contains("P4 (Build)") && text.contains("Started at"),
                 "{text:?}"
             );
             assert_eq!(
@@ -753,7 +748,15 @@ fn headers_bold_capitalised() {
         let text = render::table(&snapshot(), 100, style);
         let header = text.lines().next().unwrap();
         let (plain, _) = visible(header);
-        for title in ["#", "Repo", "Branch", "Request", "Phase", "Step", "In step"] {
+        for title in [
+            "#",
+            "Repo",
+            "Branch",
+            "Request",
+            "Phase",
+            "Started at",
+            "In step",
+        ] {
             assert!(plain.contains(title), "{plain}");
         }
         assert_eq!(header.contains("\x1b[1m"), style.bold);
@@ -1389,7 +1392,7 @@ fn narrow_layout_shortens_request_before_repo_and_keeps_branch() {
     view.runs[0].repo = "repository12".into();
     view.runs[0].branch = Some("feature/long-branch".into());
     view.runs[0].request = "x".repeat(100);
-    for (cols, repo_full, request_visible) in [(80, true, true), (55, false, false)] {
+    for (cols, repo_full, request_visible) in [(80, true, true), (50, false, false)] {
         let text = render::table(&view, cols, PLAIN);
         let row = text
             .lines()
@@ -1717,7 +1720,8 @@ fn in_step_width_matches_the_displayed_clock() {
                 .collect();
             assert_eq!(rows.len(), 1, "{text}");
             let line = &rows[0].0;
-            let start = line.find(expected).unwrap();
+            // Started at comes first and can also show `--`.
+            let start = line.rfind(expected).unwrap();
             assert_eq!(width::display_width(&line[..start]), clock_col, "{text}");
             assert!(line[start..].starts_with(&format!("{expected} ")), "{text}");
             assert!(line.contains("feature/full-branch"), "{text}");
@@ -1728,7 +1732,7 @@ fn in_step_width_matches_the_displayed_clock() {
     }
 }
 
-/// Two short open runs: the first on step `build`, the second on `second-opinion`.
+/// Two short open runs: the first waiting, the second stalled.
 fn short_runs() -> Dashboard {
     let mut view = snapshot();
     view.runs.truncate(2);
@@ -1787,7 +1791,7 @@ fn narrow_header_starts_with_branch_until_the_state_cell_and_branch_fit() {
 }
 
 #[test]
-fn step_drops_first_until_the_widest_step_id_fits() {
+fn started_at_drops_first_until_its_header_fits() {
     let one = {
         let mut view = short_runs();
         view.runs.truncate(1);
@@ -1799,82 +1803,82 @@ fn step_drops_first_until_the_widest_step_id_fits() {
         (
             &one,
             PLAIN,
-            42,
-            "   #   Repo      Branch    Phase   In step\n\n\
+            47,
+            "   #   Repository   Branch    … Phase   In step\n\n\
              Waiting for you (1)\n\
-             🙋 1   repo      feature/x 0% · P0 1m\n\
+             🙋 1   repo         feature/x A 0% · P0 1m\n                              d\n                              …\n\
              Hidden: 12 done, 3 abandoned | 1 runs\n",
         ),
         (
             &one,
             PLAIN,
-            43,
-            "   #   Repo Branch    Phase   Step  In step\n\n\
+            48,
+            "   #   Repo Branch    Phase   Started at In step\n\n\
              Waiting for you (1)\n\
-             🙋 1   repo feature/x 0% · P0 build 1m\n\
+             🙋 1   repo feature/x 0% · P0 --         1m\n\
              Hidden: 12 done, 3 abandoned | 1 runs\n",
         ),
         (
             &one,
             ASCII,
-            41,
-            "  #   Repo      Branch    Phase   In step\n\n\
+            46,
+            "  #   Repository   Branch    ~ Phase   In step\n\n\
              Waiting for you (1)\n\
-             ? 1   repo      feature/x 0% | P0 1m\n\
+             ? 1   repo         feature/x A 0% | P0 1m\n                             d\n                             ~\n\
              Hidden: 12 done, 3 abandoned | 1 runs\n",
         ),
         (
             &one,
             ASCII,
-            42,
-            "  #   Repo Branch    Phase   Step  In step\n\n\
+            47,
+            "  #   Repo Branch    Phase   Started at In step\n\n\
              Waiting for you (1)\n\
-             ? 1   repo feature/x 0% | P0 build 1m\n\
+             ? 1   repo feature/x 0% | P0 --         1m\n\
              Hidden: 12 done, 3 abandoned | 1 runs\n",
         ),
-        // `second-opinion` sets the Step width for both rows, so Step needs nine more cells.
+        // `14%` widens Phase for both rows, so Started at needs one more cell.
         (
             &both,
             PLAIN,
-            52,
-            "   #   Repo         Branch    Requ… Phase    In step\n\n\
+            48,
+            "   #   Repository   Branch    … Phase    In step\n\n\
              Waiting for you (1)\n\
-             🙋 1   repo         feature/x Add    0% · P0 1m\n                              note\n\n\
+             🙋 1   repo         feature/x A  0% · P0 1m\n                              d\n                              …\n\n\
              Stalled and failed (1)\n\
-             🧊 2   repo         feature/x Add   14% · P1 1m\n                              note\n\
+             🧊 2   repo         feature/x A 14% · P1 1m\n                              d\n                              …\n\
              Hidden: 12 done, 3 abandoned | 2 runs\n",
         ),
         (
             &both,
             PLAIN,
-            53,
-            "   #   Repo Branch    Phase    Step           In step\n\n\
+            49,
+            "   #   Repo Branch    Phase    Started at In step\n\n\
              Waiting for you (1)\n\
-             🙋 1   repo feature/x  0% · P0 build          1m\n\n\
+             🙋 1   repo feature/x  0% · P0 --         1m\n\n\
              Stalled and failed (1)\n\
-             🧊 2   repo feature/x 14% · P1 second-opinion 1m\n\
+             🧊 2   repo feature/x 14% · P1 --         1m\n\
              Hidden: 12 done, 3 abandoned | 2 runs\n",
         ),
         (
             &both,
             ASCII,
-            51,
-            "  #   Repo         Branch    Requ~ Phase    In step\n\n\
+            47,
+            "  #   Repository   Branch    ~ Phase    In step\n\n\
              Waiting for you (1)\n\
-             ? 1   repo         feature/x Add    0% | P0 1m\n                             note\n\n\
+             ? 1   repo         feature/x A  0% | P0 1m\n                             d\n                             ~\n\n\
              Stalled and failed (1)\n\
-             ~ 2   repo         feature/x Add   14% | P1 1m\n                             note\n\
+             ~ 2   repo         feature/x A 14% | P1 1m\n                             d\n                             ~\n\
              Hidden: 12 done, 3 abandoned | 2 runs\n",
         ),
         (
             &both,
             ASCII,
-            52,
-            "  #   Repo Branch    Phase    Step           In step\n\n\
+            48,
+            "  #   Repo Branch    Phase    Started at In step\n\n\
              Waiting for you (1)\n\
-             ? 1   repo feature/x  0% | P0 build          1m\n\n\
+             ? 1   repo feature/x  0% | P0 --         1m\n\n\
              Stalled and failed (1)\n\
-             ~ 2   repo feature/x 14% | P1 second-opinion 1m\n\
+             ~ 2   repo feature/x 14% | P1 --         1m\n\
              Hidden: 12 done, 3 abandoned | 2 runs\n",
         ),
     ] {

@@ -141,6 +141,9 @@ pub struct Row {
     #[serde(serialize_with = "lossy_optional_path")]
     pub folder: Option<PathBuf>,
     pub open: Option<Open>,
+    /// The branch's page on the repository's GitHub origin. Only the live view and the table use it.
+    #[serde(skip)]
+    pub branch_url: Option<String>,
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct Step {
@@ -316,6 +319,8 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
             name,
             common_dir: common,
         };
+        // Read the origin once per repository, and only when it has a row.
+        let mut origin: Option<Option<String>> = None;
         if repo.found
             && let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir))
         {
@@ -345,7 +350,12 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
                             hidden.done += 1;
                             continue;
                         }
-                        if let Some(row) = row(&repo, &dir, &st, &worktrees, now, true) {
+                        if let Some(mut row) = row(&repo, &dir, &st, &worktrees, now, true) {
+                            let slug = origin.get_or_insert_with(|| github_slug(&repo.common_dir));
+                            row.branch_url = slug
+                                .as_deref()
+                                .zip(row.branch.as_deref())
+                                .map(|(slug, branch)| branch_url(slug, branch));
                             rows.push(row);
                         }
                     }
@@ -532,6 +542,7 @@ pub(crate) fn row(
         },
         folder,
         open,
+        branch_url: None,
     })
 }
 
@@ -573,7 +584,36 @@ fn unreadable(repo: &Repository, run: String) -> Row {
         },
         folder: None,
         open: None,
+        branch_url: None,
     }
+}
+
+/// The `owner/name` of the repository's origin when it is on GitHub.
+fn github_slug(common: &Path) -> Option<String> {
+    let out = Command::new("git")
+        .arg("--git-dir")
+        .arg(common)
+        .args(["remote", "get-url", "origin"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    crate::pull_request_step::repository_from_origin(std::str::from_utf8(&out.stdout).ok()?.trim())
+}
+
+/// The GitHub page of `branch` in the repository `slug`. Every byte other than unreserved
+/// characters and `/` is percent-encoded.
+pub fn branch_url(slug: &str, branch: &str) -> String {
+    let mut url = format!("https://github.com/{slug}/tree/");
+    for byte in branch.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            url.push(byte as char);
+        } else {
+            url.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    url
 }
 
 pub(crate) fn worktrees(common: &Path) -> Vec<(PathBuf, Option<String>)> {
