@@ -800,7 +800,7 @@ fn builder_descendant_and_sibling_do_not_replace_the_builder() {
     let instruction = packet["instruction"].as_str().unwrap();
     assert_eq!(
         instruction,
-        "A builder is already running for build. Do not dispatch it again. Wait for it to return, then call next."
+        "A builder is already running for build. Do not dispatch it again. Nothing changed for the owner, so write no message to the owner about it, unless they asked you something. Wait for it to return, then call next."
     );
     assert!(
         !instruction.starts_with("Continue as the builder"),

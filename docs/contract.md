@@ -12239,7 +12239,8 @@ The core records each planner or builder offer apart from run state. An offer al
 - An allowed `task` or `subagent` call from the holder marks the offer started.
 - A tool call from the holder's child also marks it started.
 - While the offer is started and live, a packet that would dispatch that role has `dispatch: null` and
-  `waitingFor: subagent` instead. The packet tells the agent to wait.
+  `waitingFor: subagent` instead. The packet tells the agent to wait, and it has `quiet: true` (see "Packet field:
+  `quiet`" below).
 - A child's turn end, or a change of open step, clears the record.
 - If no child was recorded, the holder's turn end clears a started offer.
 - After ten minutes without a tool call, the next dispatch says to make sure the earlier agent has stopped. Then the
@@ -12271,6 +12272,38 @@ When the session that asks is the run's builder, the packet has `dispatch: null`
 At any other step, with open questions, or while the run waits for the owner, the builder's packet has
 `dispatch: null`. It tells the builder to return to the agent. A refusal of the builder's `done` that opens a handover
 or finds the run waiting for the owner, CI, or an engineer also tells the builder to return to the main agent.
+
+#### Packet field: `quiet`
+
+`quiet: true` marks a packet that reports no change in the run's state. Such a packet asks for no owner text.
+
+- The packet of a running planner or builder (`waitingFor: subagent`) has it. The agent can get that packet many times
+  while the child works, for example at each wake.
+- Its instruction says that nothing changed for the owner. The agent writes no message to the owner about it, unless
+  the owner asked something.
+- A scheduled wake whose `turn-ended` reply has no nudge also asks for no owner text (§8, "Turn ended and nudges").
+
+#### Packet field: `nextStep`
+
+`nextStep` is the core's one-line question to the owner. A packet has it when all of these hold:
+
+- the run is open, outside eval mode, and waits for the owner (`waitingFor: owner`);
+- at least one question is open.
+
+The line starts with `Next step` and names how the owner answers the first open question:
+
+| First open question | Line |
+| --- | --- |
+| Has options | ``Next step: reply `retry` or `stop`.`` The options are in order. |
+| Has options, and the line would be longer than 120 characters | `Next step: reply with one of its 3 options.` |
+| Has no options | `Next step: reply with your answer.` |
+| Waits for the confirmation page (§4, "Questions the agent asked") | `Next step: confirm it on its confirmation page.` |
+
+With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
+`Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
+
+The instruction ends with `End your turn with this line, word for word:` and the line. So a turn that waits on the
+owner ends with one next step that the owner can answer in a word.
 
 #### Packet field: `questions`
 
@@ -12776,7 +12809,7 @@ Each step gets at most three end-of-turn nudges, then the handover.
 - Another hook can run at the same turn end, such as a Stop hook of a cloud environment that asks the agent to commit
   and push untracked files. In `plan`, `questions`, `plan-approval`, `premortem` and `test-first`, the nudge says
   that such a hook does not change the step's order. The agent commits only what the step's instruction or the reply
-  of `done` names, does not push, and ends its turn.
+  of `done` names, does not push, and ends its turn. It writes nothing about this rule to the owner.
 - That nudge also names the commit that the step allows. It says that the core puts the run branch on origin after
   `done` and at the certificate step (§9.1, "The run branch at done").
 - A subagent that the holder dispatched for the open step can still edit the working tree at a Claude Code stop. Then

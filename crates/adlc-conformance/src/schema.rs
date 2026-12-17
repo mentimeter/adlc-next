@@ -209,7 +209,7 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["planner-questions", "eval-answered"]),
+                Ty::OneOf(&["planner-questions", "eval-answered", "planner-running"]),
             ),
             req("expect", Ty::Obj),
         ],
@@ -217,16 +217,32 @@ pub const SPECS: &[Spec] = &[
             check_fields(
                 &v["expect"],
                 &[
-                    req("waitingFor", Ty::OneOf(&["owner", "agent"])),
+                    req("waitingFor", Ty::OneOf(&["owner", "agent", "subagent"])),
                     // `none` means no planner dispatch; `planner` means one.
                     req("dispatch", Ty::OneOf(&["none", "planner"])),
                     req("instructionIncludes", Ty::StrList),
                     req("instructionExcludes", Ty::StrList),
+                    // `true` asks for no owner text; `false` means the field is absent.
+                    req("quiet", Ty::Bool),
+                    // The packet's one-line question, or null when the packet has none.
+                    req("nextStep", Ty::NonEmptyStrOrNull),
+                    // `planner-running` only: the wake before `next` has no nudge.
+                    opt("silentWake", Ty::Bool),
                 ],
                 "expect",
             )?;
-            if v["expect"]["waitingFor"] == "owner" && v["expect"]["dispatch"] != "none" {
-                return Err("no planner dispatch while waitingFor is owner: use none".into());
+            let expect = &v["expect"];
+            if expect["waitingFor"] != "agent" && expect["dispatch"] != "none" {
+                return Err("no planner dispatch while the packet waits: use none".into());
+            }
+            if (expect["waitingFor"] == "owner") != expect["nextStep"].is_string() {
+                return Err("nextStep is a string exactly when waitingFor is owner".into());
+            }
+            if (expect["waitingFor"] == "subagent") != (expect["quiet"] == true) {
+                return Err("quiet is true exactly when waitingFor is subagent".into());
+            }
+            if (v["scenario"] == "planner-running") != expect.get("silentWake").is_some() {
+                return Err("silentWake is for planner-running only".into());
             }
             Ok(())
         },

@@ -1219,6 +1219,22 @@ impl Engine {
             };
             packet["instruction"] = json!(format!("{lead}{rest}"));
         }
+        // A packet that waits on a person ends with the core's one-line next step (contract
+        // §7.2, "Packet field: `nextStep`"). It goes last, so the instruction ends with it.
+        if !st.eval
+            && st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Owner
+            && let Some(line) =
+                crate::next_step::line(&st.questions, |q| crate::agent_question::marked(st, q))
+        {
+            let instruction = packet["instruction"].as_str().unwrap_or_default();
+            packet["instruction"] = json!(format!(
+                "{}{}",
+                instruction.trim_end(),
+                crate::next_step::instruction(&line)
+            ));
+            packet["nextStep"] = json!(line);
+        }
         Ok(packet)
     }
 }
