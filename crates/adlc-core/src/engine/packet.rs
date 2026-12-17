@@ -458,18 +458,6 @@ impl Engine {
         if issue_question {
             instruction = "Show the owner the named-issue question. Submit their reply with answer named-issue: retry, stop, or their description of the change in their own words. Do not fetch the issue yourself and do not dispatch a planner.".into();
         }
-        let request_question = st
-            .questions
-            .iter()
-            .any(|q| q.id == crate::start_context::QUESTION);
-        if request_question {
-            instruction = format!(
-                "Ask the owner, word for word: \"{}\" Submit their reply in their own words with answer {}. Do not dispatch a planner.",
-                crate::start_context::QUESTION_TEXT,
-                crate::start_context::QUESTION
-            );
-        }
-        let issue_question = issue_question || request_question;
         // While the owner answers a handover of the open step, nothing is dispatched again.
         let handover_open = step.as_str().is_some_and(|step| {
             st.questions

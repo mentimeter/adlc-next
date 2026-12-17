@@ -5,7 +5,6 @@
 //! planner and the start judge read it as data, not instructions.
 
 use crate::refusal::Refusal;
-use crate::state::Question;
 use serde_json::Value;
 use std::path::Path;
 
@@ -14,14 +13,10 @@ pub(crate) const FIELD: &str = "context";
 pub(crate) const FILE: &str = "context.md";
 
 /// The adapter instruction that asks for a context when the chat agreed a plan.
-pub(crate) const HINT: &str = "If the chat before this request agreed a plan or decisions, also pass context: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and open questions. Never change the request to hold it.";
+pub(crate) const HINT: &str = "If the chat before this request agreed a plan or decisions, always pass context, even with a request such as go: your own summary of the agreed outcome, each decision with the owner's own answer, constraints, links and open questions. Never change the request to hold it.";
 
 /// The longest context in bytes, after secrets are removed.
 pub(crate) const MAX_BYTES: usize = 16 * 1024;
-
-/// The id of the one question that a go-ahead request without context gets.
-pub(crate) const QUESTION: &str = "request";
-pub(crate) const QUESTION_TEXT: &str = "What should this run do?";
 
 /// The longest go-ahead request, in words.
 const GO_AHEAD_WORDS: usize = 6;
@@ -143,26 +138,14 @@ pub(crate) fn go_ahead(request: &str) -> bool {
         && words.iter().all(|word| GO_AHEAD.contains(&word.as_str()))
 }
 
-/// The one question for a go-ahead request without context. Any non-blank reply answers it.
-pub(crate) fn question() -> Question {
-    Question {
-        id: QUESTION.into(),
-        text: QUESTION_TEXT.into(),
-        options: vec![],
-        ..Default::default()
-    }
-}
-
-/// Refuse a blank reply.
-pub(crate) fn validate_answer(text: &str) -> Result<(), Refusal> {
-    if text.trim().is_empty() {
-        return Err(Refusal::new(
-            "not-an-answer",
-            "An empty reply does not say what the run should do.",
-            "Ask the owner again what this run should do, and submit their words with answer request.",
-        ));
-    }
-    Ok(())
+/// The refusal of a go-ahead request without context. The agent holds the chat, so it sends
+/// the agreed plan as context instead of asking the owner to say it again.
+pub(crate) fn missing() -> Refusal {
+    Refusal::new(
+        "missing-context",
+        "The request only says to begin, and no context says what to build.",
+        "Do not ask the owner again. Call start again with the same request and context: your own summary of what this chat agreed, the outcome, each decision with the owner's own answer, constraints, links and open questions. Only if the chat agreed nothing, ask the owner what to change and pass their words as the request.",
+    )
 }
 
 #[cfg(test)]

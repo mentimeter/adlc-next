@@ -977,6 +977,15 @@ impl Engine {
             })
         };
         check_start_git_deadline(phased).map_err(&report_repair)?;
+        // A request that only says to begin names no change. The agent has the chat that agreed
+        // the plan, so the agent sends it as context; the owner is not asked again.
+        if context.is_none()
+            && self.eval.is_none()
+            && existing_work.is_none()
+            && crate::start_context::go_ahead(&request)
+        {
+            return Err(report_repair(crate::start_context::missing()));
+        }
         let (run, dir) = new_run_dir(&repo.common_dir, &repo.top).map_err(&report_repair)?;
         // This fresh ticket's folder was created exclusively by this start, so its
         // new refs belong to it. Refs already present in the snapshot are never touched.
@@ -1152,16 +1161,6 @@ impl Engine {
                 // The core never reads a Linear issue. links.txt lists it, and the planner
                 // reads it with the Linear MCP tools.
                 st.named_issue = Some(issue);
-            }
-            // A request that only says to begin, with no context, names no change: ask what to do.
-            if context.is_none()
-                && !st.eval
-                && st.existing_work.is_none()
-                && st.questions.is_empty()
-                && crate::start_context::go_ahead(&st.request)
-            {
-                st.questions.push(crate::start_context::question());
-                st.waiting_for = WaitingFor::Owner;
             }
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {

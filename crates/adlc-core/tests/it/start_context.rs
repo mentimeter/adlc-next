@@ -1,6 +1,6 @@
 //! The start context vectors (contract §7.2, "The start context"): the agent's context of the
-//! chat reaches the planner and the start judge, a go-ahead request without context gets one
-//! question, and secrets never reach the run file.
+//! chat reaches the planner and the start judge, a go-ahead request without context is refused
+//! to the agent, and secrets never reach the run file.
 
 use crate::support;
 use adlc_conformance::core::{HarnessJudge, Serve};
@@ -176,20 +176,6 @@ fn start_context_vectors() {
                 "{at}: {:?}",
                 judge.packets
             );
-        }
-        if let Some(after) = expect.get("afterAnswer") {
-            let question = packet["questions"][0]["id"].as_str().unwrap();
-            let answered = serve
-                .ask(
-                    &json!({"id":"answer","op":"answer","session":SESSION,"question":question,"text":case.str("answer")})
-                        .to_string(),
-                    REPLY,
-                )
-                .unwrap();
-            assert_eq!(answered["ok"], true, "{at}: {answered}");
-            check_packet(&answered, after, &at);
-            let request = std::fs::read_to_string(dir.join("request.txt")).unwrap();
-            includes(&request, after, "requestIncludes", &at);
         }
     }
 }

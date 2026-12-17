@@ -1458,13 +1458,6 @@ impl Engine {
                 reply: None,
             });
         }
-        if question.id == crate::start_context::QUESTION {
-            crate::start_context::validate_answer(text)?;
-            return Ok(crate::answer_choice::Chosen {
-                text: text.to_string(),
-                reply: None,
-            });
-        }
         if crate::links::is_question(&question.id) {
             crate::links::validate_answer(text)?;
             return Ok(crate::answer_choice::Chosen {
@@ -1562,9 +1555,7 @@ impl Engine {
         } else {
             None
         };
-        if (crate::links::is_question(id) && crate::links::is_other_source(text))
-            || id == crate::start_context::QUESTION
-        {
+        if crate::links::is_question(id) && crate::links::is_other_source(text) {
             Self::add_to_request(st, repo, text)?;
         }
         if (id.starts_with("not-run-")

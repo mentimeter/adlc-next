@@ -1032,8 +1032,6 @@ pub const SPECS: &[Spec] = &[
             opt("route", Ty::OneOf(&["serve", "cli"])),
             // A harness judge answers the start judgment.
             opt("judge", Ty::Bool),
-            // The owner's reply to the one question.
-            opt("answer", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: |v| {
@@ -1049,17 +1047,8 @@ pub const SPECS: &[Spec] = &[
                 opt("contextExcludesSecret", Ty::Bool),
                 opt("signalsExclude", Ty::StrList),
                 opt("judgeIncludes", Ty::StrList),
-                opt("afterAnswer", Ty::Obj),
             ]);
             check_fields(&v["expect"], &fields, "expect")?;
-            if let Some(after) = v["expect"].get("afterAnswer") {
-                let mut fields = packet.to_vec();
-                fields.push(req("requestIncludes", Ty::StrList));
-                check_fields(after, &fields, "expect.afterAnswer")?;
-                if v["answer"].is_null() {
-                    return Err("afterAnswer needs answer".into());
-                }
-            }
             if v["context"].is_string() && v["contextBytes"].is_u64() {
                 return Err("use context or contextBytes, not both".into());
             }

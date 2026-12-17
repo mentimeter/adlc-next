@@ -11883,15 +11883,15 @@ The planner brief also says what to do with a decision that the context lists wi
   selected. The planner does not ask the question again from the start.
 
 A **go-ahead request** only says to begin, such as `go` or `implement plan!`. It has at most six words, and each word
-is one of the words in [`start_context.rs`](../crates/adlc-core/src/start_context.rs). It names no change. When a
-new run starts from a go-ahead request with no context, the core asks one owner question before it dispatches the
-planner:
+is one of the words in [`start_context.rs`](../crates/adlc-core/src/start_context.rs). It names no change. The agent
+holds the chat that agreed the plan, so the core never asks the owner what to build:
 
-- The question id is `request`. Its text is `What should this run do?`. It has no options.
-- While it is open, the packet has no dispatch. Its instruction tells the agent to ask the question word for word.
-- Any non-empty reply joins the request and `request.txt`, after a blank line. Then the planner is dispatched. An
-  empty reply refuses `not-an-answer`.
-- Eval runs, runs that select existing work and runs that already ask another question at `start` do not ask it.
+- When a new run would start from a go-ahead request with no context, `start` refuses `missing-context`, and no run
+  starts.
+- The refusal tells the agent to call `start` again with the same request and a context written from the chat. The
+  agent does not ask the owner again.
+- Only when the chat agreed nothing does the agent ask the owner what to change, and pass their words as the request.
+- Eval runs and runs that select existing work do not refuse.
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
