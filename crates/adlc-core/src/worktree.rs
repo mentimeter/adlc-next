@@ -82,7 +82,8 @@ pub struct HandOff {
     pub branch: String,
     /// The commit that the worktree has checked out.
     pub base: String,
-    /// Set when the fetch of origin's default branch failed.
+    /// Set when the fetch of origin's default branch failed, or for new work when the session
+    /// checkout's `.adlc/config.json` differs from the one at the base.
     pub notice: Option<String>,
     /// True when the worktree holds the session's branch and its uncommitted changes.
     pub carried: bool,
@@ -112,7 +113,8 @@ pub struct Move {
     pub branch: String,
     /// The commit that the new worktree starts from.
     pub base: String,
-    /// Set when the fetch of origin's default branch failed.
+    /// Set when the fetch of origin's default branch failed, or for new work when the session
+    /// checkout's `.adlc/config.json` differs from the one at the base.
     pub notice: Option<String>,
     /// For this branch: the changed files that OpenChamber carries. `None` for new work.
     pub carry: Option<Vec<String>>,
@@ -875,7 +877,34 @@ fn fetched_base(repo: &crate::git::Repo, branch: &str) -> Result<(String, Option
         ],
     )
     .ok_or_else(|| format!("cannot read {tracking}"))?;
+    let notice = join_notices(notice, config_notice(repo, branch, &base));
     Ok((base, notice))
+}
+
+/// Says when `.adlc/config.json` in the session checkout differs from the one at `base`, so
+/// new work in a worktree at `base` would run without the owner's config.
+fn config_notice(repo: &crate::git::Repo, branch: &str, base: &str) -> Option<String> {
+    const CONFIG: &str = ".adlc/config.json";
+    let here = std::fs::read(repo.top.join(CONFIG))
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).replace('\r', ""));
+    let there = read_text(
+        &repo.top,
+        &["cat-file", "blob", &format!("{base}:{CONFIG}")],
+    )
+    .map(|text| text.replace('\r', ""));
+    (here != there).then(|| {
+        format!(
+            "This checkout's {CONFIG} differs from the one at origin's {branch}, so the new worktree does not have it. Tell the owner that the run uses the config at origin's {branch}. To use this checkout's config, commit and push {CONFIG} to origin's {branch}, or merge it there first, then send the request again."
+        )
+    })
+}
+
+fn join_notices(first: Option<String>, second: Option<String>) -> Option<String> {
+    match (first, second) {
+        (Some(first), Some(second)) => Some(format!("{first} {second}")),
+        (first, second) => first.or(second),
+    }
 }
 
 /// New work in OpenChamber: the core only fetches. OpenChamber creates the worktree.

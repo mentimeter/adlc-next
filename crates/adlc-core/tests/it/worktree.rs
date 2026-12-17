@@ -1244,6 +1244,50 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
         "{eval_reply}"
     );
 
+    // The hand-off says when the session checkout's config is not the one at the base.
+    let config = r#"{"signing":{"mode":"unsigned"}}"#;
+    std::fs::create_dir(f.main.join(".adlc")).unwrap();
+    let steps: [(&str, &[&[&str]], bool); 4] = [
+        ("no config", &[], false),
+        ("uncommitted config", &[], true),
+        (
+            "committed, not pushed",
+            &[
+                &["merge", "--quiet", "--ff-only", "origin/main"],
+                &["add", ".adlc/config.json"],
+                &["commit", "--quiet", "-m", "Configure"],
+            ],
+            true,
+        ),
+        ("pushed", &[&["push", "--quiet", "origin", "main"]], false),
+    ];
+    for (n, (case, commands, notice)) in steps.into_iter().enumerate() {
+        if case == "uncommitted config" {
+            std::fs::write(f.main.join(".adlc/config.json"), config).unwrap();
+        }
+        for args in commands {
+            git(&f.main, args);
+        }
+        for host in [&[("OPENCHAMBER_RUNTIME", "desktop")][..], &[]] {
+            let id = format!("s-config-{n}-{}", host.len());
+            let reply = serve_with(
+                &f.main,
+                &settings,
+                json!({"id":id,"session":id,"op":"start","request":request}),
+                host,
+            );
+            assert_eq!(reply["ok"], true, "{case}: {reply}");
+            let text = reply["text"].as_str().unwrap();
+            assert_eq!(
+                text.contains(".adlc/config.json differs from the one at origin's main")
+                    && text.contains("commit and push .adlc/config.json to origin's main"),
+                notice,
+                "{case}, openchamber={}: {text}",
+                !host.is_empty()
+            );
+        }
+    }
+
     #[cfg(unix)]
     pr_link_routing_cases();
 }

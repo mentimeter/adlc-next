@@ -8287,6 +8287,21 @@ as new work. Without a request, the agent asks the owner for the next request wh
    checkout. `<checkout>` is the name of the main checkout's folder and `<n>` counts from 1.
 4. It writes the hand-off time and the commit to the worktree's `adlc-next-worktree` file.
 
+**The owner's config.** A worktree has the files of its base commit only. So a `.adlc/config.json` that the session
+checkout holds but origin's default branch does not, such as an uncommitted one from `adlc-next init`, or a committed
+one that is not pushed, is not in the worktree. The core compares the two files after step 1, with carriage returns
+removed, and also for an OpenChamber move.
+
+- When they differ, or only one exists, the hand-off text says so. It tells the agent to tell the owner that the run
+  uses the config at origin's default branch.
+- The text names the fix: commit and push `.adlc/config.json` to origin's default branch, or merge it there first,
+  then send the request again.
+- The hand-off still happens.
+- A merged branch hands off without this check.
+
+`start_on_default_branch_hands_off_new_work_before_clean_check` in
+[`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs) pins this.
+
 For a merged branch, step 1 uses the commit from the merge check (§9.3, "A stale default branch at `start`").
 It does not fetch again or move the local ref. A hand-off from a linked worktree still uses the main checkout's folder
 name for step 3.
