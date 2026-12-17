@@ -298,6 +298,20 @@ fn survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun() 
         s.ask("status", json!({}))["mutationExplanations"],
         json!(expected)
     );
+    // Each attempt kept its line. The blank reason left the survivors unexplained, and the
+    // accepted reason recorded them as explained.
+    let telemetry = s.ask("status", json!({}))["mutationTelemetry"].clone();
+    assert_eq!(telemetry["attempts"], 3, "{telemetry}");
+    assert_eq!(
+        telemetry["transitions"]["survived"],
+        survivors.len(),
+        "{telemetry}"
+    );
+    assert_eq!(
+        telemetry["transitions"]["explained"],
+        survivors.len(),
+        "{telemetry}"
+    );
 }
 #[test]
 fn new_exact_test_kills_survivors_and_is_frozen() {
@@ -317,6 +331,34 @@ fn new_exact_test_kills_survivors_and_is_frozen() {
             .iter()
             .all(|m| m["outcome"] != "survived")
     );
+    // Both attempts keep their stage times and outcome counts, and the killed survivors
+    // are recorded as test-added. The file holds no source text.
+    let text = std::fs::read_to_string(s.state().join("mutation/telemetry.jsonl")).unwrap();
+    let lines: Vec<Value> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(
+        lines[0]["outcomes"]["survived"].as_u64().unwrap() > 0,
+        "{text}"
+    );
+    assert_eq!(lines[1]["outcomes"]["survived"], 0, "{text}");
+    for line in &lines {
+        assert!(line["stages"]["callMs"].is_u64(), "{text}");
+        assert!(line["stages"]["keyMs"].is_u64(), "{text}");
+    }
+    assert_eq!(
+        lines[1]["transitions"]["test-added"],
+        lines[0]["survivors"].as_array().unwrap().len(),
+        "{text}"
+    );
+    assert!(
+        !text.contains("shipping") && !text.contains("src/lib.rs"),
+        "{text}"
+    );
+    let telemetry = s.ask("status", json!({}))["mutationTelemetry"].clone();
+    assert_eq!(telemetry["attempts"], 2, "{telemetry}");
 }
 #[test]
 fn implementation_edit_is_refused() {

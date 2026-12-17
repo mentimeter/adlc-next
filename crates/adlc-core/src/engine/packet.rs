@@ -886,6 +886,9 @@ impl Engine {
             if !explained.is_empty() {
                 packet["mutationExplanations"] = json!(explained);
             }
+            if let Some(telemetry) = adlc_packs::mutation::telemetry::summary(&state_dir) {
+                packet["mutationTelemetry"] = telemetry;
+            }
             let premortem = crate::premortem_step::list(&state_dir);
             if !premortem.is_empty() {
                 packet["premortem"] = json!(premortem);
