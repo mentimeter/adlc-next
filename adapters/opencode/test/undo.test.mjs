@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
-import { sessionTitles, taskNames, undoReports } from "../undo.mjs";
+import { pollCheckTitle, sessionTitles, taskNames, undoReports } from "../undo.mjs";
 import { fakeContext } from "./fake-context.mjs";
 import { loadPlugin } from "./load-plugin.mjs";
 
@@ -101,6 +101,39 @@ test("restores the previous title after a release without overwriting a manual r
   assert.equal(f.getTitle(), "Owner title");
 });
 
+test("a late check poll cannot replace the done title or a newer owner", async () => {
+  for (const row of ["late reply", "queued write", "new run", "manual rename", "wrong call", "missing call"]) {
+    const f = fixture(), controller = new AbortController();
+    const requested = Promise.withResolvers(), answer = Promise.withResolvers(), reading = Promise.withResolvers(), release = Promise.withResolvers();
+    await f.titles.begin("session", "run-a");
+    f.titles.apply("session", "Run A", "run-a");
+    await new Promise(setImmediate);
+    const get = f.ctx.session.get;
+    if (row === "queued write" || row === "new run") f.ctx.session.get = async input => {
+      reading.resolve();
+      await release.promise;
+      return get(input);
+    };
+    f.ctx.options = { checkTitlePoll: { after: 1, every: 1000 } };
+    const ask = async (_session, _op, args) => { requested.resolve(args); return answer.promise; };
+    const stop = pollCheckTitle(f.ctx, ask, (session, call) => session === "session" && call === "call-a", f.titles, "session", "run-a", "call-a", controller.signal);
+    assert.deepEqual(await requested.promise, { run: "run-a" }, row);
+    if (row === "late reply") stop();
+    if (row === "manual rename") await f.ctx.session.update({ sessionID: "session", title: "Owner title" });
+    const callId = row === "wrong call" ? "call-b" : row === "missing call" ? undefined : "call-a";
+    answer.resolve({ ok: true, run: "run-a", runningCheck: { callId }, sessionTitle: "Run A · checking" });
+    if (row === "queued write" || row === "new run") {
+      await reading.promise;
+      if (row === "queued write") stop();
+      else void f.titles.begin("session", "run-b");
+      release.resolve();
+    }
+    await new Promise(setImmediate);
+    stop();
+    assert.equal(f.getTitle(), row === "manual rename" ? "Owner title" : "Run A", row);
+  }
+});
+
 test("remembering a start does not wait for title or storage writes", async () => {
   const f = fixture();
   f.ctx.storage.get = () => new Promise(() => {});
@@ -127,6 +160,38 @@ test("an event during start waits for and names the admitted run", async () => {
   finish("run-a");
   await handled;
   assert.equal(f.requests[0].run, "run-a");
+});
+
+test("plugin copies share pending undo, and only snapshot guards can defer it", async () => {
+  const f = fixture(), events = new Map(), started = Promise.withResolvers(), release = Promise.withResolvers();
+  const startedAgain = Promise.withResolvers(), releaseAgain = Promise.withResolvers();
+  const ask = async (_session, _op, args) => {
+    if (args.event && args.message === "start") { started.resolve(); await release.promise; }
+    if (args.event && args.message === "later") { startedAgain.resolve(); await releaseAgain.promise; }
+    return { ok: true };
+  };
+  const first = undoReports(f.ctx, ask, f.titles, events), second = undoReports(f.ctx, ask, f.titles, events);
+  const event = first.event({ type: "session.revert.staged", created: 10,
+    data: { sessionID: "session", revert: { messageID: "start" } } });
+  await started.promise;
+  assert.equal(second.pending(), true);
+  await second.before("session", undefined, () => true);
+  let passed = false;
+  const mutation = second.before("other-session").then(() => { passed = true; });
+  await new Promise(setImmediate);
+  assert.equal(passed, false);
+  const another = first.event({ type: "session.revert.staged", created: 11,
+    data: { sessionID: "another-session", revert: { messageID: "later" } } });
+  await startedAgain.promise;
+  release.resolve();
+  await event;
+  await new Promise(setImmediate);
+  assert.equal(passed, false, "a later undo event must settle too");
+  releaseAgain.resolve();
+  await another;
+  await mutation;
+  assert.equal(passed, true);
+  assert.equal(second.pending(), false);
 });
 
 test("an undo during an existing-work answer follows the admitted run", async t => {

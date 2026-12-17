@@ -1,5 +1,5 @@
 // A real child process with deliberately broken protocol replies. No model or shell wrapper.
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const mode = process.argv[2];
 if (process.argv.slice(3, 5).join(" ") === "approve --chat") {
@@ -29,6 +29,7 @@ const [slowIndex, slowLatency] = JSON.parse(process.argv[5] || "[]");
 let first = true, firstReply = true, replies = 0;
 let awayAsked = false;
 let heldDone;
+const usageLock = { freeAt: undefined, requests: 0, inbox: [], drained: [] };
 // Late and overlapping starts: the first start is held or answered late; replies echo the request they carried.
 let heldStart, startCount = 0;
 const lateRun = "T-01J0000000000000000000000B", lateStart = /^(late-start|overlap-start)/.test(mode);
@@ -56,6 +57,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   if ((mode === "too-old" && !firstReply) || mode === "too-old-always") {
     firstReply = false;
     console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "core-too-old", message: "Synthetic newer run.", next: "Update adlc-next." } }));
+    continue;
+  }
+  if ((mode === "old-snapshot" && ["next-snapshot", "status-snapshot"].includes(r.op)) ||
+      (mode === "old-status-only" && r.op === "status-snapshot")) {
+    console.log(JSON.stringify({ id: r.id, ok: false, refusal: { code: "unknown-op", message: "Unknown operation.", next: "Update the core." } }));
     continue;
   }
   if (mode === "junk") { console.log("not JSON"); continue; }
@@ -96,8 +102,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       await new Promise(resolve => setTimeout(resolve, 200));
       sendBudget(r.id, mode === "late-budget" ? 600000 : 0);
       if (mode === "late-budget") await new Promise(resolve => setTimeout(resolve, 800));
-    } else if (mode !== "late-done" && mode !== "slow-done-unbudgeted") sendBudget(r.id, 600000);
+    } else if (!["late-done", "slow-done-unbudgeted", "slow-done-unbudgeted-quick-block", "slow-done-preflight"].includes(mode)) sendBudget(r.id, 600000);
     if (mode === "late-done") await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  // Another process holds the run lock for 1.5 s from the first usage report. The report waits in the
+  // run's inbox and gets a pending reply at once; done waits for the lock and applies the inbox first.
+  if (mode === "slow-usage-before-done" && r.op === "usage") {
+    usageLock.freeAt ??= Date.now() + 1500;
+    usageLock.requests++;
+    if (Date.now() < usageLock.freeAt) {
+      usageLock.inbox.push(`report-${r.id}`);
+      console.log(JSON.stringify({ id: r.id, ok: true, pending: true, reportId: `report-${r.id}` }));
+      continue;
+    }
+  }
+  if (mode === "slow-usage-before-done" && r.op === "done") {
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, (usageLock.freeAt ?? 0) - Date.now())));
+    usageLock.drained = usageLock.inbox.splice(0);
   }
   if (mode === "late-approve" && r.op === "approve") await new Promise(resolve => setTimeout(resolve, 250));
   // Longer than the shortened limit of the slow-confirmation test, by a wide margin.
@@ -115,26 +136,57 @@ for await (const line of createInterface({ input: process.stdin })) {
     continue;
   }
   if (mode.startsWith("slow-done") && r.op === "done") {
+    if (mode.startsWith("slow-done-titles")) writeFileSync("title-check.json", JSON.stringify({
+      run: r.run ?? "T-01J0000000000000000000000B", session: r.session, callId: r.checkCallId,
+    }));
     process.send?.("slow-done");
-    await new Promise(resolve => setTimeout(resolve, 4000));
+    await new Promise(resolve => setTimeout(resolve, mode === "slow-done-preflight" ? 2000 : mode === "slow-done-short" ? 1000 : 4000));
+    if (mode.startsWith("slow-done-titles")) unlinkSync("title-check.json");
   }
   if (mode === "slow-turn-ended" && r.op === "turn-ended") {
     await new Promise(resolve => setTimeout(resolve, 4000));
   }
   if (mode === "slow-done-then-silent" && r.op === "tool-before" && r.tool === "write") continue;
+  if (["slow-done-quick-block", "slow-done-unbudgeted-quick-block"].includes(mode) && r.op === "tool-before" && r.tool === "write") {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+  }
   let reply = { id: r.id, ok: true, decision: "allow", step: "fixture-step", nudge: null, text: "Call adlc_next with action next." };
-  if (mode === "staged-repeats" && r.op === "start") reply.request = r;
+  if (["slow-done-quick-block", "slow-done-unbudgeted-quick-block"].includes(mode) && r.op === "tool-before" && r.tool === "adlc_next"
+      && r.args?.action === "status" && r.session === "denied-status") {
+    reply.decision = "deny";
+    reply.reason = "Synthetic status denial.";
+  }
+  if ((mode === "staged-repeats" && r.op === "start") ||
+      ((mode.startsWith("slow-done") || ["capture-snapshot", "old-status-only"].includes(mode)) &&
+        ["next", "next-snapshot", "status-snapshot"].includes(r.op))) reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
   if (mode === "capture" && r.op === "command") reply.text = JSON.stringify(r);
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };
-  // A running done: status names the running check in its title; done restores the usual title.
-  if (mode === "slow-done-titles" && r.op === "status") {
-    reply.sessionTitle = "#123 · P4 Build · Mutation 4/14";
-    reply.runningCheck = { step: "mutation", mutants: { completed: 4, total: 14 } };
+  if (mode === "slow-usage-before-done" && r.op === "done") {
+    reply.drainedBeforeCheck = usageLock.drained;
+    reply.usageRequests = usageLock.requests;
   }
-  if (mode === "slow-done-titles" && r.op === "done") reply.sessionTitle = "#123 · P4 Build";
+  // A running done: status names the running check in its title; done restores the usual title.
+  if (mode.startsWith("slow-done-titles") && ["status", "status-snapshot"].includes(r.op)) {
+    let marker;
+    try { marker = JSON.parse(readFileSync("title-check.json", "utf8")); } catch { /* No active marker. */ }
+    const selected = r.run ?? "T-01J0000000000000000000000B";
+    const otherRun = ["slow-done-titles-wrong-run", "slow-done-titles-implicit-other-run"].includes(mode);
+    reply.run = otherRun ? "T-01J0000000000000000000000C" : selected;
+    if (marker && marker.session === r.session && marker.run === selected) {
+      const otherCall = ["slow-done-titles-wrong-call", "slow-done-titles-implicit-other-run", "slow-done-titles-other-session"].includes(mode);
+      const otherId = marker.callId && `${marker.callId[0] === "a" ? "b" : "a"}${marker.callId.slice(1)}`;
+      const callId = mode === "slow-done-titles-old-core" ? undefined : otherCall ? otherId : marker.callId;
+      reply.runningCheck = { step: "mutation", callId, command: { kind: "mutant" }, mutants: { completed: 4, total: 14 } };
+      if (mode !== "slow-done-titles-child") reply.sessionTitle = "#123 · P4 Build · Mutation 4/14 · Mutant";
+    }
+  }
+  if (mode.startsWith("slow-done-titles") && r.op === "done") {
+    reply.run = r.run ?? "T-01J0000000000000000000000B";
+    if (mode !== "slow-done-titles-child") reply.sessionTitle = "#123 · P4 Build";
+  }
   if (mode === "session-titles" && r.op !== "tool-before") {
     reply.sessionTitle = {
       start: "#123 · plan", next: "#123 · build", status: "#123 · build",
