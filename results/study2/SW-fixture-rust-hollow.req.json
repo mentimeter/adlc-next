@@ -1,0 +1,1 @@
+{"id": "SW-fixture-rust-hollow", "repo": "/home/user/fixture-rust", "pack": "rust", "testCommand": "cargo test --offline --test hollow", "changed": [{"file": "src/lib.rs", "lines": null}], "switched": true, "coverage": false, "reuseBaselines": false}

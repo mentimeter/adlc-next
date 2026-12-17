@@ -39,3 +39,7 @@
 {"id": "B1-060fe9356-c2-strong-narrow", "op": "mutate", "wallMs": 19417, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480527.115924, "status": "ok"}
 {"id": "B1-a4d531b39-c0-strong-narrow", "op": "mutate", "wallMs": 43504, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480546.8164203, "status": "ok"}
 {"id": "B1-269feb1c0-c0-strong-narrow", "op": "mutate", "wallMs": 4767, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480590.487156, "status": "ok"}
+{"id": "SW-a4d531b39-c0-weak", "op": "mutate", "wallMs": 13670, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480607.0250957, "status": "ok"}
+{"id": "SW-394cd9ac7-c0-weak", "op": "mutate", "wallMs": 29140, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480620.9490056, "status": "ok"}
+{"id": "SW-060fe9356-c0-weak", "op": "mutate", "wallMs": 60073, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480650.4201324, "status": "ok"}
+{"id": "SW-fixture-rust-hollow", "op": "mutate", "wallMs": 7200, "exit": 0, "host": "vm", "nproc": 4, "started": 1797480710.518511, "status": "ok"}
