@@ -27,7 +27,7 @@ serde_json = "1"
 # Frozen test integrity uses the same SHA-256 implementation as approvals.
 sha2 = "0.11"
 # Walks the parse tree of the mutator's sandboxed grammar to find inline test modules.
-tree-sitter = { version = "=0.27.2", features = ["wasm"] }
+tree-sitter = { version = "=0.27.3", features = ["wasm"] }
 
 # Job Objects tell whether a process still holds a command's output (Windows only).
 [target.'cfg(windows)'.dependencies]
