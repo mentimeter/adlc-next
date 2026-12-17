@@ -3974,6 +3974,9 @@ runs again.
   `ready` and passes the checks above. Such a reply never runs or changes a stage. A record that fails the copy check
   starts again at the next reply that builds. When the folder cannot be worked out, such as for a repository at the
   root of the file system, there is no saved build. With `"switched": false`, the reply uses no switched build.
+- The copy lists the checkout with trusted Git, which needs a working directory inside a clone (§7.3, trusted
+  programs). A one-off reply with `"switched": true` whose process runs outside every clone fails at once, before any
+  baseline. Its `next` tells the caller to run from the clone.
 
 **A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
 with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
