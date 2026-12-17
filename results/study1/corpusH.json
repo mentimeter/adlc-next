@@ -1,0 +1,25 @@
+{
+ "localRuns": 0,
+ "refsAdlc": 0,
+ "H0": 0,
+ "H1": 0,
+ "H2": 0,
+ "committedNotes": [
+  {
+   "file": ".adlc/changes/T-01M7GFTTBQD66V5G1NTSY2QZYK/mutation.json",
+   "schema": "adlc.mutation-notes/1",
+   "explanations": 12,
+   "rules": [
+    "nullish-to-or"
+   ]
+  },
+  {
+   "file": ".adlc/changes/T-01M7GNHBNC8YCRE9PPEKFKBPAC/mutation.json",
+   "schema": "adlc.mutation-notes/1",
+   "explanations": 1,
+   "rules": [
+    "nullish-to-or"
+   ]
+  }
+ ]
+}

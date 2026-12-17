@@ -1,0 +1,12 @@
+{"sha": "f93675955e0563107bf300a9c7b54c3c9af49f04", "crate": "adlc-mutator", "rank": 0, "warmBuildS": 16, "rt2Ms": 5778, "passed": [true, true], "kept": true}
+{"sha": "963736955bb117bf2c788e8b47515bf77d10e6e1", "crate": "adlc-gate", "rank": 2, "warmBuildS": 4, "rt2Ms": 82030, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "15f932f0acc5df9e36d287cdf1a553d02a32333c", "crate": "adlc-review", "rank": 4, "warmBuildS": 29, "rt2Ms": 44207, "passed": [true, true], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "e3b757fa949985666074c6accf4eab38c1007094", "crate": "adlc-mutator", "rank": 6, "warmBuildS": 8, "rt2Ms": 5275, "passed": [true, true], "kept": true}
+{"sha": "0ad41af1cd4a1af8d258803aa4b2e45767c39926", "crate": "adlc-gate", "rank": 8, "warmBuildS": 26, "rt2Ms": 78229, "passed": [true, true], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "a34dbbd35514a39be46153ca0367fed15c00b571", "crate": "adlc-review", "rank": 10, "kept": false, "why": "crate warm baseline > 20 s on an earlier commit"}
+{"sha": "6f50a1b50b183e88736f903a0aa94f014cd00f95", "crate": "adlc-mutator", "rank": 12, "warmBuildS": 6, "rt2Ms": 457, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "453ab62d87b1d0344968f3b708ca5099911ae388", "crate": "adlc-gate", "rank": 14, "kept": false, "why": "crate warm baseline > 20 s on an earlier commit"}
+{"sha": "3afa65b087910810be731ae6bde89946091a4fb7", "crate": "adlc-review", "rank": 16, "kept": false, "why": "crate warm baseline > 20 s on an earlier commit"}
+{"sha": "63f416778f05c0929f01b97a5d11ef5d02ba85c9", "crate": "adlc-ticket", "rank": 18, "warmBuildS": 12, "rt2Ms": 408, "passed": [true, true], "kept": true}
+{"sha": "ac03a3a767dac32841d584cf23396c8a201548b1", "crate": "adlc-models", "rank": 20, "warmBuildS": 15, "rt2Ms": 10238, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "49a40e48d44194783708074718de846354a6041c", "crate": "adlc-mutator", "rank": 22, "warmBuildS": 7, "rt2Ms": 4622, "passed": [true, true], "kept": true}
