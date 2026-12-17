@@ -1129,7 +1129,19 @@ pub fn mutate_reply(input: &Value) -> Value {
                 inputs.push(input);
             }
         }
-        let mut generated = builtin(id)?.generate(inputs).map_err(engine_error)?;
+        // The reply runs the mutants that the pack's selection picks, unless the request holds
+        // `"select": false` (contract, "Mutation: mutant selection").
+        let mut engine = builtin(id)?;
+        let mut generated = engine
+            .generate(inputs)
+            .map(|out| {
+                if input["select"] == false {
+                    out
+                } else {
+                    engine.select(out)
+                }
+            })
+            .map_err(engine_error)?;
         generated.skipped.extend(skipped);
         let files = generated
             .mutants
@@ -2926,8 +2938,10 @@ fn mutation_check(
             if inputs.is_empty() {
                 continue;
             }
-            let out = load(pack, |name| read(pack, name))?
+            let mut engine = load(pack, |name| read(pack, name))?;
+            let out = engine
                 .generate(inputs)
+                .map(|out| engine.select(out))
                 .map_err(engine_error)?;
             generated.mutants.extend(out.mutants);
             generated.skipped.extend(out.skipped);

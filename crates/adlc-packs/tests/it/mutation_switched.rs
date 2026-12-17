@@ -215,8 +215,9 @@ fn mutate(top: &Path) -> Value {
 /// A mutation run of every line of `base` with the given `workers`.
 fn mutate_with(top: &Path, workers: Value) -> Value {
     let result = mutate_reply(
+        // These tests check each kind of mutant on the switched build, so they run every one.
         &json!({"repo":top,"pack":"rust","testCommand":"cargo test","switched":true,
-            "workers":workers,"changed":[{"file":"base/src/lib.rs","lines":null}]}),
+            "workers":workers,"select":false,"changed":[{"file":"base/src/lib.rs","lines":null}]}),
     );
     assert!(result["mutants"].is_array(), "{result}");
     result

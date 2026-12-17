@@ -137,6 +137,7 @@ pub struct Mutator {
     grammars: Vec<grammar::Loaded>,
     rules: Vec<rules::LoadedRule>,
     code: Vec<Option<tree_sitter::Query>>,
+    select: Option<rules::Selection>,
 }
 impl Mutator {
     pub fn load(grammars: Vec<Grammar>, text: &str) -> Result<Self, MutatorError> {
@@ -149,6 +150,7 @@ impl Mutator {
             grammars,
             rules: loaded.rules,
             code: loaded.code,
+            select: loaded.select,
         })
     }
 }

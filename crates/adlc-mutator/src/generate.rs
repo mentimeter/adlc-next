@@ -242,3 +242,109 @@ impl Mutator {
         Ok(out)
     }
 }
+
+/// The bracket depth at each byte of `text`, before that byte.
+fn depths(text: &str) -> Vec<i32> {
+    let mut depth = 0;
+    text.bytes()
+        .map(|byte| {
+            let before = depth;
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            before
+        })
+        .collect()
+}
+
+/// True when `twin` is a twin of `mutant` under `twins` (see [`Mutator::select`]).
+fn is_twin(twins: &crate::rules::Twins, mutant: &Mutant, twin: &Mutant) -> bool {
+    if twin.file != mutant.file || twin.line != mutant.line || twin.rule == twins.rule {
+        return false;
+    }
+    if twins.same.contains(&twin.rule)
+        && twin.column == mutant.column
+        && twin.original == mutant.original
+    {
+        return true;
+    }
+    if !twins.inside.contains(&twin.rule)
+        || twin.start < mutant.start
+        || twin.end > mutant.end
+        || twin.start == mutant.end
+    {
+        return false;
+    }
+    let text = &mutant.original;
+    let depth = depths(text);
+    let split = (0..text.len()).any(|at| {
+        depth[at] == 0
+            && text.is_char_boundary(at)
+            && twins
+                .split
+                .iter()
+                .any(|token| text[at..].starts_with(token.as_str()))
+    });
+    !split && depth[twin.start - mutant.start] == 0
+}
+
+impl Mutator {
+    /// Picks the mutants to run from `generated`, by the `select` of the rules file. Without a
+    /// `select`, every mutant stays. With one, these steps run in order:
+    ///
+    /// 1. Invalid mutants and mutants of a `drop` rule leave.
+    /// 2. With `twins`, a mutant of `twins.rule` leaves when a mutant that stays is its twin.
+    /// 3. With `perLine`, only the first-ranked mutant of each file and line stays.
+    /// 4. With `cap`, only the first `cap` ranked mutants stay.
+    ///
+    /// The rank is the rule's tier, then the lower column, then the lower SHA-256 of the id.
+    /// The mutants keep their generated order.
+    pub fn select(&self, mut generated: Generated) -> Generated {
+        let Some(select) = &self.select else {
+            return generated;
+        };
+        let rank = |m: &Mutant| {
+            (
+                select.tiers.get(&m.rule).copied().unwrap_or(u32::MAX),
+                m.column,
+                adlc_evidence::lower_hex(&Sha256::digest(m.id.as_bytes())),
+            )
+        };
+        let mut kept: Vec<(usize, Mutant)> = std::mem::take(&mut generated.mutants)
+            .into_iter()
+            .filter(|m| m.outcome != "invalid" && !select.drop.contains(&m.rule))
+            .enumerate()
+            .collect();
+        if let Some(twins) = &select.twins {
+            let pruned = kept
+                .iter()
+                .filter(|(_, m)| {
+                    m.rule == twins.rule && kept.iter().any(|(_, twin)| is_twin(twins, m, twin))
+                })
+                .map(|(at, _)| *at)
+                .collect::<BTreeSet<_>>();
+            kept.retain(|(at, _)| !pruned.contains(at));
+        }
+        if select.per_line {
+            let mut best = BTreeMap::<(String, usize), (usize, _)>::new();
+            for (at, m) in &kept {
+                let key = (m.file.clone(), m.line);
+                let candidate = rank(m);
+                if best.get(&key).is_none_or(|(_, held)| candidate < *held) {
+                    best.insert(key, (*at, candidate));
+                }
+            }
+            let winners = best.values().map(|(at, _)| *at).collect::<BTreeSet<_>>();
+            kept.retain(|(at, _)| winners.contains(at));
+        }
+        if let Some(cap) = select.cap {
+            kept.sort_by_cached_key(|(_, m)| rank(m));
+            kept.truncate(cap);
+            kept.sort_by_key(|(at, _)| *at);
+        }
+        generated.mutants = kept.into_iter().map(|(_, m)| m).collect();
+        generated
+    }
+}

@@ -10,6 +10,7 @@ mod language_free;
 mod rules;
 mod run_loop;
 mod sandbox;
+mod select;
 mod statements;
 mod substitute;
 mod switched;

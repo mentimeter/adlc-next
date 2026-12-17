@@ -3480,7 +3480,8 @@ fn committed_test_first_passes_verify() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(result["mutants"].as_array().unwrap().len(), 3, "{result}");
+    // The Rust pack's selection runs one mutant on the one changed line.
+    assert_eq!(result["mutants"].as_array().unwrap().len(), 1, "{result}");
     assert!(
         result["mutants"]
             .as_array()

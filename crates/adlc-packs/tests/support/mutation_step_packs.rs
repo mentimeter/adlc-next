@@ -21,6 +21,22 @@ mod switched_steps;
 mod used_tests;
 
 const RUN: &str = "T-00000000000000000000000000";
+
+/// A built-in pack file. The rules leave out `select`, so these step tests run every generated
+/// mutant of a changed line; the `select` vectors pin the selection itself.
+fn unselected_asset(pack: &str, name: &str) -> Vec<u8> {
+    let bytes = manifest::builtin_file(pack, name)
+        .expect("embedded fixture asset")
+        .to_vec();
+    if name != "rules.json" {
+        return bytes;
+    }
+    let mut rules: Value = serde_json::from_slice(&bytes).unwrap();
+    if let Some(fields) = rules.as_object_mut() {
+        fields.remove("select");
+    }
+    rules.to_string().into_bytes()
+}
 const PLAIN: &str = r#"{"schema":"adlc.pack/1","id":"plain","files":["**/*.unit"],"testFiles":["tests/**"],"test":{"command":null,"results":null},"staticChecks":[],"grammars":[{"files":["**/*.other"],"wasm":"syntax.wasm"}],"rules":"rules.json"}"#;
 
 struct Scenario {
@@ -216,9 +232,7 @@ impl Scenario {
         }
         check_totals_with_packs(&self.ctx(), &packs, |pack, name| {
             if pack.id != "plain" {
-                return Ok(manifest::builtin_file(&pack.id, name)
-                    .expect("embedded fixture asset")
-                    .to_vec());
+                return Ok(unselected_asset(&pack.id, name));
             }
             Ok(match name {
                 "pack.json" => PLAIN.as_bytes().to_vec(),
@@ -272,7 +286,7 @@ fn rust_lint_check(scenario: &Scenario, budget: Duration) -> Verdict {
     let mut ctx = scenario.ctx();
     ctx.deadline = Instant::now() + budget;
     check_with_packs(&ctx, std::slice::from_ref(pack), |pack, name| {
-        Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+        Ok(unselected_asset(&pack.id, name))
     })
 }
 
@@ -417,7 +431,7 @@ fn mutation_prepares_once_per_matching_pack_group() {
     let packs = manifest::builtin().unwrap();
     crate::lint::reset_preparation_count();
     let verdict = check_with_packs(&scenario.ctx(), packs, |pack, name| {
-        Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+        Ok(unselected_asset(&pack.id, name))
     });
     assert_eq!(verdict, Verdict::Pass);
     assert_eq!(crate::lint::new_test_preparation_count(), 2);
@@ -582,7 +596,7 @@ fn mutation_and_later_checks_accept_a_run_owned_file_grown_after_the_test_first_
         .find(|p| p.id == "rust")
         .unwrap();
     let verdict = check_with_packs(&ctx(), std::slice::from_ref(pack), |pack, name| {
-        Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+        Ok(unselected_asset(&pack.id, name))
     });
     assert_eq!(verdict, Verdict::Pass);
 }
@@ -821,7 +835,7 @@ fn mutation_accepts_only_added_lines_in_a_test_of_the_run_base() {
         let mut ctx = scenario.ctx();
         ctx.built_tree = (!matches!(built, EditedWithoutTree)).then_some(tree);
         let verdict = check_with_packs(&ctx, std::slice::from_ref(pack), |pack, name| {
-            Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+            Ok(unselected_asset(&pack.id, name))
         });
         match refused {
             None => assert_eq!(verdict, Verdict::Pass, "{row}"),
@@ -1171,7 +1185,7 @@ fn mixed_check_with_stall(scenario: &Scenario, stall: Duration) -> Verdict {
     crate::mutation::set_stall_after_mutants(Some(stall + Duration::from_millis(100)));
     let verdict = check_with_packs(&ctx, &packs, |pack, name| {
         if pack.id != "plain" {
-            return Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec());
+            return Ok(unselected_asset(&pack.id, name));
         }
         Ok(match name {
             "pack.json" => PLAIN.as_bytes().to_vec(),
@@ -1257,7 +1271,7 @@ fn resumed_mutation_rechecks_the_unmutated_syntax_baseline() {
         check_with_packs(
             &scenario.ctx(),
             std::slice::from_ref(&pack),
-            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+            |pack, name| Ok(unselected_asset(&pack.id, name)),
         )
     };
     assert!(matches!(check(), Verdict::NotReady { .. }));
@@ -1369,7 +1383,7 @@ fn main() {
         let mut ctx = self.scenario.ctx();
         ctx.deadline = Instant::now() + budget;
         check_with_packs(&ctx, std::slice::from_ref(&self.pack), |pack, name| {
-            Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec())
+            Ok(unselected_asset(&pack.id, name))
         })
     }
     fn cut(&self) -> (String, String, Value) {

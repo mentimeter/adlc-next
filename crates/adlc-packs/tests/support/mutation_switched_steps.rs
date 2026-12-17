@@ -148,7 +148,7 @@ impl Switched {
         check_with_packs(
             &self.scenario.ctx(),
             std::slice::from_ref(&self.pack),
-            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+            |pack, name| Ok(super::unselected_asset(&pack.id, name)),
         )
     }
 
