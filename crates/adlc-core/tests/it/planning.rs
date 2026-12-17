@@ -1113,11 +1113,11 @@ fn questions_come_as_the_core_page_when_the_adapter_has_one() {
         "{ui}"
     );
     assert!(!ui.contains("Approve"), "{ui}");
-    // The form stays as the fallback, and chat is not offered as an equal choice.
+    // The form comes first, the page is the fallback, and chat is not offered as an equal choice.
     assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
     let instruction = reply["instruction"].as_str().unwrap();
     assert!(
-        instruction.starts_with("Ask the owner through questionPage first."),
+        instruction.starts_with("Ask the owner through questionPrompt first."),
         "{instruction}"
     );
     assert!(reply.get("approvalPage").is_none(), "{reply}");

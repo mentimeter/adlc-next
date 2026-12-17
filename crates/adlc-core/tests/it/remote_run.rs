@@ -130,7 +130,7 @@ fn remote_answer_records_the_owner_answer_without_moving_the_run() {
     assert!(
         prompt["instruction"]
             .as_str()
-            .is_some_and(|text| text.contains("Show confirmPage unchanged")),
+            .is_some_and(|text| text.contains("confirmPrompt.args unchanged")),
         "{prompt}"
     );
     let reply = click(&model, "remote", &prompt, ANSWER);
@@ -223,16 +223,16 @@ fn only_the_page_click_of_the_requesting_top_level_chat_acts() {
     );
     let prompt = request(&mut model, "remote", params);
     assert_eq!(prompt["ok"], true, "{prompt}");
-    // The question form proves nothing.
+    // A question form without the forwarded nonce proves nothing.
     let form = chat_in(
         &model.repo,
         &model.repo,
-        json!({"session":"remote","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[ANSWER]],"nonces":[prompt["forward"]]}),
+        json!({"session":"remote","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[ANSWER]],"nonces":["not-the-nonce"]}),
     );
     assert!(
         form["text"]
             .as_str()
-            .is_some_and(|text| text.contains("Nothing was confirmed")),
+            .is_some_and(|text| text.contains("Nothing was signed or confirmed")),
         "{form}"
     );
     // A page without the forwarded nonce proves nothing.

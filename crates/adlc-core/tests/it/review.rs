@@ -2359,7 +2359,7 @@ fn an_agent_answer_cannot_accept_or_restart_a_review_wait() {
         let next = refused["refusal"]["next"].as_str().unwrap();
         assert!(
             next.contains("Call confirm with kind `review-handover`")
-                && next.contains("show confirmPage unchanged"),
+                && next.contains("follow the reply's instruction to ask the owner"),
             "{next}"
         );
     }

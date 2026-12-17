@@ -55,12 +55,13 @@ fn confirmation_requires_the_exact_page_button_once() {
         json!({"id":"confirm","session":"owner","op":"confirm","kind":"stop","params":{"run":run},"reason":"Restart"}),
     );
     assert_eq!(prompt["ok"], true, "{prompt}");
+    // A form answer without the forwarded nonce confirms nothing.
     let form = json!({"session":"owner","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, stop this run"]]});
     let reply = chat(&bin, &repo.0, &settings, form);
     assert!(
         reply["text"]
             .as_str()
-            .is_some_and(|text| text.contains("Nothing was confirmed")),
+            .is_some_and(|text| text.contains("Nothing was signed or confirmed")),
         "{reply}"
     );
     let input = &prompt["confirmPage"];

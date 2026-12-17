@@ -1273,7 +1273,7 @@ fn question_page_contract() {
     assert_eq!(reply["questionPrompt"]["tool"], "question", "{reply}");
     let instruction = reply["instruction"].as_str().unwrap();
     assert!(
-        instruction.starts_with("Ask the owner through questionPage first."),
+        instruction.starts_with("Ask the owner through questionPrompt first."),
         "{instruction}"
     );
     // The adapter hands every completed page to approve --chat; this one signs nothing.

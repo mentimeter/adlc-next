@@ -1179,11 +1179,15 @@ pub(crate) fn request(
     drop(_lock);
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
-            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner in chat for a go-ahead, or show confirmPage unchanged. Relay only a clear chat go-ahead for this current request, not a question form selection; if unsure, ask again. A child request must be answered by an eligible ancestor."
+            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner: call the question tool with confirmPrompt.args unchanged. Relay only a clear chat go-ahead for this current request, never your summary of a question form answer; if unsure, ask again. A child request must be answered by an eligible ancestor. Show confirmPage unchanged only when no question tool is available."
+        )
+    } else if kind == crate::agent_question::KIND {
+        format!(
+            "Show confirmPage unchanged for kind {kind:?}. A question form does not confirm this kind. If no page tool is available, this action cannot be confirmed in chat."
         )
     } else {
         format!(
-            "Show confirmPage unchanged for kind {kind:?}. A question form does not confirm the action. If no page tool is available, this action cannot be confirmed in chat."
+            "Ask the owner for kind {kind:?}: call the question tool with confirmPrompt.args unchanged. The owner's choice there confirms the action. Show confirmPage unchanged only when no question tool is available. With neither, this action cannot be confirmed in chat."
         )
     };
     Ok(
@@ -1296,10 +1300,12 @@ pub(crate) fn chat(repo: &Repo, request: &Value) -> Value {
 }
 
 enum Answer<'a> {
+    /// A click on the core's page, or, with `prompt`, an option of the core's question form.
     Page {
         input: &'a Value,
         request: &'a Value,
         choice: Option<&'a str>,
+        prompt: bool,
     },
     Relay {
         kind: &'a str,
@@ -1388,9 +1394,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
         .as_array()
         .is_some_and(|questions| questions.iter().any(|q| q["header"] == HEADER));
     if question {
-        return Ok(Some(
-            json!({"ok":true,"text":"Nothing was confirmed: a question form does not prove a click. Show the core's confirmation page unchanged, or relay the owner's chat go-ahead where the kind accepts it. The owner's terminal is the last route."}),
-        ));
+        return prompt_result(repo, request).map(Some);
     }
     let is_page = input["action"] == "render.page"
         && input["parameters"]["title"] == "Owner confirmation"
@@ -1465,9 +1469,62 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             input,
             request,
             choice: answer,
+            prompt: false,
         },
     )
     .map(Some)
+}
+
+/// An answer to the core's question form, `{"tool": "question", "input": <args>, "answers": [[<label>]]}`.
+/// Like a page click, it confirms only the current form, through the nonce that the plugin forwards.
+fn prompt_result(repo: &Repo, request: &Value) -> Result<Value, Refusal> {
+    if crate::eval::process_env().is_some() {
+        return Err(crate::approve::eval_refusal());
+    }
+    if request["tool"] != "question" {
+        return Err(refused(
+            "confirmation-invalid",
+            "The result did not name the question tool.",
+            "Use the core's confirmation prompt.",
+        ));
+    }
+    let answerer = request["session"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            refused(
+                "confirmation-session",
+                "The confirmation has no session.",
+                RETRY,
+            )
+        })?;
+    let choice = match request["answers"].as_array().map(Vec::as_slice) {
+        Some([] | [Value::Null]) => None,
+        Some([Value::Array(picked)]) => match picked.as_slice() {
+            [] => None,
+            [Value::String(picked)] => Some(picked.as_str()),
+            _ => return Err(unreadable_choice()),
+        },
+        _ => return Err(unreadable_choice()),
+    };
+    consume(
+        repo,
+        answerer,
+        Answer::Page {
+            input: &request["input"],
+            request,
+            choice,
+            prompt: true,
+        },
+    )
+}
+
+fn unreadable_choice() -> Refusal {
+    refused(
+        "confirmation-invalid",
+        "The confirmation has no readable choice.",
+        RETRY,
+    )
 }
 
 fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result<bool, Refusal> {
@@ -1514,7 +1571,9 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         }
         let (pending, identity) = read_pending(&path)?;
         let same = match &answer {
-            Answer::Page { input, .. } => pending["page"] == **input,
+            Answer::Page { input, prompt, .. } => {
+                pending[if *prompt { "question" } else { "page" }] == **input
+            }
             Answer::Relay { kind, run, .. } => {
                 pending["kind"] == *kind && run.is_none_or(|run| pending["run"] == run)
             }
@@ -1660,10 +1719,21 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         away_off()?;
     }
     if let Answer::Page {
-        request, choice, ..
+        request,
+        choice,
+        prompt,
+        ..
     } = &answer
     {
-        if pending["kind"] != crate::agent_question::KIND
+        if *prompt && pending["kind"] == crate::agent_question::KIND {
+            return Err(refused(
+                "confirmation-invalid",
+                "A question form does not answer a question that the agent asked.",
+                "Show confirmPage unchanged.",
+            ));
+        }
+        if !*prompt
+            && pending["kind"] != crate::agent_question::KIND
             && crate::approve::page_answer(request)
                 .is_ok_and(|(data, note)| has_page_note(data, note))
         {

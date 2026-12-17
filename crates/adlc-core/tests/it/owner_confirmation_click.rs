@@ -150,17 +150,6 @@ fn run_status(repo: &Path, run: &str) -> Value {
     serde_json::from_slice::<Value>(&std::fs::read(state_path(repo, run)).unwrap()).unwrap()["status"].clone()
 }
 
-fn assert_page_guidance(reply: &Value) {
-    let text = reply["text"].as_str().unwrap_or_default().to_lowercase();
-    assert!(
-        text.contains("nothing")
-            && text.contains("confirm")
-            && text.contains("page")
-            && text.contains("terminal"),
-        "{reply}"
-    );
-}
-
 #[test]
 fn in_process_confirmation_answer_refuses_eval_process() {
     if let Some(repo) = std::env::var_os("CONFIRM_TEST_REPO") {
@@ -370,7 +359,7 @@ fn newer_prompt_supersedes_consumed_stop_before_it_runs() {
 }
 
 #[test]
-fn exact_question_label_does_not_stop_or_consume_the_pending_page() {
+fn exact_question_label_stops_once_like_the_page() {
     let mut model = Model::new("confirmation-click-stop").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
@@ -380,13 +369,12 @@ fn exact_question_label_does_not_stop_or_consume_the_pending_page() {
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
     let pending = model.repo.join(".git/adlc-next/confirmations/732d31.json");
-    let before = std::fs::read(&pending).unwrap();
-    let reply = question(&model.repo, &prompt, "Yes, stop this run");
-    assert_page_guidance(&reply);
-    assert_eq!(run_status(&model.repo, &run), "open");
-    assert_eq!(std::fs::read(&pending).unwrap(), before);
-    let stopped = page(&model.repo, &prompt, "Yes, stop this run");
+    assert!(pending.exists());
+    let stopped = question(&model.repo, &prompt, "Yes, stop this run");
     assert_eq!(stopped["status"], "stopped", "{stopped}");
+    assert!(!pending.exists());
+    let replay = question(&model.repo, &prompt, "Yes, stop this run");
+    assert_ne!(replay["ok"], true, "{replay}");
     let replay = page(&model.repo, &prompt, "Yes, stop this run");
     assert_eq!(replay["ok"], false, "{replay}");
 }
@@ -442,7 +430,7 @@ fn missing_archive_state_requires_manual_recovery() {
 }
 
 #[test]
-fn readable_stopped_archive_requires_page_and_current_ancestry() {
+fn readable_stopped_archive_requires_current_ancestry() {
     let mut model = Model::new("confirmation-archive-readable").with_personal_settings();
     let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
     let run = started["run"].as_str().unwrap().to_owned();
@@ -455,15 +443,20 @@ fn readable_stopped_archive_requires_page_and_current_ancestry() {
         json!({"kind":"archive","params":{"run":run},"reason":"Archive"}),
     ));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    assert_page_guidance(&question(&model.repo, &prompt, "Yes, archive this run"));
-    assert!(path.exists());
-    let outsider = chat(
-        &model.repo,
-        json!({"session":"outsider","tool":"openchamber_render","input":prompt["confirmPage"],"data":{"button":"Yes, archive this run"},"nonces":[prompt["forward"]]}),
-    );
-    assert_eq!(outsider["ok"], false, "{outsider}");
-    assert!(path.exists());
-    let archived = page(&model.repo, &prompt, "Yes, archive this run");
+    for tool in ["openchamber_render", "question"] {
+        let input = if tool == "question" {
+            &prompt["confirmPrompt"]["args"]
+        } else {
+            &prompt["confirmPage"]
+        };
+        let outsider = chat(
+            &model.repo,
+            json!({"session":"outsider","tool":tool,"input":input,"data":{"button":"Yes, archive this run"},"answers":[["Yes, archive this run"]],"nonces":[prompt["forward"]]}),
+        );
+        assert_eq!(outsider["ok"], false, "{tool}: {outsider}");
+        assert!(path.exists());
+    }
+    let archived = question(&model.repo, &prompt, "Yes, archive this run");
     assert_eq!(archived["ok"], true, "{archived}");
     assert!(!path.exists());
     assert!(

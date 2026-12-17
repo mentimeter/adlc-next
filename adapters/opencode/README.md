@@ -31,11 +31,11 @@ Doctor warns when OpenCode reads a different config folder, for example because 
 | `/adlc-next <request>` | Starts a run for the request. |
 | `/adlc-next` | Continues the run on this branch. On a branch with unchecked commits, it starts a run that checks them. |
 | `/adlc-next bug-report` | Loads the report skill, without starting a run. |
-| `/adlc-next-update [<target>]` | Opens the core's page that installs a new core. The target is `release [vX.Y.Z]`, `main`, `branch <name>`, `pr <number>` or `local <path>`. Without a target, it installs the newest release. |
+| `/adlc-next-update [<target>]` | Asks you, in the chat's question form, to install a new core. The target is `release [vX.Y.Z]`, `main`, `branch <name>`, `pr <number>` or `local <path>`. Without a target, it installs the newest release. |
 
 The agent talks to the core through the `adlc_next` tool. The tool forwards `start`, `next`, `done`, `answer`,
 `approve`, `confirm`, `status`, `why` and `rebase`. `approve` relays the owner's own chat words for a plan approval, a
-re-pin or a feedback round. `confirm` asks for the core's page for every other owner decision, such as a grant, a move
+re-pin or a feedback round. `confirm` asks with the core's question form for every other owner decision, such as a grant, a move
 or a signed remote decision. See [owner decisions](../../docs/contract.md#owner-decisions).
 
 ## What the plugin does

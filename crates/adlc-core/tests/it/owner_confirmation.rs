@@ -78,17 +78,16 @@ fn blocked_resume_needs_the_owner_to_confirm_the_current_page() {
     assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
     let prompt = model.one(Call::send_with("confirm", json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume the existing work"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
-    let form = chat_from(
-        &model,
-        "s-2",
-        &prompt["confirmPrompt"]["args"],
-        "Yes, resume this run",
+    // A form answer without the forwarded nonce confirms nothing.
+    let form = invoke_chat(
+        &model.repo,
+        json!({"session":"s-2","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[["Yes, resume this run"]]}),
     );
     assert!(
         form["text"]
             .as_str()
             .unwrap()
-            .contains("Nothing was confirmed"),
+            .contains("Nothing was signed or confirmed"),
         "{form}"
     );
     let other = page_from(
@@ -730,14 +729,6 @@ fn stop_requires_exact_option_once_and_rejects_older_prompts() {
         chat(&model, form, answer);
         assert_eq!(current(&model, &run)["status"], "open", "{answer}");
     }
-    let exact_form = chat(&model, input, "Yes, stop this run");
-    assert!(
-        exact_form["text"]
-            .as_str()
-            .is_some_and(|text| text.contains("Nothing was confirmed")),
-        "{exact_form}"
-    );
-    assert_eq!(current(&model, &run)["status"], "open");
     let current_page = &fresh["confirmPage"];
     for answer in [
         "stop the run",
@@ -750,7 +741,8 @@ fn stop_requires_exact_option_once_and_rejects_older_prompts() {
         assert_eq!(refused["ok"], false, "{answer}: {refused}");
         assert_eq!(current(&model, &run)["status"], "open");
     }
-    let approved = page(&model, current_page, "Yes, stop this run");
+    // The exact option of the current form, with the forwarded nonce, stops the run.
+    let approved = chat(&model, input, "Yes, stop this run");
     assert_eq!(approved["ok"], true, "{approved}");
     assert!(approved["sessions"].is_array(), "{approved}");
     assert!(approved["notice"].is_string(), "{approved}");

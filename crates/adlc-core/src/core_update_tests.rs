@@ -274,23 +274,26 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
         prompt["instruction"]
             .as_str()
             .unwrap()
-            .contains("Show confirmPage unchanged"),
+            .contains("call the question tool with confirmPrompt.args unchanged"),
         "{prompt}"
     );
     // Asking installs nothing.
     assert_eq!(f.installed(), "adlc-next 0.1.0");
-    // A question form, an agent relay and an unrelated session do not confirm.
+    // A question form without the forwarded nonce, an agent relay and an unrelated session do not confirm.
     let repo = crate::git::discover(&f.top).unwrap();
-    let form = crate::approve::chat(
-        &repo,
-        &json!({"session":"owner","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[super::YES]]}),
-    );
+    let form = |nonce: &Value| {
+        crate::approve::chat(
+            &repo,
+            &json!({"session":"owner","tool":"question","input":prompt["confirmPrompt"]["args"],"answers":[[super::YES]],"nonces":[nonce]}),
+        )
+    };
+    let unforwarded = form(&json!("not-the-nonce"));
     assert!(
-        form["text"]
+        unforwarded["text"]
             .as_str()
             .unwrap()
-            .starts_with("Nothing was confirmed"),
-        "{form}"
+            .starts_with("Nothing was signed or confirmed"),
+        "{unforwarded}"
     );
     let relay = f.engine().handle(
         &json!({"op":"confirm","session":"owner","kind":super::KIND,"reply":"yes, install it"}),
@@ -310,7 +313,8 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
         "{forged}"
     );
     assert_eq!(f.installed(), "adlc-next 0.1.0");
-    let done = f.click(&prompt, super::YES);
+    // The owner's choice on the core's question form, with the forwarded nonce, installs it.
+    let done = form(&prompt["forward"]);
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(done["installed"], true, "{done}");
     assert_eq!(done["doctor"], "passed", "{done}");
@@ -318,7 +322,8 @@ fn a_release_installs_only_from_the_exact_page_and_once() {
     assert!(said.contains("Installed adlc-next 0.2.0"), "{said}");
     assert!(said.contains(crate::update::RESTART_NOTICE), "{said}");
     assert_eq!(f.installed(), "adlc-next 0.2.0");
-    // The page acts once.
+    // The confirmation acts once, on the form or on the page.
+    assert_ne!(form(&prompt["forward"])["ok"], json!(true));
     let replay = f.click(&prompt, super::YES);
     assert_ne!(replay["ok"], json!(true), "{replay}");
 }

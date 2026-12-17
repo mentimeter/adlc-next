@@ -645,9 +645,9 @@ fn opencode_shim_drives_a_run() {
     assert!(state["capabilities"].get("innerToolHooks").is_none());
 }
 #[test]
-fn opencode_requires_a_page_to_confirm_a_stop() {
+fn opencode_confirms_a_stop_on_the_question_form_or_the_page() {
     for (kind, expected) in [
-        ("confirmed-stop", "open"),
+        ("confirmed-stop", "stopped"),
         ("confirmed-stop-page", "stopped"),
     ] {
         let repo = scratch_repo("shim-confirm-stop");
@@ -672,14 +672,6 @@ fn opencode_requires_a_page_to_confirm_a_stop() {
         )
         .unwrap();
         assert_eq!(state["status"], expected, "{kind}: {replies:?}");
-        if kind == "confirmed-stop" {
-            assert!(
-                replies[1]["answered"]["result"]["content"][0]["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("Nothing was confirmed")),
-                "{replies:?}"
-            );
-        }
     }
 }
 

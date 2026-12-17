@@ -203,7 +203,7 @@ pub(crate) fn command_text(arguments: &str) -> Result<String, Refusal> {
         ));
     };
     Ok(format!(
-        "The owner asked to install a new adlc-next core. Call adlc_next with action confirm, kind {KIND}, params {params}, and the reason \"The owner asked with /{COMMAND}.\" Follow the reply's instruction to show the page, and wait for the owner's click. Then tell the owner the result in one or two sentences. Do not install the core in another way."
+        "The owner asked to install a new adlc-next core. Call adlc_next with action confirm, kind {KIND}, params {params}, and the reason \"The owner asked with /{COMMAND}.\" Follow the reply's instruction to ask the owner, and wait for their choice. Then tell the owner the result in one or two sentences. Do not install the core in another way."
     ))
 }
 
