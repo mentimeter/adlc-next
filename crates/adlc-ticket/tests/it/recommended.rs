@@ -214,13 +214,21 @@ fn a_question_keeps_its_effects_and_scope_flag() {
     }
     // A separate earlier answer belongs only to an explicitly marked question.
     for (name, flag, earlier, valid) in [
+        // The owner's choice is one label; own words become an option first.
         (
             "custom answer",
             Some(true),
             json!("CSV, with a header\nOnly for new rows."),
-            true,
+            false,
         ),
         ("same as option", Some(true), json!("CSV"), true),
+        ("other option", Some(true), json!("TSV"), true),
+        (
+            "list without multiple",
+            Some(true),
+            json!(["CSV", "TSV"]),
+            false,
+        ),
         ("unmarked", None, json!("CSV, with a header"), false),
         (
             "false flag",
@@ -258,7 +266,189 @@ fn a_question_keeps_its_effects_and_scope_flag() {
     }
     let mut q = question();
     q["askedByAgent"] = json!(true);
-    q["earlierAnswer"] = json!("CSV, with a header");
+    q["earlierAnswer"] = json!("TSV");
     q["recommended"] = json!("not an option");
     refused(q, "recommended must match exactly one option");
+}
+
+/// What the core reads from a question after its label, marker, list and limit rules.
+#[derive(Debug, PartialEq)]
+struct Read {
+    options: Vec<String>,
+    recommended: Option<String>,
+    earlier: Option<String>,
+    multiple: bool,
+    in_chat: bool,
+}
+
+#[test]
+fn labels_markers_lists_and_limits() {
+    let labels = |labels: &[&str]| labels.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    let read = |options: &[&str], recommended: &str, earlier: Option<&str>, multiple, in_chat| {
+        Ok(Read {
+            options: labels(options),
+            recommended: Some(recommended.into()),
+            earlier: earlier.map(String::from),
+            multiple,
+            in_chat,
+        })
+    };
+    let six = "Keep the old export for now";
+    let cases: Vec<(&str, Value, Result<Read, &str>)> = vec![
+        (
+            "planner label with a marker",
+            json!({"options": options(&["CSV (Recommended)", "TSV"])}),
+            Err("holds a recommendation marker"),
+        ),
+        (
+            "planner label with a bracket marker",
+            json!({"options": options(&["CSV", "TSV [recommended]"])}),
+            Err("holds a recommendation marker"),
+        ),
+        (
+            "agent labels lose markers; the marked option is the advice",
+            json!({"askedByAgent": true, "options": options(&["CSV", "TSV (Recommended)"]), "recommended": null}),
+            read(&["CSV", "TSV"], "TSV", None, false, false),
+        ),
+        (
+            "agent advice and earlier answer lose markers",
+            json!({"askedByAgent": true, "options": options(&["CSV (recommended)", "TSV"]),
+                "recommended": "CSV (recommended)", "earlierAnswer": "TSV (Recommended)"}),
+            read(&["CSV", "TSV"], "CSV", Some("TSV"), false, false),
+        ),
+        (
+            "a config key as a label",
+            json!({"options": options(&["reviewer.contract", "verifier"]), "recommended": "verifier"}),
+            Err("is a key or code, not plain words"),
+        ),
+        (
+            "a snake_case label",
+            json!({"options": options(&["CSV", "tab_separated"])}),
+            Err("is a key or code, not plain words"),
+        ),
+        (
+            "a label in backticks",
+            json!({"options": options(&["CSV", "`tsv`"])}),
+            Err("is a key or code, not plain words"),
+        ),
+        (
+            "a product name with a dot",
+            json!({"options": options(&["CSV", "Node.js stream"])}),
+            read(&["CSV", "Node.js stream"], "CSV", None, false, false),
+        ),
+        (
+            "a label with a line break",
+            json!({"options": options(&["CSV", "TSV\nfiles"])}),
+            Err("a label holds a line break"),
+        ),
+        (
+            "multiple answers",
+            json!({"multiple": true, "options": options(&["CSV", "TSV", "JSON"])}),
+            read(&["CSV", "TSV", "JSON"], "CSV", None, true, false),
+        ),
+        (
+            "multiple on a free-text question",
+            json!({"multiple": true, "options": []}),
+            Err("multiple must be true or false, and only a question with options can set it."),
+        ),
+        (
+            "multiple that is not a boolean",
+            json!({"multiple": "yes"}),
+            Err("multiple must be true or false, and only a question with options can set it."),
+        ),
+        (
+            "an earlier list in option order",
+            json!({"askedByAgent": true, "multiple": true, "options": options(&["CSV", "TSV", "JSON"]),
+                "earlierAnswer": ["JSON", "CSV (recommended)"]}),
+            read(
+                &["CSV", "TSV", "JSON"],
+                "CSV",
+                Some("CSV\nJSON"),
+                true,
+                false,
+            ),
+        ),
+        (
+            "an earlier list with another word",
+            json!({"askedByAgent": true, "multiple": true, "options": options(&["CSV", "TSV"]),
+                "earlierAnswer": ["CSV", "XML"]}),
+            Err("earlierAnswer needs askedByAgent: true"),
+        ),
+        (
+            "an earlier list that repeats a label",
+            json!({"askedByAgent": true, "multiple": true, "options": options(&["CSV", "TSV"]),
+                "earlierAnswer": ["CSV", "CSV"]}),
+            Err("earlierAnswer needs askedByAgent: true"),
+        ),
+        (
+            "an empty earlier list",
+            json!({"askedByAgent": true, "multiple": true, "options": options(&["CSV", "TSV"]),
+                "earlierAnswer": []}),
+            Err("earlierAnswer needs askedByAgent: true"),
+        ),
+        (
+            "free text keeps the owner's words",
+            json!({"askedByAgent": true, "options": [], "earlierAnswer": "rows.csv, please"}),
+            read(&[], "CSV", Some("rows.csv, please"), false, false),
+        ),
+        (
+            "four options of five words fit every form",
+            json!({"options": options(&["CSV", "TSV", "JSON", "Keep the old export format"])}),
+            read(
+                &["CSV", "TSV", "JSON", "Keep the old export format"],
+                "CSV",
+                None,
+                false,
+                false,
+            ),
+        ),
+        (
+            "five options go to chat",
+            json!({"options": options(&["CSV", "TSV", "JSON", "XML", "YAML"])}),
+            read(
+                &["CSV", "TSV", "JSON", "XML", "YAML"],
+                "CSV",
+                None,
+                false,
+                true,
+            ),
+        ),
+        (
+            "a six-word label goes to chat",
+            json!({"options": options(&["CSV", six])}),
+            read(&["CSV", six], "CSV", None, false, true),
+        ),
+    ];
+    for (name, fields, expected) in cases {
+        let mut q = question();
+        for (key, value) in fields.as_object().unwrap() {
+            q[key] = value.clone();
+        }
+        if q["recommended"].is_null() {
+            q.as_object_mut().unwrap().remove("recommended");
+        }
+        let got = match check(q) {
+            Ok(plan::Progress::Ask(asked)) => Ok(Read {
+                options: asked[0].options.clone(),
+                recommended: asked[0].recommended.clone(),
+                earlier: asked[0].earlier_answer.clone(),
+                multiple: asked[0].multiple,
+                in_chat: asked[0].in_chat,
+            }),
+            Err(plan::CheckError::Problems(problems)) => Err(problems),
+            _ => panic!("{name}: unexpected result"),
+        };
+        match (got, expected) {
+            (Ok(got), Ok(expected)) => assert_eq!(got, expected, "{name}"),
+            (Err(problems), Err(expected)) => assert!(
+                problems
+                    .iter()
+                    .any(|p| p.message.starts_with("Question D1: ")
+                        && p.message.contains(expected)
+                        && p.next.contains("D1")),
+                "{name}: {problems:?}"
+            ),
+            (got, expected) => panic!("{name}: got {got:?}, expected {expected:?}"),
+        }
+    }
 }
