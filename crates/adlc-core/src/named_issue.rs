@@ -376,11 +376,14 @@ struct Rest {
     title: String,
     html_url: String,
     body: Option<String>,
+    user: Option<Author>,
+    author_association: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RestComment {
     user: Option<Author>,
+    author_association: Option<String>,
     created_at: String,
     body: Option<String>,
 }
@@ -390,11 +393,14 @@ struct Issue {
     title: String,
     url: String,
     body: String,
+    author: Option<Author>,
+    association: Option<String>,
     comments: Vec<Comment>,
 }
 
 struct Comment {
     author: Option<Author>,
+    association: Option<String>,
     created_at: String,
     body: String,
 }
@@ -402,6 +408,16 @@ struct Comment {
 #[derive(Deserialize)]
 struct Author {
     login: String,
+}
+
+/// The bot that posts for the repository's own workflows. GitHub gives it no association.
+const WORKFLOW_BOT: &str = "github-actions[bot]";
+
+/// Whether a comment comes from inside the repository. Anyone can comment on a public issue, so
+/// only these comments reach the planner. A missing association counts as outside.
+fn inside(author: Option<&Author>, association: Option<&str>) -> bool {
+    matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
+        || author.is_some_and(|a| a.login == WORKFLOW_BOT)
 }
 
 /// Read the issue and its first comments over REST. `gh issue view` uses GraphQL, which some
@@ -424,10 +440,13 @@ fn fetch(top: &std::path::Path, slug: &str, number: u64, limit: Duration) -> Res
         title: rest.title,
         url: rest.html_url,
         body: rest.body.unwrap_or_default(),
+        author: rest.user,
+        association: rest.author_association,
         comments: comments
             .into_iter()
             .map(|c| Comment {
                 author: c.user,
+                association: c.author_association,
                 created_at: c.created_at,
                 body: c.body.unwrap_or_default(),
             })
@@ -565,21 +584,41 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
         }
         text
     };
+    let who = |author: Option<&Author>, association: Option<&str>| {
+        format!(
+            "{} ({})",
+            clean(author.map_or("(unknown)", |a| &a.login), 128),
+            clean(association.unwrap_or("no association"), 32)
+        )
+    };
     let url = clean(&issue.url, 512);
     markdown.push_str(&quote("Title", &clean(&issue.title, 512)));
     markdown.push_str(&quote("URL", &url));
+    markdown.push_str(&quote(
+        "Author",
+        &who(issue.author.as_ref(), issue.association.as_deref()),
+    ));
     markdown.push_str(&quote("Body", &clean(&issue.body, 20_000)));
-    for (i, comment) in issue.comments.into_iter().enumerate() {
+    let (comments, outside): (Vec<_>, Vec<_>) = issue
+        .comments
+        .into_iter()
+        .partition(|c| inside(c.author.as_ref(), c.association.as_deref()));
+    if !outside.is_empty() {
+        markdown.push_str(&format!(
+            "{} comment(s) from people outside the repository were left out. Their text is not part of this issue.\n\n",
+            outside.len()
+        ));
+    }
+    for (i, comment) in comments.into_iter().enumerate() {
         if i == 50 {
             markdown.push_str(CUT);
             break;
         }
-        let author = comment.author.as_ref().map_or("(unknown)", |a| &a.login);
         let block = quote(
             "Comment",
             &format!(
                 "Author: {}\nDate: {}\n\n{}",
-                clean(author, 128),
+                who(comment.author.as_ref(), comment.association.as_deref()),
                 clean(&comment.created_at, 128),
                 clean(&comment.body, 4_000)
             ),
@@ -597,7 +636,59 @@ fn write_context(markdown: &mut String, issue: Issue) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{alone, first, linear};
+    use super::{Author, Comment, Issue, alone, first, linear, write_context};
+
+    #[test]
+    fn only_comments_from_inside_the_repository_reach_issue_md() {
+        // (login, association, kept)
+        let rows = [
+            ("an-owner", Some("OWNER"), true),
+            ("a-member", Some("MEMBER"), true),
+            ("a-collaborator", Some("COLLABORATOR"), true),
+            ("github-actions[bot]", None, true),
+            ("github-actions[bot]", Some("NONE"), true),
+            ("a-contributor", Some("CONTRIBUTOR"), false),
+            (
+                "a-first-time-contributor",
+                Some("FIRST_TIME_CONTRIBUTOR"),
+                false,
+            ),
+            ("a-first-timer", Some("FIRST_TIMER"), false),
+            ("a-mannequin", Some("MANNEQUIN"), false),
+            ("a-stranger", Some("NONE"), false),
+            ("no-association", None, false),
+            ("an-unknown-value", Some("member"), false),
+            ("other-bot[bot]", Some("NONE"), false),
+        ];
+        for (login, association, kept) in rows {
+            let body = format!("Comment by {login} {association:?}: https://example.test/{login}");
+            let issue = Issue {
+                number: 7,
+                title: "A synthetic title".into(),
+                url: "https://github.com/example/widgets/issues/7".into(),
+                body: "A body.".into(),
+                author: Some(Author {
+                    login: "a-stranger".into(),
+                }),
+                association: Some("NONE".into()),
+                comments: vec![Comment {
+                    author: Some(Author {
+                        login: login.into(),
+                    }),
+                    association: association.map(str::to_owned),
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    body: body.clone(),
+                }],
+            };
+            let mut markdown = String::new();
+            write_context(&mut markdown, issue);
+            assert_eq!(markdown.contains(&body), kept, "{login} {association:?}");
+            let note = "1 comment(s) from people outside the repository were left out";
+            assert_eq!(markdown.contains(note), !kept, "{login} {association:?}");
+            // The body stays, with its author and association, whoever opened the issue.
+            assert!(markdown.contains("A body.") && markdown.contains("a-stranger (NONE)"));
+        }
+    }
 
     #[test]
     fn alone_is_true_only_for_a_request_that_is_one_reference() {
