@@ -46,10 +46,13 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
         .into_iter()
         .filter(|c| c.str("op") == op)
         .collect::<Vec<_>>();
-    if cases
-        .iter()
-        .any(|case| case.str("testCommand").starts_with("node "))
-        && !needs_node("mutator vectors")
+    let uses = |prefix: &str| {
+        cases
+            .iter()
+            .any(|case| case.str("testCommand").starts_with(prefix))
+    };
+    if (uses("node ") && !needs_node("mutator vectors"))
+        || (uses("ruby ") && !needs_ruby("mutator vectors"))
     {
         return;
     }
@@ -140,14 +143,31 @@ pub fn run_test_repo_vectors(bin: &Path, pack: &str, op: &str, scratch: &Path) {
     eprintln!("{op} vectors elapsed: {:?}", start.elapsed());
 }
 pub fn needs_node(name: &str) -> bool {
-    if std::process::Command::new("node")
+    needs_program(
+        std::process::Command::new("node"),
+        "node",
+        "Install Node 24.",
+        name,
+    )
+}
+pub fn needs_ruby(name: &str) -> bool {
+    needs_program(
+        std::process::Command::new("ruby"),
+        "ruby",
+        "Install Ruby 3.2 or newer.",
+        name,
+    )
+}
+/// Whether `program --version` runs. When it does not, the test skips locally and fails in CI.
+fn needs_program(mut command: std::process::Command, program: &str, fix: &str, name: &str) -> bool {
+    if command
         .arg("--version")
         .output()
         .is_ok_and(|out| out.status.success())
     {
         return true;
     }
-    crate::test_env::skip(name, "the program `node`", "Install Node 24.");
+    crate::test_env::skip(name, &format!("the program `{program}`"), fix);
     false
 }
 /// The `setup.tools` of a pack manifest that are missing from the fixture repository.

@@ -504,7 +504,13 @@ fn percentage(row: &Row) -> Option<u128> {
     }
     let done = row.progress.done.min(row.progress.total) as u128;
     let total = row.progress.total as u128;
-    Some(done * 100 / total)
+    // The open step adds its estimated part, so the percentage moves while the step runs.
+    let part = if done < total {
+        u128::from(row.step_part.min(999))
+    } else {
+        0
+    };
+    Some(((done * 1000 + part) * 100 / (total * 1000)).min(100))
 }
 
 fn percentage_digits(view: &Dashboard) -> usize {

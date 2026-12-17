@@ -125,11 +125,16 @@ fn scenario_with_usage(
     }
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     std::fs::write(repo.0.join(".gitignore"), "/target/\n/node_modules\n").unwrap();
-    std::fs::write(
-        repo.0.join(".adlc/config.json"),
-        json!({"signing":{"mode":"unsigned"},"test":{"command":command}}).to_string(),
-    )
-    .unwrap();
+    let mut config = json!({"signing":{"mode":"unsigned"},"test":{"command":command}});
+    if eval {
+        // Pin the correctness reviewer to the builder's family. The review then records a
+        // resolution notice, and the eval run must keep it in its own notice.
+        let mut models: Value = serde_json::from_str(adlc_models::DEFAULT_MODELS).unwrap();
+        models["roles"]["reviewer.correctness"] =
+            json!({"model":"anthropic/claude-sonnet-5.5","fallback":"openai/gpt-6.2-sol"});
+        config["models"] = models;
+    }
+    std::fs::write(repo.0.join(".adlc/config.json"), config.to_string()).unwrap();
     commit(&repo.0);
     let remote = repo.bare();
     git(&repo.0, &["push", "origin", "main"]);
