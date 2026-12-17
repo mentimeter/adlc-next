@@ -172,6 +172,7 @@ test("forwards confirmation and completed rendered page results without deciding
     assert.match(description, /Use only for owner \/adlc-next requests or runs already open in this session/);
     assert.match(description, /Relay owner questions\/refusals verbatim/);
     assert.match(description, /fix agent ones privately/);
+    assert.match(description, /call confirm with kind stop; ask nothing first/);
     assert.match(description, /one concrete next step/);
     assert.ok(schema.properties.action.enum.includes("confirm"));
     assert.ok(schema.properties.action.enum.includes("approve"));

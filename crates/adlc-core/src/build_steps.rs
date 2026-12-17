@@ -54,9 +54,20 @@ const TEST_BRIEF: &str = test_brief!(head, full, "", ".");
 const JOINED_TEST_BRIEF: &str = joined_test_brief!(head);
 const TEST_BRIEF_AT_START: &str = test_brief!(start, full, "", ".");
 const JOINED_TEST_BRIEF_AT_START: &str = joined_test_brief!(start);
-const BUILD_BRIEF: &str = concat!(
-    "Build the approved change for run {run}. Read .adlc/changes/{folder}/ticket.json and spec.md. Keep .adlc/config.json and ticket.json unchanged. A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). The core then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
+/// The build brief, with its sentence on `.adlc/config.json` (contract §6, "The run's config").
+macro_rules! build_brief {
+    ($config:literal) => {
+        concat!(
+    "Build the approved change for run {run}. Read .adlc/changes/{folder}/ticket.json and spec.md. ", $config, " A test that this run wrote at test-first may change when it is wrong; the pull request comment names it. If a test outside the change fails and the change does not cause it, do not edit it and do not retry: call done with a report that names the test and why, as `text` (`--test-report <report>` on the command line). The core then asks the owner. Change the implementation so the test command and every Check N in the Appendix pass. If `{premortemFile}` has items, commit .adlc/changes/{folder}/premortem-cover.json with one entry per item, in order: {\"schema\":\"adlc.premortem-cover/1\",\"items\":[{\"item\":1,\"status\":\"covered\",\"by\":\"<test or spec change>\"}]}, or status dismissed with a reason in place of by; done refuses without it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs every check itself. After build passes, keep calling done in this session while the reply says \"Continue as the builder\". If a refusal says to dispatch the builder, do that work yourself. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
     done_checks_note!()
+        )
+    };
+}
+const BUILD_BRIEF: &str = build_brief!("Keep .adlc/config.json and ticket.json unchanged.");
+/// The build brief of a plan whose scope lists `.adlc/config.json`. Its approval records
+/// `trust-root-change`, and the run's checks still read the config at the run base.
+const PLANNED_CONFIG_BUILD_BRIEF: &str = build_brief!(
+    "Change .adlc/config.json only as spec.md says, and keep its test settings and ticket.json unchanged."
 );
 const STATIC_FIX_BRIEF: &str = concat!(
     "Call done to run the applicable language packs' static checks. If a check fails, fix it without changing .adlc/config.json and ticket.json. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. If a refusal says to dispatch the builder, do that work yourself. Keep following \"Continue as the builder\" in this session. When the reply says return, or done refuses with waiting-for-…, stop and report in one line. ",
@@ -211,7 +222,7 @@ pub(crate) fn builder_packet(
             if existing_work {
                 existing_build_brief(false, crate::premortem_step::has_items(ctx.state_dir))
             } else {
-                BUILD_BRIEF
+                build_brief(ctx)
             }
         }
         "static-checks" => STATIC_FIX_BRIEF,
@@ -245,7 +256,7 @@ pub(crate) fn builder_packet(
 pub fn table() -> StepTable {
     StepTable::new(vec![
         Step { id: "test-first", instruction: concat!("Dispatch the builder to write a failing test for the approved plan. ", format_tests!(), "Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and records the test files. A skip needs tests.skipReason in the ticket. ", done_checks_note!()), may_write: steps::may_write_test_first(), why: "The test must fail for the missing behaviour before the implementation changes.", check: test_first, dispatch: Some(test_builder) },
-        Step { id: "build", instruction: concat!("Dispatch the builder to change the implementation, not the test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Write each commit subject as `type(scope): summary`. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and every Appendix check itself. ", done_checks_note!(), " When the builder returns, call next and follow that packet. If the builder reports that a test outside the change fails and the packet still offers the dispatch, do not dispatch again: call done with its report as `text`, and the core asks the owner."), may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
+        Step { id: "build", instruction: concat!("Dispatch the builder to change the implementation, not the test-command config. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Write each commit subject as `type(scope): summary`. Commit the change, then call done; the core runs the test.scopes commands that cover the change, or test.command, and every Appendix check itself. ", done_checks_note!(), " When the builder returns, call next and follow that packet. If the builder reports that a test outside the change fails and the packet still offers the dispatch, do not dispatch again: call done with its report as `text`, and the core asks the owner. A failed check is yours to fix: do not ask the owner your own question about it. After 3 refused tries the core asks the owner."), may_write: &["**"], why: "The core verifies the approved outcomes instead of trusting an agent's report.", check: build, dispatch: Some(builder) },
         Step { id: "static-checks", instruction: concat!("Call done to run the applicable language packs' static checks. If a check fails, dispatch the builder to fix it. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: &["**"], why: "Every changed language gets its pack's static checks.", check: static_checks, dispatch: None },
         Step { id: "mutation", instruction: concat!("Call done to run mutants on the lines this change adds or edits. If any survive, dispatch the builder to add tests that kill them in new test files, or after or between the lines of a test file, or to write a reason for each in `.adlc/changes/{folder}/mutation.json`. Use {\"schema\":\"adlc.mutation-notes/1\",\"explanations\":[{\"mutant\":\"<survivor id>\",\"reason\":\"<why no test can kill it>\"}]} with {mutant, reason} entries. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done again. ", done_checks_note!()), may_write: steps::may_write_mutation(), why: "Changed lines need tests that catch changed behaviour, or an explanation for each survivor.", check: mutation, dispatch: Some(mutation_builder) },
     ]).expect("build steps have unique ids and short instructions")
@@ -254,8 +265,37 @@ fn test_builder(_: &CheckCtx) -> Option<Dispatch> {
     // The engine selects the joined brief with the same table as its instruction.
     dispatch(TEST_BRIEF)
 }
-fn builder(_: &CheckCtx) -> Option<Dispatch> {
-    dispatch(BUILD_BRIEF)
+fn builder(ctx: &CheckCtx) -> Option<Dispatch> {
+    dispatch(build_brief(ctx))
+}
+/// The build brief for the run's plan. A plan whose scope lists `.adlc/config.json` raises
+/// `trust-root-change` at `plan`, and its approval covers the edit (contract §5, "Rules for the
+/// scope scan"). So only that plan's builder may change the file.
+fn build_brief(ctx: &CheckCtx) -> &'static str {
+    if plans_config_edit(ctx) {
+        PLANNED_CONFIG_BUILD_BRIEF
+    } else {
+        BUILD_BRIEF
+    }
+}
+/// Whether the run's ticket lists `.adlc/config.json` in `scope`. The sealed copy in the run
+/// folder counts first; before the seal, the planned ticket in the change counts.
+fn plans_config_edit(ctx: &CheckCtx) -> bool {
+    let planned = ctx
+        .top
+        .join(".adlc/changes")
+        .join(ctx.folder)
+        .join("ticket.json");
+    std::fs::read_to_string(ctx.state_dir.join("ticket-sealed.json"))
+        .or_else(|_| std::fs::read_to_string(planned))
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|ticket| {
+            ticket["scope"]
+                .as_array()
+                .map(|scope| scope.iter().any(|path| path == ".adlc/config.json"))
+        })
+        .unwrap_or(false)
 }
 /// Whether the build at `open` only reruns the checks after a passing review.
 /// Such a build has nothing to change, so it offers no dispatch to track.
@@ -1247,6 +1287,7 @@ mod tests {
             test_first_brief(true, true),
             JOINED_TEST_INSTRUCTION,
             BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
             STATIC_FIX_BRIEF,
             MUTATION_BRIEF,
             CONTINUE_MUTATION_BRIEF,
@@ -1366,6 +1407,7 @@ mod tests {
         for brief in [
             JOINED_TEST_BRIEF,
             BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
             STATIC_FIX_BRIEF,
             CONTINUE_MUTATION_BRIEF,
             CONTINUE_SURVIVORS_MUTATION_BRIEF,
@@ -1373,7 +1415,12 @@ mod tests {
             assert!(brief.contains("refusal says to dispatch the builder"));
             assert!(brief.contains("do that work yourself"));
         }
-        for brief in [JOINED_TEST_BRIEF, BUILD_BRIEF, STATIC_FIX_BRIEF] {
+        for brief in [
+            JOINED_TEST_BRIEF,
+            BUILD_BRIEF,
+            PLANNED_CONFIG_BUILD_BRIEF,
+            STATIC_FIX_BRIEF,
+        ] {
             assert!(brief.contains("waiting-for-…"));
         }
         assert!(JOINED_TEST_BRIEF.contains("do not dispatch"));
@@ -1415,6 +1462,57 @@ mod tests {
             )
         );
         assert!(crate::steps::word_count(&existing) <= 300);
+    }
+
+    #[test]
+    fn only_a_plan_that_lists_the_config_lets_the_build_change_it() {
+        let config = ".adlc/config.json";
+        // The sealed ticket's scope, the planned ticket's scope, and whether the build brief
+        // lets the builder change the config.
+        type Scope<'a> = Option<&'a [&'a str]>;
+        let cases: [(Scope, Scope, bool); 6] = [
+            (None, None, false),
+            (Some(&["src/lib.rs"]), None, false),
+            (Some(&["src/lib.rs", config]), None, true),
+            (None, Some(&[config]), true),
+            (Some(&["src/lib.rs"]), Some(&[config]), false),
+            (Some(&[".adlc/config.jsonc", ".adlc"]), None, false),
+        ];
+        for (sealed, planned, edits) in cases {
+            let top = crate::testutil::temp_repo("planned-config-brief");
+            let state = top.join(".git/run");
+            let folder = "t-00000000";
+            let changes = top.join(".adlc/changes").join(folder);
+            std::fs::create_dir_all(&state).unwrap();
+            std::fs::create_dir_all(&changes).unwrap();
+            for (scope, path) in [
+                (sealed, state.join("ticket-sealed.json")),
+                (planned, changes.join("ticket.json")),
+            ] {
+                if let Some(scope) = scope {
+                    std::fs::write(path, json!({ "scope": scope }).to_string()).unwrap();
+                }
+            }
+            let ctx = CheckCtx {
+                top: &top,
+                run: "T-00000000000000000000000000",
+                folder,
+                state_dir: &state,
+                answers: &[],
+                on_done: false,
+                eval: None,
+            };
+            let expected = if edits {
+                PLANNED_CONFIG_BUILD_BRIEF
+            } else {
+                BUILD_BRIEF
+            };
+            let case = format!("sealed {sealed:?}, planned {planned:?}");
+            assert_eq!(builder(&ctx).unwrap().brief, expected, "{case}");
+            let packet = builder_packet(&ctx, "build", false, Some("build"), false, false, "");
+            let keeps = packet.contains("Keep .adlc/config.json and ticket.json unchanged.");
+            assert_eq!(keeps, !edits, "{case}: {packet}");
+        }
     }
 
     #[test]
