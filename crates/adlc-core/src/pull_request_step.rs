@@ -1112,20 +1112,24 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
             .filter(|list| list.iter().all(|a| a["status"] == "published"));
         if let Some(list) = earlier {
             record["artifacts"] = json!(list);
-        } else if artifacts::enabled(
-            ctx.top,
-            ctx.state_dir,
-            settings.pull_request_artifacts,
-            ctx.eval.is_some(),
-        )? {
-            record["artifacts"] = json!(artifacts::publish_all(
+        } else {
+            let level = artifacts::level(
                 ctx.top,
                 ctx.state_dir,
-                ctx.run,
-                host,
-                (pr.number, &pr.url),
-                certified,
-            ));
+                settings.pull_request_artifacts,
+                ctx.eval.is_some(),
+            )?;
+            if level != crate::settings::ArtifactsLevel::Off {
+                record["artifacts"] = json!(artifacts::publish_all(
+                    ctx.top,
+                    ctx.state_dir,
+                    ctx.run,
+                    level,
+                    host,
+                    (pr.number, &pr.url),
+                    certified,
+                ));
+            }
         }
         // The log line comes first: a record on disk always has its log line.
         if !recorded {
@@ -1167,6 +1171,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::ArtifactsLevel;
     use crate::testutil::git;
 
     #[test]
@@ -1841,10 +1846,17 @@ mod tests {
         // (name, base config, personal, put status, puts, published)
         for (name, base, personal, status, puts, published) in [
             ("off by default", "{}", None, 201, false, false),
-            ("personal on", "{}", Some(true), 201, true, true),
             (
-                "repository on",
-                r#"{"pullRequest":{"artifacts":true}}"#,
+                "personal every",
+                "{}",
+                Some(ArtifactsLevel::Every),
+                201,
+                true,
+                true,
+            ),
+            (
+                "repository every",
+                r#"{"pullRequest":{"artifacts":"every"}}"#,
                 None,
                 200,
                 true,
@@ -1852,13 +1864,37 @@ mod tests {
             ),
             (
                 "personal off wins",
-                r#"{"pullRequest":{"artifacts":true}}"#,
-                Some(false),
+                r#"{"pullRequest":{"artifacts":"every"}}"#,
+                Some(ArtifactsLevel::Off),
                 201,
                 false,
                 false,
             ),
-            ("preview off", "{}", Some(true), 404, true, false),
+            // Nothing in this run is unusual, so below `every` the report waits.
+            (
+                "repository complex",
+                r#"{"pullRequest":{"artifacts":"complex"}}"#,
+                None,
+                201,
+                false,
+                false,
+            ),
+            (
+                "personal most",
+                "{}",
+                Some(ArtifactsLevel::Most),
+                201,
+                false,
+                false,
+            ),
+            (
+                "preview off",
+                "{}",
+                Some(ArtifactsLevel::Every),
+                404,
+                true,
+                false,
+            ),
         ] {
             let pull = PullRun::new(Some(base), "{}", "Update", "Synthetic change");
             pull.server
@@ -1936,6 +1972,179 @@ mod tests {
         }
     }
 
+    /// Synthetic fixtures for the artifact levels: a model list in a JSON data file and its
+    /// test, a change that adds a call across modules, and a change with an unplanned file.
+    #[test]
+    fn each_level_publishes_only_the_artifacts_that_add_something() {
+        use ArtifactsLevel::{Complex, Every, Most};
+        const REPORT: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-run-report";
+        const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-architecture-tour";
+        const INTENT: &str = "Synthetic intent that the report never copies.";
+        type Files = &'static [(&'static str, &'static str)];
+        // (name, base files, changed files, planned scope)
+        let fixtures: [(&str, Files, Files, &[&str]); 3] = [
+            (
+                "model list",
+                &[
+                    ("config/models.json", "[\"model-a\"]\n"),
+                    (
+                        "tests/models.test.ts",
+                        "expect(models).toEqual([\"model-a\"]);\n",
+                    ),
+                ],
+                &[
+                    ("config/models.json", "[\"model-a\", \"model-b\"]\n"),
+                    (
+                        "tests/models.test.ts",
+                        "expect(models).toEqual([\"model-a\", \"model-b\"]);\n",
+                    ),
+                ],
+                &["config/models.json", "tests/models.test.ts"],
+            ),
+            (
+                "cross-module call",
+                &[
+                    (
+                        "src/billing/invoice.ts",
+                        "export function total(n: number) {\n  return n;\n}\n",
+                    ),
+                    ("src/money/format.ts", "export const cents = 100;\n"),
+                ],
+                &[
+                    (
+                        "src/billing/invoice.ts",
+                        "import { round } from \"../money/round\";\n\nexport function total(n: number) {\n  return round(n);\n}\n",
+                    ),
+                    (
+                        "src/money/round.ts",
+                        "export function round(n: number) {\n  return Math.round(n);\n}\n",
+                    ),
+                ],
+                &["src/"],
+            ),
+            (
+                "unplanned file",
+                &[("src/a.ts", "export const a = 1;\n")],
+                &[
+                    ("src/a.ts", "export const a = 2;\n"),
+                    ("docs/notes.md", "A note.\n"),
+                ],
+                &["src/a.ts"],
+            ),
+        ];
+        let yes = |confidence: f64| json!({"answer": "yes", "confidence": confidence}).to_string();
+        // (fixture, level, judge reply, run report, tour)
+        for (fixture, level, reply, report, tour) in [
+            (0, Complex, None, false, false),
+            (0, Most, None, false, false),
+            (0, Every, None, true, true),
+            (1, Complex, Some(yes(0.95)), false, true),
+            (1, Complex, Some(yes(0.7)), false, false),
+            (1, Most, Some(yes(0.7)), false, true),
+            (1, Most, None, false, false),
+            (1, Every, None, true, true),
+            (2, Complex, None, true, false),
+            (2, Most, None, true, false),
+            (2, Every, None, true, true),
+        ] {
+            let (name, base, change, scope) = fixtures[fixture];
+            let name = format!("{name} at {}", level.as_str());
+            let repo = crate::testutil::temp_repo("artifact-levels");
+            let write = |files: Files| {
+                for (path, text) in files {
+                    let path = repo.join(path);
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    std::fs::write(path, text).unwrap();
+                }
+            };
+            let commit = |message: &str| {
+                git(&repo, &["add", "-A"]).unwrap();
+                git(
+                    &repo,
+                    &["commit", "--quiet", "--no-gpg-sign", "-m", message],
+                )
+                .unwrap();
+            };
+            write(base);
+            commit("Synthetic base");
+            let dir = repo.join(".git/run");
+            std::fs::create_dir_all(&dir).unwrap();
+            adlc_packs::changes::record_base(&repo, &dir).unwrap();
+            write(change);
+            let folder = repo.join(format!(".adlc/changes/{}", PullRun::RUN));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(
+                folder.join("ticket.json"),
+                json!({"title": "Synthetic change", "scope": scope}).to_string(),
+            )
+            .unwrap();
+            std::fs::write(
+                folder.join("spec.md"),
+                format!("# Spec\n\n## Intent\n\n{INTENT}\n"),
+            )
+            .unwrap();
+            commit("Synthetic build");
+            let head = read_git(&repo, &["rev-parse", "HEAD"]).unwrap();
+            // The level that `start` set for the run wins over every setting.
+            std::fs::write(
+                dir.join("state.json"),
+                json!({"branch": "main", artifacts::RUN_LEVEL_FIELD: level.as_str()}).to_string(),
+            )
+            .unwrap();
+
+            // The judge answers only where the rules cannot decide.
+            let question = tour::judge_question(&repo, &dir, PullRun::RUN, false);
+            assert_eq!(question.is_some(), fixture == 1 && level != Every, "{name}");
+            if let Some(question) = question {
+                tour::record_verdict(&dir, &question, reply.as_deref());
+                assert!(
+                    tour::judge_question(&repo, &dir, PullRun::RUN, false).is_none(),
+                    "{name}: one question per tree"
+                );
+            }
+            let asked = tour::sentence(&repo, &dir, PullRun::RUN, false);
+            assert_eq!(asked.is_some(), tour, "{name}: {asked:?}");
+            if tour {
+                let paths: Vec<&str> = change.iter().map(|(path, _)| *path).collect();
+                let modules: Vec<Value> = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(i, path)| json!({"id": format!("m{i}"), "label": format!("Module {i}"), "paths": [path], "change": "modified"}))
+                    .collect();
+                let graph = json!({"schema": tour::SCHEMA, "summary": "Module 0 now reaches module 1.",
+                    "modules": modules,
+                    "flows": [{"from": "m0", "to": "m1", "label": "call", "state": "after"}],
+                    "couplingNotes": [],
+                    "stops": [{"title": "Look", "path": paths[0], "startLine": 1, "endLine": 1, "why": "The change starts here."}]});
+                let notice = tour::submit(&repo, &dir, PullRun::RUN, &graph).unwrap();
+                assert!(notice.contains("accepted"), "{name}: {notice}");
+            }
+
+            let server = host_fixture::Server::new();
+            server.respond_path(REPORT, 201, json!({"number": 3}));
+            server.respond_path(TOUR, 201, json!({"number": 4}));
+            let records = artifacts::publish_all(
+                &repo,
+                &dir,
+                PullRun::RUN,
+                level,
+                &host(&server),
+                (7, "https://github.com/example/project/pull/7"),
+                &head,
+            );
+            let names: Vec<&str> = records.iter().filter_map(|r| r["name"].as_str()).collect();
+            let wanted: Vec<&str> = [(report, run_report::NAME), (tour, tour::NAME)]
+                .into_iter()
+                .filter_map(|(on, name)| on.then_some(name))
+                .collect();
+            assert_eq!(names, wanted, "{name}");
+            // The report links the spec and copies none of it.
+            for body in server.bodies.lock().unwrap().iter() {
+                assert!(!body["body"].as_str().unwrap().contains(INTENT), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn a_checked_tour_is_kept_by_tree_and_published_with_the_pull_request() {
         const TOUR: &str = "PUT /repos/example/project/pulls/7/artifacts/adlc-architecture-tour";
@@ -1943,7 +2152,8 @@ mod tests {
             json!({"schema": tour::SCHEMA, "summary": "Config only.",
                 "modules": [{"id": "config", "label": "Config", "paths": [path], "change": "modified"}],
                 "flows": [], "couplingNotes": [],
-                "stops": [{"title": "Read", "path": path, "startLine": 1, "endLine": 1, "why": "The key."}]})
+                // The fixture's commit changes no section, so the tour holds no stop.
+                "stops": []})
         };
         // A refused answer asks again; the second refusal lets the run go on.
         let pull = PullRun::new(Some("{}"), "{}", "Update", "Synthetic change");
@@ -1964,7 +2174,7 @@ mod tests {
         assert!(accepted.contains("accepted"), "{accepted}");
         pull.server.respond_path(TOUR, 201, json!({"number": 5}));
         let settings = Settings {
-            pull_request_artifacts: Some(true),
+            pull_request_artifacts: Some(ArtifactsLevel::Every),
             ..Settings::default()
         };
         let outcome = check_with(

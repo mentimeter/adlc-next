@@ -409,14 +409,16 @@ fn open(
     let personal = Settings::load_for_run(st.eval)
         .ok()
         .and_then(|settings| settings.pull_request_artifacts);
-    if crate::pull_request_step::artifacts::enabled(&repo.top, &dir, personal, st.eval)
-        .unwrap_or(false)
+    let level = crate::pull_request_step::artifacts::level(&repo.top, &dir, personal, st.eval)
+        .unwrap_or_default();
+    if level != crate::settings::ArtifactsLevel::Off
         && let Some(url) = review.url.clone()
     {
         crate::pull_request_step::artifacts::publish_run_report(
             &repo.top,
             &dir,
             &st.run,
+            level,
             &host,
             (pull.number, &url),
             head,

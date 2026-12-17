@@ -582,6 +582,14 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub review_autofix: Option<adlc_review::config::Autofix>,
+    /// The `pullRequest.artifacts` level that `start` set for this run only (contract §6,
+    /// "`pull-request`: artifacts"). It wins over the personal and the repository value.
+    #[serde(
+        default,
+        rename = "pullRequestArtifacts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub pull_request_artifacts: Option<String>,
 }
 
 fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
@@ -1693,6 +1701,7 @@ mod tests {
             branch_pushed: None,
             publication: adlc_evidence::Namespace::Adlc,
             review_autofix: None,
+            pull_request_artifacts: None,
         }
     }
 

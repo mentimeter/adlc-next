@@ -547,10 +547,7 @@ fn session_title_stays_with_root_after_child_adopts_and_old_runs_stay_untitled()
     let run = started["run"].as_str().unwrap();
     let step = started["step"].as_str().unwrap();
     assert_eq!(step, "test-first");
-    assert_eq!(
-        started["dispatch"]["title"],
-        "P3 Test · Write failing tests"
-    );
+    assert_eq!(started["dispatch"]["title"], "P3 Test · Write tests");
     assert!(
         started["instruction"]
             .as_str()

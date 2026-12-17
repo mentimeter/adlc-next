@@ -339,6 +339,8 @@ The agent runs the verbs `start`, `next`, `done`, `answer`, `status` and `why` t
   `reply`.
 - `start` and `done` take `judgeReplies`: each judge subagent's reply text under its packet id. See
   [the signal judge](#the-signal-judge).
+- `start` takes `artifacts` only when you ask for it: the pull request artifacts level of this run, `off`, `complex`,
+  `most` or `every`.
 - A call that runs longer than 45 s replies `running` in time, and the core goes on. The same call again waits for
   its reply. `status` answers in time while it runs.
 - An agent command that starts `adlc-next mcp` itself is denied.

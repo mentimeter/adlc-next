@@ -1,9 +1,9 @@
 //! The `adlc-run-report` pull request artifact (contract §6, "`pull-request`: artifacts").
 //!
-//! The core renders one self-contained HTML page from run data only: the spec and ticket
-//! at a commit, the diff from the run base, the run's signals, its certificate chain and its
-//! review and mutation records. No model writes any of it. Every value is scrubbed and
-//! escaped, and the page loads nothing from outside.
+//! The core renders one self-contained HTML page from run data only: the ticket at a commit,
+//! the diff from the run base, the run's signals, its certificate chain and its review and
+//! mutation records. It links the spec and copies none of it. No model writes any of it.
+//! Every value is scrubbed and escaped, and the page loads nothing from outside.
 use serde_json::Value;
 use std::fmt::Write as _;
 use std::path::Path;
@@ -34,10 +34,6 @@ pub(crate) struct Report {
     pub commit: String,
     pub base: Option<String>,
     pub spec_url: Option<String>,
-    pub intent: Option<String>,
-    pub done_when: Vec<String>,
-    pub behavior_choices: Option<String>,
-    pub out_of_scope: Option<String>,
     pub scope: Vec<String>,
     pub files: Vec<ChangedFile>,
     /// `(id, from, reason)`.
@@ -129,19 +125,6 @@ impl Report {
         if super::commit_has(top, commit, &spec_path) {
             report.spec_url = super::blob_url(top, commit, &spec_path);
         }
-        if let Some(spec) = show("spec.md").and_then(|text| adlc_ticket::spec::parse(&text).ok()) {
-            use adlc_ticket::spec::Section;
-            let section = |s| {
-                spec.section(s)
-                    .map(str::trim)
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_owned)
-            };
-            report.intent = section(Section::Intent);
-            report.behavior_choices = section(Section::BehaviorChoices);
-            report.out_of_scope = section(Section::OutOfScope);
-            report.done_when = spec.done_when().into_iter().map(|line| line.text).collect();
-        }
         if let Some(ticket) =
             show("ticket.json").and_then(|text| serde_json::from_str::<Value>(&text).ok())
         {
@@ -224,6 +207,41 @@ impl Report {
         report
     }
 
+    /// What is unusual in the run, one line each: an unplanned file, a step that did not pass,
+    /// a caveat, a review finding that the run did not fix or that is disputed, and a mutant
+    /// that survived. Below `every`, the core publishes the report only when this is not empty.
+    pub(crate) fn exceptions(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let unplanned = self.files.iter().filter(|f| !f.planned).count();
+        if unplanned > 0 {
+            out.push(format!(
+                "{unplanned} changed files are outside the planned scope."
+            ));
+        }
+        for (step, result) in &self.steps {
+            if !result.starts_with("pass") {
+                out.push(format!("Step `{step}`: {result}."));
+            }
+        }
+        if !self.caveats.is_empty() {
+            out.push(format!("{} caveats.", self.caveats.len()));
+        }
+        for (key, what) in [("notFixed", "not fixed"), ("disputed", "disputed")] {
+            let count = self
+                .findings
+                .as_ref()
+                .and_then(|groups| groups[key].as_array())
+                .map_or(0, Vec::len);
+            if count > 0 {
+                out.push(format!("{count} review findings {what}."));
+            }
+        }
+        if !self.mutants.is_empty() {
+            out.push(format!("{} mutants survived.", self.mutants.len()));
+        }
+        out
+    }
+
     /// The page as one self-contained HTML document.
     pub(crate) fn render(&self) -> String {
         let known = adlc_evidence::known_from_env();
@@ -285,34 +303,27 @@ impl Report {
         }
         out.push_str("</section>");
 
-        out.push_str("<section><h2>Intent</h2>");
-        match &self.intent {
-            Some(text) => {
-                let _ = write!(out, "<div class=\"prose\">{}</div>", e(text));
+        out.push_str("<section><h2>What is unusual</h2>");
+        let exceptions = self.exceptions();
+        if exceptions.is_empty() {
+            out.push_str("<p class=\"muted\">Nothing: every file is planned, every step passed, and no finding or mutant is left.</p>");
+        } else {
+            out.push_str("<ul class=\"exceptions\">");
+            for line in &exceptions {
+                let _ = write!(out, "<li>{}</li>", e(line));
             }
-            None => out.push_str("<p class=\"muted\">The spec at this commit has no intent.</p>"),
+            out.push_str("</ul>");
         }
-        if !self.done_when.is_empty() {
-            out.push_str("<h3>Done when</h3><ol>");
-            for line in &self.done_when {
+        match &self.spec_url {
+            Some(url) => {
                 let _ = write!(
                     out,
-                    "<li>{}</li>",
-                    e(line.trim_start_matches(['-', '*', ' ']))
+                    "<p class=\"muted\">The <a href=\"{}\">spec</a> holds the intent, the done-when checks and the scope.</p>",
+                    e(url)
                 );
             }
-            out.push_str("</ol>");
-        }
-        for (heading, text) in [
-            ("Behavior choices", &self.behavior_choices),
-            ("Out of scope", &self.out_of_scope),
-        ] {
-            if let Some(text) = text {
-                let _ = write!(
-                    out,
-                    "<h3>{heading}</h3><div class=\"prose\">{}</div>",
-                    e(text)
-                );
+            None => {
+                out.push_str("<p class=\"muted\">The spec is in the run folder of this commit.</p>")
             }
         }
         out.push_str("</section>");
@@ -548,10 +559,11 @@ mod tests {
         let report = Report {
             run: "T-1".into(),
             handle: Some("ABC-12".into()),
-            title: hostile.into(),
             commit: "a".repeat(40),
-            intent: Some(format!("{hostile} {secret}")),
-            done_when: vec![format!("- {hostile}")],
+            spec_url: Some(format!(
+                "https://github.com/example/project/blob/c/{hostile}"
+            )),
+            title: format!("{hostile} {secret}"),
             scope: vec!["src/**".into()],
             files: vec![
                 ChangedFile {
@@ -601,6 +613,16 @@ mod tests {
         assert!(html.contains("<strong>+43</strong>"), "{html}");
         // Unplanned files come first.
         assert!(html.find("img.png").unwrap() < html.find("src/a.rs").unwrap());
+        // The exceptions lead the page, and the spec is a link.
+        assert!(
+            html.contains("<li>2 changed files are outside the planned scope.</li>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<li>1 review findings not fixed.</li>"),
+            "{html}"
+        );
+        assert!(html.contains("\">spec</a> holds the intent"), "{html}");
         // Nothing loads from outside the page.
         for attribute in ["src=", "<link", "@import", "url("] {
             assert!(!html.contains(attribute), "{attribute}");

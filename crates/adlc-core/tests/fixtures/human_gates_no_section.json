@@ -35,7 +35,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: test-first is not built in this"
+            "title": "P1 Plan · Ask: test-first is not"
           },
           "id": "not-run-test-first",
           "options": [
@@ -46,7 +46,7 @@
         },
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: build is not built in this"
+            "title": "P1 Plan · Ask: build is not"
           },
           "id": "not-run-build",
           "options": [
@@ -57,7 +57,7 @@
         },
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: mutation is not built in this"
+            "title": "P1 Plan · Ask: mutation is not"
           },
           "id": "not-run-mutation",
           "options": [
@@ -68,7 +68,7 @@
         },
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: review is not built in this"
+            "title": "P1 Plan · Ask: review is not"
           },
           "id": "not-run-review",
           "options": [
@@ -99,7 +99,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: build is not built in this"
+            "title": "P1 Plan · Ask: build is not"
           },
           "id": "not-run-build",
           "options": [
@@ -110,7 +110,7 @@
         },
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: mutation is not built in this"
+            "title": "P1 Plan · Ask: mutation is not"
           },
           "id": "not-run-mutation",
           "options": [
@@ -121,7 +121,7 @@
         },
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: review is not built in this"
+            "title": "P1 Plan · Ask: review is not"
           },
           "id": "not-run-review",
           "options": [
@@ -152,7 +152,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: mutation is not built in this"
+            "title": "P1 Plan · Ask: mutation is not"
           },
           "id": "not-run-mutation",
           "options": [
@@ -163,7 +163,7 @@
         },
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: review is not built in this"
+            "title": "P1 Plan · Ask: review is not"
           },
           "id": "not-run-review",
           "options": [
@@ -194,7 +194,7 @@
       "questions": [
         {
           "dispatch": {
-            "title": "P1 Plan · Ask: review is not built in this"
+            "title": "P1 Plan · Ask: review is not"
           },
           "id": "not-run-review",
           "options": [
@@ -218,7 +218,7 @@
         "model": null,
         "role": "planner",
         "selfDispatch": "No harness agents: act as the planner yourself, or start a subagent with this brief.",
-        "title": "P1 Plan · Write the plan",
+        "title": "P1 Plan · Write plan",
         "unmapped": [
           {
             "field": "model",

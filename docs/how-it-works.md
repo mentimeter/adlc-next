@@ -129,9 +129,11 @@ The core still checks the diff, and new signals can add steps.
 
 Before `pull-request`, the core closes the run itself: it signs the final record and pushes the branch.
 
-With the `pullRequest.artifacts` setting on, the core also publishes a run report on the pull request's Artifacts tab.
-The core writes the report from the run's records: the spec, the files that changed and which of them the plan did not
-name, the signals, the steps and the open findings. See [artifacts](contract.md#pull-request-artifacts).
+The `pullRequest.artifacts` level says how often the core publishes pages on the pull request's Artifacts tab: `off`,
+`complex`, `most` or `every`. Below `every`, a page appears only when it shows the reviewer something new. The run
+report appears only when something is unusual, such as a file that the plan did not name or a step that did not pass.
+The architecture tour appears only when the judge says that the reviewer needs it. See
+[artifacts](contract.md#pull-request-artifacts).
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
 request. It also lists the run's own review findings that the run did not fix, by id, such as `R3`. It drafts replies

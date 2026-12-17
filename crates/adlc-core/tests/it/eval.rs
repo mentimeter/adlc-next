@@ -1537,8 +1537,7 @@ fn planning_relays_a_request_concern_and_eval_takes_its_recommendation() {
             let options = question["options"].as_array().unwrap();
             expected["options"] = options.iter().map(|o| o["label"].clone()).collect();
             expected["effects"] = options.iter().map(|o| o["effect"].clone()).collect();
-            expected["dispatch"] =
-                json!({"title":"P1 Plan · Ask: In src/rows.rs, empty input returns None,"});
+            expected["dispatch"] = json!({"title":"P1 Plan · Ask: In src/rows.rs, empty"});
             assert_eq!(reply["questions"], json!([expected]), "{reply}");
         }
     }

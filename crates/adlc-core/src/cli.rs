@@ -1056,15 +1056,31 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "debug" => return crate::debug::provider(&rest, run_id.as_deref()).map_err(Usage),
         "review-eval" => return crate::review_eval::run(&rest).map_err(Usage),
         "start" => {
-            let text = match rest.as_slice() {
-                [flag, id, text @ ..] if flag == "--grant" => {
-                    request["grant"] = json!(id);
-                    text
-                }
-                [flag] if flag == "--grant" => {
-                    return Err(usage("start --grant needs a grant id."));
-                }
-                text => text,
+            let mut text = rest.as_slice();
+            let text = loop {
+                text = match text {
+                    [flag, id, more @ ..]
+                        if flag == "--grant" && request.get("grant").is_none() =>
+                    {
+                        request["grant"] = json!(id);
+                        more
+                    }
+                    [flag] if flag == "--grant" => {
+                        return Err(usage("start --grant needs a grant id."));
+                    }
+                    [flag, level, more @ ..]
+                        if flag == "--artifacts" && request.get("artifacts").is_none() =>
+                    {
+                        request["artifacts"] = json!(level);
+                        more
+                    }
+                    [flag] if flag == "--artifacts" => {
+                        return Err(usage(
+                            "start --artifacts needs a level: off, complex, most or every.",
+                        ));
+                    }
+                    text => break text,
+                };
             };
             // No text is `start` with no request: the core checks the branch's
             // existing work, or refuses when there is none (contract §7.2).

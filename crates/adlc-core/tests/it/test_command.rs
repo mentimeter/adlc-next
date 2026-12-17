@@ -273,11 +273,11 @@ fn legacy_repair_is_available_before_handover_and_only_by_scoped_tools() {
     // The refused done in between counts a try, so only the title's try number moves.
     let (mut before, mut after) = (missing["dispatch"].clone(), configured["dispatch"].clone());
     assert_eq!(
-        before["title"], "P3 Test · Write failing tests (try 2)",
+        before["title"], "P3 Test · Write tests (try 2)",
         "{missing}"
     );
     assert_eq!(
-        after["title"], "P3 Test · Write failing tests (try 3)",
+        after["title"], "P3 Test · Write tests (try 3)",
         "{configured}"
     );
     before["title"] = Value::Null;

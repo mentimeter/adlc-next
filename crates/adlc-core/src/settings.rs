@@ -1,5 +1,6 @@
 //! Personal choices and advisory working-tree defaults. Worktree behaviour lives in `worktree`.
 use crate::refusal::Refusal;
+pub(crate) use adlc_paths::config::ArtifactsLevel;
 pub use adlc_paths::config::PlanReview;
 use adlc_review::config::Autofix;
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,7 @@ pub struct Settings {
     pub pull_request_issue_comment: bool,
     /// The personal `pullRequest.artifacts`, or `None` when the personal file does not set
     /// it. It wins over the run base's `pullRequest.artifacts`.
-    pub pull_request_artifacts: Option<bool>,
+    pub pull_request_artifacts: Option<ArtifactsLevel>,
     /// The personal `pullRequest.description`: whether a run keeps the description of a pull
     /// request that the branch had before the run. `None` asks the owner in planning.
     pub pull_request_description: Option<DescriptionChoice>,
@@ -298,14 +299,24 @@ fn definitions() -> Vec<Definition> {
         Definition {
             key: "pullRequest.artifacts",
             title: "Pull request artifacts",
-            meaning: "Publish the run report on the pull request's Artifacts tab. Unset, the repository's setting applies.",
-            default: json!(false),
+            meaning: "Choose how often a run publishes the run report and the architecture tour on the pull request's Artifacts tab. Unset, the repository's setting applies.",
+            default: json!("off"),
             options: vec![
-                option(json!(false), "Off", "Publish no pull request artifact."),
+                option(json!("off"), "○○○ Off", "Publish no pull request artifact."),
                 option(
-                    json!(true),
-                    "Publish",
-                    "Publish the run report as a pull request artifact.",
+                    json!("complex"),
+                    "●○○ Complex changes",
+                    "Publish the run report only when something is unusual, and the tour only when the judge rates the change complex.",
+                ),
+                option(
+                    json!("most"),
+                    "●●○ Most changes",
+                    "Publish the run report only when something is unusual, and the tour when the judge rates the change medium complexity or more.",
+                ),
+                option(
+                    json!("every"),
+                    "●●● Every change",
+                    "Publish the run report on every run, and the tour on every code change.",
                 ),
             ],
         },
@@ -523,7 +534,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, pullRequest.artifacts, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -846,7 +857,8 @@ impl Settings {
                             .iter()
                             .find(|d| d.key == "pullRequest.artifacts")
                             .expect("known setting");
-                        selected(&value, definition, path)?.and_then(|value| value.as_bool())
+                        selected(&value, definition, path)?
+                            .and_then(|value| value.as_str().and_then(ArtifactsLevel::parse))
                     },
                     pull_request_description: DescriptionChoice::parse(&text(
                         "pullRequest.description",
@@ -925,7 +937,7 @@ pub(crate) fn repository_autofix(value: &Value) -> Result<Option<Autofix>, Refus
 }
 
 /// The `pullRequest.artifacts` value of a repository config.
-pub(crate) fn repository_artifacts(value: &Value) -> Result<Option<bool>, Refusal> {
+pub(crate) fn repository_artifacts(value: &Value) -> Result<Option<ArtifactsLevel>, Refusal> {
     adlc_paths::config::pull_request_artifacts(value).map_err(|error| {
         Refusal::new(
             "config",
@@ -935,25 +947,27 @@ pub(crate) fn repository_artifacts(value: &Value) -> Result<Option<bool>, Refusa
     })
 }
 
-/// Whether the run publishes pull request artifacts (contract §6, "`pull-request`:
-/// artifacts"). An eval run never does. Otherwise the personal value wins over the run
-/// base's `pullRequest.artifacts`, and the default is off. The working tree never changes it.
+/// The pull request artifacts level of a run (contract §6, "`pull-request`: artifacts"). An
+/// eval run is always `off`. Otherwise the level that `start` set for the run wins, then the
+/// personal value, then the run base's `pullRequest.artifacts`, and the default is `off`. The
+/// working tree never changes it.
 pub(crate) fn run_artifacts(
-    personal: Option<bool>,
+    run: Option<ArtifactsLevel>,
+    personal: Option<ArtifactsLevel>,
     eval: bool,
     base: Option<&Value>,
-) -> Result<bool, Refusal> {
+) -> Result<ArtifactsLevel, Refusal> {
     if eval {
-        return Ok(false);
+        return Ok(ArtifactsLevel::Off);
     }
-    if let Some(value) = personal {
-        return Ok(value);
+    if let Some(level) = run.or(personal) {
+        return Ok(level);
     }
     Ok(base
         .map(repository_artifacts)
         .transpose()?
         .flatten()
-        .unwrap_or(false))
+        .unwrap_or_default())
 }
 
 pub(crate) fn repository_plan_review(value: &Value) -> Result<PlanReview, Refusal> {
@@ -1128,9 +1142,9 @@ impl Context {
                 source = "repository";
             }
             if definition.key == "pullRequest.artifacts"
-                && let Some(value) = artifacts
+                && let Some(level) = artifacts
             {
-                current = json!(value);
+                current = json!(level.as_str());
                 source = "repository";
             }
             if let Some(path) = &file

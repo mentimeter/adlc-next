@@ -123,13 +123,17 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "start",
         aliases: &[],
-        flags: &[valued("--grant", Values::Free)],
+        flags: &[
+            valued("--grant", Values::Free),
+            valued("--artifacts", Values::Fixed(&["off", "complex", "most", "every"])),
+        ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [<request…>]
-                          begin a run, with an optional grant; with no request,
-                          check existing commits. From the default or a merged
-                          branch, hand off to a worktree at origin's default tip
-                          when possible",
+        help: "  start [--grant ID] [--artifacts LEVEL] [<request…>]
+                          begin a run, with an optional grant; --artifacts sets
+                          the pull request artifacts level for this run only;
+                          with no request, check existing commits. From the
+                          default or a merged branch, hand off to a worktree at
+                          origin's default tip when possible",
     },
     Verb {
         name: "next",

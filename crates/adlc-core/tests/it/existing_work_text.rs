@@ -307,7 +307,7 @@ fn text_start_falls_back_to_a_normal_run_when_nothing_is_ahead() {
         .replace(&folder, "{folder}");
     let mut expected: Value =
         serde_json::from_str(include_str!("../support/normal_start_packet.json")).unwrap();
-    expected["dispatch"]["title"] = json!("P1 Plan · Write the plan");
+    expected["dispatch"]["title"] = json!("P1 Plan · Write plan");
     expected["instruction"] = json!(format!(
         "{} Pass dispatch.title as the subagent tool's description.",
         expected["instruction"].as_str().unwrap()

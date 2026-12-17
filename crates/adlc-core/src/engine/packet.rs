@@ -783,7 +783,12 @@ impl Engine {
                 try_number: st.flail.get(step).copied().unwrap_or(0) + 1,
                 round: crate::reopen::round_number(&state_dir, st.open),
             };
-            dispatch["title"] = json!(crate::session_title::dispatch_title(step, &role, marks));
+            // The test-first builder of a joined run also writes the code, so its title says both.
+            dispatch["title"] = json!(if step == "test-first" && role == "builder" && joined {
+                crate::session_title::joined_builder_title(marks)
+            } else {
+                crate::session_title::dispatch_title(step, &role, marks)
+            });
             if let Some(id) = role.strip_prefix("reviewer.") {
                 let model = dispatch["model"]
                     .as_str()
