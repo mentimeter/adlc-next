@@ -3999,6 +3999,9 @@ runs again.
   `ready` and passes the checks above. Such a reply never runs or changes a stage. A record that fails the copy check
   starts again at the next reply that builds. When the folder cannot be worked out, such as for a repository at the
   root of the file system, there is no saved build. With `"switched": false`, the reply uses no switched build.
+- The copy lists the checkout with trusted Git, which needs a working directory inside a clone (§7.3, trusted
+  programs). A one-off reply with `"switched": true` whose process runs outside every clone fails at once, before any
+  baseline. Its `next` tells the caller to run from the clone.
 
 **A mutant that does not compile behind a switch.** When the build fails, the core runs the check command on the copy,
 with the form's `check.args`. The check command is the form's `check.command`, or else the pack's `syntaxCheck`. Each
@@ -4781,6 +4784,62 @@ they stay the same across resumes. Without usable hints, `new` = `selected`.
 Only a passing statement carries the evidence, from this call's totals. The cost rules do not change the hard deadline,
 the per-mutant limit or the `not-ready` progress rules. A carried mutant counts as finished before the call, not as
 progress.
+
+#### Mutation: telemetry
+
+Each `done` call of the step that saves a result after the mutant loop is an **attempt**. The attempt appends one JSON
+line to `telemetry.jsonl` in the step's state folder, beside `result.json`. The core never changes or removes an earlier
+line, so the file keeps every attempt of the run. A line that cannot be written is left out, and the step goes on.
+
+A line holds counts, times and digests only. It holds no source text, no file name and no test output.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `adlc.mutation-telemetry/1` |
+| `attempt` | 1 for the first line of the file, then one more for each line |
+| `paths` | The mutants of the result by `path`: `switch`, `switch-whole` or `classic` |
+| `tests` | The mutants of the result by `tests` kind, such as `selected`, `related` or `checks` |
+| `stages` | The times of the attempt, in milliseconds (see below) |
+| `outcomes` | The mutants of the result by outcome, `pending` included |
+| `selected`, `run`, `carriedOver`, `cached` | The same counts as in "Mutation: evidence" |
+| `checksFirst` | The number of the run's checks that may run first under the key |
+| `survivors` | The match digest of each surviving mutant that has a line digest |
+| `transitions` | What became of each survivor of the line before, by transition |
+
+The `stages` fields come from the saved result:
+
+| Field | Meaning |
+|---|---|
+| `callMs` | The time of this call up to the save |
+| `keyMs` | The `ms` of the result: the time of the cache key across calls |
+| `baselineMs` | The classic baseline, or `null` when it did not run under the key |
+| `switchedBaselineMs` | The baseline on the switched copy, or `null` |
+| `switchedMs` | The stages of the switched build, or `null` without a switched record |
+| `coverageMs` | The coverage measurement, summed over its commands |
+| `mutantsMs` | The `ms` of each finished mutant that did not carry over |
+
+The match digest of a mutant is the SHA-256 digest of `(file, rule, original, replacement, column, lineSha256)`, cut to
+16 hex digits. Each survivor of the line before gets one transition from the mutant of this attempt with the same
+digest:
+
+| Transition | The mutant of this attempt |
+|---|---|
+| `test-added` | Is `killed` or `timeout` |
+| `explained` | Survived and has a valid reason in `mutation.json` |
+| `survived` | Survived without a valid reason |
+| `pending` | Is `pending` |
+| `abandoned` | Does not exist, shares its digest with another mutant, or has another outcome |
+
+`status` and the finished packet show `mutationTelemetry` when the file has a line. It holds these fields:
+
+- `attempts`, the number of lines,
+- `last`, the `paths`, `tests`, `stages` and `outcomes` of the last line,
+- `transitions`, the sum of each transition over all lines.
+
+The checks are `each_earlier_survivor_gets_one_transition` in
+[`telemetry.rs`](../crates/adlc-packs/src/mutation/telemetry.rs), and
+`survivor_refused_blank_explanation_refused_nonblank_accepted_without_rerun` and
+`new_exact_test_kills_survivors_and_is_frozen` in [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs).
 
 #### Mutation: known limits
 
