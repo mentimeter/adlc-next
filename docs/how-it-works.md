@@ -105,9 +105,10 @@ Some examples:
 | `ownership-change` | The change touches CODEOWNERS files. | Plan approval by a person. With no other trust-root file, no second opinion. |
 | `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
 | `existing-work` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
+| `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
 
 A change with no signal takes the `minimal` path: the main agent makes the change itself and commits it.
-The core still checks the diff, and new signals can add steps.
+A dependency bump takes the same path, as a typo does. The core still checks the diff, and new signals can add steps.
 
 ### The main steps
 

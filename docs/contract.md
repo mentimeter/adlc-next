@@ -1000,7 +1000,7 @@ The starting list of signals:
 | `trust-root-change` | `second-opinion`, `plan-approval` |
 | `ownership-change` | `plan-approval`. A CODEOWNERS-only trust-root change: see "Ownership-only changes" below |
 | `unclear-request` | `questions`, `plan-approval` |
-| `dependency-change` | `plan`, `build` and `advisory-check`. No `test-first` |
+| `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `review` with reviewer `tests` |
@@ -1404,16 +1404,30 @@ Such a file is one of these:
   The version part of `packageManager` counts too: the text after the first `@`, so `pnpm@9.1.0` to `pnpm@9.2.0`.
   So do the string values of `engines`. A new tool name, a new `engines` key, a missing `@`, or a nested `engines`
   value is not a version change.
+  Entries of `resolutions`, `overrides` and `pnpm.overrides` can also be added or removed. An override pins a package
+  that is already in the tree, so it changes a version, not the packages that the code calls. Each value in these
+  maps must be a string or a map of strings.
 - A modified `Cargo.toml` whose only change is to `version` strings, or to `name = "<version>"` lines. These must be in
   `dependencies`, `dev-dependencies` or `build-dependencies` tables, including their `workspace.` and `target.` forms.
+- A modified `pnpm-workspace.yaml` whose only change is in the top-level `catalog`, `catalogs` and `overrides`
+  sections. Every other top-level section stays byte for byte.
+  - In `catalog` and `catalogs`, each line keeps its place and its key. Only the value of a `name: version` line
+    changes. A new or removed catalog entry is not a version change.
+  - `overrides` is a flat map of `name: version` lines. Its entries can be added or removed, and the section itself
+    can come or go.
+  - A flow map (`{...}`), a list item, an anchor, an alias, a tag or a block value in these sections is not a version
+    change. Neither is a changed comment in a catalog.
 
 Other rules:
 
-- A major version bump is not a special case. The test command still runs in `build`.
+- `dependency-change` alone keeps the run on the `minimal` path, as a change with no signal does. The steps are
+  `minimal`, `static-checks` and `advisory-check`. No `plan`, `build` or failing test runs, and the run closes with a
+  `certificate` (§9.2). A `minimal` run whose diff raises it only adds `advisory-check`.
+- A major version bump is not a special case. Static checks still run on the changed tree.
 - Any other edit, a rename, a binary file, or a mode or symlink change follows the normal rules.
 - Code in the same diff still raises `behavior-change`.
 - The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
-  versions.
+  versions. A request to bump, pin or override a dependency version is a dependency version change.
 
 #### `advisory-check`
 
@@ -1811,12 +1825,13 @@ Every step has the same shape:
 - what the agent may write during the step,
 - a check that **the core runs itself** before it moves on.
 
-When a run has no signal, it gets the `minimal` step. A signal can switch on a step that this version lacks. That step
+When a run has no signal, it gets the `minimal` step. So does a run whose signals add no step other than
+`advisory-check`, such as a dependency bump. A signal can switch on a step that this version lacks. That step
 gets a `not-run` statement with its reason, and the run asks a person.
 
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
-| `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal |
+| `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
@@ -18219,7 +18234,8 @@ The chain has one statement for each checked step that the gate needs:
 - `plan-approval`, `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`.
 - Then `certificate`, which closes the run.
 
-A change with no signal gets one statement of step `minimal`.
+A change with no signal gets one statement of step `minimal`. A run on the `minimal` path that has a signal, such as
+`dependency-change`, closes with a `certificate` instead.
 
 A person's `adlc-next move` (§7.1) adds a `base-move` statement. It marks a boundary in the chain:
 
@@ -19456,6 +19472,8 @@ A pull request that changes only exempt paths also skips steps 2 to 4 (see "Exem
   certificate stays the last statement.
 - A `test-first` statement with `no-test-proof` evidence adds a status comment line: `test-first passed without a
   failing test:` and its reason. The run report marks the step `pass, no failing test needed`.
+- A run with a signal needs a certificate and no `minimal` statement, also when its signals keep the `minimal` path,
+  as `dependency-change` does.
 - A run whose ticket records `build` needs a certificate and no `minimal` statement, also when its signals derive no
   step. This is a run whose planner retracted every judgment signal (§5). The ticket's checked steps are still
   required. [`required_steps`](../crates/adlc-gate/src/checks.rs) holds the rule.

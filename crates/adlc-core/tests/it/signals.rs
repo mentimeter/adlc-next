@@ -3515,10 +3515,8 @@ fn minimal_static_checks_escalate_a_later_code_edit_instead_of_finishing() {
 }
 
 #[test]
-fn version_only_dependency_bump_builds_without_a_failing_test() {
-    if signing_fixture::isolated(
-        "signals::version_only_dependency_bump_builds_without_a_failing_test",
-    ) {
+fn version_only_dependency_bump_takes_the_minimal_path() {
+    if signing_fixture::isolated("signals::version_only_dependency_bump_takes_the_minimal_path") {
         return;
     }
     let mut r = Run::new("signals-dependency-bump");
@@ -3545,7 +3543,8 @@ fn version_only_dependency_bump_builds_without_a_failing_test() {
     r.commit_all();
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
-    assert_eq!(reply["step"], "plan", "{reply}");
+    // The bump stays on the minimal path, as a typo does: no plan, no build, no failing test.
+    assert_ne!(reply["step"], "plan", "{reply}");
     let saved = r.saved(id);
     let ids: Vec<_> = saved["signals"]
         .as_array()
@@ -3555,12 +3554,31 @@ fn version_only_dependency_bump_builds_without_a_failing_test() {
         .collect();
     assert_eq!(ids, ["dependency-change"], "{saved}");
     let steps = saved["steps"].as_array().unwrap();
-    for step in ["plan", "build"] {
+    for step in ["minimal", "advisory-check"] {
         assert!(steps.contains(&json!(step)), "{saved}");
     }
-    for step in ["test-first", "mutation", "review"] {
+    for step in ["plan", "build", "test-first", "mutation", "review"] {
         assert!(!steps.contains(&json!(step)), "{saved}");
     }
+    // The checks of the committed change follow, then the run closes with a certificate.
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["step"], "advisory-check", "{reply}");
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    let chain = r.chain(id);
+    let written: Vec<_> = chain
+        .iter()
+        .map(|s| s["predicate"]["step"].clone())
+        .collect();
+    assert_eq!(written, [json!("static-checks"), json!("certificate")]);
+    assert_eq!(
+        chain[1]["predicate"]["signals"],
+        json!(["dependency-change"]),
+        "{}",
+        chain[1]
+    );
 }
 
 #[test]

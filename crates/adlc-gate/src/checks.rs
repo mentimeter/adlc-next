@@ -24,7 +24,8 @@ const CHECKED_STEPS: &[&str] = &[
 const RECORDED_ONLY: &[&str] = &["advisory-check", "visual-check"];
 /// The statements that the chain must hold: the steps that the signals derive, plus the checked
 /// steps that the ticket records. A run whose ticket records `build` planned, so it never needs a
-/// `minimal` statement, also when its signals derive none (contract §10).
+/// `minimal` statement, also when its signals derive none (contract §10). A run with a signal
+/// closes with a certificate, also when its signals keep the minimal path.
 fn required_steps(
     signals: &SignalSet,
     ticket: &Value,
@@ -41,7 +42,9 @@ fn required_steps(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    if steps.contains(&"build") {
+    // The core closes a run that has a signal with a certificate, also on the minimal path, such
+    // as a dependency bump (contract §9.2). Only a run with no signal closes with `minimal`.
+    if steps.contains(&"build") || signals.iter().next().is_some() {
         required.retain(|step| step != "minimal");
     }
     if !required.iter().any(|s| s == "minimal") {
@@ -2913,6 +2916,15 @@ mod tests {
             }]);
             set
         };
+        let dependency = {
+            let mut set = SignalSet::default();
+            set.merge([Signal {
+                id: SignalId::DependencyChange,
+                from: Source::Diff,
+                reason: "package.json changes only dependency versions".into(),
+            }]);
+            set
+        };
         let planned =
             serde_json::json!({"steps": ["plan", "plan-approval", "build", "static-checks"]});
         for (name, signals, ticket, needs, never) in [
@@ -2929,6 +2941,13 @@ mod tests {
                 planned.clone(),
                 &["plan-approval", "build", "static-checks", "certificate"][..],
                 &["minimal", "test-first"][..],
+            ),
+            (
+                "a dependency bump stays on the minimal path and closes with a certificate",
+                dependency,
+                Value::Null,
+                &["static-checks", "certificate"][..],
+                &["minimal", "plan", "build", "test-first", "advisory-check"][..],
             ),
             (
                 "a diff signal adds its steps to the planned ones",

@@ -14,9 +14,14 @@ const PACKAGE_MAPS: &[&str] = &[
     "devDependencies",
     "peerDependencies",
     "optionalDependencies",
-    "resolutions",
-    "overrides",
 ];
+/// Maps that pin the versions of dependencies that are already in the tree. An entry can come or
+/// go: it changes which version is used, not which packages the code calls.
+const PIN_MAPS: &[&str] = &["resolutions", "overrides"];
+/// Top-level sections of `pnpm-workspace.yaml` that hold versions: the version catalogs, whose
+/// keys must stay, and the overrides, whose entries can come or go.
+const WORKSPACE_CATALOGS: &[&str] = &["catalog", "catalogs"];
+const WORKSPACE_PINS: &[&str] = &["overrides"];
 const CARGO_TABLES: &[&str] = &["dependencies", "dev-dependencies", "build-dependencies"];
 
 /// True when the file only changes which versions of dependencies are used.
@@ -37,12 +42,14 @@ pub(super) fn version_only(file: &FileChange) -> bool {
     match name {
         "package.json" => package_json(old, new),
         "Cargo.toml" => cargo_toml(old, new),
+        "pnpm-workspace.yaml" => pnpm_workspace(old, new),
         _ => false,
     }
 }
 
-/// Only string values inside the dependency maps differ, and the keys stay the same.
-/// The version of `packageManager` and the string values of `engines` count the same way.
+/// Only string values inside the dependency maps differ, and their keys stay the same. Entries of
+/// the pin maps (`resolutions`, `overrides` and `pnpm.overrides`) can also come or go. The version
+/// of `packageManager` and the string values of `engines` count as versions too.
 fn package_json(old: &str, new: &str) -> bool {
     let (Ok(old), Ok(new)) = (
         serde_json::from_str::<Value>(old),
@@ -59,12 +66,14 @@ fn blank_package(mut value: Value) -> Value {
                 blank_strings(map);
             }
         }
-        if let Some(overrides) = root
-            .get_mut("pnpm")
-            .and_then(Value::as_object_mut)
-            .and_then(|pnpm| pnpm.get_mut("overrides"))
-        {
-            blank_strings(overrides);
+        for key in PIN_MAPS {
+            drop_pins(root, key);
+        }
+        if let Some(pnpm) = root.get_mut("pnpm").and_then(Value::as_object_mut) {
+            drop_pins(pnpm, "overrides");
+            if pnpm.is_empty() {
+                root.remove("pnpm");
+            }
         }
         if let Some(engines) = root.get_mut("engines").and_then(Value::as_object_mut) {
             for version in engines.values_mut() {
@@ -82,12 +91,158 @@ fn blank_package(mut value: Value) -> Value {
     }
     value
 }
+/// Removes a pin map whose values are all strings or maps of strings, so that its entries can
+/// come or go. Any other value stays, and a change to it still shows.
+fn drop_pins(map: &mut serde_json::Map<String, Value>, key: &str) {
+    fn pins(value: &Value) -> bool {
+        match value {
+            Value::String(_) => true,
+            Value::Object(map) => map.values().all(pins),
+            _ => false,
+        }
+    }
+    if map
+        .get(key)
+        .is_some_and(|value| value.is_object() && pins(value))
+    {
+        map.remove(key);
+    }
+}
 fn blank_strings(value: &mut Value) {
     match value {
         Value::Object(map) => map.values_mut().for_each(blank_strings),
         Value::String(text) => text.clear(),
         _ => {}
     }
+}
+
+/// Only versions in the pnpm catalogs and overrides differ. Each other top-level section stays
+/// byte for byte. A catalog keeps its lines and keys, and only their values change. An overrides
+/// section is a flat map of `name: version` lines, and its entries can come or go. A changed
+/// comment in a catalog, a flow map (`{...}`), an anchor or a block value makes the file count as
+/// code.
+fn pnpm_workspace(old: &str, new: &str) -> bool {
+    let (Some(old), Some(new)) = (yaml_sections(old), yaml_sections(new)) else {
+        return false;
+    };
+    let others = |sections: &[(String, Vec<&str>)]| -> Vec<(String, Vec<String>)> {
+        sections
+            .iter()
+            .filter(|(key, _)| !WORKSPACE_CATALOGS.contains(&key.as_str()))
+            .filter(|(key, _)| !WORKSPACE_PINS.contains(&key.as_str()))
+            .map(|(key, lines)| (key.clone(), lines.iter().map(|l| l.to_string()).collect()))
+            .collect()
+    };
+    if old == new || others(&old) != others(&new) {
+        return false;
+    }
+    let section = |sections: &[(String, Vec<&'_ str>)], key: &str| -> Option<Vec<String>> {
+        sections
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, lines)| lines.iter().map(|l| l.to_string()).collect())
+    };
+    let catalogs_ok =
+        WORKSPACE_CATALOGS
+            .iter()
+            .all(|key| match (section(&old, key), section(&new, key)) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(&b).all(|(a, b)| {
+                    a == b
+                        || matches!(
+                            (yaml_entry(a), yaml_entry(b)),
+                            (Some(a), Some(b)) if a.0 == b.0 && !a.1.is_empty() && !b.1.is_empty()
+                        )
+                }),
+                _ => false,
+            });
+    let pins_ok = WORKSPACE_PINS.iter().all(|key| {
+        [section(&old, key), section(&new, key)]
+            .into_iter()
+            .flatten()
+            .all(|lines| flat_pins(&lines))
+    });
+    catalogs_ok && pins_ok
+}
+/// The top-level sections of a block YAML file, in order: each key with its lines, the key line
+/// first. `None` when the file uses a construct that this reader does not follow: a document
+/// marker, a top-level line that is not `key:`, or a tab in the indentation.
+fn yaml_sections(text: &str) -> Option<Vec<(String, Vec<&str>)>> {
+    let mut sections: Vec<(String, Vec<&str>)> = vec![];
+    for line in text.lines() {
+        let body = line.trim_start_matches(' ');
+        if body.starts_with('\t') {
+            return None;
+        }
+        let top = body.len() == line.len() && !body.is_empty() && !body.starts_with('#');
+        if top {
+            if body.starts_with("---") || body.starts_with("...") || body.starts_with('-') {
+                return None;
+            }
+            let (key, _) = yaml_entry(line)?;
+            sections.push((key, vec![line]));
+        } else if let Some((_, lines)) = sections.last_mut() {
+            lines.push(line);
+        } else if !body.is_empty() && !body.starts_with('#') {
+            return None;
+        }
+    }
+    // A blank line between two sections belongs to neither.
+    for (_, lines) in &mut sections {
+        while lines.last().is_some_and(|line| line.trim().is_empty()) {
+            lines.pop();
+        }
+    }
+    Some(sections)
+}
+/// A `key: value` line, split into the key (with its indentation) and the plain value. `None` for
+/// a comment, a list item, a flow map or list, an anchor, an alias, a tag or a block value.
+fn yaml_entry(line: &str) -> Option<(String, String)> {
+    let body = line.trim_start_matches(' ');
+    let indent = line.len() - body.len();
+    if body.is_empty() || body.starts_with(['#', '-', '{', '[', '&', '*', '!', '?']) {
+        return None;
+    }
+    let (key, rest) = match body.as_bytes()[0] {
+        quote @ (b'"' | b'\'') => {
+            let end = body[1..].find(quote as char)? + 1;
+            (&body[..=end], body[end + 1..].strip_prefix(':')?)
+        }
+        _ => body.split_once(':')?,
+    };
+    if !(rest.is_empty() || rest.starts_with(' ')) {
+        return None;
+    }
+    let value = rest.trim();
+    if value.contains(" #")
+        || value.starts_with(['#', '{', '[', '&', '*', '!', '|', '>'])
+        || value.contains(": ")
+    {
+        return None;
+    }
+    Some((
+        format!("{}{}", " ".repeat(indent), key.trim_end()),
+        value.into(),
+    ))
+}
+/// An overrides section: the key line with no value, then `name: version` lines at one indent.
+fn flat_pins(lines: &[String]) -> bool {
+    let Some((head, entries)) = lines.split_first() else {
+        return false;
+    };
+    if yaml_entry(head).is_none_or(|(_, value)| !value.is_empty()) {
+        return false;
+    }
+    let mut indent = None;
+    entries
+        .iter()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .all(|line| {
+            let width = line.len() - line.trim_start_matches(' ').len();
+            width > 0
+                && *indent.get_or_insert(width) == width
+                && yaml_entry(line).is_some_and(|(_, value)| !value.is_empty())
+        })
 }
 
 /// Only `version` strings, or `name = "<version>"` lines, inside dependency tables differ.
@@ -268,6 +423,20 @@ mod tests {
         for new in [
             base.replace("7.3.6", "8.0.0"),
             base.replace("0.25.0", "0.25.1"),
+            // An override pins a package that is already in the tree, so entries can come or go.
+            base.replace(
+                r#""esbuild":"0.25.0""#,
+                r#""esbuild":"0.25.0","vite>rollup":"4.22.4""#,
+            ),
+            base.replace(r#","pnpm":{"overrides":{"esbuild":"0.25.0"}}"#, ""),
+            base.replace(
+                r#""pnpm":"#,
+                r#""overrides":{"qs":{"side-channel":"1.1.0"}},"pnpm":"#,
+            ),
+            base.replace(
+                r#""pnpm":"#,
+                r#""resolutions":{"**/minimist":"1.2.8"},"pnpm":"#,
+            ),
         ] {
             assert!(
                 version_only(&modified("web/package.json", base, &new)),
@@ -279,6 +448,11 @@ mod tests {
             base.replace("vitest run", "vitest"),
             base.replace(r#""vite":"7.3.6""#, r#""vite":"7.3.6","left-pad":"1.3.0""#),
             base.replace(r#""name":"app","#, r#""name":"app", "#),
+            base.replace(r#""esbuild":"0.25.0""#, r#""esbuild":false"#),
+            base.replace(
+                r#""overrides":{"esbuild":"0.25.0"}"#,
+                r#""overrides":{},"onlyBuiltDependencies":["esbuild"]"#,
+            ),
             "not json".into(),
         ] {
             assert!(
