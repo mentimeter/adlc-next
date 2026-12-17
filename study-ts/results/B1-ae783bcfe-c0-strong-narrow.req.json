@@ -1,0 +1,1 @@
+{"repo": "/home/user/study/clone", "pack": "typescript", "testCommand": "node --test adapters/opencode/test/phased-budget.test.mjs", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "adapters/opencode/index.ts", "lines": [35, 36, 37, 38, 39, 40, 41, 42, 43, 44]}], "id": "B1-ae783bcfe-c0-strong-narrow"}

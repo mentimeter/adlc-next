@@ -1,0 +1,1 @@
+{"id": "S-ts-strong", "repo": "/home/user/study/fixture-ts", "pack": "typescript", "testCommand": "node --test test/strong.test.ts", "changed": [{"file": "src/shipping.ts", "lines": null}], "switched": false, "coverage": false, "reuseBaselines": false}

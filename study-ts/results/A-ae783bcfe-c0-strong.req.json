@@ -1,0 +1,1 @@
+{"repo": "/home/user/study/clone", "pack": "typescript", "testCommand": "node /home/user/study/scripts/oc-run.mjs", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "adapters/opencode/index.ts", "lines": [35, 36, 37, 38, 39, 40, 41, 42, 43, 44]}], "id": "A-ae783bcfe-c0-strong"}

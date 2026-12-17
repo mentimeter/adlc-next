@@ -1,0 +1,1 @@
+{"repo": "/home/user/study/clone", "pack": "typescript", "testCommand": "node --test 'apps/site/scripts/*.test.ts'", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "apps/site/scripts/generate.ts", "lines": [4, 14, 633, 639, 640, 641, 642, 643, 644, 645, 646, 647]}], "id": "A-dae76a491-c0-strong"}

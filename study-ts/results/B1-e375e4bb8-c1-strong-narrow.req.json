@@ -1,0 +1,1 @@
+{"repo": "/home/user/study/clone", "pack": "typescript", "testCommand": "node --test adapters/opencode/test/nonce-forward.test.mjs", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "adapters/opencode/index.ts", "lines": [80]}], "id": "B1-e375e4bb8-c1-strong-narrow"}

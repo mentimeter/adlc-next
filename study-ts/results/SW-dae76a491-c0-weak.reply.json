@@ -1,0 +1,1 @@
+{"error": "The test command fails without mutants.", "id": "SW-dae76a491-c0-weak", "next": "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry."}

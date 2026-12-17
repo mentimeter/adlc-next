@@ -1,0 +1,16 @@
+{"sha": "f57c7c363f96b592c7b02a0d02e10d165f4edc88", "pkg": ".github/scripts", "rank": 1, "rt2Ms": 3920, "passed": [true, true], "kept": true}
+{"sha": "7d14a8e3b765e2184a5f61855c05a235b33835aa", "pkg": ".github/scripts", "rank": 2, "rt2Ms": 3671, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "9dcb75fa7562998091a4f374013b9cd65bb3e09a", "pkg": ".github/scripts", "rank": 3, "rt2Ms": 3418, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "31a7e74f635aa1caed66ca83a5443c7b208377c6", "pkg": ".github/scripts", "rank": 4, "rt2Ms": 3116, "passed": [true, true], "kept": true}
+{"sha": "64a9c47666f69a163764ab32254d9f3eb1da934a", "pkg": ".github/scripts", "rank": 5, "rt2Ms": 3322, "passed": [true, true], "kept": true}
+{"sha": "dae76a491c3331cb6d671685e2ccef441a20e65b", "pkg": "apps/site", "rank": 6, "rt2Ms": 308, "passed": [true, true], "kept": true}
+{"sha": "c2a0589b20f99af1d2835cc391b9799fb709fa3c", "pkg": "adapters/opencode", "rank": 7, "rt2Ms": 15974, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "e375e4bb8d59d16db2e7ab6cddcaa96002f25b62", "pkg": "adapters/opencode", "rank": 8, "rt2Ms": 15374, "passed": [true, true], "kept": true}
+{"sha": "d17c1bbdcbd4c2542a3f53a1d21f9dd300520646", "pkg": "adapters/opencode", "rank": 9, "rt2Ms": 12149, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "a178a2c15d909e7fbe67face0ae27692d7439b92", "pkg": "adapters/opencode", "rank": 10, "rt2Ms": 11848, "passed": [true, true], "kept": true}
+{"sha": "44002f7ab4a6617e0f8e78e6a33d95b818467ff0", "pkg": "adapters/opencode", "rank": 11, "rt2Ms": 11848, "passed": [true, true], "kept": true}
+{"sha": "81a1741357681e68e9aec947c0772ef0a9dbf71a", "pkg": "adapters/opencode", "rank": 12, "rt2Ms": 6727, "passed": [true, true], "kept": true}
+{"sha": "1a181d698db31f20cade481c9308fbdd19d34392", "pkg": "adapters/opencode", "rank": 13, "rt2Ms": 1817, "passed": [false, false], "kept": false, "why": "weak run-tests failed or warm baseline > 20 s"}
+{"sha": "66ae8e9925fa569e0b6e29e2af5a519ccfbf1029", "pkg": "adapters/opencode", "rank": 14, "rt2Ms": 6629, "passed": [true, true], "kept": true}
+{"sha": "e70a8c620180947d2937eff976ac0f9eccaeca5e", "pkg": "adapters/opencode", "rank": 15, "rt2Ms": 6732, "passed": [true, true], "kept": true}
+{"sha": "ae783bcfe57b2b169b9e754fe53a4c4f1ccb2dc0", "pkg": "adapters/opencode", "rank": 16, "rt2Ms": 3618, "passed": [true, true], "kept": true}

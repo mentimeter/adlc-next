@@ -1,0 +1,1 @@
+{"id": "A-dae76a491-weak-rt2", "repo": "/home/user/study/clone", "testCommand": "node --test 'apps/site/scripts/*.test.ts'"}

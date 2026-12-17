@@ -1,0 +1,1 @@
+{"repo": "/home/user/study/clone", "pack": "typescript", "testCommand": "node --test adapters/opencode/test/judge-dispatch.test.mjs", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": "adapters/opencode/index.ts", "lines": [66, 67, 68, 71]}], "id": "B1-a178a2c15-c0-strong-narrow"}

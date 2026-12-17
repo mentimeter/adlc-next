@@ -1,0 +1,204 @@
+{
+ "nullish": [
+  {
+   "key": ".github/scripts/main-watch.ts:133:19:nullish-to-or@N-2f5b70137",
+   "commit": "2f5b7013752d432e2f7a9a576d4ea17f59bd4f9d",
+   "file": ".github/scripts/main-watch.ts",
+   "line": 133,
+   "column": 19,
+   "rule": "nullish-to-or",
+   "original": "options.fetch ?? fetch",
+   "replacement": "(options.fetch || fetch)",
+   "label": "equivalent"
+  },
+  {
+   "key": ".github/scripts/main-watch.ts:219:14:nullish-to-or@N-2f5b70137",
+   "commit": "2f5b7013752d432e2f7a9a576d4ea17f59bd4f9d",
+   "file": ".github/scripts/main-watch.ts",
+   "line": 219,
+   "column": 14,
+   "rule": "nullish-to-or",
+   "original": "process.env.GITHUB_TOKEN ?? \"\"",
+   "replacement": "(process.env.GITHUB_TOKEN || \"\")",
+   "label": "equivalent"
+  },
+  {
+   "key": ".github/scripts/pr-intake.ts:200:72:nullish-to-or@N-5e480d3b6",
+   "commit": "5e480d3b6dbc1c2bfae73f2ae16714ff55142f56",
+   "file": ".github/scripts/pr-intake.ts",
+   "line": 200,
+   "column": 72,
+   "rule": "nullish-to-or",
+   "original": "event.action ?? \"\"",
+   "replacement": "(event.action || \"\")",
+   "label": "equivalent"
+  },
+  {
+   "key": ".github/scripts/pr-intake.ts:220:19:nullish-to-or@N-5e480d3b6",
+   "commit": "5e480d3b6dbc1c2bfae73f2ae16714ff55142f56",
+   "file": ".github/scripts/pr-intake.ts",
+   "line": 220,
+   "column": 19,
+   "rule": "nullish-to-or",
+   "original": "options.fetch ?? fetch",
+   "replacement": "(options.fetch || fetch)",
+   "label": "equivalent"
+  },
+  {
+   "key": ".github/scripts/pr-intake.ts:441:43:nullish-to-or@N-5e480d3b6",
+   "commit": "5e480d3b6dbc1c2bfae73f2ae16714ff55142f56",
+   "file": ".github/scripts/pr-intake.ts",
+   "line": 441,
+   "column": 43,
+   "rule": "nullish-to-or",
+   "original": "page.pageInfo.endCursor ?? null",
+   "replacement": "(page.pageInfo.endCursor || null)",
+   "label": "equivalent"
+  },
+  {
+   "key": ".github/scripts/pr-intake.ts:456:14:nullish-to-or@N-5e480d3b6",
+   "commit": "5e480d3b6dbc1c2bfae73f2ae16714ff55142f56",
+   "file": ".github/scripts/pr-intake.ts",
+   "line": 456,
+   "column": 14,
+   "rule": "nullish-to-or",
+   "original": "process.env.GITHUB_TOKEN ?? \"\"",
+   "replacement": "(process.env.GITHUB_TOKEN || \"\")",
+   "label": "equivalent"
+  },
+  {
+   "key": ".github/scripts/test-git-starts.ts:39:35:nullish-to-or@N-4be434ccf",
+   "commit": "4be434ccfdd3ba2efc2db54978829b88aad35c7d",
+   "file": ".github/scripts/test-git-starts.ts",
+   "line": 39,
+   "column": 35,
+   "rule": "nullish-to-or",
+   "original": "source[at - 1] ?? \"\"",
+   "replacement": "(source[at - 1] || \"\")",
+   "label": "equivalent"
+  },
+  {
+   "key": "adapters/opencode/index.ts:45:40:nullish-to-or@A-e375e4bb8",
+   "commit": "e375e4bb8d59d16db2e7ab6cddcaa96002f25b62",
+   "file": "adapters/opencode/index.ts",
+   "line": 45,
+   "column": 40,
+   "rule": "nullish-to-or",
+   "original": "r.next ?? r.refusal?.next",
+   "replacement": "(r.next || r.refusal?.next)",
+   "label": "arid"
+  }
+ ],
+ "other": [
+  {
+   "key": "adapters/opencode/index.ts:12:10:return-undefined@A-44002f7ab",
+   "commit": "44002f7ab4a6617e0f8e78e6a33d95b818467ff0",
+   "file": "adapters/opencode/index.ts",
+   "line": 12,
+   "column": 10,
+   "rule": "return-undefined",
+   "original": "dir",
+   "replacement": "undefined",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:13:119:false-to-true@A-44002f7ab",
+   "commit": "44002f7ab4a6617e0f8e78e6a33d95b818467ff0",
+   "file": "adapters/opencode/index.ts",
+   "line": 13,
+   "column": 119,
+   "rule": "false-to-true",
+   "original": "false",
+   "replacement": "true",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:16:64:true-to-false@A-44002f7ab",
+   "commit": "44002f7ab4a6617e0f8e78e6a33d95b818467ff0",
+   "file": "adapters/opencode/index.ts",
+   "line": 16,
+   "column": 64,
+   "rule": "true-to-false",
+   "original": "true",
+   "replacement": "false",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:37:138:strict-ne-to-eq@A-ae783bcfe",
+   "commit": "ae783bcfe57b2b169b9e754fe53a4c4f1ccb2dc0",
+   "file": "adapters/opencode/index.ts",
+   "line": 37,
+   "column": 138,
+   "rule": "strict-ne-to-eq",
+   "original": "!==",
+   "replacement": "===",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:38:3:remove-not@A-ae783bcfe",
+   "commit": "ae783bcfe57b2b169b9e754fe53a4c4f1ccb2dc0",
+   "file": "adapters/opencode/index.ts",
+   "line": 38,
+   "column": 3,
+   "rule": "remove-not",
+   "original": "!",
+   "replacement": "",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:46:50:and-to-or@A-e375e4bb8",
+   "commit": "e375e4bb8d59d16db2e7ab6cddcaa96002f25b62",
+   "file": "adapters/opencode/index.ts",
+   "line": 46,
+   "column": 50,
+   "rule": "and-to-or",
+   "original": "&&",
+   "replacement": "||",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:51:46:and-to-or@A-44002f7ab",
+   "commit": "44002f7ab4a6617e0f8e78e6a33d95b818467ff0",
+   "file": "adapters/opencode/index.ts",
+   "line": 51,
+   "column": 46,
+   "rule": "and-to-or",
+   "original": "&&",
+   "replacement": "||",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:77:112:and-to-or@A-e375e4bb8",
+   "commit": "e375e4bb8d59d16db2e7ab6cddcaa96002f25b62",
+   "file": "adapters/opencode/index.ts",
+   "line": 77,
+   "column": 112,
+   "rule": "and-to-or",
+   "original": "&&",
+   "replacement": "||",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:83:106:gte-to-lt@A-81a174135",
+   "commit": "81a1741357681e68e9aec947c0772ef0a9dbf71a",
+   "file": "adapters/opencode/index.ts",
+   "line": 83,
+   "column": 106,
+   "rule": "gte-to-lt",
+   "original": ">=",
+   "replacement": "<",
+   "label": "unfixed-gap"
+  },
+  {
+   "key": "adapters/opencode/index.ts:96:5:gte-to-lt@A-66ae8e992",
+   "commit": "66ae8e9925fa569e0b6e29e2af5a519ccfbf1029",
+   "file": "adapters/opencode/index.ts",
+   "line": 96,
+   "column": 5,
+   "rule": "gte-to-lt",
+   "original": ">=",
+   "replacement": "<",
+   "label": "unfixed-gap"
+  }
+ ]
+}

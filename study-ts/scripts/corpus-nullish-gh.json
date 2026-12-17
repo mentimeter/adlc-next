@@ -1,0 +1,161 @@
+[
+ {
+  "pkg": ".github/scripts",
+  "sha": "6224e954b71fd0d409ae54a857bce7259c121136",
+  "subject": "ci(scripts): reject a local git helper in unit-test code (#1350)",
+  "added": 2,
+  "changed": {
+   ".github/scripts/test-git-starts.ts": [
+    459,
+    492
+   ]
+  },
+  "tests": [
+   ".github/scripts/test-git-starts.test.ts"
+  ],
+  "age": 1,
+  "rank": 1
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "55a3f198d841139b199979f78a58a25cae47082f",
+  "subject": "ci(scripts): reject the product git helper in test code (#1327)",
+  "added": 1,
+  "changed": {
+   ".github/scripts/test-git-starts.ts": [
+    158
+   ]
+  },
+  "tests": [
+   ".github/scripts/test-git-starts.test.ts"
+  ],
+  "age": 2,
+  "rank": 2
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "4be434ccfdd3ba2efc2db54978829b88aad35c7d",
+  "subject": "fix(tests): isolate every test fixture's git from the host's global config (#1286)",
+  "added": 3,
+  "changed": {
+   ".github/scripts/test-git-starts.ts": [
+    39,
+    44,
+    95
+   ]
+  },
+  "tests": [
+   ".github/scripts/test-git-starts.test.ts"
+  ],
+  "age": 4,
+  "rank": 3
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "e234fa02dfb968b5ad2c3c3d33b5faaa49180322",
+  "subject": "ci(ci): skip the rust jobs when a pull request changes no rust input (#1066)",
+  "added": 3,
+  "changed": {
+   ".github/scripts/ci-changes.ts": [
+    61,
+    64,
+    65
+   ]
+  },
+  "tests": [
+   ".github/scripts/ci-changes.test.ts",
+   ".github/scripts/platforms-workflow.test.ts"
+  ],
+  "age": 5,
+  "rank": 4
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "308cfcb79c1989daf6b1e2aee520131763c93942",
+  "subject": "ci: shard the required Linux tests in six runners with a fail-closed result job (Refs #415) (#608)",
+  "added": 5,
+  "changed": {
+   ".github/scripts/shard-coverage.ts": [
+    8,
+    90,
+    121,
+    122,
+    147
+   ]
+  },
+  "tests": [
+   ".github/scripts/main-watch.test.ts",
+   ".github/scripts/platforms-workflow.test.ts",
+   ".github/scripts/shard-coverage.test.ts"
+  ],
+  "age": 8,
+  "rank": 5
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "2f5b7013752d432e2f7a9a576d4ea17f59bd4f9d",
+  "subject": "ci: watch main and open an issue when CI is red (#327)",
+  "added": 4,
+  "changed": {
+   ".github/scripts/main-watch.ts": [
+    133,
+    184,
+    218,
+    219
+   ]
+  },
+  "tests": [
+   ".github/scripts/main-watch.test.ts",
+   ".github/scripts/wait-checks.test.ts"
+  ],
+  "age": 13,
+  "rank": 6
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "ca4fdefca72d87073ed4f1167135aefb17c681b9",
+  "subject": "Add contributor docs and PR intake label setup (#318)",
+  "added": 1,
+  "changed": {
+   ".github/scripts/pr-intake.ts": [
+    190
+   ]
+  },
+  "tests": [
+   ".github/scripts/contributor-docs.test.ts",
+   ".github/scripts/pr-intake-labels.test.ts"
+  ],
+  "age": 14,
+  "rank": 7
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "5e480d3b6dbc1c2bfae73f2ae16714ff55142f56",
+  "subject": "Add a PR intake gate (#310)",
+  "added": 13,
+  "changed": {
+   ".github/scripts/pr-intake.ts": [
+    36,
+    59,
+    60,
+    191,
+    200,
+    207,
+    208,
+    220,
+    332,
+    441,
+    453,
+    455,
+    456
+   ]
+  },
+  "tests": [
+   ".github/scripts/pr-intake-mutation.test.ts",
+   ".github/scripts/pr-intake-review.test.ts",
+   ".github/scripts/pr-intake.test.ts"
+  ],
+  "age": 15,
+  "rank": 8
+ }
+]

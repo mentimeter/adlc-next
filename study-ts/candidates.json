@@ -1,0 +1,719 @@
+[
+ {
+  "pkg": "apps/site",
+  "sha": "dae76a491c3331cb6d671685e2ccef441a20e65b",
+  "date": "2026-12-10",
+  "subject": "fix(site): publish only the home page before release (#1646)",
+  "srcChurn": 17,
+  "added": 13,
+  "changed": {
+   "apps/site/scripts/generate.ts": [
+    4,
+    14,
+    633,
+    639,
+    640,
+    641,
+    642,
+    643,
+    644,
+    645,
+    646,
+    647,
+    648
+   ]
+  },
+  "tests": [
+   "apps/site/scripts/build.test.ts"
+  ]
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "f57c7c363f96b592c7b02a0d02e10d165f4edc88",
+  "date": "2026-12-10",
+  "subject": "feat(site): give the website a home page and mentimeter's look (#1641)",
+  "srcChurn": 5,
+  "added": 3,
+  "changed": {
+   ".github/scripts/ci-changes.ts": [
+    19,
+    20,
+    30
+   ]
+  },
+  "tests": [
+   ".github/scripts/ci-changes.test.ts"
+  ]
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "7d14a8e3b765e2184a5f61855c05a235b33835aa",
+  "date": "2026-12-07",
+  "subject": "chore(repo): prepare the repository to go public (#1546)",
+  "srcChurn": 19,
+  "added": 14,
+  "changed": {
+   ".github/scripts/main-watch.ts": [
+    189,
+    190,
+    191,
+    192,
+    193,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199
+   ],
+   ".github/scripts/pr-intake.ts": [
+    79,
+    84,
+    218
+   ]
+  },
+  "tests": [
+   ".github/scripts/contributor-docs.test.ts",
+   ".github/scripts/main-watch.test.ts",
+   ".github/scripts/pr-intake-labels.test.ts",
+   ".github/scripts/pr-intake.test.ts",
+   ".github/scripts/workflow-security.test.ts"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "c2a0589b20f99af1d2835cc391b9799fb709fa3c",
+  "date": "2026-12-05",
+  "subject": "fix(opencode): name the cause when the shim stops the core (#1406)",
+  "srcChurn": 29,
+  "added": 18,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    5,
+    6,
+    7,
+    8,
+    9,
+    20,
+    21,
+    22,
+    25,
+    26,
+    27,
+    29,
+    31,
+    32,
+    33,
+    34,
+    35,
+    36
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/failure-cause.test.mjs",
+   "adapters/opencode/test/fake-core.mjs",
+   "adapters/opencode/test/phased-budget.test.mjs"
+  ]
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "9dcb75fa7562998091a4f374013b9cd65bb3e09a",
+  "date": "2026-12-05",
+  "subject": "test(conformance): give every test process an isolated git environment (#1391)",
+  "srcChurn": 5,
+  "added": 4,
+  "changed": {
+   ".github/scripts/shard-coverage.ts": [
+    57,
+    58,
+    59,
+    109
+   ]
+  },
+  "tests": [
+   ".github/scripts/shard-coverage.test.ts",
+   ".github/scripts/test-git-starts.test.ts"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "e375e4bb8d59d16db2e7ab6cddcaa96002f25b62",
+  "date": "2026-12-04",
+  "subject": "fix(core): harden the adapter outage rule (#1314)",
+  "srcChurn": 35,
+  "added": 13,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    11,
+    12,
+    13,
+    45,
+    46,
+    76,
+    77,
+    80
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-core.mjs",
+   "adapters/opencode/test/nonce-forward.test.mjs"
+  ]
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "31a7e74f635aa1caed66ca83a5443c7b208377c6",
+  "date": "2026-12-03",
+  "subject": "ci: tidy workflow secrets, owners and script checks (#1273)",
+  "srcChurn": 5,
+  "added": 3,
+  "changed": {
+   ".github/scripts/pr-intake.ts": [
+    83,
+    84,
+    85
+   ]
+  },
+  "tests": [
+   ".github/scripts/wait-checks.test.ts"
+  ]
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "64a9c47666f69a163764ab32254d9f3eb1da934a",
+  "date": "2026-12-02",
+  "subject": "feat(site): add the astro and starlight site generated from the repository (#1076)",
+  "srcChurn": 14,
+  "added": 12,
+  "changed": {
+   ".github/scripts/ci-changes.ts": [
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30
+   ]
+  },
+  "tests": [
+   ".github/scripts/ci-changes.test.ts",
+   ".github/scripts/platforms-workflow.test.ts"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "d17c1bbdcbd4c2542a3f53a1d21f9dd300520646",
+  "date": "2026-12-01",
+  "subject": "Signals: harness judge by default in OpenCode and at done (#810)",
+  "srcChurn": 6,
+  "added": 3,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    71,
+    88,
+    89
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/judge-dispatch.test.mjs",
+   "adapters/opencode/test/turn-identity.test.mjs",
+   "adapters/opencode/test/undo-integration.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "a178a2c15d909e7fbe67face0ae27692d7439b92",
+  "date": "2026-12-01",
+  "subject": "Signals: ask the judge through the harness when no provider key is set (#802)",
+  "srcChurn": 6,
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    66,
+    67,
+    68,
+    71
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/judge-dispatch.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "44002f7ab4a6617e0f8e78e6a33d95b818467ff0",
+  "date": "2026-12-01",
+  "subject": "Fail closed in the OpenCode adapter while any run entry exists (#771)",
+  "srcChurn": 23,
+  "added": 8,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    51
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "81a1741357681e68e9aec947c0772ef0a9dbf71a",
+  "date": "2026-11-23",
+  "subject": "fix(core): do not start a run from status (#704)",
+  "srcChurn": 16,
+  "added": 8,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/confirmation-forward.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "1a181d698db31f20cade481c9308fbdd19d34392",
+  "date": "2026-11-23",
+  "subject": "fix: forward OpenChamber approval and confirmation answers (#700)",
+  "srcChurn": 14,
+  "added": 7,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    68,
+    77,
+    87,
+    88,
+    89,
+    90,
+    91
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/confirmation-forward.test.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "66ae8e9925fa569e0b6e29e2af5a519ccfbf1029",
+  "date": "2026-11-23",
+  "subject": "fix: count each completed turn once (#687)",
+  "srcChurn": 12,
+  "added": 6,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    94,
+    95,
+    96,
+    97,
+    98,
+    99
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/turn-identity.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "e70a8c620180947d2937eff976ac0f9eccaeca5e",
+  "date": "2026-11-23",
+  "subject": "fix: relay plan approval from chat (#682)",
+  "srcChurn": 8,
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    4,
+    5,
+    34,
+    79
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/confirmation-forward.test.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "ae783bcfe57b2b169b9e754fe53a4c4f1ccb2dc0",
+  "date": "2026-11-22",
+  "subject": "fix(core): staged start budgets that cut off a stuck Git step (#455) (#614)",
+  "srcChurn": 20,
+  "added": 10,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    42,
+    43,
+    44
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-core.mjs",
+   "adapters/opencode/test/phased-budget.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "18105b5c2f2446f4f38c88dbc007ae36e2dcec12",
+  "date": "2026-11-21",
+  "subject": "fix(core): authenticate forwarded approval and confirmation results with one-use nonces (Refs #548) (#609)",
+  "srcChurn": 40,
+  "added": 20,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    24,
+    25,
+    65,
+    66,
+    67,
+    68,
+    69,
+    70,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-core.mjs",
+   "adapters/opencode/test/nonce-capacity.test.mjs",
+   "adapters/opencode/test/nonce-forward.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "da2208710733155e5755f9ed4ed4c4daeeb9e8ae",
+  "date": "2026-11-21",
+  "subject": "feat(models): let provider-prefix harnesses use the dispatch fallback when their base is the gateway (#557)",
+  "srcChurn": 32,
+  "added": 16,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    48,
+    49,
+    50,
+    51,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/model-base.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "ddd526efd474299a4658682e29933a867a628eac",
+  "date": "2026-11-21",
+  "subject": "feat: the owner confirms agent actions in chat, and questions use the harness's question surfaces (#532) (#552)",
+  "srcChurn": 24,
+  "added": 12,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    3,
+    4,
+    66,
+    67,
+    68,
+    69,
+    70,
+    78,
+    79,
+    80,
+    81,
+    82
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/confirmation-forward.test.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "8cf80b326b8a457070bc05a036926d95322993c2",
+  "date": "2026-11-20",
+  "subject": "feat: team review, express lane, settings skill and notifications (#464, #465, #468, #469) (#474)",
+  "srcChurn": 8,
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    85,
+    86,
+    87,
+    88
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "bfb92adf6ba352f16c423ec25d34ebf197fbd7e0",
+  "date": "2026-11-19",
+  "subject": "feat(doctor): pin the plugin to the binary doctor runs from (#424) (#454)",
+  "srcChurn": 20,
+  "added": 10,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    3,
+    8,
+    9,
+    10,
+    16,
+    18,
+    19,
+    31,
+    61,
+    85
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/binary.test.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "01b8c101148665c013b6eacb589673a57cd7d9f7",
+  "date": "2026-11-19",
+  "subject": "fix(core): give model calls a reply limit and skip decision models in the judge (#433)",
+  "srcChurn": 28,
+  "added": 14,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    25,
+    26,
+    27,
+    35,
+    36,
+    37,
+    38,
+    39,
+    40,
+    41,
+    44,
+    45,
+    48,
+    72
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "03e07fa73592ef2167d2752775106b92a2ffdd54",
+  "date": "2026-11-18",
+  "subject": "fix(opencode): pass the owner's request to start and pin dispatch.model (#411)",
+  "srcChurn": 20,
+  "added": 10,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    8,
+    62,
+    63,
+    64,
+    65,
+    75,
+    76,
+    77,
+    78,
+    83
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "ab1856c543ee7da4ef05febced829d2d643c9c17",
+  "date": "2026-11-17",
+  "subject": "feat(planning): recommend answers and support owner away (#374)",
+  "srcChurn": 24,
+  "added": 12,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    8,
+    15,
+    16,
+    33,
+    65,
+    72,
+    88,
+    89,
+    90,
+    91,
+    96,
+    97
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "187cbdf383565dcfbc27873ea158004c7f38b5aa",
+  "date": "2026-11-16",
+  "subject": "feat(settings): see and change personal settings from the chat (#335)",
+  "srcChurn": 8,
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    82,
+    83,
+    85,
+    90
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "5f25738af0206d6187851cc9af253c7563fe654f",
+  "date": "2026-11-15",
+  "subject": "feat(approval): approve the plan in the harness chat (#279)",
+  "srcChurn": 36,
+  "added": 18,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    6,
+    7,
+    9,
+    10,
+    14,
+    15,
+    17,
+    18,
+    25,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50,
+    51,
+    52,
+    54
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "94230cef217b55e9c6bece6faca6f7bfbc64529c",
+  "date": "2026-11-14",
+  "subject": "fix(core): map dispatch model and agent from the adapter's harness report (#175) (#193)",
+  "srcChurn": 20,
+  "added": 10,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    14,
+    23,
+    74,
+    75,
+    76,
+    77,
+    78,
+    82,
+    92,
+    98
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs"
+  ]
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "93cad1edea22e192d437e242fe606cf0a8b41010",
+  "date": "2026-11-12",
+  "subject": "feat(opencode): record the live check and harden the adapter (#41) (#100)",
+  "srcChurn": 13,
+  "added": 7,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    15,
+    18,
+    20,
+    28,
+    29,
+    34,
+    36
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ]
+ }
+]

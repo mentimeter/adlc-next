@@ -1,0 +1,1 @@
+{"id": "SW-fixture-ts-weak", "repo": "/home/user/study/fixture-ts", "pack": "typescript", "testCommand": "node --test test/hollow.test.ts", "changed": [{"file": "src/shipping.ts", "lines": null}], "switched": true, "coverage": false, "reuseBaselines": false}

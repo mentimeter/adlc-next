@@ -1,0 +1,394 @@
+[
+ {
+  "pkg": ".github/scripts",
+  "sha": "6224e954b71fd0d409ae54a857bce7259c121136",
+  "subject": "ci(scripts): reject a local git helper in unit-test code (#1350)",
+  "added": 2,
+  "changed": {
+   ".github/scripts/test-git-starts.ts": [
+    459,
+    492
+   ]
+  },
+  "tests": [
+   ".github/scripts/test-git-starts.test.ts"
+  ],
+  "age": 1,
+  "rank": 1
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "55a3f198d841139b199979f78a58a25cae47082f",
+  "subject": "ci(scripts): reject the product git helper in test code (#1327)",
+  "added": 1,
+  "changed": {
+   ".github/scripts/test-git-starts.ts": [
+    158
+   ]
+  },
+  "tests": [
+   ".github/scripts/test-git-starts.test.ts"
+  ],
+  "age": 2,
+  "rank": 2
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "4be434ccfdd3ba2efc2db54978829b88aad35c7d",
+  "subject": "fix(tests): isolate every test fixture's git from the host's global config (#1286)",
+  "added": 3,
+  "changed": {
+   ".github/scripts/test-git-starts.ts": [
+    39,
+    44,
+    95
+   ]
+  },
+  "tests": [
+   ".github/scripts/test-git-starts.test.ts"
+  ],
+  "age": 4,
+  "rank": 3
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "e234fa02dfb968b5ad2c3c3d33b5faaa49180322",
+  "subject": "ci(ci): skip the rust jobs when a pull request changes no rust input (#1066)",
+  "added": 3,
+  "changed": {
+   ".github/scripts/ci-changes.ts": [
+    61,
+    64,
+    65
+   ]
+  },
+  "tests": [
+   ".github/scripts/ci-changes.test.ts",
+   ".github/scripts/platforms-workflow.test.ts"
+  ],
+  "age": 5,
+  "rank": 4
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "308cfcb79c1989daf6b1e2aee520131763c93942",
+  "subject": "ci: shard the required Linux tests in six runners with a fail-closed result job (Refs #415) (#608)",
+  "added": 5,
+  "changed": {
+   ".github/scripts/shard-coverage.ts": [
+    8,
+    90,
+    121,
+    122,
+    147
+   ]
+  },
+  "tests": [
+   ".github/scripts/main-watch.test.ts",
+   ".github/scripts/platforms-workflow.test.ts",
+   ".github/scripts/shard-coverage.test.ts"
+  ],
+  "age": 8,
+  "rank": 5
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "2f5b7013752d432e2f7a9a576d4ea17f59bd4f9d",
+  "subject": "ci: watch main and open an issue when CI is red (#327)",
+  "added": 4,
+  "changed": {
+   ".github/scripts/main-watch.ts": [
+    133,
+    184,
+    218,
+    219
+   ]
+  },
+  "tests": [
+   ".github/scripts/main-watch.test.ts",
+   ".github/scripts/wait-checks.test.ts"
+  ],
+  "age": 13,
+  "rank": 6
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "ca4fdefca72d87073ed4f1167135aefb17c681b9",
+  "subject": "Add contributor docs and PR intake label setup (#318)",
+  "added": 1,
+  "changed": {
+   ".github/scripts/pr-intake.ts": [
+    190
+   ]
+  },
+  "tests": [
+   ".github/scripts/contributor-docs.test.ts",
+   ".github/scripts/pr-intake-labels.test.ts"
+  ],
+  "age": 14,
+  "rank": 7
+ },
+ {
+  "pkg": ".github/scripts",
+  "sha": "5e480d3b6dbc1c2bfae73f2ae16714ff55142f56",
+  "subject": "Add a PR intake gate (#310)",
+  "added": 13,
+  "changed": {
+   ".github/scripts/pr-intake.ts": [
+    36,
+    59,
+    60,
+    191,
+    200,
+    207,
+    208,
+    220,
+    332,
+    441,
+    453,
+    455,
+    456
+   ]
+  },
+  "tests": [
+   ".github/scripts/pr-intake-mutation.test.ts",
+   ".github/scripts/pr-intake-review.test.ts",
+   ".github/scripts/pr-intake.test.ts"
+  ],
+  "age": 15,
+  "rank": 8
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "924e7922d75a2e301b12efcbcfdbb2b93a7f8e6f",
+  "subject": "feat(core): update the core from chat without a restart (#1852)",
+  "added": 8,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    26,
+    34,
+    53,
+    60,
+    71,
+    74,
+    75,
+    78
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/binary.test.mjs",
+   "adapters/opencode/test/confirmation-forward.test.mjs",
+   "adapters/opencode/test/failure-cause.test.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs",
+   "adapters/opencode/test/load-plugin.mjs",
+   "adapters/opencode/test/model-base.test.mjs",
+   "adapters/opencode/test/nonce-capacity.test.mjs",
+   "adapters/opencode/test/nonce-forward.test.mjs",
+   "adapters/opencode/test/phased-budget.test.mjs",
+   "adapters/opencode/test/reload.test.mjs"
+  ],
+  "age": 0,
+  "rank": 9
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "a5683ae1947f642b6a7f6bb168a2d86fec6f643f",
+  "subject": "fix(core): harden the Claude Code hook and the adapter files (#1264)",
+  "added": 11,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    32,
+    45,
+    51,
+    53,
+    54,
+    55,
+    59,
+    60,
+    65,
+    68,
+    82
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/binary.test.mjs",
+   "adapters/opencode/test/fake-context.mjs"
+  ],
+  "age": 3,
+  "rank": 10
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "435341a7a28b33f1403173246498575d916ee388",
+  "subject": "Report a late start or answer as unknown and settle its request by id (#809)",
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    40,
+    44,
+    52,
+    83
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ],
+  "age": 6,
+  "rank": 11
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "41823b0ff9623201441a173e02253fab0f24b224",
+  "subject": "fix: release a session when its starting message is undone (#701)",
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    55,
+    56,
+    57,
+    84
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/binary.test.mjs",
+   "adapters/opencode/test/confirmation-forward.test.mjs",
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/load-plugin.mjs",
+   "adapters/opencode/test/model-base.test.mjs",
+   "adapters/opencode/test/nonce-capacity.test.mjs",
+   "adapters/opencode/test/nonce-forward.test.mjs",
+   "adapters/opencode/test/phased-budget.test.mjs",
+   "adapters/opencode/test/turn-identity.test.mjs",
+   "adapters/opencode/test/undo-integration.test.mjs",
+   "adapters/opencode/test/undo.test.mjs",
+   "adapters/opencode/test/usage.test.mjs"
+  ],
+  "age": 7,
+  "rank": 12
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "be2f894b605e9aab7d9225f3b0946e7da5a5941d",
+  "subject": "feat: record run time, tokens and cost by step and role (#535)",
+  "added": 16,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    18,
+    19,
+    23,
+    34,
+    42,
+    47,
+    54,
+    56,
+    57,
+    58,
+    62,
+    63,
+    68,
+    73,
+    76,
+    88
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-core.mjs",
+   "adapters/opencode/test/usage.test.mjs"
+  ],
+  "age": 9,
+  "rank": 13
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "eca9dc0cc7093f9150d72af37b61fd2840002802",
+  "subject": "feat: live session titles for runs and their subagents, on by default (#526)",
+  "added": 8,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    47,
+    50,
+    52,
+    55,
+    67,
+    68,
+    71,
+    85
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ],
+  "age": 10,
+  "rank": 14
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "e6fa8b71298f00e8d4dcd022023fa8046393242e",
+  "subject": "fix: start accepts OpenCode's own ignore file; a slow check no longer locks every worktree (#509, #510) (#514)",
+  "added": 10,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    19,
+    20,
+    25,
+    38,
+    49,
+    54,
+    56,
+    58,
+    59,
+    84
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ],
+  "age": 11,
+  "rank": 15
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "72fbbe29f66c1d36c585d555d2a789db2232fb6e",
+  "subject": "fix(opencode): let tools through outside a run when the core is down (#427)",
+  "added": 1,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    40
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ],
+  "age": 12,
+  "rank": 16
+ },
+ {
+  "pkg": "adapters/opencode",
+  "sha": "8f1d6621043383d733d19ca6df9e4b576048c329",
+  "subject": "feat(opencode): add the OpenCode adapter shim, command and doctor (#35)",
+  "added": 4,
+  "changed": {
+   "adapters/opencode/index.ts": [
+    41,
+    46,
+    48,
+    49
+   ]
+  },
+  "tests": [
+   "adapters/opencode/test/drive.mjs",
+   "adapters/opencode/test/fake-context.mjs",
+   "adapters/opencode/test/fake-core.mjs"
+  ],
+  "age": 16,
+  "rank": 17
+ }
+]

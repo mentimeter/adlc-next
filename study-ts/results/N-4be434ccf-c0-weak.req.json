@@ -1,0 +1,1 @@
+{"repo": "/home/user/study/clone", "pack": "typescript", "testCommand": "node .github/scripts/run-tests.ts", "switched": false, "coverage": false, "reuseBaselines": false, "changed": [{"file": ".github/scripts/test-git-starts.ts", "lines": [39, 44, 95]}], "id": "N-4be434ccf-c0-weak"}
