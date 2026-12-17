@@ -721,15 +721,20 @@ impl Engine {
             }
             refusal
         })?;
-        // The marker may not yet be written after done takes the lock. Treat any busy run
-        // as a wait, before remote decisions, repairs, adoption, or a dispatch packet.
+        // When `done-running.json` exists beside a busy lock, treat `next` and `status` as
+        // nonblocking waits before remote decisions, repairs, adoption, or a dispatch packet.
+        // Without a marker, another short operation holds the lock and ordinary reads wait.
         let dir = state::run_dir(&repo.common_dir, &st.run);
-        if op == "next" && crate::done_running::lock_busy_or_unknown(&dir) {
+        if op == "next"
+            && crate::done_running::lock_busy_or_unknown(&dir)
+            && crate::done_running::has_active_marker(&dir)
+        {
             return self.next_wait(&repo, &st, &session);
         }
-        // The marker may not exist yet while done takes the lock or recovers a check.
-        // A busy status is always a read-only snapshot, even without a readable marker.
-        if op == "status" && crate::done_running::lock_busy_or_unknown(&dir) {
+        if op == "status"
+            && crate::done_running::lock_busy_or_unknown(&dir)
+            && crate::done_running::has_active_marker(&dir)
+        {
             return self.status_wait(&repo, &st, &session);
         }
         // A reopen that stopped after its statement was signed completes first, from the
@@ -962,12 +967,17 @@ impl Engine {
             });
             match timing::phase("lock", || state::try_lock(&dir)) {
                 Ok(lock) => lock,
-                Err(error) if error.code == "run-busy" => {
+                Err(error)
+                    if error.code == "run-busy" && crate::done_running::has_active_marker(&dir) =>
+                {
                     return if op == "status" {
                         self.status_wait(&repo, &st, &session)
                     } else {
                         self.next_wait(&repo, &st, &session)
                     };
+                }
+                Err(error) if error.code == "run-busy" => {
+                    timing::phase("lock", || state::lock(&dir))?
                 }
                 Err(error) => return Err(error),
             }

@@ -596,6 +596,12 @@ pub(crate) fn marker(dir: &Path) -> Option<Value> {
     marker.is_object().then_some(marker)
 }
 
+/// Whether `done-running.json` exists in `dir`. Used beside a busy run lock to tell a long
+/// `done` check (live or uncertain) apart from a short non-`done` lock holder.
+pub(crate) fn has_active_marker(dir: &Path) -> bool {
+    std::fs::symlink_metadata(path(dir)).is_ok()
+}
+
 /// Explain why the view fell back to uncertainty, without treating the marker as proof.
 pub(crate) fn unavailable_hint(dir: &Path) -> &'static str {
     if cfg!(not(any(target_os = "linux", target_os = "macos"))) {
@@ -1089,6 +1095,7 @@ mod tests {
                 .map(PathBuf::from)
                 .into_iter()
                 .chain([
+                    // scratch: allow: short socket root required by sun_path limit and removed by the test.
                     std::env::temp_dir(),
                     PathBuf::from("/var/tmp"),
                     PathBuf::from("/tmp"),
@@ -1195,6 +1202,7 @@ mod tests {
                 .map(PathBuf::from)
                 .into_iter()
                 .chain([
+                    // scratch: allow: short socket root required by sun_path limit and removed by the test.
                     std::env::temp_dir(),
                     PathBuf::from("/var/tmp"),
                     PathBuf::from("/tmp"),

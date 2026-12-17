@@ -55,17 +55,19 @@ pub fn js_test_targets(top: &Path, command: &str, files: &[&str]) -> Option<Stri
     if files.is_empty() {
         return None;
     }
-    let ts_pack = crate::manifest::builtin()
-        .ok()?
-        .iter()
-        .find(|pack| pack.id == "typescript")?;
-    if !files.iter().all(|file| is_js_test_file(ts_pack, file)) {
+    let file_pack = crate::manifest::builtin().ok()?.iter().find(|pack| {
+        pack.mutation
+            .related
+            .iter()
+            .any(|rule| rule.args.iter().any(|arg| arg == "{file}"))
+    })?;
+    if !files.iter().all(|file| is_js_test_file(file_pack, file)) {
         return None;
     }
-    if let Some(narrowed) = direct_js_test_targets(ts_pack, command, files) {
+    if let Some(narrowed) = direct_js_test_targets(file_pack, command, files) {
         return Some(narrowed);
     }
-    script_js_test_targets(top, ts_pack, command, files)
+    script_js_test_targets(top, file_pack, command, files)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

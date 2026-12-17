@@ -26,10 +26,29 @@ const ROOT_WORKSPACE_CONFIG_FILES: &[&str] = &[
     "package-lock.json",
     "yarn.lock",
     "bun.lock",
-    "tsconfig.json",
     "turbo.json",
     "nx.json",
 ];
+
+fn is_root_workspace_config(file: &str) -> bool {
+    ROOT_WORKSPACE_CONFIG_FILES.contains(&file)
+        || (!file.contains('/') && file.ends_with("config.json"))
+}
+
+fn is_ignored_dir(name: &str) -> bool {
+    if name == ".git" {
+        return true;
+    }
+    manifest::builtin().is_ok_and(|packs| {
+        packs.iter().any(|pack| {
+            pack.mutation
+                .parallel
+                .as_ref()
+                .and_then(|parallel| parallel.shared.as_ref())
+                .is_some_and(|shared| shared.dir == name)
+        })
+    })
+}
 
 /// One core-derived test scope entry `{paths, command}` proposed from workspace layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,7 +165,7 @@ pub(crate) fn propose_scopes_for_command(
 /// Try to cover `uncovered` changed files using:
 /// 1. Workspace sub-package scopes from [`propose_scopes`];
 /// 2. `vitest related <files...> --run` or `jest --findRelatedTests <files...>` for
-///    TypeScript/JS pack files when `test_command` runs Vitest or Jest;
+///    pack files with a file-related runner when `test_command` runs Vitest or Jest;
 /// 3. `<pm> run test:affected` (or `check:affected`) for root workspace/config files when
 ///    root `package.json` defines that script and `test_command` is a plain non-affected
 ///    package-manager test command.
@@ -195,41 +214,47 @@ pub fn derive_for_uncovered(
         });
     }
 
-    let ts_pack = manifest::builtin()
-        .ok()
-        .and_then(|packs| packs.iter().find(|pack| pack.id == "typescript"));
-    let mut ts_candidates: Vec<&str> = Vec::new();
+    let file_related_pack = manifest::builtin().ok().and_then(|packs| {
+        packs.iter().find(|pack| {
+            pack.mutation
+                .related
+                .iter()
+                .any(|rule| rule.args.iter().any(|arg| arg == "{file}"))
+        })
+    });
+    let mut related_candidates: Vec<&str> = Vec::new();
     let mut other_files: Vec<&str> = Vec::new();
     for file in after_workspace {
-        if let Some(pack) = ts_pack
+        if let Some(pack) = file_related_pack
             && (pack.owns(file) || pack.is_test(file))
             && !is_js_runner_config(file)
         {
-            ts_candidates.push(file);
+            related_candidates.push(file);
         } else {
             other_files.push(file);
         }
     }
-    if !ts_candidates.is_empty() {
-        if let Some(pack) = ts_pack
-            && let Some(command) = derive_js_related(top, base, pack, test_command, &ts_candidates)
+    if !related_candidates.is_empty() {
+        if let Some(pack) = file_related_pack
+            && let Some(command) =
+                derive_js_related(top, base, pack, test_command, &related_candidates)
         {
             derived.push(DerivedScope {
                 command,
-                paths: ts_candidates
+                paths: related_candidates
                     .iter()
                     .map(|path| (*path).to_owned())
                     .collect(),
             });
         } else {
-            other_files.extend(ts_candidates);
+            other_files.extend(related_candidates);
         }
     }
 
     let mut root_config: Vec<&str> = Vec::new();
     let mut remaining: Vec<String> = Vec::new();
     for file in other_files {
-        if ROOT_WORKSPACE_CONFIG_FILES.contains(&file) {
+        if is_root_workspace_config(file) {
             root_config.push(file);
         } else {
             remaining.push(file.to_owned());
@@ -335,7 +360,7 @@ impl<'a> TreeSource<'a> {
                         continue;
                     }
                     if let Some(name) = entry.file_name().to_str()
-                        && !matches!(name, ".git" | "node_modules")
+                        && !is_ignored_dir(name)
                     {
                         out.push(name.to_owned());
                     }
@@ -360,7 +385,7 @@ impl<'a> TreeSource<'a> {
                         if let Some(name) = name
                             && !name.is_empty()
                             && !name.contains('/')
-                            && !matches!(name, ".git" | "node_modules")
+                            && !is_ignored_dir(name)
                         {
                             out.push(name.to_owned());
                         }
@@ -1326,7 +1351,7 @@ mod tests {
             ("packages/unnamed", r#"{"scripts":{"test":"vitest run"}}"#),
             (
                 "packages/notest",
-                r#"{"name":"@repo/notest","scripts":{"build":"tsc"}}"#,
+                r#"{"name":"@repo/notest","scripts":{"build":"build-tool"}}"#,
             ),
             (
                 "packages/badname",

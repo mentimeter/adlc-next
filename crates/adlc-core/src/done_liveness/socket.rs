@@ -26,6 +26,7 @@ pub(super) fn roots() -> impl Iterator<Item = PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .into_iter()
+        // scratch: allow: production liveness runtime directory, removed on endpoint drop.
         .chain([std::env::temp_dir(), PathBuf::from("/tmp")])
 }
 
@@ -414,17 +415,16 @@ pub(super) fn reap(root: &Path, id: &str, pid: u32, start: u64, run_dir: &Path) 
     };
     // A listener can outlive the named process, or belong to a different PID namespace.
     // Neither an error other than refusal nor a reachable listener allows cleanup.
-    if let Some(identity) = identity {
-        if connect(&path, Instant::now())
+    if let Some(identity) = identity
+        && (connect(&path, Instant::now())
             .err()
             .and_then(|e| e.raw_os_error())
             != Some(libc::ECONNREFUSED)
             || socket_identity(&path).ok() != Some(identity)
             || !unchanged()
-            || fs::remove_file(&path).is_err()
-        {
-            return;
-        }
+            || fs::remove_file(&path).is_err())
+    {
+        return;
     }
     // Recheck the absence as well as both path identities before removing provenance.
     if unchanged()

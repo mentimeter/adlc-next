@@ -65,7 +65,7 @@ pub(crate) use request_check_plan;
 
 macro_rules! spec_order {
     () => {
-        "spec.md: # <title>. Sections (##), in order: Intent; Done when; Behavior choices (optional); Out of scope; Known gaps (required for existing work only); Changed tests (optional); Outside states (optional); blank line; --- on its own line; Appendix. Appendix parts (###): optional Links, Changes, Implementation choices, Test plan; Checks last."
+        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (existing work), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
     };
 }
 pub(crate) use spec_order;
@@ -120,51 +120,70 @@ pub(crate) fn outside_states_brief(brief: &str, level: QuestionsLevel) -> String
 }
 
 const BRIEF: &str = concat!(
-    r#"Read request verbatim in `{requestFile}` first; not copied.
-Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: sections changed above ---, else noChange:true, specSection:null; confirms:true needs the answer's words.
-Return uncommitted; coordinator commits, calls done.
-Fill <placeholders>; keep steps/size/tests; append-only signals add steps (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
+    r#"Read `{requestFile}` verbatim first; not copied.
+Write .adlc/changes/{folder}/ticket.json and spec.md. questions.json: [{id,text,options:[{label,effect}],recommended,reason,scopeOnly?,askedByAgent?,earlierAnswer?}] (D1/D2/…). Preserve answers exactly. Decisions: changed section above ---, else noChange:true, specSection:null; confirms:true needs answer's words.
+Return uncommitted; don't call done.
+Fill <placeholders>; keep steps/size/tests; append-only signals (unsure:{"id":"unclear-request","from":"request","reason":"<why>"}).
 {ticketShape}
 "#,
     request_check_plan!(),
     settled_choice!(),
     build_route!(),
     r#"
-Above ---, plain words for product managers, paths only where asked; others/code/commands below. Intent: outcome sentence+issue link if any; reason bullets/boundary only if unclear. Done-when: one outcome per item (e.g. 1. <outcome>); each stands alone. Behavior choices: user/API/team/CI-visible. {textLimits} Appendix: one line per link: status and clause; Changes: files+mechanism, no code; Test plan skips ## Changed tests files. Done-when line N: one Check N runnable here. Core runs the test command; checks add filters. Absence-only? Test retained behavior. Don't test docs. Behavior unchanged? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes allowed; no pipes/redirects/`;`/`&&`/`$`; use scripts. Omit empty optional sections.
+Plain words above --- (paths only where asked); code/commands below. Intent: outcome+issue link; reason/boundary if unclear. Done-when N stands alone with one Check N. {textLimits} Appendix: Links=1 line+status; Changes=files+mechanism (no code); Test plan skips ## Changed tests. Checks filter; core runs tests. Absence-only? Test retained behavior. Don't test docs. Unchanged behavior? Behavior choices: `- No new test: <reason>`. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes ok; pipes/redirects/`;`/`&&`/`$` in scripts. Omit empty optional sections.
 "#,
     spec_order!(),
     r#"
-### Test plan: Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`.
-### Checks: Check 1: `<command>`."#
+spec.md:
+# <title>
+## Intent
+<why>
+## Done when
+1. <observable-outcome>
+## Behavior choices
+- <visible-to-users/APIs/teams/CI>
+## Out of scope
+- <exclusion>
+
+---
+
+## Appendix
+### Changes
+### Implementation choices
+### Test plan
+<Test: `<path>` each; - Unchanged: <reason>, indented - `<file>` each; CI-installed tools; filters reject `--`>
+### Checks
+Check 1: `<command>`
+End spec."#
 );
 
 const CHANGE_BRIEF: &str = concat!(
-    r#"Revise plan {run}. Read the full owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json and spec.md to apply that change. Preserve every decision answer exactly. If the ticket is locked, edit only spec.md.
+    r#"Revise plan {run}. Read owner's change verbatim in `{requestFile}` and original request.txt beside it; copy neither.
+Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision answer. If locked, edit only spec.md.
 "#,
     request_check_plan!(),
     build_route!(),
     r#"
-Under ### Test plan, name the CI step that installs each outside tool. Skip the test when the tool is missing outside CI and fail if missing in CI. Name edge values filters must reject, such as bare `--`.
-Keep one Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in a repo script. Keep commands, other paths and code below ---. {textLimits}
+### Test plan: name CI step installing each outside tool; skip if missing outside CI, fail in CI; name edge values filters reject (`--`).
+One Check N under ### Checks per Done-when line. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes ok (`--name="two words"`); put pipes/redirects/`;`/`&&`/`$` in scripts. Commands/other paths/code below ---. {textLimits}
 "#,
     spec_order!(),
     r#"
-Return the files without committing or calling done; the coordinator commits the revision and calls done for approval."#
+Return uncommitted; coordinator commits and calls done."#
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
-Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
+    r#"Revise existing-work plan {run}. Read owner's change verbatim in `{requestFile}` and original request.txt beside it; copy neither.
+Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision answer. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope, before ---: intent commits lack and nobody builds here, or None. Gaps: not Done-when; never add work to close them. Requested work belongs in ## Done when.
 "#,
     request_check_plan!(),
     r#"
-### Test plan: name the CI step that installs each outside tool; its test skips without it outside CI and fails in CI. Name edge values filters must reject, such as bare `--`.
-One runnable Check N per Done-when line under ### Checks; other paths, commands and code below ---. Absence-only? Test retained behavior. Don't test docs. Checks use existing tests, scripts or tracked files, not run-folder fixtures, and may quote an argument; put pipes/redirects/`;`/`&&`/`$` in a repo script. {textLimits}
+### Test plan: CI step installing each outside tool; skip outside CI, fail in CI; edge values filters reject (`--`).
+One Check N per Done-when line under ### Checks; other paths/commands/code below ---. Absence-only? Test retained behavior. Don't test docs. Checks: tracked tests/scripts/files, not run-folder fixtures; quotes ok; put pipes/redirects/`;`/`&&`/`$` in scripts. {textLimits}
 "#,
     spec_order!(),
     r#"
-Return the files uncommitted; don't call done. The coordinator commits and calls done."#
+Return uncommitted; don't call done. Coordinator commits and calls done."#
 );
 
 /// An issue brief without links.
@@ -1622,32 +1641,29 @@ pub(crate) mod tests {
 
     fn assert_spec_guidance(brief: &str, outside: bool) {
         let order = brief
-            .split_once("Sections (##), in order: ")
+            .split_once("Order (##): ")
             .expect("section order in planner dispatch")
             .1
-            .split_once(". Appendix parts")
+            .split_once(", Appendix (")
             .expect("appendix order in planner dispatch")
             .0;
         assert_eq!(
-            order.split("; ").collect::<Vec<_>>(),
+            order.split(", ").collect::<Vec<_>>(),
             [
                 "Intent",
                 "Done when",
-                "Behavior choices (optional)",
+                "Behavior choices?",
                 "Out of scope",
-                "Known gaps (required for existing work only)",
-                "Changed tests (optional)",
-                "Outside states (optional)",
+                "Known gaps (existing work)",
+                "Changed tests?",
+                "Outside states?",
                 "blank line",
-                "--- on its own line",
-                "Appendix",
+                "---",
             ],
             "{brief}"
         );
         assert!(
-            brief.contains(
-                "optional Links, Changes, Implementation choices, Test plan; Checks last"
-            ),
+            brief.contains("### Links/Changes/Implementation choices/Test plan?, then ### Checks"),
             "{brief}"
         );
         if outside {

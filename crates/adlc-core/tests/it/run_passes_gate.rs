@@ -4546,7 +4546,7 @@ fn second_opinion_reruns_the_checks_after_a_change() {
         "{status}"
     );
     assert_eq!(run.call(&["done"])["step"], "static-checks");
-    assert_eq!(recorded().lines().count(), before + 1);
+    assert_eq!(recorded().lines().count(), before + 2);
 }
 
 /// A behavior change whose late trust-root change opens a second opinion after review. A

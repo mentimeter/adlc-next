@@ -1324,19 +1324,37 @@ impl Engine {
                 json!({"ok":true,"nudge":crate::done_running::nudge(&step, mutant.as_deref())}),
             );
         }
-        // A busy lock without proven liveness may belong to another operation, a legacy
-        // done, or an interrupted marker. Never call it a running check or wait behind it.
-        let Some(_lock) = taken else {
-            record_dispatch_turn_end();
-            if claude_code
-                && st.session == session
-                && obj.get("stopHookActive").and_then(Value::as_bool) != Some(true)
-            {
-                return Ok(
-                    json!({"ok":true,"nudge":"A run operation is busy, but the check state is uncertain. Wait for its reply or completion. Do not start another done or dispatch work, and do not edit, commit, stash, revert or push changes. After it finishes, call status."}),
-                );
+        // A busy lock with a `done-running.json` marker belongs to a `done` call (live or
+        // uncertain). Never wait behind it. A busy lock on a run of another branch belongs to
+        // a sibling worktree, so a non-Claude turn-ended also returns silent. Any other busy
+        // lock belongs to a short operation (such as adoption): wait and reload state.
+        let _lock = match taken {
+            Some(lock) => lock,
+            None if crate::done_running::has_active_marker(&dir) => {
+                record_dispatch_turn_end();
+                if claude_code
+                    && st.session == session
+                    && obj.get("stopHookActive").and_then(Value::as_bool) != Some(true)
+                {
+                    return Ok(
+                        json!({"ok":true,"nudge":"A run operation is busy, but the check state is uncertain. Wait for its reply or completion. Do not start another done or dispatch work, and do not edit, commit, stash, revert or push changes. After it finishes, call status."}),
+                    );
+                }
+                return Ok(silent);
             }
-            return Ok(silent);
+            None if !claude_code
+                && matches!(
+                    (repo.branch.as_deref(), st.branch.as_deref()),
+                    (Some(here), Some(run)) if here != run
+                ) =>
+            {
+                return Ok(silent);
+            }
+            None => match state::lock(&dir) {
+                Ok(lock) => lock,
+                Err(_) if !dir.exists() => return Ok(silent),
+                Err(error) => return Err(error),
+            },
         };
         // This call holds the run lock, so a `done` marker beside it is stale. Keep it for
         // status and next, and refuse an unreadable marker rather than treating it as absent.
@@ -2273,7 +2291,12 @@ mod done_running_tests {
             let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
             let before_marker = std::fs::read(dir.join("done-running.json")).ok();
             let other = state::lock(&dir).unwrap();
-            for op in ["status", "status-snapshot", "next", "next-snapshot"] {
+            let ops: &[&str] = if name == "missing" {
+                &["status-snapshot", "next-snapshot"]
+            } else {
+                &["status", "status-snapshot", "next", "next-snapshot"]
+            };
+            for &op in ops {
                 let reply = ask(&engine, json!({"op":op,"session":"s-1"}));
                 assert_eq!(reply["ok"], true, "{name} {op}: {reply}");
                 assert!(reply.get("runningCheck").is_none(), "{name} {op}: {reply}");
@@ -2286,12 +2309,14 @@ mod done_running_tests {
                     "{name} {op}: {reply}"
                 );
             }
-            let reply = ask(&engine, claude_stop(false));
-            let nudge = reply["nudge"].as_str().unwrap();
-            assert!(nudge.contains("uncertain"), "{name}: {reply}");
-            assert!(!nudge.contains("is still running"), "{name}: {reply}");
-            let silent = ask(&engine, json!({"op":"turn-ended","session":"s-1"}));
-            assert!(silent["nudge"].is_null(), "{name}: {silent}");
+            if name != "missing" {
+                let reply = ask(&engine, claude_stop(false));
+                let nudge = reply["nudge"].as_str().unwrap();
+                assert!(nudge.contains("uncertain"), "{name}: {reply}");
+                assert!(!nudge.contains("is still running"), "{name}: {reply}");
+                let silent = ask(&engine, json!({"op":"turn-ended","session":"s-1"}));
+                assert!(silent["nudge"].is_null(), "{name}: {silent}");
+            }
             assert_eq!(nudges(&dir, &run), (0, 0), "{name}");
             assert_eq!(
                 std::fs::read(dir.join("state.json")).unwrap(),
@@ -2320,7 +2345,7 @@ mod done_running_tests {
         let lock = state::lock(&dir).unwrap();
         let before_state = std::fs::read(dir.join("state.json")).unwrap();
         let before_log = std::fs::read(dir.join("log.jsonl")).unwrap();
-        for op in ["next", "next-snapshot", "status", "status-snapshot"] {
+        for op in ["next-snapshot", "status-snapshot"] {
             let reply = ask(&engine, json!({"op":op,"session":"s-2"}));
             assert_eq!(reply["ok"], true, "{reply}");
             assert!(reply.get("runningCheck").is_none(), "{reply}");
