@@ -13,8 +13,8 @@ use support::{TypeScriptScenario as Scenario, refusal};
 
 const TYPECHECK_LOG: &str = "output/static-checks/typescript-typecheck.log";
 
-/// Write a synthetic `tsc` at the shipped command's path. It appends one line to
-/// `runs` each time it starts, and fails with a located error while `fail` exists.
+/// Write a synthetic `tsc` at the shipped command's path. It appends the folder that it
+/// runs in, as one line, to `runs` each time it starts, and fails with a located error while `fail` exists.
 /// While `tsc-slow` exists next to them, it waits a minute first. While `tsc-writes`
 /// exists, it writes `written.txt` in the checkout.
 fn synthetic_tsc(s: &Scenario) -> (PathBuf, PathBuf) {
@@ -24,7 +24,7 @@ fn synthetic_tsc(s: &Scenario) -> (PathBuf, PathBuf) {
     let writes = s.state.join("tsc-writes");
     let script = format!(
         "const fs = require('fs');\n\
-         fs.appendFileSync({runs}, 'run\\n');\n\
+         fs.appendFileSync({runs}, process.cwd() + '\\n');\n\
          if (fs.existsSync({slow})) {{ Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); }}\n\
          if (fs.existsSync({writes})) {{ fs.writeFileSync('written.txt', 'synthetic output\\n'); }}\n\
          console.log('synthetic tsc ran');\n\
@@ -45,6 +45,16 @@ fn synthetic_tsc(s: &Scenario) -> (PathBuf, PathBuf) {
 
 fn runs(file: &Path) -> usize {
     std::fs::read_to_string(file).map_or(0, |text| text.lines().count())
+}
+
+/// The runs in the folder `dir`.
+fn runs_in(file: &Path, dir: &Path) -> usize {
+    let dir = dir.canonicalize().unwrap();
+    std::fs::read_to_string(file).map_or(0, |text| {
+        text.lines()
+            .filter(|line| Path::new(line).canonicalize().ok().as_deref() == Some(dir.as_path()))
+            .count()
+    })
 }
 
 fn head_tree(top: &Path) -> String {
@@ -133,9 +143,16 @@ fn a_static_check_that_failed_beside_build_runs_again_and_refuses() {
         "typescript/typecheck",
     );
     assert_eq!(
-        runs(&runs_file),
+        runs_in(&runs_file, &s.top),
         2,
         "static-checks runs the failed check again"
+    );
+    // The failed check runs once more on the run base (contract §6, "Static checks that
+    // failed on the base"), outside the checkout.
+    assert_eq!(
+        runs(&runs_file),
+        3,
+        "the failed check runs once on the base"
     );
     assert!(static_overlap::reused(&s.state).unwrap().is_none());
 }
