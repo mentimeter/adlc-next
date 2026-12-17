@@ -412,10 +412,6 @@ impl Engine {
         if test_command_question {
             instruction = "Ask the owner which command runs the tests. Show any suggestions and recommendation, and allow a different command. Submit the owner's reply word for word with answer test-command, then call done plan.".into();
         }
-        let test_scopes_question = crate::test_scopes::pending(st);
-        if test_scopes_question {
-            instruction = "Ask the owner how to handle the proposed workspace test scopes. Show the proposed scopes and options, and submit the owner's chosen option word for word with answer test-scopes, then call done plan.".into();
-        }
         if step == "minimal"
             && let Err(refusal) = crate::statements::require_clean(
                 repo,
@@ -472,7 +468,6 @@ impl Engine {
             .filter(|_| {
                 !pending_existing_read
                     && !test_command_question
-                    && !test_scopes_question
                     && !issue_question
                     && !review_rebuild
                     && !handover_open
@@ -490,7 +485,6 @@ impl Engine {
                 dispatch
             })
         } else if !test_command_question
-            && !test_scopes_question
             && !issue_question
             && matches!(step.as_str(), Some("plan" | "questions"))
             && let Some(work) = &st.existing_work

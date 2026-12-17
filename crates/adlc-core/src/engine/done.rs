@@ -1199,11 +1199,7 @@ impl Engine {
                 }
                 if open.id == "plan" {
                     let steps = crate::signals::ids(&dir, &self.table)?;
-                    let core_question = match crate::test_command::question(repo, st, &steps)? {
-                        Some(question) => Some(question),
-                        None => crate::test_scopes::question(repo, st, &steps)?,
-                    };
-                    if let Some(question) = core_question {
+                    if let Some(question) = crate::test_command::question(repo, st, &steps)? {
                         self.apply_questions(st, vec![question]);
                         return self.packet(st, repo);
                     }
