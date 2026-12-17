@@ -331,6 +331,79 @@ mod tests {
     }
 
     #[test]
+    fn a_nested_repository_hidden_by_an_untracked_ignore_file_counts_when_it_moves() {
+        const NESTED: &str = ".opencode/deps/nested";
+        fn commit(dir: &Path) {
+            let file = dir.join("next.txt");
+            let text = std::fs::read_to_string(&file).unwrap_or_default();
+            std::fs::write(&file, text + "next\n").unwrap();
+            crate::testutil::git(dir, &["add", "next.txt"]).unwrap();
+            crate::testutil::git(dir, &["commit", "--quiet", "-m", "next"]).unwrap();
+        }
+        let standalone = |top: &Path| {
+            let dir = top.join(NESTED);
+            std::fs::create_dir_all(&dir).unwrap();
+            crate::testutil::git(&dir, &["init", "--quiet"]).unwrap();
+            crate::testutil::git(&dir, &["config", "user.name", "Test"]).unwrap();
+            crate::testutil::git(&dir, &["config", "user.email", "test@example.invalid"]).unwrap();
+            commit(&dir);
+        };
+        let worktree = |top: &Path| {
+            let dir = top.join(NESTED);
+            crate::testutil::git(
+                top,
+                &[
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--detach",
+                    dir.to_str().unwrap(),
+                    "HEAD",
+                ],
+            )
+            .unwrap();
+        };
+        let repoint_gitfile = |dir: &Path| {
+            let mut bytes = std::fs::read(dir.join(".git")).unwrap();
+            bytes.push(b'\n');
+            std::fs::write(dir.join(".git"), bytes).unwrap();
+        };
+        type Step = fn(&Path);
+        let cases: [(&str, Step, Step); 3] = [
+            (
+                "advance HEAD of a standalone repository",
+                standalone,
+                commit,
+            ),
+            ("advance HEAD of a linked worktree", worktree, commit),
+            (
+                "re-point the .git file of a linked worktree",
+                worktree,
+                repoint_gitfile,
+            ),
+        ];
+        for (name, setup, change) in cases {
+            let (_tmp, repo) = repo();
+            setup(&repo.top);
+            let baseline = current(&repo).unwrap();
+            assert!(
+                baseline.0.hidden().contains_key(".opencode/deps/nested/"),
+                "{name}: {:?}",
+                baseline.0.hidden()
+            );
+            assert_eq!(changes(&repo, &baseline), Vec::<String>::new(), "{name}");
+            change(&repo.top.join(NESTED));
+            assert_eq!(
+                changes(&repo, &baseline),
+                [".opencode/deps/nested/"],
+                "{name}"
+            );
+            let (_, kept) = diff_paths(&repo, &baseline);
+            assert!(kept.iter().any(|path| path == NESTED), "{name}: {kept:?}");
+        }
+    }
+
+    #[test]
     fn locally_excluded_nested_repositories_fingerprint_and_detect_changes() {
         let init_nested = |dir: &Path, commit: bool| {
             std::fs::create_dir_all(dir).unwrap();
