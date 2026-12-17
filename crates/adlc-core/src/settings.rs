@@ -67,6 +67,9 @@ pub struct Settings {
     /// The personal `pullRequest.artifacts`, or `None` when the personal file does not set
     /// it. It wins over the run base's `pullRequest.artifacts`.
     pub pull_request_artifacts: Option<ArtifactsLevel>,
+    /// The personal `planReview.diagram`, or `None` when the personal file does not set it. It
+    /// wins over the run base's `planReview.diagram`.
+    pub plan_review_diagram: Option<ArtifactsLevel>,
     /// The personal `pullRequest.description`: whether a run keeps the description of a pull
     /// request that the branch had before the run. `None` asks the owner in planning.
     pub pull_request_description: Option<DescriptionChoice>,
@@ -95,6 +98,7 @@ impl Default for Settings {
             pull_request_draft: false,
             pull_request_issue_comment: false,
             pull_request_artifacts: None,
+            plan_review_diagram: None,
             pull_request_description: None,
             pull_request_title_rule: String::new(),
             pull_request_description_rule: String::new(),
@@ -321,6 +325,30 @@ fn definitions() -> Vec<Definition> {
             ],
         },
         Definition {
+            key: "planReview.diagram",
+            title: "Plan diagram",
+            meaning: "Choose how often the agent draws an architecture diagram of the planned change in the chat, after the plan and before you approve it. Unset, the repository's setting applies.",
+            default: json!("off"),
+            options: vec![
+                option(json!("off"), "○○○ Off", "Draw no plan diagram."),
+                option(
+                    json!("complex"),
+                    "●○○ Complex changes",
+                    "Draw the diagram only when the agent rates the planned change complex.",
+                ),
+                option(
+                    json!("most"),
+                    "●●○ Most changes",
+                    "Draw the diagram when the agent rates the planned change medium complexity or more.",
+                ),
+                option(
+                    json!("every"),
+                    "●●● Every change",
+                    "Draw the diagram for every plan.",
+                ),
+            ],
+        },
+        Definition {
             key: "pullRequest.description",
             title: "Earlier pull request description",
             meaning: "Choose what a run does with the description of a pull request that the branch already had. The core always adds its own footer block.",
@@ -534,7 +562,7 @@ fn invalid(path: &Path, key: &str) -> Refusal {
         "settings-invalid",
         format!("Cannot read settings at {} ({key}).", path.display()),
         format!(
-            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
+            "Fix {} as a JSON object; use booleans for pullRequest.hold, pullRequest.draft, pullRequest.issueComment, planReview.team, approval.express and notify.waiting, reuse, new, ask or off for worktree.mode, off, complex, most or every for pullRequest.artifacts and planReview.diagram, ask, update or keep for pullRequest.description, off, 5m, 10m, 30m or 1h for owner.away, high, medium or low for review.autofix, default, close-calls or every-choice for questions.level, and off, strict, standard or autonomous for humanGates.level. Rules take one line of at most 200 characters with no control characters; the session title rule accepts only {{label}}, {{request}}, {{repo}} and {{run}} placeholders. Check {key}, then retry.",
             path.display()
         ),
     )
@@ -860,6 +888,14 @@ impl Settings {
                         selected(&value, definition, path)?
                             .and_then(|value| value.as_str().and_then(ArtifactsLevel::parse))
                     },
+                    plan_review_diagram: {
+                        let definition = definitions
+                            .iter()
+                            .find(|d| d.key == "planReview.diagram")
+                            .expect("known setting");
+                        selected(&value, definition, path)?
+                            .and_then(|value| value.as_str().and_then(ArtifactsLevel::parse))
+                    },
                     pull_request_description: DescriptionChoice::parse(&text(
                         "pullRequest.description",
                     )?),
@@ -967,6 +1003,28 @@ pub(crate) fn run_artifacts(
         .map(repository_artifacts)
         .transpose()?
         .flatten()
+        .unwrap_or_default())
+}
+
+/// The plan diagram level of a run (contract §7.2, "Packet field: `planDiagram`"). An eval run
+/// is always `off`. Otherwise the level that `start` set for the run wins, then the personal
+/// value, then the run base's `planReview.diagram`, and the default is `off`.
+pub(crate) fn run_diagram(
+    run: Option<ArtifactsLevel>,
+    personal: Option<ArtifactsLevel>,
+    eval: bool,
+    base: Option<&Value>,
+) -> Result<ArtifactsLevel, Refusal> {
+    if eval {
+        return Ok(ArtifactsLevel::Off);
+    }
+    if let Some(level) = run.or(personal) {
+        return Ok(level);
+    }
+    Ok(base
+        .map(repository_plan_review)
+        .transpose()?
+        .and_then(|review| review.diagram)
         .unwrap_or_default())
 }
 
@@ -1133,6 +1191,12 @@ impl Context {
             }
             if definition.key == "planReview.team" && review.team {
                 current = json!(true);
+                source = "repository";
+            }
+            if definition.key == "planReview.diagram"
+                && let Some(level) = review.diagram
+            {
+                current = json!(level.as_str());
                 source = "repository";
             }
             if definition.key == "review.autofix"

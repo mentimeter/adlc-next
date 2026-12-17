@@ -63,6 +63,7 @@ mod native_question;
 pub mod node_version;
 pub mod owner_page;
 mod path_text;
+mod plan_diagram;
 mod plan_hygiene;
 #[cfg(test)]
 mod plan_hygiene_tests;

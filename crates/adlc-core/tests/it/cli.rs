@@ -189,6 +189,7 @@ fn usage_errors_exit_2() {
         &["frobnicate"],
         &["start", "--grant"],
         &["start", "--artifacts"],
+        &["start", "--diagram"],
         &["answer", "q"],
         &["answer", "q", "--reply"],
         &["answer", "q", "text", "--reply", "words"],
@@ -215,6 +216,7 @@ fn start_without_a_request_reaches_the_core() {
         &["start"][..],
         &["start", "--grant", "grant-0123456789ab"],
         &["start", "--artifacts", "every"],
+        &["start", "--diagram", "every"],
     ] {
         let (code, reply) = run(&repo, args);
         assert_eq!(code, 1, "{args:?}: {reply}");
@@ -415,7 +417,20 @@ fn start_sets_the_artifacts_level_of_one_run() {
     assert_eq!(code, 1, "{refused}");
     assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
     assert!(!repo.join(".adlc/changes").exists());
-    let (code, started) = run(&repo, &["start", "--artifacts", "most", "Add a note"]);
+    let (code, refused) = run(&repo, &["start", "--diagram", "all", "Add a note"]);
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    let (code, started) = run(
+        &repo,
+        &[
+            "start",
+            "--artifacts",
+            "most",
+            "--diagram",
+            "complex",
+            "Add a note",
+        ],
+    );
     assert_eq!(code, 0, "{started}");
     let run_id = started["run"].as_str().unwrap();
     let state: serde_json::Value = serde_json::from_slice(
@@ -423,6 +438,7 @@ fn start_sets_the_artifacts_level_of_one_run() {
     )
     .unwrap();
     assert_eq!(state["pullRequestArtifacts"], "most", "{state}");
+    assert_eq!(state["planDiagram"], "complex", "{state}");
 }
 
 #[test]

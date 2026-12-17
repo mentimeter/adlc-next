@@ -129,11 +129,13 @@ pub const VERBS: &[Verb] = &[
         flags: &[
             valued("--grant", Values::Free),
             valued("--artifacts", Values::Fixed(&["off", "complex", "most", "every"])),
+            valued("--diagram", Values::Fixed(&["off", "complex", "most", "every"])),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
-                          the pull request artifacts level for this run only;
+                          the pull request artifacts level and --diagram the
+                          plan diagram level for this run only;
                           with no request, check existing commits. From the
                           default or a merged branch, hand off to a worktree at
                           origin's default tip when possible",

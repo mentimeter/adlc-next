@@ -24,11 +24,13 @@ for (const [option, enabled] of [[undefined, true], [false, false], [true, true]
     assert.equal(schema.properties.judgeReplies.type, "object");
     const replies = { "0123456789abcdef": "{\"verdicts\":[]}" };
     assert.deepEqual(schema.properties.artifacts.enum, ["off", "complex", "most", "every"]);
-    await fake.drive({ args: { action: "start", request: "Add a note", judgeReplies: replies, artifacts: "every" } });
+    assert.deepEqual(schema.properties.diagram.enum, ["off", "complex", "most", "every"]);
+    await fake.drive({ args: { action: "start", request: "Add a note", judgeReplies: replies, artifacts: "every", diagram: "most" } });
     const start = requests.find(r => r.op === "start");
     assert.equal(start.capabilities.judgeDispatch, enabled);
     assert.deepEqual(start.judgeReplies, replies);
     // The run's artifacts level reaches the core unchanged.
     assert.equal(start.artifacts, "every");
+    assert.equal(start.diagram, "most");
   } finally { await cleanup(); await closed; mock.mock.restore(); syncBuiltinESMExports(); }
 });
