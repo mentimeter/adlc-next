@@ -410,7 +410,7 @@ fn owner_approval_records_the_checks_contract() {
         .into_iter()
         .map(|check| check.command)
         .collect();
-    assert_eq!(checks, ["cargo test", "cargo test"]);
+    assert_eq!(checks, ["cargo test", "EMPTY_INPUT=1 cargo test"]);
     let chain = read_chain(&repo, &run).unwrap();
     let (_, bytes) = chain.iter().find(|(c, _)| *c == commit).unwrap();
     let st: Statement = serde_json::from_slice(bytes).unwrap();

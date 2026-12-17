@@ -120,6 +120,8 @@ fn draft(
                 problems.extend(spec.check(lookup));
                 problems.extend(spec.check_existing_work(existing_work));
                 problems.extend(spec.check_absence_only());
+                problems.extend(spec.check_repeated());
+                problems.extend(spec.check_changed_files());
             }
             problems.extend(errors);
             Some(spec)

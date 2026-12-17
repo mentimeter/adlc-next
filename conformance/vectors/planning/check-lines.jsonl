@@ -1,14 +1,28 @@
-{"id":"check-lines.plain","section":"4","issue":37,"checks":"Check 1: `cargo test`\nCheck 2: `cargo test`","expect":"accept"}
-{"id":"check-lines.list-marker","section":"4","issue":37,"checks":"- Check 1: `cargo test`\n- Check 2: `cargo test`","expect":"accept"}
-{"id":"check-lines.spaces","section":"4","issue":37,"checks":"  Check 1:   `cargo test`  \nCheck 2:`cargo test`","expect":"accept"}
-{"id":"check-lines.any-order","section":"4","issue":37,"checks":"Check 2: `cargo test`\nCheck 1: `cargo test`","expect":"accept"}
-{"id":"check-lines.prose-between","section":"4","issue":37,"checks":"Run these from the repository root.\nCheck 1: `cargo test`\n\nCheck 2: `cargo test`","expect":"accept"}
-{"id":"check-lines.no-backticks","section":"4","issue":37,"checks":"Check 1: cargo test\nCheck 2: `cargo test`","expect":"missing","outcome":1}
-{"id":"check-lines.text-after-command","section":"4","issue":37,"checks":"Check 1: `cargo test` in the root\nCheck 2: `cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.plain","section":"4","issue":37,"checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.list-marker","section":"4","issue":37,"checks":"- Check 1: `cargo test`\n- Check 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.spaces","section":"4","issue":37,"checks":"  Check 1:   `cargo test`  \nCheck 2:`EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.any-order","section":"4","issue":37,"checks":"Check 2: `EMPTY_INPUT=1 cargo test`\nCheck 1: `cargo test`","expect":"accept"}
+{"id":"check-lines.prose-between","section":"4","issue":37,"checks":"Run these from the repository root.\nCheck 1: `cargo test`\n\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.no-backticks","section":"4","issue":37,"checks":"Check 1: cargo test\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.text-after-command","section":"4","issue":37,"checks":"Check 1: `cargo test` in the root\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
 {"id":"check-lines.inner-backtick","section":"4","issue":37,"checks":"Check 1: `cargo test`\nCheck 2: `cargo `test``","expect":"missing","outcome":2}
-{"id":"check-lines.no-colon","section":"4","issue":37,"checks":"Check 1 `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
-{"id":"check-lines.lowercase","section":"4","issue":37,"checks":"check 1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
-{"id":"check-lines.other-marker","section":"4","issue":37,"checks":"* Check 1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
-{"id":"check-lines.twice","section":"4","issue":37,"checks":"Check 1: `cargo test`\nCheck 1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
-{"id":"check-lines.in-fence","section":"4","issue":37,"checks":"```\nCheck 1: `cargo test`\n```\nCheck 2: `cargo test`","expect":"missing","outcome":1}
-{"id":"check-lines.signed-number","section":"4","issue":1249,"checks":"Check +1: `cargo test`\nCheck 2: `cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.no-colon","section":"4","issue":37,"checks":"Check 1 `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.lowercase","section":"4","issue":37,"checks":"check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.other-marker","section":"4","issue":37,"checks":"* Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.twice","section":"4","issue":37,"checks":"Check 1: `cargo test`\nCheck 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.in-fence","section":"4","issue":37,"checks":"```\nCheck 1: `cargo test`\n```\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.signed-number","section":"4","issue":1249,"checks":"Check +1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.repeated-command","section":"4","checks":"Check 1: `cargo test rows`\nCheck 2: `cargo test rows`","expect":"repeated","outcome":2}
+{"id":"check-lines.repeated-after-quotes","section":"4","checks":"Check 1: `cargo test rows`\nCheck 2: `cargo  test 'rows'`","expect":"repeated","outcome":2}
+{"id":"check-lines.repeated-in-any-order","section":"4","checks":"Check 2: `cargo test rows`\n- Check 1: `cargo test rows`","expect":"repeated","outcome":1}
+{"id":"check-lines.other-arguments","section":"4","checks":"Check 1: `cargo test rows`\nCheck 2: `cargo test rows --release`","expect":"accept"}
+{"id":"check-lines.changed-file-without-check","section":"4","changes":"- `docs/rows.md`: describe the export.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"uncovered","path":"docs/rows.md"}
+{"id":"check-lines.changed-file-in-a-link","section":"4","changes":"- [`src/rows.rs`](https://example.com/src/rows.rs#L1-L4): write the rows.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"uncovered","path":"src/rows.rs"}
+{"id":"check-lines.changed-file-in-prose","section":"4","changes":"The writer lives in `Cargo.toml` and is new.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"uncovered","path":"Cargo.toml"}
+{"id":"check-lines.changed-file-with-reason","section":"4","changes":"- `docs/rows.md`: describe the export. No check: docs only.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.changed-file-with-reason-below","section":"4","changes":"- `docs/rows.md`: describe the export.\n  No check: the wording of docs is not tested.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.changed-file-with-empty-reason","section":"4","changes":"- `docs/rows.md`: describe the export. No check:","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"uncovered","path":"docs/rows.md"}
+{"id":"check-lines.changed-file-names-its-check","section":"4","changes":"- `src/rows.rs`: write the rows (Check 1).","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.changed-file-names-a-missing-check","section":"4","changes":"- `src/rows.rs`: write the rows (Check 3).","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"uncovered","path":"src/rows.rs"}
+{"id":"check-lines.changed-file-run-by-a-check","section":"4","changes":"- `scripts/rows.sh`: a new check script.","checks":"Check 1: `sh ./scripts/rows.sh`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.changed-code-is-not-a-file","section":"4","changes":"- Call `Rows::write()` from the `--export` flag in `self.rows`.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}

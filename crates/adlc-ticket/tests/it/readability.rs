@@ -287,7 +287,7 @@ fn outcome(number: usize, n: usize) -> String {
 
 fn document(intent: &str, outcomes: &[String]) -> String {
     let checks: Vec<_> = (1..=outcomes.len())
-        .map(|n| format!("Check {n}: `cargo test`"))
+        .map(|n| format!("Check {n}: `cargo test case_{n}`"))
         .collect();
     format!(
         "# Export rows\n\n## Intent\n{intent}\n\n## Done when\n{}\n\n## Out of scope\n- Remote storage.\n\n---\n\n## Appendix\n\n### Checks\n{}\n",
