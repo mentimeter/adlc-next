@@ -3401,6 +3401,30 @@ the step does not run the selected test command again on the same tree.
 `the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 
+#### Mutation: the static checks as the baseline syntax check
+
+The first `done` call of a new cache key can skip the baseline `syntaxCheck` of a pack when the last passing
+`static-checks` check already covered it on the same tree.
+
+- A pack covers its `syntaxCheck` with a static check that sets `"coversSyntaxCheck": true` (§11.1, "Static checks").
+  The check must check at least what `syntaxCheck` checks. `cargo clippy --all-targets` covers `cargo check
+  --all-targets`, and `tsc --noEmit` covers `tsc --noEmit --noCheck`.
+- When `static-checks` passes, it keeps in `syntax-covered.json` in the run folder each pack whose covering check ran
+  with its shipped command, or reused a pass of that command from build (§11.1, "Static checks beside build's
+  tests"). A replaced command or a script does not cover. Every `static-checks` check removes the record first.
+- The record holds the binary, the run base, and a digest of the changed files with their bytes and modes. For each
+  pack, it holds the `syntaxCheck` and the covering command. Mutation skips the baseline `syntaxCheck` of a pack only
+  when all of these are the same now. Anything else, such as an added test, runs it as before.
+- `result.json` saves `"syntaxFromStaticChecks": true` when a covered pack skipped its check, and `"syntaxPassed":
+  true` as when the check passed. So later calls of the key skip it too.
+- The per-mutant `syntaxCheck` still runs for each mutant that it classifies.
+- A record that cannot be read, is not a regular file or has another `schema` covers nothing.
+
+`the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) and
+`only_a_command_check_can_cover_the_syntax_check` in
+[`manifest.rs`](../crates/adlc-packs/tests/it/manifest.rs) pin this.
+
 #### Mutation: saved baselines
 
 The one-off mutation reply can reuse its passing baselines from an earlier reply. It does so only when the request
@@ -20116,7 +20140,7 @@ The manifest:
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
-    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true },
+    { "id": "typecheck", "command": "node node_modules/typescript/bin/tsc --noEmit", "scripts": ["typecheck:affected"], "besideTests": true, "coversSyntaxCheck": true },
     { "id": "security-lint", "lint": "lint.json", "testFirst": {} }
   ],
   "syntaxCheck": "…",
@@ -21213,6 +21237,10 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
 - A static check names exactly one of `command` and `lint`.
 - A command check may set `"kind": "format"`. A lint check cannot.
 - A command check may set `"besideTests": true`. See "Static checks beside build's tests". A lint check cannot.
+- A command check that is not a format check may set `"coversSyntaxCheck": true`. Then a pass of its shipped
+  command, run once for the project, means that the pack's `syntaxCheck` passes on the same tree. See "Mutation: the
+  static checks as the baseline syntax check". The Rust pack sets it on `clippy`, and the TypeScript pack on
+  `typecheck`.
 - The core runs a `lint` check itself, with the pack's embedded rule data and grammars. A repository can replace it
   like any check. Its command label is `adlc-lint <file>`.
 - Static commands run without a shell. They split their words as checks do (§4).
@@ -21488,7 +21516,8 @@ together, the core reports both and counts the try.
 #### Mutation
 
 - For a pack with generated mutants, the unmutated baseline must pass `syntaxCheck` before mutation starts. A pass
-  saved under the same cache key counts (see "Mutation: the per-mutant limit and the cache").
+  saved under the same cache key counts (see "Mutation: the per-mutant limit and the cache"), and so does a covering
+  static check on the same tree (see "Mutation: the static checks as the baseline syntax check").
 - A mutant's test command can fail without a reported test failure (§6). Then the `syntaxCheck` of the owning pack
   classifies the mutant as `killed` or `unviable`. A reported test failure skips this extra check.
 - `syntaxCheck` commands run without a shell. For the baseline, `{files}` expands to the mutation-target files of
@@ -23881,6 +23910,9 @@ A confirmed terminal stop appends this line, with the stop reply from §7.1:
 - Replacing a build cache cannot skip build checks for a different tree.
 - `static-overlap.json` is a cache of the same kind. A kept pass can skip a static command only for the same files
   and config (§11.1, "Static checks beside build's tests").
+- `syntax-covered.json` is a cache of the same kind. A covered pack can skip the baseline `syntaxCheck` only for the
+  same binary, run base, tree, `syntaxCheck` and covering command ("Mutation: the static checks as the baseline
+  syntax check").
 - `build-baseline.json` is a cache of the same kind. A kept test run can stand in for the classic mutation baseline
   only for the same binary, run base, tree and command ("Mutation: the build's test run as the classic baseline").
 

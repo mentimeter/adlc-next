@@ -48,6 +48,10 @@ pub struct StaticCheck {
     /// The shipped command runs no project code and writes nothing, so build may run it
     /// beside its tests (contract §11.1, "Static checks beside build's tests").
     pub beside_tests: bool,
+    /// A pass of the shipped command, in its root form, on a tree means that the pack's
+    /// `syntaxCheck` passes on that tree too (contract, "Mutation: the static checks as the
+    /// baseline syntax check").
+    pub covers_syntax_check: bool,
     pub test_first: Option<TestFirstCheck>,
     pub(crate) nearest: Option<Nearest>,
 }
@@ -894,6 +898,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
                 "/staticChecks/{id}/besideTests: the core runs a lint check itself. Remove besideTests or use a command check."
             )));
         }
+        let covers_syntax_check = check["coversSyntaxCheck"] == true;
+        if covers_syntax_check && (lint.is_some() || format) {
+            return Err(error(format!(
+                "/staticChecks/{id}/coversSyntaxCheck: only a command check that is not a format check can cover syntaxCheck. Remove coversSyntaxCheck."
+            )));
+        }
         if format && test_first.is_some() {
             return Err(error(format!(
                 "/staticChecks/{id}/testFirst: format checks already run at test-first. Remove testFirst."
@@ -944,6 +954,7 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
             lint: lint.map(String::from),
             format,
             beside_tests,
+            covers_syntax_check,
             test_first: test_first.map(|opt| TestFirstCheck {
                 allow: opt.get("allow").map(strings).unwrap_or_default(),
                 refuse: opt.get("refuse").map(strings).unwrap_or_default(),

@@ -25,7 +25,7 @@ pub(crate) struct Run {
 
 /// The digest of the tree that build's test commands ran on: the change snapshot against the
 /// run base, and the mode of each changed path.
-fn tree(top: &Path, snapshot: &Value) -> String {
+pub(crate) fn tree(top: &Path, snapshot: &Value) -> String {
     let mut hash = Sha256::new();
     switched::digest_part(&mut hash, snapshot.to_string().as_bytes());
     for path in snapshot["files"]

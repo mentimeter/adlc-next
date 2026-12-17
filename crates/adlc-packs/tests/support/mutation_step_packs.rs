@@ -1386,6 +1386,72 @@ fn main() {
     }
 }
 
+#[test]
+fn the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree() {
+    type Change = fn(&Path, &Path);
+    let cases: [(&str, Change, bool); 6] = [
+        ("the same tree", |_, _| {}, true),
+        (
+            "an added test",
+            |top, _| fs::write(top.join("tests/more.rs"), "// More tests.\n").unwrap(),
+            false,
+        ),
+        (
+            "another syntaxCheck",
+            |_, state| edit_record(state, "/packs/rust/syntaxCheck"),
+            false,
+        ),
+        (
+            "another covering command",
+            |_, state| edit_record(state, "/packs/rust/coveredBy"),
+            false,
+        ),
+        (
+            "another binary",
+            |_, state| edit_record(state, "/binaryVersion"),
+            false,
+        ),
+        (
+            "no record",
+            |_, state| fs::remove_file(state.join("syntax-covered.json")).unwrap(),
+            false,
+        ),
+    ];
+    let rust = manifest::builtin()
+        .unwrap()
+        .iter()
+        .find(|p| p.id == "rust")
+        .unwrap()
+        .clone();
+    for (case, change, covered) in cases {
+        let scenario = Scenario::new(true);
+        assert_eq!(
+            crate::steps::static_checks(&scenario.ctx()),
+            Verdict::Pass,
+            "{case}"
+        );
+        change(&scenario.scratch.path, &scenario.state);
+        let _ = check_with_packs(
+            &scenario.ctx(),
+            std::slice::from_ref(&rust),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        );
+        let report = scenario.report();
+        assert_eq!(
+            report["syntaxFromStaticChecks"], covered,
+            "{case}: {report}"
+        );
+        assert_eq!(report["syntaxPassed"], true, "{case}: {report}");
+    }
+}
+
+fn edit_record(state: &Path, pointer: &str) {
+    let path = state.join("syntax-covered.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    *record.pointer_mut(pointer).unwrap() = json!("other");
+    fs::write(path, record.to_string()).unwrap();
+}
+
 fn edit_build_baseline(state: &Path, edit: impl FnOnce(&mut Value)) {
     let path = state.join("build-baseline.json");
     let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();

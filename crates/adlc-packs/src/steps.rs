@@ -3367,6 +3367,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     clear_flaky(ctx.run_dir)?;
     clear_unproven(ctx.run_dir)?;
     crate::static_overlap::clear_reused(ctx.run_dir)?;
+    crate::mutation::syntax_covered::clear(ctx.run_dir);
     let record_path = ctx.run_dir.join("static-checks.json");
     match std::fs::remove_file(&record_path) {
         Ok(()) => {}
@@ -3396,6 +3397,24 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         &Record::at_with(ctx, Some(&changed.paths))?.existing_paths(ctx.top),
     )?;
     let mut plan = static_check_plan(ctx.top, ctx.run_dir, &base, &changed.paths, false)?;
+    // The packs whose command that covers their syntaxCheck runs here in its root form, or
+    // is reused from build on the same files.
+    let covering: Vec<&'static manifest::Pack> = plan
+        .checks
+        .iter()
+        .filter_map(|check| match &check.source {
+            CheckSource::Static {
+                pack,
+                shipped: true,
+                ..
+            } if crate::mutation::syntax_covered::covering(pack)
+                == Some(check.command.as_str()) =>
+            {
+                Some(*pack)
+            }
+            _ => None,
+        })
+        .collect();
     // A shipped command that passed beside build's tests on these files runs no second time.
     let kept = crate::static_overlap::reusable(ctx.top, ctx.run_dir, &built);
     let mut reused = Vec::new();
@@ -3496,6 +3515,9 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
         return Err(code_changed("A static check", &paths));
     }
     result?;
+    // Every check passed and the tree is as it was, so mutation may skip the baseline syntax
+    // check of each covered pack on this tree.
+    crate::mutation::syntax_covered::save(ctx.top, ctx.run_dir, &base, &built, &covering);
     if !reused.is_empty() {
         let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
             .map_err(|e| PackError::new(e.message, e.next))?
