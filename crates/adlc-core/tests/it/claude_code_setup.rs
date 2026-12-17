@@ -1,4 +1,5 @@
-//! Setting up Claude Code: `enable --only`, doctor's `harness` and `claude-code-session`
+//! Setting up harnesses: `setup` with names or detection, the harness record, doctor's
+//! refresh of the recorded harnesses, doctor's `harness` and `claude-code-session`
 //! lines, and the reason that `start` gives when the session-start hook did not run.
 use crate::support;
 
@@ -62,72 +63,175 @@ impl Bed {
     }
 }
 
-#[test]
-fn enable_only_claude_code_writes_no_opencode_file_and_makes_the_claude_folder() {
-    let bed = Bed::new("setup-only-claude");
-    assert!(!bed.claude().exists());
-    let output = bed.run(&["enable", "--only", "claude-code"], &[]);
-    let text = Bed::text(&output);
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        text.contains("opencode: skipped (--only claude-code)"),
-        "{text}"
-    );
-    assert!(text.contains("Restart Claude Code"), "{text}");
-    assert!(!text.contains("Restart OpenCode"), "{text}");
-    assert!(!bed.opencode().exists(), "{text}");
-    assert!(bed.claude().join("adlc-next/hook.mjs").is_file(), "{text}");
-    let settings: Value =
-        serde_json::from_slice(&fs::read(bed.claude().join("settings.json")).unwrap()).unwrap();
-    assert!(settings["hooks"]["SessionStart"].is_array(), "{settings}");
-    assert!(bed.home.join(".claude.json").is_file());
+impl Bed {
+    /// A `PATH` with only the core on it, so detection sees no harness program. The folder
+    /// of the binary under test can hold a stand-in `opencode`.
+    fn bare_path(&self) -> String {
+        let bare = self.repo.join("bare-bin");
+        if !bare.exists() {
+            fs::create_dir_all(&bare).unwrap();
+            adlc_conformance::fixture::link_or_copy(
+                Path::new(support::BIN),
+                &bare.join(Path::new(support::BIN).file_name().unwrap()),
+            )
+            .unwrap();
+        }
+        bare.display().to_string()
+    }
 
-    // A second run changes nothing.
-    let again = Bed::text(&bed.run(&["enable", "--only", "claude-code"], &[]));
-    assert!(!again.contains("Restart Claude Code"), "{again}");
+    fn record(&self) -> Value {
+        fs::read(self.home.join(".config/adlc/settings.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .map_or(Value::Null, |settings| settings["harnesses"].clone())
+    }
 }
 
 #[test]
-fn enable_only_claude_code_with_project_adds_the_repository_hooks() {
-    let bed = Bed::new("setup-only-claude-project");
-    let output = bed.run(&["enable", "--only", "claude-code", "--project"], &[]);
-    assert!(output.status.success(), "{output:?}");
-    assert!(bed.repo.join(".claude/settings.json").is_file());
-    assert!(!bed.opencode().exists());
+fn setup_with_names_sets_up_only_those_harnesses_and_records_them() {
+    // (harnesses named, Claude Code set up, OpenCode set up)
+    for (args, claude, opencode) in [
+        (&["setup", "claude-code"][..], true, false),
+        (&["setup", "opencode"], false, true),
+        (&["setup", "opencode", "claude-code"], true, true),
+    ] {
+        let bed = Bed::new("setup-named");
+        let output = bed.run(args, &[]);
+        let text = Bed::text(&output);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        assert_eq!(
+            bed.claude().join("adlc-next/hook.mjs").is_file(),
+            claude,
+            "{args:?}: {text}"
+        );
+        assert_eq!(
+            bed.opencode().join("plugins/adlc-next/index.ts").is_file(),
+            opencode,
+            "{args:?}: {text}"
+        );
+        assert_eq!(text.contains("Restart Claude Code"), claude, "{text}");
+        assert_eq!(text.contains("Restart OpenCode"), opencode, "{text}");
+        let mut expected = serde_json::Map::new();
+        for (on, name) in [(claude, "claude-code"), (opencode, "opencode")] {
+            if on {
+                expected.insert(name.into(), Value::from("on"));
+            }
+        }
+        assert_eq!(bed.record(), Value::Object(expected), "{args:?}");
+        if claude {
+            let settings: Value =
+                serde_json::from_slice(&fs::read(bed.claude().join("settings.json")).unwrap())
+                    .unwrap();
+            assert!(settings["hooks"]["SessionStart"].is_array(), "{settings}");
+            // A second run changes nothing.
+            let again = Bed::text(&bed.run(&["setup", "claude-code"], &[]));
+            assert!(!again.contains("Restart Claude Code"), "{again}");
+        }
+    }
 }
 
 #[test]
-fn enable_only_opencode_leaves_claude_code_alone() {
-    let bed = Bed::new("setup-only-opencode");
-    fs::create_dir_all(bed.claude()).unwrap();
-    let output = bed.run(&["enable", "--only", "opencode"], &[]);
-    let text = Bed::text(&output);
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        text.contains("claude-code: skipped (--only opencode)"),
-        "{text}"
-    );
-    assert!(text.contains("Restart OpenCode"), "{text}");
-    assert!(!text.contains("Restart Claude Code"), "{text}");
-    assert!(bed.opencode().join("plugins/adlc-next").exists(), "{text}");
-    assert!(!bed.claude().join("adlc-next").exists(), "{text}");
-    assert!(!bed.claude().join("settings.json").exists(), "{text}");
+fn bare_setup_without_a_terminal_sets_up_the_harnesses_it_finds() {
+    // (Claude Code folder exists, OpenCode folder exists, harnesses set up)
+    for (claude, opencode) in [(true, false), (false, true), (true, true)] {
+        let bed = Bed::new("setup-detect");
+        if claude {
+            fs::create_dir_all(bed.claude()).unwrap();
+        }
+        if opencode {
+            fs::create_dir_all(bed.opencode()).unwrap();
+        }
+        let path = bed.bare_path();
+        let detect = bed.run(&["setup", "--detect"], &[("PATH", path.as_str())]);
+        assert!(detect.status.success(), "{detect:?}");
+        let found: Value = serde_json::from_slice(&detect.stdout).unwrap();
+        let mut names = Vec::new();
+        if claude {
+            names.push("claude-code");
+        }
+        if opencode {
+            names.push("opencode");
+        }
+        assert_eq!(found["found"], serde_json::json!(names), "{found}");
+        assert!(!bed.claude().join("adlc-next").exists());
+
+        let output = bed.run(&["setup"], &[("PATH", path.as_str())]);
+        let text = Bed::text(&output);
+        assert!(output.status.success(), "{output:?}");
+        assert!(text.contains("no terminal to ask in"), "{text}");
+        assert_eq!(
+            bed.claude().join("adlc-next/hook.mjs").is_file(),
+            claude,
+            "{text}"
+        );
+        assert_eq!(
+            bed.opencode().join("plugins/adlc-next/index.ts").is_file(),
+            opencode,
+            "{text}"
+        );
+    }
+    // With nothing found, bare setup says how to name a harness, and writes nothing.
+    let bed = Bed::new("setup-detect-none");
+    let path = bed.bare_path();
+    let output = bed.run(&["setup"], &[("PATH", path.as_str())]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(Bed::text(&output).contains("adlc-next setup claude-code|opencode"));
+    assert!(!bed.claude().exists() && !bed.opencode().exists());
 }
 
 #[test]
-fn enable_refuses_a_bad_only_value() {
-    let bed = Bed::new("setup-only-usage");
+fn doctor_refreshes_the_recorded_harnesses_and_disable_keeps_them_off() {
+    let bed = Bed::new("setup-refresh");
+    assert!(bed.run(&["setup", "claude-code"], &[]).status.success());
+    // An older core left an older hook. Doctor, which update runs, puts this core's back.
+    let hook = bed.claude().join("adlc-next/hook.mjs");
+    let skill = bed.claude().join("skills/adlc-next-user-config/SKILL.md");
+    let current = fs::read(&hook).unwrap();
+    fs::write(&hook, "// an older hook").unwrap();
+    fs::remove_file(&skill).unwrap();
+    let text = doctor(&bed, &[]);
+    assert!(text.contains("claude-code-adapter: updated"), "{text}");
+    assert_eq!(fs::read(&hook).unwrap(), current);
+    assert!(skill.is_file());
+    assert!(doctor(&bed, &[]).contains("claude-code-adapter: up to date"));
+    // Doctor does not set up a harness that the record does not name.
+    assert!(!bed.opencode().join("plugins/adlc-next").exists());
+
+    let output = bed.run(&["disable"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(bed.record(), serde_json::json!({"claude-code": "off"}));
+    assert!(!hook.exists());
+    let text = doctor(&bed, &[]);
+    assert!(!text.contains("claude-code-adapter:"), "{text}");
+    assert!(!hook.exists());
+
+    // Bare setup offers the harness that is off, and turns it back on.
+    let path = bed.bare_path();
+    let output = bed.run(&["setup"], &[("PATH", path.as_str())]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(bed.record(), serde_json::json!({"claude-code": "on"}));
+    assert!(hook.is_file());
+
+    let output = bed.run(&["uninstall"], &[]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(bed.record(), Value::Null);
+}
+
+#[test]
+fn setup_refuses_bad_arguments() {
+    let bed = Bed::new("setup-usage");
     for args in [
-        &["enable", "--only"][..],
-        &["enable", "--only", "cursor"],
-        &["enable", "--only", "opencode", "--project"],
-        &["enable", "--only", "claude-code", "--only", "opencode"],
-        &["disable", "--only", "claude-code"],
+        &["setup", "cursor"][..],
+        &["setup", "opencode", "--project"],
+        &["setup", "claude-code", "claude-code"],
+        &["setup", "--detect", "claude-code"],
+        &["setup", "--only", "claude-code"],
+        &["enable"],
+        &["disable", "cursor"],
+        &["uninstall", "claude-code"],
     ] {
         let output = bed.run(args, &[]);
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains("--only claude-code|opencode"), "{error}");
     }
     assert!(!bed.opencode().exists());
     assert!(!bed.claude().exists());
@@ -172,7 +276,7 @@ fn doctor_reports_a_missing_session_record_for_the_current_session() {
         no_hook.contains("claude-code-session: missing: this shell has no ADLC_NEXT_SESSION"),
         "{no_hook}"
     );
-    assert!(no_hook.contains("enable --only claude-code"), "{no_hook}");
+    assert!(no_hook.contains("setup claude-code"), "{no_hook}");
 
     let unrecorded = doctor(
         &bed,

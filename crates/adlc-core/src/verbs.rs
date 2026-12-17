@@ -105,6 +105,9 @@ const fn before_text(flag: Flag) -> Flag {
 }
 
 /// The hidden verb that the shell scripts call on Tab.
+/// The harness names that `setup` and `disable` take.
+const HARNESSES: Values = Values::Fixed(&["claude-code", "opencode"]);
+
 pub const COMPLETE_VERB: &str = "__complete";
 
 /// The shells that `completion` prints a script for.
@@ -474,24 +477,24 @@ pub const VERBS: &[Verb] = &[
   doctor --run-base-tests --scope PATH  run only the test command that build selects for a change to PATH (repeat for more)",
     },
     Verb {
-        name: "enable",
+        name: "setup",
         aliases: &[],
-        flags: &[
-            flag("--project"),
-            valued("--only", Values::Fixed(&["claude-code", "opencode"])),
-        ],
-        args: &[],
-        help: "  enable                  enable the OpenCode integration and the Claude Code hooks
-  enable --project        also add the Claude Code hooks to this repository's .claude/settings.json
+        flags: &[flag("--project"), flag("--detect")],
+        args: &[HARNESSES, HARNESSES],
+        help: "  setup                   connect adlc-next to the agent harnesses it finds (OpenCode, Claude Code);
+                          in a terminal it asks for each one. To set up a repository, use init
+  setup claude-code|opencode  set up the named harnesses only
+  setup --project         also add the Claude Code hooks to this repository's .claude/settings.json
                           and the MCP server to its .mcp.json
-  enable --only claude-code|opencode  install one adapter only; the other stays as it is",
+  setup --detect          print the harnesses it finds and their state as JSON; change nothing",
     },
     Verb {
         name: "disable",
         aliases: &[],
         flags: &[],
-        args: &[],
-        help: "  disable                 disable the OpenCode integration and remove the Claude Code hooks",
+        args: &[HARNESSES, HARNESSES],
+        help: "  disable [claude-code|opencode]  remove the adapters of the harnesses that are set up, or of the named
+                          ones, and keep them off until setup",
     },
     Verb {
         name: "uninstall",

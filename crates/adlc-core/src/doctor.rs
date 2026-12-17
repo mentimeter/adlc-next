@@ -930,7 +930,7 @@ fn pin_records(
     if let Ok(target) = crate::claude_install::target(text) {
         records.push((
             target.dir.join(crate::claude_install::PIN_FILE),
-            "run adlc-next enable with the binary on PATH, then restart Claude Code",
+            "run adlc-next setup claude-code with the binary on PATH, then start a new Claude Code session",
         ));
     }
     records
@@ -1400,19 +1400,6 @@ fn install_integration(config: &Path, pin: &Path, out: &mut impl Write) -> io::R
     Ok(current)
 }
 
-fn disabled(config: &Path) -> io::Result<bool> {
-    let marker = config.join("adlc-next.disabled");
-    match std::fs::symlink_metadata(&marker) {
-        Ok(meta) if meta.file_type().is_file() => Ok(true),
-        Ok(_) => Err(io::Error::other(format!(
-            "{} is not a regular file. Remove or move it, then retry",
-            marker.display()
-        ))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 const INTEGRATION_FILES: [&str; 7] = [
     "plugins/adlc-next/index.ts",
     "plugins/adlc-next/lifecycle.mjs",
@@ -1429,7 +1416,7 @@ const INTEGRATION_DIRS: [&str; 3] = [
 ];
 
 // Only touch the files doctor owns. Never traverse a symlink in an integration folder.
-fn check_integration_paths(config: &Path) -> io::Result<()> {
+pub(crate) fn check_integration_paths(config: &Path) -> io::Result<()> {
     for name in [
         "plugins",
         "plugins/adlc-next",
@@ -1502,195 +1489,72 @@ fn remove_integration(config: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// One adapter, for `enable --only`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Adapter {
-    ClaudeCode,
-    OpenCode,
+/// The core that adapter pins name: the `adlc-next` that `PATH` finds, when it is absolute,
+/// else the running binary.
+pub(crate) fn adapter_pin() -> io::Result<PathBuf> {
+    let running = running_binary()?;
+    Ok(match check_binary(std::env::var_os("PATH"), &running) {
+        BinaryCheck::Found(path) if path.is_absolute() => path,
+        _ => running,
+    })
 }
 
-impl Adapter {
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "claude-code" => Some(Self::ClaudeCode),
-            "opencode" => Some(Self::OpenCode),
-            _ => None,
-        }
+/// The OpenCode config folder that doctor and `setup` install into. Refuses when OpenCode
+/// reads another folder.
+pub(crate) fn opencode_folder() -> io::Result<PathBuf> {
+    let config = opencode_config_dir(|name| std::env::var_os(name))
+        .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
+    if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
+        && reads != config
+    {
+        let variable = opencode_reads_variable(&|name| std::env::var_os(name));
+        return Err(io::Error::other(format!(
+            "OpenCode reads {} ({variable}), not {}. Unset {variable} or align the config folders before retrying",
+            reads.display(),
+            config.display()
+        )));
     }
+    Ok(config)
 }
 
-/// Change the user-level integration, without touching run data. `project` asks `enable` to
-/// also add the Claude Code hooks to the repository's `.claude/settings.json`, and the MCP server
-/// to its `.mcp.json`. `only` limits
-/// `enable` to one adapter.
-pub fn lifecycle(verb: &str, project: bool, only: Option<Adapter>, out: &mut impl Write) -> i32 {
-    let result = (|| -> io::Result<()> {
-        if only == Some(Adapter::ClaudeCode) {
-            return enable_claude_code_only(project, out);
-        }
-        let claude = crate::claude_install::target(|name| std::env::var(name).ok())
-            .map_err(io::Error::other)?;
-        let top = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| crate::git::discover(&cwd).ok())
-            .map(|repo| repo.top);
-        if project && top.is_none() {
-            return Err(io::Error::other(
-                "enable --project needs a Git repository. Run it inside the repository",
-            ));
-        }
-        let config = opencode_config_dir(|name| std::env::var_os(name))
-            .ok_or_else(|| io::Error::other(CONFIG_ACTION))?;
-        if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
-            && reads != config
-        {
-            let variable = opencode_reads_variable(&|name| std::env::var_os(name));
-            return Err(io::Error::other(format!(
-                "OpenCode reads {} ({variable}), not {}. Unset {variable} or align the config folders before retrying",
-                reads.display(),
-                config.display()
-            )));
-        }
-        check_integration_paths(&config)?;
-        let was_disabled = disabled(&config)?;
-        let marker = config.join("adlc-next.disabled");
-        let claude_changed;
-        match verb {
-            "disable" => {
-                if !was_disabled {
-                    std::fs::create_dir_all(&config)?;
-                    write_plugin_file(&marker, "disabled\n", &temp_name(&marker))?;
-                }
-                remove_integration(&config)?;
-                claude_changed = crate::claude_install::remove_all(&claude, top.as_deref(), out)?;
-                writeln!(out, "ADLC Next integration disabled.")?;
-            }
-            "enable" => {
-                let running = running_binary()?;
-                let path_check = check_binary(std::env::var_os("PATH"), &running);
-                let pin = match &path_check {
-                    BinaryCheck::Found(path) if path.is_absolute() => path,
-                    _ => &running,
-                };
-                // Do not make the plugin loadable until both skills are ready.
-                if was_disabled {
-                    remove_if_present(&plugin_path(&config).join("index.ts"))?;
-                }
-                let enable = (|| -> io::Result<PluginState> {
-                    let report = config.join("skills/adlc-next-report-issue/SKILL.md");
-                    let settings = config.join("skills/adlc-next-user-config/SKILL.md");
-                    install_report_skill(&report)?;
-                    install_settings_skill(&settings, pin)?;
-                    let state =
-                        install_plugin_files_ordered(&config, &encode_pin(pin)?, temp_name, true)?;
-                    if was_disabled {
-                        remove_if_present(&marker)?;
-                    }
-                    Ok(state)
-                })();
-                let state = match enable {
-                    Ok(state) => state,
-                    Err(error) => {
-                        if was_disabled && let Err(cleanup) = remove_integration(&config) {
-                            return Err(io::Error::other(format!(
-                                "Enable failed: {error}. Cleanup failed: {cleanup}. The integration may still be active; remove its files before restarting OpenCode"
-                            )));
-                        }
-                        return Err(error);
-                    }
-                };
-                writeln!(
-                    out,
-                    "plugin: {} ({})",
-                    state.label(),
-                    plugin_path(&config).display()
-                )?;
-                writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
-                let project = if project { top.as_deref() } else { None };
-                claude_changed = if only == Some(Adapter::OpenCode) {
-                    writeln!(out, "claude-code: skipped (--only opencode)")?;
-                    false
-                } else {
-                    crate::claude_install::enable(&claude, project, out)?
-                };
-                writeln!(out, "ADLC Next integration enabled.")?;
-            }
-            "uninstall" => {
-                remove_integration(&config)?;
-                if was_disabled {
-                    remove_if_present(&marker)?;
-                }
-                claude_changed = crate::claude_install::remove_all(&claude, top.as_deref(), out)?;
-                writeln!(
-                    out,
-                    "ADLC Next integration uninstalled. Settings and run data were kept."
-                )?;
-            }
-            _ => unreachable!(),
-        }
-        writeln!(
-            out,
-            "Restart OpenCode for this change to take effect. Existing runs are not stopped."
-        )?;
-        if claude_changed {
-            writeln!(
-                out,
-                "Restart Claude Code for the hook change to take effect."
-            )?;
-        }
-        if verb == "uninstall" {
-            crate::uninstall_binary::offer(out)?;
-        }
-        Ok(())
-    })();
-    match result {
-        Ok(()) => 0,
-        Err(error) => {
-            let _ = writeln!(
-                out,
-                "{verb}: {error}. Check the paths and permissions, then retry or follow the instructions above."
-            );
-            1
-        }
-    }
+/// Whether the OpenCode plugin is in `config`.
+pub(crate) fn opencode_installed(config: &Path) -> bool {
+    plugin_path(config).join("index.ts").is_file()
 }
 
-/// `enable --only claude-code`: the Claude Code adapter alone. It reads no OpenCode folder
-/// and leaves the OpenCode plugin, its skills and the disabled marker as they are.
-fn enable_claude_code_only(project: bool, out: &mut impl Write) -> io::Result<()> {
-    let claude =
-        crate::claude_install::target(|name| std::env::var(name).ok()).map_err(io::Error::other)?;
-    let top = if project {
-        let top = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| crate::git::discover(&cwd).ok())
-            .map(|repo| repo.top)
-            .ok_or_else(|| {
-                io::Error::other(
-                    "enable --project needs a Git repository. Run it inside the repository",
-                )
-            })?;
-        Some(top)
-    } else {
-        None
-    };
-    writeln!(out, "opencode: skipped (--only claude-code)")?;
-    // The person named Claude Code, so a missing folder is made, as before a first start.
-    std::fs::create_dir_all(&claude.dir).map_err(|e| {
-        io::Error::other(format!(
-            "Cannot make {}: {e}. Check that its parent folder is writable",
-            claude.dir.display()
-        ))
-    })?;
-    let changed = crate::claude_install::enable(&claude, top.as_deref(), out)?;
-    writeln!(out, "ADLC Next Claude Code adapter enabled.")?;
-    if changed {
-        writeln!(
-            out,
-            "Restart Claude Code for the hook change to take effect."
-        )?;
-    }
+/// Whether OpenCode looks installed: `opencode` on `PATH`, or its config folder exists.
+pub(crate) fn opencode_detected(config: &Path) -> bool {
+    opencode_on_path(std::env::var_os("PATH")) || config.is_dir()
+}
+
+/// `setup` for OpenCode: both skills first, then the plugin, so OpenCode never loads a plugin
+/// whose skills are missing.
+pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) -> io::Result<()> {
+    check_integration_paths(config)?;
+    // A marker from an older core turned the plugin off. The harness record does that now.
+    remove_if_present(&config.join("adlc-next.disabled"))?;
+    install_report_skill(&config.join("skills/adlc-next-report-issue/SKILL.md"))?;
+    install_settings_skill(&config.join("skills/adlc-next-user-config/SKILL.md"), pin)?;
+    let state = install_plugin_files_ordered(config, &encode_pin(pin)?, temp_name, true)?;
+    writeln!(
+        out,
+        "plugin: {} ({})",
+        state.label(),
+        plugin_path(config).display()
+    )?;
+    writeln!(out, "plugin-binary: {} (pinned)", pin.display())?;
     Ok(())
+}
+
+/// `disable` and `uninstall` for OpenCode: removes the plugin and both skills.
+pub(crate) fn remove_opencode(config: &Path) -> io::Result<bool> {
+    check_integration_paths(config)?;
+    let present = INTEGRATION_FILES
+        .iter()
+        .any(|name| config.join(name).exists());
+    remove_integration(config)?;
+    remove_if_present(&config.join("adlc-next.disabled"))?;
+    Ok(present)
 }
 
 fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
@@ -1718,25 +1582,46 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
         BinaryCheck::Found(path) if path.is_absolute() => path,
         _ => &running,
     };
-    let integration_disabled = disabled(&config)?;
+    // Doctor refreshes the harnesses that `setup` connected, and only those.
+    let states = crate::harness_setup::states()?;
+    let opencode_state = states.get(crate::harness_setup::Harness::OpenCode);
     let opencode_present = opencode_on_path(std::env::var_os("PATH"));
-    let current = if integration_disabled {
-        writeln!(
+    let mut current = true;
+    match opencode_state {
+        crate::harness_setup::State::On => {
+            check_integration_paths(&config)?;
+            current &= install_integration(&config, pin, out)?;
+        }
+        crate::harness_setup::State::Off => writeln!(
             out,
-            "plugin: disabled. Run adlc-next enable to restore the OpenCode integration."
-        )?;
-        false
-    } else if !opencode_present && !plugin_path(&config).exists() {
-        writeln!(
+            "plugin: disabled. Run adlc-next setup opencode to turn the OpenCode integration back on."
+        )?,
+        crate::harness_setup::State::None => writeln!(
             out,
-            "plugin: skipped (opencode is not on PATH, so doctor wrote nothing under {}). Fix: install OpenCode, then run adlc-next doctor again",
+            "plugin: not set up, so doctor wrote nothing under {}. Fix: run adlc-next setup opencode, if you use OpenCode",
             config.display()
+        )?,
+    }
+    let claude_state = states.get(crate::harness_setup::Harness::ClaudeCode);
+    if claude_state == crate::harness_setup::State::On
+        && let Ok(target) = crate::claude_install::target(|name| std::env::var(name).ok())
+    {
+        // The adapter files follow this core: hook.mjs, the commands, the skills and the pin.
+        let mut quiet = Vec::new();
+        let changed = crate::claude_install::enable(&target, None, pin, &mut quiet)?;
+        current &= !changed;
+        writeln!(
+            out,
+            "claude-code-adapter: {} ({})",
+            if changed {
+                "updated; start a new Claude Code session to load it"
+            } else {
+                "up to date"
+            },
+            target.dir.join("adlc-next").display()
         )?;
-        false
-    } else {
-        check_integration_paths(&config)?;
-        install_integration(&config, pin, out)?
-    };
+    }
+    current &= [opencode_state, claude_state].contains(&crate::harness_setup::State::On);
     if let Some(reads) = opencode_reads_dir(|name| std::env::var_os(name))
         && reads != config
     {
@@ -1757,7 +1642,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
         const DESKTOP_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-        if !integration_disabled
+        if opencode_state == crate::harness_setup::State::On
             && !matches!(
                 check_binary(Some(DESKTOP_PATH.into()), &running),
                 BinaryCheck::Found(_)
@@ -1769,7 +1654,7 @@ fn checks(out: &mut impl Write, runs: Runs) -> io::Result<()> {
             )?;
         }
     }
-    if !opencode_present {
+    if !opencode_present && opencode_state == crate::harness_setup::State::On {
         writeln!(
             out,
             "opencode: note: opencode is not on PATH. The plugin works only after OpenCode is installed. Fix: install OpenCode, or ignore this line when you use the core through its CLI only."

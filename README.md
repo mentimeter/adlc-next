@@ -31,7 +31,9 @@ Install adlc-next: run curl -fsSL https://raw.githubusercontent.com/mentimeter/a
   the new core at their next request. A session that started with an older plugin needs one OpenCode restart; the
   script says so.
 - To build a known commit, put `ADLC_REF=<commit>` before `sh`: `… install.sh | ADLC_REF=<commit> sh`.
-- The script never asks a question, and a stop at any point leaves the installed binary whole.
+- At the end, the script offers `adlc-next setup`, which connects the core to OpenCode or Claude Code. In a terminal,
+  setup asks which harnesses to set up. In an agent's chat, the script asks nothing: the agent asks you instead.
+- A stop at any point leaves the installed binary whole.
 
 > **Trust.** The script builds whatever `main` holds when you run it, which can be newer than any release. To build a
 > commit that you checked, set `ADLC_REF` to that commit.

@@ -179,7 +179,7 @@ pub fn check_harness(harness: Option<&str>) -> Result<(), Refusal> {
             harness.map_or("unset".to_string(), |value| format!("`{value}`"))
         ),
         format!(
-            "Run adlc-next enable, which adds the server with {}={}, then restart Claude Code.",
+            "Run adlc-next setup claude-code, which adds the server with {}={}, then restart Claude Code.",
             crate::claude_code::HARNESS_ENV,
             crate::claude_code::HARNESS
         ),

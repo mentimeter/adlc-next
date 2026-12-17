@@ -1,4 +1,4 @@
-//! Installs and removes the Claude Code adapter for `enable`, `disable` and `uninstall`.
+//! Installs and removes the Claude Code adapter for `setup`, `disable` and `uninstall`.
 //!
 //! The adapter is `hook.mjs`, the `/adlc-next` and `/adlc-next-update` commands, the
 //! `adlc-next-report-issue` and `adlc-next-user-config` skills, the hooks of the adapter's
@@ -25,7 +25,7 @@ const OWNED_FILES: [(&str, &str); 3] = [
     ("commands/adlc-next-update.md", UPDATE_COMMAND_FILE),
 ];
 /// The skills that the adapter owns, relative to the Claude Code folder. Their text depends
-/// on the running core, so `enable` builds it.
+/// on the running core, so `setup` builds it.
 const REPORT_SKILL_FILE: &str = "skills/adlc-next-report-issue/SKILL.md";
 const SETTINGS_SKILL_FILE: &str = "skills/adlc-next-user-config/SKILL.md";
 const SKILL_FILES: [&str; 2] = [REPORT_SKILL_FILE, SETTINGS_SKILL_FILE];
@@ -40,7 +40,7 @@ const OWNED_DIRS: [&str; 4] = [
 const OPENCODE_SKILL_PIN: &str = "../../plugins/adlc-next/binary.json";
 const CLAUDE_SKILL_PIN: &str = "../../adlc-next/binary.json";
 /// The absolute path of the core that the hook script runs, relative to the Claude Code
-/// folder. `enable` writes it, so the hook never runs a bare program name.
+/// folder. `setup` writes it, so the hook never runs a bare program name.
 pub(crate) const PIN_FILE: &str = "adlc-next/binary.json";
 /// The report skill with the pin path of the Claude Code folder.
 fn report_skill() -> String {
@@ -498,28 +498,33 @@ fn project_files(project: &Path) -> io::Result<[PathBuf; 2]> {
     ])
 }
 
-/// `adlc-next enable`: installs the adapter files and merges the hooks into the user's
+/// `adlc-next setup`: installs the adapter files and merges the hooks into the user's
 /// settings, and into the project's `.claude/settings.json` when `project` is given. It merges
 /// the MCP server into the user's config file, and into the project's `.mcp.json` when
 /// `project` is given.
 /// Without `project`, it skips Claude Code when the Claude Code folder does not exist.
 /// Returns whether anything changed.
-pub fn enable(target: &Target, project: Option<&Path>, out: &mut impl Write) -> io::Result<bool> {
+/// `pin` is the core that the hook and the settings skill run.
+pub fn enable(
+    target: &Target,
+    project: Option<&Path>,
+    pin: &Path,
+    out: &mut impl Write,
+) -> io::Result<bool> {
     if project.is_none() && !target.dir.is_dir() {
         writeln!(
             out,
-            "claude-code: skipped: {} does not exist. Install Claude Code, then run adlc-next enable again",
+            "claude-code: skipped: {} does not exist. Install Claude Code, then run adlc-next setup claude-code",
             target.dir.display()
         )?;
         return Ok(false);
     }
     check_owned_paths(&target.dir)?;
-    let binary = crate::doctor::running_binary()?;
-    let pin = crate::doctor::encode_pin(&binary)?;
     let skills = [
         (REPORT_SKILL_FILE, report_skill()),
-        (SETTINGS_SKILL_FILE, crate::doctor::settings_skill(&binary)),
+        (SETTINGS_SKILL_FILE, crate::doctor::settings_skill(pin)),
     ];
+    let pin = crate::doctor::encode_pin(pin)?;
     let mut changed = false;
     // The hook file must exist before a hook names it.
     let files = OWNED_FILES

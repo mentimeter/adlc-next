@@ -6363,10 +6363,12 @@ Exit codes and line order:
 - New checks appear before the signing-key limit note. The remote line is the one exception: it comes first.
 - `OK`, when printed, is always the last line.
 
-When `opencode` is not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin
-lines. The line does not fail doctor. Doctor then installs nothing under the OpenCode config folder and prints
-`plugin: skipped (opencode is not on PATH…)` in place of the plugin lines. A plugin that is already installed is still
-refreshed.
+Doctor refreshes only the harnesses that are set up ("Setup, disable or uninstall" below). While OpenCode is not set
+up, doctor installs nothing under the OpenCode config folder and prints `plugin: not set up…` with the fix
+`adlc-next setup opencode`, or `plugin: disabled…` when the record holds `off`. While it is set up and `opencode` is
+not an executable file on doctor's PATH, doctor prints an `opencode: note:` line after the plugin lines and still
+refreshes the plugin. The note does not fail doctor. Doctor prints `OK` only when at least one harness is set up and
+each one is current.
 
 **Learn job.** In a repository, doctor prints one `learn-ci` line. It says whether the learn job workflow is
 present and passes the safety check. See "The learn job in CI" below.
@@ -6754,7 +6756,7 @@ project's test suite, so doctor says so before it starts:
 - When the `node` on PATH is too old for the tests, a `base-tests: warning:` line comes first ("Node version" above).
 - The run never fails doctor.
 
-**Plugin binary.** When the integration is enabled, doctor pins the core binary for the OpenCode plugin:
+**Plugin binary.** While OpenCode is set up, doctor pins the core binary for the OpenCode plugin:
 
 - When the PATH lookup selects the running executable, doctor pins that absolute PATH entry. It keeps any symlink.
 - Otherwise, doctor pins the canonical path of the executable.
@@ -6819,10 +6821,8 @@ An older `index.ts` that does not import `./lifecycle.mjs` cannot reload. A runn
 until it restarts. When doctor replaces such a file, it prints `plugin: updated, restart OpenCode once (<folder>)` in
 place of `plugin: updated (<folder>)`.
 
-**Report skill.** When enabled, doctor installs the `adlc-next-report-issue` skill next to the plugin. It prints a
-`skill:` line. In that state it prints `OK` only when the plugin and both skills are current.
-
-When the integration is disabled, doctor respects that state and does not reinstall the plugin or skills.
+**Report skill.** While OpenCode is set up, doctor installs the `adlc-next-report-issue` skill next to the plugin.
+It prints a `skill:` line. When OpenCode is off, doctor respects that state and does not reinstall the plugin or skills.
 
 **Shell completion.** Doctor installs the completion script (see Shell completion below) for the shell that `SHELL`
 names. It prints one `completion:` line before the signing-key limit note. The line does not fail doctor.
@@ -6873,39 +6873,73 @@ The script holds no candidates. On Tab, it runs `adlc-next __complete <words…>
 `__complete` is hidden from `--help`. It reads no eval settings. It never writes or locks a file and never calls the
 network or a model. When its answer is not ready within 50 ms, it prints nothing. It always exits zero.
 
-#### Disable, enable or uninstall
+#### Setup, disable or uninstall
 
-These commands take no arguments, `--session` or `--run`, except `enable --project` and
-`enable --only claude-code|opencode`. Extra arguments are a usage error, and so is `--only opencode` with
-`--project`.
+`setup` connects the core to agent harnesses: OpenCode and Claude Code. `disable` and `uninstall` undo it. These
+commands take no `--session` or `--run`.
 
-`adlc-next disable` removes the OpenCode `adlc-next` plugin files and the `adlc-next-report-issue` and
-`adlc-next-user-config` skills. It records the disabled state in `adlc-next.disabled` in the OpenCode config folder and
-preserves personal settings and run data. It leaves unrelated files alone. Disabling is not `stop`: it does not stop an
-existing run.
+| Command | What it does |
+|---|---|
+| `setup [claude-code] [opencode]` | Installs the adapter of each named harness, and records it as `on`. |
+| `setup` | Finds the harnesses on this machine and offers them, see below. |
+| `setup --project` | Also adds the Claude Code hooks and MCP server to the current repository. Implies `claude-code`. |
+| `setup --detect` | Prints the harnesses that `setup` finds as JSON, and changes nothing. |
+| `disable [claude-code] [opencode]` | Removes the adapter of each named harness, or of each harness that is `on`, and records it as `off`. |
+| `uninstall` | Removes every adapter and the record. |
 
-`adlc-next enable` reinstalls the plugin and both skills and enables the integration. While disabled, neither doctor
-nor update reinstalls them.
+Usage errors: a name other than `claude-code` or `opencode`, a name given twice, `--project` with names that leave
+out `claude-code`, `--detect` with anything else, and any argument to `uninstall`.
 
-`adlc-next uninstall` removes the integration and disabled marker, without removing unrelated files, personal settings
-or run data. On a terminal it asks whether to remove the binary: `y` or `yes` opts in, and the default is no. Without a
-terminal it keeps the binary.
-For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
+**Detection.** A harness is found when its program is on `PATH` (`claude`, `opencode`) or its config folder exists
+(the Claude Code folder below, the OpenCode config folder). A bare `setup` offers each harness that is found or that
+has a record entry:
 
-These commands also handle the [Claude Code adapter](#the-claude-code-adapter). The Claude Code folder is
-`CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are `adlc-next/hook.mjs`,
-`adlc-next/binary.json`, `commands/adlc-next.md`, `commands/adlc-next-update.md`,
+- With a terminal on stdin and stdout, it asks `Set up <harness>? [Y/n]` for each one. Enter means yes.
+- Without a terminal, it sets up each one, and says so. A setup script or an agent names harnesses to choose.
+- When it offers none, it refuses and says how to name a harness.
+
+`setup --detect` prints `harnesses` (each with `name`, `title`, `detected` and `state`: `on`, `off` or `none`),
+`found` (the names a bare `setup` offers) and `next`. An agent asks the person which of `found` to set up, in any way
+its harness can, and runs `setup` with those names. Inside a repository without `.adlc/config.json`, `setup` ends with
+a `next:` line that names `adlc-next init`.
+
+**The harness record.** The record is the `harnesses` object of the personal settings file (§12), for example
+`{"harnesses": {"claude-code": "on", "opencode": "off"}}`. It is not a setting: `settings` neither lists nor sets it,
+and an organisation policy cannot lock it.
+
+- A harness without an entry is `on` when its adapter is installed (the Claude Code `hook.mjs`, the OpenCode
+  `index.ts`), and `none` otherwise.
+- A personal settings file that is not JSON has no record. Without a personal settings file, the commands keep no
+  record and say so, and the installed files decide.
+- Doctor, and so `update`, refreshes the adapter of each harness that is `on`, and only those. It never sets up a
+  harness that is `off` or `none`.
+- A write keeps every other key of the file and its order.
+
+Each command checks every named harness before it changes any: a different OpenCode config folder or a symlinked
+integration folder refuses the whole command. `disable` preserves personal settings and run data and leaves unrelated
+files alone. Disabling is not `stop`: it does not stop an existing run.
+
+`uninstall` removes the integration without removing unrelated files, personal settings or run data. On a terminal
+it asks whether to remove the binary: `y` or `yes` opts in, and the default is no. Without a terminal it keeps the
+binary. For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
+
+**OpenCode.** `setup opencode` installs the `adlc-next-report-issue` and `adlc-next-user-config` skills, then the
+plugin, so that OpenCode never loads a plugin whose skills are missing. When the plugin install fails, the record
+keeps its old entry. `disable opencode` and `uninstall` remove the plugin files and both skills.
+
+**Claude Code.** The Claude Code folder is `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are
+`adlc-next/hook.mjs`, `adlc-next/binary.json`, `commands/adlc-next.md`, `commands/adlc-next-update.md`,
 `skills/adlc-next-report-issue/SKILL.md` and `skills/adlc-next-user-config/SKILL.md` in that folder. `binary.json`
-holds the absolute path of the running core, as the OpenCode pin does. The two skills are the OpenCode skills of the
-same names: the report skill reads the pin at `../../adlc-next/binary.json` relative to its folder, and the settings
-skill runs the running core by its absolute path. Removal removes a skill folder only when it is then empty.
+holds the absolute path of the core that the OpenCode pin names (§7.1, "Plugin binary"). The two skills are the
+OpenCode skills of the same names: the report skill reads the pin at `../../adlc-next/binary.json` relative to its
+folder, and the settings skill runs the pinned core by its absolute path. Removal removes a skill folder only when it
+is then empty. Doctor prints `claude-code-adapter: up to date (<folder>)`, or `claude-code-adapter: updated; start a
+new Claude Code session to load it (<folder>)` when it rewrote a file.
 
 | Command | Claude Code adapter |
 |---|---|
-| `enable` | Writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. Skips Claude Code when its folder does not exist. |
-| `enable --project` | Also merges the hooks into `.claude/settings.json` of the current repository, and the MCP server into `.mcp.json` at its root. Creates the folder for the adapter files when needed. |
-| `enable --only claude-code` | Does the Claude Code part only, and creates the Claude Code folder when it does not exist. Reads no OpenCode folder, and leaves the OpenCode plugin, its skills and the disabled marker as they are. Prints `opencode: skipped (--only claude-code)`. |
-| `enable --only opencode` | Does the OpenCode part only, and leaves the Claude Code files as they are. Prints `claude-code: skipped (--only opencode)`. |
+| `setup claude-code` | Creates the Claude Code folder when it does not exist, and writes the adapter files. Merges the adapter's hooks into the user's `settings.json`, and its MCP server into the user's Claude Code config file. |
+| `setup --project` | Also merges the hooks into `.claude/settings.json` of the current repository, and the MCP server into `.mcp.json` at its root. Needs a Git repository. |
 | `disable`, `uninstall` | Removes the adapter's hook entries from the user's `settings.json`, and from `.claude/settings.json` and `.claude/settings.local.json` of the current repository. Removes the adapter's MCP server from the user's config file and from `.mcp.json` of the current repository. Then removes the adapter files. |
 
 A hook entry is the adapter's when its command is exactly a command of
@@ -6913,9 +6947,8 @@ A hook entry is the adapter's when its command is exactly a command of
 place of `$HOME/.claude`. The rules for a settings file:
 
 - Every other key, hook group and hook entry stays.
-- Enable adds an adapter hook group only when no group that matches every call, or that has the adapter group's own
-  matcher, already runs its command. A second
-  enable changes nothing.
+- Setup adds an adapter hook group only when no group that matches every call, or that has the adapter group's own
+  matcher, already runs its command. A second setup changes nothing.
 - Removal also removes a group, an event list or `hooks` that becomes empty because of it.
 - A file that is not valid JSON, or whose `hooks` has a shape that cannot merge, is refused and stays as it is.
 - A change writes a new file and renames it over the old one, with the old permissions. A symlinked user file
@@ -6927,7 +6960,7 @@ The user's Claude Code config file is `.claude.json` in `CLAUDE_CONFIG_DIR`, or 
 MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json). The rules for the config file:
 
 - The entry runs `adlc-next mcp` with `ADLC_NEXT_HARNESS=claude-code` in its `env`.
-- Enable adds the entry under `mcpServers` only when no server has the name `adlc-next`. A server of that name that
+- Setup adds the entry under `mcpServers` only when no server has the name `adlc-next`. A server of that name that
   differs is the user's, and stays.
 - Removal removes the entry only when it is exactly the adapter's entry. It also removes `mcpServers` when that
   becomes empty.
@@ -6938,10 +6971,10 @@ MCP server is the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.js
 
 Restart Claude Code after a change to its hooks. The command says so when one changed.
 
-Restart OpenCode after disabling, enabling or uninstalling. Existing sessions may continue with the loaded integration
-until the restart. These commands refuse when OpenCode reads a different config folder from doctor's install folder.
-Align the folders and retry. These commands and doctor refuse symlinks in the integration folders or managed files. Move
-the link and retry.
+Restart OpenCode after a change to its plugin. Existing sessions may continue with the loaded integration until the
+restart. These commands refuse when OpenCode reads a different config folder from doctor's install folder. Align the
+folders and retry. These commands and doctor refuse symlinks in the integration folders or managed files. Move the
+link and retry.
 
 #### Update the core: `adlc-next update`
 
@@ -8213,9 +8246,9 @@ The tests are in [`worktree.rs`](../crates/adlc-core/tests/it/worktree.rs). The
 
 **The settings skill.** The skill `adlc-next-user-config` is the one entry point for the settings flow.
 
-- When enabled, `adlc-next doctor` installs it next to the plugin, as `skills/adlc-next-user-config/SKILL.md`. It uses
-  the same OpenCode config folder.
-- Doctor refreshes it on every run while enabled, like `binary.json`.
+- `adlc-next setup` installs it beside each adapter, as `skills/adlc-next-user-config/SKILL.md` in the OpenCode config
+  folder and in the Claude Code folder.
+- Doctor refreshes it on every run for each harness that is set up, like `binary.json`.
 - The skill names the pinned core by its absolute path.
 - The skill holds no setting names, choices or defaults of its own.
 
@@ -12966,9 +12999,9 @@ after the check (§11.1, "Check outputs").
 | `adlc-next verify` | The pull request gate, in CI |
 | `adlc-next doctor` | Checks and repairs what the core needs on a machine, respects the disabled state, lists model choices, and names the signing-key limit of §8 |
 | `adlc-next update` | Replaces the binary with a release or a branch build, removes the idle managed worktrees, then runs `doctor`. Reserved for the owner's terminal or the core's confirmation page (§7.1) |
-| `adlc-next disable` | Removes the OpenCode integration and the Claude Code hooks, and records the disabled state (§7.1) |
-| `adlc-next enable` | Reinstalls and enables the OpenCode integration and the Claude Code hooks (§7.1) |
-| `adlc-next uninstall` | Removes the integration and disabled marker, and offers to remove the binary on a terminal (§7.1) |
+| `adlc-next disable` | Removes the adapters of the harnesses that are set up, or of the named ones, and records them as off (§7.1) |
+| `adlc-next setup` | Sets up the found or named harnesses and records them (§7.1) |
+| `adlc-next uninstall` | Removes every adapter and the harness record, and offers to remove the binary on a terminal (§7.1) |
 | `adlc-next report` | Prints a scrubbed report bundle without writing anything |
 
 `verify --chain` and full `verify` both accept the valueless `--allow-eval` flag (§7.5, §10). Without it, eval
@@ -15197,12 +15230,12 @@ or the current branch. So a learning shows from the first session start after it
 
 #### The `adlc_next` MCP tool
 
-`adlc-next enable` adds an MCP server named `adlc-next` to Claude Code. Claude Code starts it as `adlc-next mcp`, with
+`adlc-next setup claude-code` adds an MCP server named `adlc-next` to Claude Code. Claude Code starts it as `adlc-next mcp`, with
 `ADLC_NEXT_HARNESS=claude-code` from the server entry. The server speaks JSON-RPC over stdio and offers one tool,
 `adlc_next`. Claude Code names the tool `mcp__adlc-next__adlc_next`.
 
 The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
-action is to run `adlc-next enable` and restart Claude Code.
+action is to run `adlc-next setup claude-code` and restart Claude Code.
 
 The tool takes these fields, and no others. Each is text, except `judgeReplies`:
 
@@ -15359,7 +15392,7 @@ machine and prints one `serve-orphans:` line. Windows gets no line.
 the working folder first, and the agent can write there:
 
 1. `ADLC_NEXT_BIN`.
-2. The absolute path in `binary.json` beside `hook.mjs`, when it names a regular file. `enable` writes it.
+2. The absolute path in `binary.json` beside `hook.mjs`, when it names a regular file. `setup` writes it.
 3. `adlc-next` in the first absolute `PATH` folder that holds it, as `adlc-next.exe` on Windows. Relative and empty
    `PATH` entries are skipped. When no folder holds it, the core cannot start.
 
@@ -15401,7 +15434,7 @@ Doctor always prints one `claude-code-hooks:` line, and the line does not fail d
 The line is one of:
 
 - `claude-code-hooks: not installed. …` when no file names `adlc-next`. The line says that a person runs
-  `adlc-next enable` before the Claude Code session starts.
+  `adlc-next setup claude-code` before the Claude Code session starts.
 - `claude-code-hooks: ok (<files>)` when the files together run all four events.
 - `claude-code-hooks: not active: disableAllHooks is true in <file>…` when a file turns the hooks off.
 - `claude-code-hooks: not active: <Claude Code event>: <reason>; … in <files>. Fix: …` when a hook names
@@ -15440,8 +15473,8 @@ When doctor knows the current session, it then prints one `claude-code-model:` l
 - `claude-code-model: ok (`<model>`, from the session transcript)` when the transcript gives the model.
 - `claude-code-model: unknown: <why>. …` otherwise. It says that a run records the session model as unknown.
 
-The fix says that a person runs `adlc-next enable` before the session starts and then starts a new session. In a
-cloud session, the environment's setup script installs the binary and runs `adlc-next enable --only claude-code`.
+The fix says that a person runs `adlc-next setup claude-code` before the session starts and then starts a new session. In a
+cloud session, the environment's setup script installs the binary and runs `adlc-next setup claude-code`.
 
 Doctor then prints one `claude-code-mcp:` line. It says whether Claude Code loads the `adlc-next` MCP server, and
 so gives the agent the `adlc_next` tool. The line does not fail doctor.
@@ -15484,10 +15517,10 @@ tool in the middle of a run. So the `session-start` hook decides from the files 
 - `ToolSearch` is a harness read tool (§8, "Harness read tools"), so the guard allows it in every step.
 - The [Claude Code vectors](../conformance/vectors/adapter/claude-code.jsonl) pin the texts.
 
-In a cloud session, the fix says that a person runs `adlc-next enable --only claude-code --project` in the
+In a cloud session, the fix says that a person runs `adlc-next setup claude-code --project` in the
 repository, which adds the `adlc-next` entry of [mcp.json](../adapters/claude-code/mcp.json) under `mcpServers` in
 `.mcp.json` at the repository root, commits `.mcp.json`, and starts a new session. Until then the agent runs the agent verbs in the shell. Elsewhere, the fix says that a
-person runs `adlc-next enable` and starts a new session.
+person runs `adlc-next setup claude-code` and starts a new session.
 
 When the command line runs `start` or `next` in a Claude Code shell without `ADLC_NEXT_HARNESS`, the reply says why
 the harness is unknown. This happens when the session-start hook did not run in the session.

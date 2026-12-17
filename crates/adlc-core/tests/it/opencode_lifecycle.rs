@@ -33,7 +33,7 @@ impl Bed {
             .join(format!("adlc-next{}", std::env::consts::EXE_SUFFIX));
         // No test writes into a binary copy in place, so a hard link is enough.
         link_or_copy(Path::new(support::BIN), &binary).unwrap();
-        // A stand-in `opencode` on the bed's PATH, so doctor installs the integration.
+        // A stand-in `opencode` on the bed's PATH, so setup finds OpenCode.
         support::write_opencode_stand_in(&root.join("bin"), 0o700);
         Self {
             config: root.join("config/opencode"),
@@ -67,8 +67,13 @@ impl Bed {
         output
     }
 
-    fn marker(&self) -> PathBuf {
-        self.config.join("adlc-next.disabled")
+    /// OpenCode's entry in the harness record of the personal settings file.
+    fn record(&self) -> Option<String> {
+        let bytes = fs::read(self.root.join(".config/adlc/settings.json")).ok()?;
+        let settings: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        settings["harnesses"]["opencode"]
+            .as_str()
+            .map(str::to_string)
     }
 
     fn assert_managed(&self, installed: bool) {
@@ -94,9 +99,10 @@ impl Drop for Bed {
 }
 
 #[test]
-fn disable_is_idempotent_doctor_respects_it_and_enable_restores_integration() {
-    let bed = Bed::new("opencode-disable-enable");
-    bed.ok(&["doctor"]);
+fn disable_is_idempotent_doctor_respects_it_and_setup_restores_integration() {
+    let bed = Bed::new("opencode-disable-setup");
+    bed.ok(&["setup"]);
+    assert_eq!(bed.record().as_deref(), Some("on"));
     bed.assert_managed(true);
     let extra = bed.put(
         "config/opencode/plugins/adlc-next/user.txt",
@@ -104,11 +110,11 @@ fn disable_is_idempotent_doctor_respects_it_and_enable_restores_integration() {
     );
 
     bed.ok(&["disable"]);
-    assert!(bed.marker().is_file());
+    assert_eq!(bed.record().as_deref(), Some("off"));
     bed.assert_managed(false);
     assert_eq!(fs::read_to_string(&extra).unwrap(), "user plugin file");
-    bed.ok(&["disable"]);
-    assert!(bed.marker().is_file());
+    bed.ok(&["disable", "opencode"]);
+    assert_eq!(bed.record().as_deref(), Some("off"));
     bed.assert_managed(false);
 
     let output = bed.ok(&["doctor"]);
@@ -118,11 +124,11 @@ fn disable_is_idempotent_doctor_respects_it_and_enable_restores_integration() {
             .contains("disabled"),
         "{output:?}"
     );
-    assert!(bed.marker().is_file());
+    assert_eq!(bed.record().as_deref(), Some("off"));
     bed.assert_managed(false);
 
-    bed.ok(&["enable"]);
-    assert!(!bed.marker().exists());
+    bed.ok(&["setup"]);
+    assert_eq!(bed.record().as_deref(), Some("on"));
     bed.assert_managed(true);
     assert_eq!(
         fs::read_to_string(bed.config.join(MANAGED[0])).unwrap(),
@@ -160,9 +166,8 @@ fn disable_is_idempotent_doctor_respects_it_and_enable_restores_integration() {
 #[test]
 fn nonterminal_uninstall_removes_only_integration_and_keeps_binary() {
     let bed = Bed::new("opencode-uninstall");
-    bed.ok(&["doctor"]);
+    bed.ok(&["setup", "opencode"]);
     bed.assert_managed(true);
-    fs::write(bed.marker(), "disabled").unwrap();
     let kept = [
         bed.put(
             "config/opencode/plugins/adlc-next/user.txt",
@@ -181,7 +186,6 @@ fn nonterminal_uninstall_removes_only_integration_and_keeps_binary() {
     let binary_before = fs::read(&bed.binary).unwrap();
     let output = bed.ok(&["uninstall"]);
     bed.assert_managed(false);
-    assert!(!bed.marker().exists());
     for (path, expected) in kept.iter().zip(before) {
         assert_eq!(fs::read(path).unwrap(), expected, "{}", path.display());
     }
@@ -205,12 +209,12 @@ fn nonterminal_uninstall_removes_only_integration_and_keeps_binary() {
 #[test]
 fn lifecycle_commands_reject_extra_arguments_and_run_selectors_without_changes() {
     let bed = Bed::new("opencode-lifecycle-arguments");
-    bed.ok(&["doctor"]);
+    bed.ok(&["setup", "opencode"]);
     let before: Vec<_> = MANAGED
         .iter()
         .map(|name| fs::read(bed.config.join(name)).unwrap())
         .collect();
-    for verb in ["disable", "enable", "uninstall"] {
+    for verb in ["disable", "setup", "uninstall"] {
         for args in [
             vec![verb, "unexpected"],
             vec![verb, "--session", "example"],
@@ -220,7 +224,7 @@ fn lifecycle_commands_reject_extra_arguments_and_run_selectors_without_changes()
         ] {
             let output = bed.run(&args);
             assert!(!output.status.success(), "{args:?}: {output:?}");
-            assert!(!bed.marker().exists(), "{args:?}");
+            assert_eq!(bed.record().as_deref(), Some("on"), "{args:?}");
             for (name, expected) in MANAGED.iter().zip(&before) {
                 assert_eq!(
                     &fs::read(bed.config.join(name)).unwrap(),
@@ -254,10 +258,10 @@ fn snapshot(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 
 #[test]
 fn lifecycle_refuses_a_different_opencode_config_before_changing_either() {
-    for verb in ["disable", "enable", "uninstall"] {
+    for verb in ["disable", "setup", "uninstall"] {
         let bed = Bed::new("opencode-lifecycle-override");
-        bed.ok(&["doctor"]);
-        if verb == "enable" {
+        bed.ok(&["setup", "opencode"]);
+        if verb == "setup" {
             bed.ok(&["disable"]);
         }
         bed.put(
@@ -317,7 +321,7 @@ fn uninstall_with_a_different_opencode_config_does_not_prompt_on_a_terminal() {
         return;
     }
     let bed = Bed::new("opencode-uninstall-override-terminal");
-    bed.ok(&["doctor"]);
+    bed.ok(&["setup", "opencode"]);
     bed.put(
         "override/plugins/adlc-next/index.ts",
         "active override plugin",
@@ -526,13 +530,12 @@ esac
 
 #[cfg(unix)]
 #[test]
-fn failed_enable_keeps_disabled_marker_without_activating_plugin() {
+fn failed_setup_keeps_opencode_off_without_activating_plugin() {
     use std::os::unix::fs::PermissionsExt;
 
-    let bed = Bed::new("opencode-failed-enable");
-    bed.ok(&["doctor"]);
+    let bed = Bed::new("opencode-failed-setup");
+    bed.ok(&["setup", "opencode"]);
     bed.ok(&["disable"]);
-    let marker_before = fs::read(bed.marker()).unwrap();
     let skill_dir = bed.config.join("skills/adlc-next-report-issue");
     fs::create_dir_all(&skill_dir).unwrap();
     fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o555)).unwrap();
@@ -542,13 +545,13 @@ fn failed_enable_keeps_disabled_marker_without_activating_plugin() {
         fs::remove_file(probe).unwrap();
         fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o755)).unwrap();
         adlc_conformance::test_env::skip(
-            "failed enable",
+            "failed setup",
             "a user that file permissions bind; this user can write to a folder with mode 555",
             "Run the tests as a user that is not root.",
         );
         return;
     }
-    let output = bed.run(&["enable"]);
+    let output = bed.run(&["setup", "opencode"]);
     if skill_dir.exists() {
         fs::set_permissions(&skill_dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -562,10 +565,10 @@ fn failed_enable_keeps_disabled_marker_without_activating_plugin() {
         message.to_lowercase().contains("permission denied"),
         "{message}"
     );
-    assert_eq!(fs::read(bed.marker()).unwrap(), marker_before);
+    assert_eq!(bed.record().as_deref(), Some("off"));
     assert!(
         !bed.config.join("plugins/adlc-next/index.ts").exists(),
-        "failed enable activated the plugin: {output:?}"
+        "failed setup activated the plugin: {output:?}"
     );
 }
 
@@ -574,7 +577,13 @@ fn failed_enable_keeps_disabled_marker_without_activating_plugin() {
 fn lifecycle_commands_refuse_symlinked_integration_directories() {
     use std::os::unix::fs::symlink;
 
-    for verb in ["disable", "enable", "uninstall", "doctor"] {
+    // Doctor touches only a harness that is set up, so it needs to refuse only then.
+    for verb in [
+        &["disable", "opencode"][..],
+        &["setup", "opencode"],
+        &["uninstall"],
+        &["doctor"],
+    ] {
         for link in [
             "plugins",
             "plugins/adlc-next",
@@ -609,9 +618,11 @@ fn lifecycle_commands_refuse_symlinked_integration_directories() {
             fs::create_dir_all(destination.parent().unwrap()).unwrap();
             symlink(&external, &destination).unwrap();
             let before = snapshot(&external);
-            let output = bed.run(&[verb]);
-            assert!(!output.status.success(), "{verb} {link}: {output:?}");
-            assert_eq!(snapshot(&external), before, "{verb} {link}");
+            let output = bed.run(verb);
+            if verb != ["doctor"] || link.starts_with("plugins") {
+                assert!(!output.status.success(), "{verb:?} {link}: {output:?}");
+            }
+            assert_eq!(snapshot(&external), before, "{verb:?} {link}");
         }
     }
 }
@@ -626,7 +637,7 @@ fn update_runs_real_doctor_without_reinstalling_disabled_integration() {
     use sha2::{Digest, Sha256};
 
     let bed = Bed::new("opencode-update-disabled");
-    bed.ok(&["doctor"]);
+    bed.ok(&["setup", "opencode"]);
     bed.ok(&["disable"]);
     bed.assert_managed(false);
 
@@ -731,7 +742,7 @@ fn check_disabled_update(bed: &Bed, installed: &Path, shim: &str, output: std::p
         text.contains("running adlc-next doctor") && text.contains("disabled"),
         "{text}"
     );
-    assert!(bed.marker().is_file());
+    assert_eq!(bed.record().as_deref(), Some("off"));
     bed.assert_managed(false);
     assert_eq!(fs::read_to_string(installed).unwrap(), shim);
     assert!(bed.binary.is_file());

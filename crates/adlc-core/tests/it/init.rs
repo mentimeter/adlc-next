@@ -883,16 +883,19 @@ fn initialized_models_equal_builtin_role_choices() {
 
 #[test]
 fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
-    // `OK` needs an installed plugin, so doctor must find OpenCode on this PATH. The test
-    // puts its own stand-in there and does not rely on another test program to do it.
+    // `OK` needs a harness that is set up and current: the record names OpenCode, and the
+    // test puts its own stand-in `opencode` on this PATH.
     support::opencode_beside_binary();
     let r = Repo::new();
+    let settings = r.0.join("personal-settings.json");
+    std::fs::write(&settings, r#"{"harnesses":{"opencode":"on"}}"#).unwrap();
     for _ in 0..2 {
         let output = r
             .command(BIN)
             .arg("doctor")
             .env("PATH", Path::new(BIN).parent().unwrap())
             .env("XDG_CONFIG_HOME", r.0.join("config"))
+            .env("ADLC_NEXT_SETTINGS", &settings)
             .env_remove("OPENCODE_CONFIG_DIR")
             .env_remove("AI_GATEWAY_API_KEY")
             // A token in the developer's environment would satisfy gh-auth.
@@ -916,6 +919,7 @@ fn doctor_names_missing_prerequisites_without_failing_and_ok_is_last() {
         .arg("doctor")
         .env("PATH", Path::new(BIN).parent().unwrap())
         .env("XDG_CONFIG_HOME", r.0.join("config"))
+        .env("ADLC_NEXT_SETTINGS", &settings)
         .env_remove("OPENCODE_CONFIG_DIR")
         .output()
         .unwrap();

@@ -358,23 +358,24 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         // Update replaces the binary; it needs no repository, run or eval settings.
         return crate::update::main(&rest).map_err(usage);
     }
-    if matches!(verb.as_str(), "enable" | "disable" | "uninstall") {
-        let enable = if verb == "enable" {
-            enable_options(&rest)
-        } else {
-            rest.is_empty().then_some((false, None))
+    if matches!(verb.as_str(), "setup" | "disable" | "uninstall") {
+        let usage_text = "Use adlc-next setup [claude-code] [opencode] [--project] [--detect], adlc-next disable [claude-code] [opencode] or adlc-next uninstall, without --session or --run. --project needs Claude Code, and --detect takes nothing else.";
+        if explicit_session || run_id.is_some() {
+            return Err(usage(usage_text));
+        }
+        let out = &mut io::stdout().lock();
+        return match verb.as_str() {
+            "setup" => {
+                let options = setup_options(&rest).ok_or_else(|| usage(usage_text))?;
+                Ok(crate::harness_setup::setup(&options, out))
+            }
+            "disable" => {
+                let harnesses = harness_names(&rest).ok_or_else(|| usage(usage_text))?;
+                Ok(crate::harness_setup::disable(&harnesses, out))
+            }
+            _ if rest.is_empty() => Ok(crate::harness_setup::uninstall(out)),
+            _ => Err(usage(usage_text)),
         };
-        let Some((project, only)) = enable.filter(|_| !explicit_session && run_id.is_none()) else {
-            return Err(usage(&format!(
-                "Use adlc-next {verb} without arguments, --session or --run. Only enable takes --project and --only claude-code|opencode, and --project needs Claude Code."
-            )));
-        };
-        return Ok(crate::doctor::lifecycle(
-            &verb,
-            project,
-            only,
-            &mut io::stdout().lock(),
-        ));
     }
     if verb == "completion" {
         if explicit_session || run_id.is_some() {
@@ -1215,25 +1216,44 @@ fn explain_unknown_harness(reply: &mut Value, unknown: Value) {
     reply["harnessUnknown"] = unknown;
 }
 
-/// The options of `enable`: `--project`, and `--only` with one adapter. `None` is a usage
-/// error. `--project` adds Claude Code hooks, so it cannot go with `--only opencode`.
-fn enable_options(rest: &[String]) -> Option<(bool, Option<crate::doctor::Adapter>)> {
-    let mut project = false;
-    let mut only = None;
-    let mut args = rest.iter();
-    while let Some(arg) = args.next() {
+/// Harness names, each once. `None` is a usage error.
+fn harness_names(rest: &[String]) -> Option<Vec<crate::harness_setup::Harness>> {
+    let mut harnesses = Vec::new();
+    for arg in rest {
+        let harness = crate::harness_setup::Harness::parse(arg)?;
+        if harnesses.contains(&harness) {
+            return None;
+        }
+        harnesses.push(harness);
+    }
+    Some(harnesses)
+}
+
+/// The options of `setup`: harness names, `--project` and `--detect`. `None` is a usage error.
+/// `--project` adds Claude Code hooks, so named harnesses must include Claude Code.
+fn setup_options(rest: &[String]) -> Option<crate::harness_setup::SetupOptions> {
+    let mut options = crate::harness_setup::SetupOptions::default();
+    let mut names = Vec::new();
+    for arg in rest {
         match arg.as_str() {
-            "--project" if !project => project = true,
-            "--only" if only.is_none() => {
-                only = Some(crate::doctor::Adapter::parse(args.next()?)?);
-            }
-            _ => return None,
+            "--project" if !options.project => options.project = true,
+            "--detect" if !options.detect => options.detect = true,
+            _ => names.push(arg.clone()),
         }
     }
-    if project && only == Some(crate::doctor::Adapter::OpenCode) {
+    options.harnesses = harness_names(&names)?;
+    if options.detect && (options.project || !options.harnesses.is_empty()) {
         return None;
     }
-    Some((project, only))
+    if options.project
+        && !options.harnesses.is_empty()
+        && !options
+            .harnesses
+            .contains(&crate::harness_setup::Harness::ClaudeCode)
+    {
+        return None;
+    }
+    Some(options)
 }
 
 /// Only verbs that accept `--json` get a readable view, so every caller can opt out.

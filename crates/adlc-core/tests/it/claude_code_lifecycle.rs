@@ -1,4 +1,4 @@
-//! `enable`, `disable` and `uninstall` install and remove the Claude Code hooks. They run
+//! `setup`, `disable` and `uninstall` install and remove the Claude Code hooks. They run
 //! against a scratch home with the user's own settings, and a scratch repository.
 use crate::support;
 
@@ -101,12 +101,12 @@ fn adapter_entries(settings: &Value) -> usize {
 }
 
 #[test]
-fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
+fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
     let bed = Bed::new("claude-code-merge");
     let mine = serde_json::to_string_pretty(&users_settings()).unwrap();
     fs::write(bed.user_settings(), &mine).unwrap();
 
-    let output = bed.ok(&["enable"]);
+    let output = bed.ok(&["setup", "claude-code"]);
     assert!(output.contains("Restart Claude Code"), "{output}");
     let settings = Bed::read(&bed.user_settings());
     assert_eq!(adapter_entries(&settings), 4, "{settings:#}");
@@ -143,9 +143,9 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     let backup = bed.home.join(".claude/settings.json.adlc-next.bak");
     assert_eq!(fs::read_to_string(&backup).unwrap(), mine);
 
-    // A second enable changes nothing.
+    // A second setup changes nothing.
     let once = fs::read(bed.user_settings()).unwrap();
-    let output = bed.ok(&["enable"]);
+    let output = bed.ok(&["setup", "claude-code"]);
     assert!(!output.contains("Restart Claude Code"), "{output}");
     assert_eq!(fs::read(bed.user_settings()).unwrap(), once);
 
@@ -160,18 +160,18 @@ fn enable_merges_with_the_users_hooks_and_disable_restores_them() {
     let output = bed.ok(&["disable"]);
     assert!(!output.contains("Restart Claude Code"), "{output}");
 
-    bed.ok(&["enable"]);
+    bed.ok(&["setup", "claude-code"]);
     assert_eq!(adapter_entries(&Bed::read(&bed.user_settings())), 4);
 }
 
 #[test]
-fn enable_adds_the_mcp_server_and_disable_removes_only_it() {
+fn setup_adds_the_mcp_server_and_disable_removes_only_it() {
     let bed = Bed::new("claude-code-mcp");
     let config = bed.home.join(".claude.json");
     let mine = json!({"numStartups": 4, "mcpServers": {"mine": {"command": "my-server"}}});
     fs::write(&config, serde_json::to_string_pretty(&mine).unwrap()).unwrap();
 
-    let output = bed.ok(&["enable"]);
+    let output = bed.ok(&["setup", "claude-code"]);
     assert!(output.contains("claude-code-mcp: changed"), "{output}");
     let merged = Bed::read(&config);
     assert_eq!(merged["numStartups"], 4);
@@ -183,28 +183,28 @@ fn enable_adds_the_mcp_server_and_disable_removes_only_it() {
     let backup = bed.home.join(".claude.json.adlc-next.bak");
     assert_eq!(Bed::read(&backup), mine);
 
-    let output = bed.ok(&["enable"]);
+    let output = bed.ok(&["setup", "claude-code"]);
     assert!(output.contains("claude-code-mcp: up to date"), "{output}");
     bed.ok(&["disable"]);
     assert_eq!(Bed::read(&config), mine);
 
-    // A server named adlc-next that the user changed is theirs: enable and disable keep it.
+    // A server named adlc-next that the user changed is theirs: setup and disable keep it.
     let own = json!({"mcpServers": {"adlc-next": {"command": "/opt/adlc-next", "args": ["mcp"]}}});
     fs::write(&config, own.to_string()).unwrap();
-    bed.ok(&["enable"]);
+    bed.ok(&["setup", "claude-code"]);
     assert_eq!(Bed::read(&config), own);
     bed.ok(&["disable"]);
     assert_eq!(Bed::read(&config), own);
 }
 
 #[test]
-fn enable_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
+fn setup_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
     let bed = Bed::new("claude-code-uninstall");
     let other = bed.home.join(".claude/commands/mine.md");
     fs::create_dir_all(other.parent().unwrap()).unwrap();
     fs::write(&other, "my command").unwrap();
 
-    bed.ok(&["enable"]);
+    bed.ok(&["setup", "claude-code"]);
     let settings = Bed::read(&bed.user_settings());
     assert_eq!(settings, serde_json::from_str::<Value>(ADAPTER).unwrap());
     // The hook runs the core from an absolute pin, never from a bare program name.
@@ -216,7 +216,7 @@ fn enable_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
         Path::new(support::BIN).canonicalize().unwrap()
     );
 
-    // The user adds a hook after enable. Uninstall keeps it.
+    // The user adds a hook after setup. Uninstall keeps it.
     let mut changed = settings.clone();
     changed["hooks"]["Stop"][0]["hooks"]
         .as_array_mut()
@@ -234,13 +234,13 @@ fn enable_creates_the_settings_file_and_uninstall_removes_only_the_adapter() {
 }
 
 #[test]
-fn enable_project_adds_the_hooks_to_the_repository_and_disable_removes_them() {
+fn setup_project_adds_the_hooks_to_the_repository_and_disable_removes_them() {
     let bed = Bed::new("claude-code-project");
     let project = bed.repo.join(".claude/settings.json");
     fs::create_dir_all(project.parent().unwrap()).unwrap();
     fs::write(&project, r#"{"permissions": {"allow": ["Bash(ls)"]}}"#).unwrap();
 
-    bed.ok(&["enable", "--project"]);
+    bed.ok(&["setup", "claude-code", "--project"]);
     let settings = Bed::read(&project);
     assert_eq!(adapter_entries(&settings), 4);
     assert_eq!(settings["permissions"]["allow"][0], "Bash(ls)");
@@ -255,10 +255,10 @@ fn enable_project_adds_the_hooks_to_the_repository_and_disable_removes_them() {
 }
 
 #[test]
-fn enable_refuses_a_settings_file_that_is_not_json_and_leaves_it_alone() {
+fn setup_refuses_a_settings_file_that_is_not_json_and_leaves_it_alone() {
     let bed = Bed::new("claude-code-broken");
     fs::write(bed.user_settings(), "{ not json").unwrap();
-    let output = bed.run(&["enable"]);
+    let output = bed.run(&["setup", "claude-code"]);
     assert!(!output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(text.contains("not valid JSON"), "{text}");
@@ -273,15 +273,6 @@ fn enable_refuses_a_settings_file_that_is_not_json_and_leaves_it_alone() {
     );
 }
 
-#[test]
-fn enable_skips_claude_code_when_its_folder_does_not_exist() {
-    let bed = Bed::new("claude-code-absent");
-    fs::remove_dir_all(bed.home.join(".claude")).unwrap();
-    let output = bed.ok(&["enable"]);
-    assert!(output.contains("claude-code: skipped"), "{output}");
-    assert!(!bed.home.join(".claude").exists());
-}
-
 #[cfg(unix)]
 #[test]
 fn a_change_keeps_the_settings_permissions_and_a_symlinked_file() {
@@ -293,7 +284,7 @@ fn a_change_keeps_the_settings_permissions_and_a_symlinked_file() {
     fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
     std::os::unix::fs::symlink(&real, bed.user_settings()).unwrap();
 
-    bed.ok(&["enable"]);
+    bed.ok(&["setup", "claude-code"]);
     assert!(
         fs::symlink_metadata(bed.user_settings())
             .unwrap()
@@ -314,46 +305,46 @@ fn a_change_keeps_the_settings_permissions_and_a_symlinked_file() {
 
 #[cfg(unix)]
 #[test]
-fn enable_project_refuses_a_symlinked_repository_settings_file() {
+fn setup_project_refuses_a_symlinked_repository_settings_file() {
     let bed = Bed::new("claude-code-project-link");
     let outside = bed.home.join("outside.json");
     fs::write(&outside, "{}").unwrap();
     fs::create_dir_all(bed.repo.join(".claude")).unwrap();
     std::os::unix::fs::symlink(&outside, bed.repo.join(".claude/settings.json")).unwrap();
-    let output = bed.run(&["enable", "--project"]);
+    let output = bed.run(&["setup", "claude-code", "--project"]);
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "{}");
 }
 
 #[cfg(unix)]
 #[test]
-fn enable_project_refuses_a_symlinked_repository_claude_folder() {
+fn setup_project_refuses_a_symlinked_repository_claude_folder() {
     let bed = Bed::new("claude-code-project-folder-link");
     let outside = bed.home.join("outside");
     fs::create_dir_all(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, bed.repo.join(".claude")).unwrap();
-    let output = bed.run(&["enable", "--project"]);
+    let output = bed.run(&["setup", "claude-code", "--project"]);
     assert!(!output.status.success(), "{output:?}");
     assert!(!outside.join("settings.json").exists());
 }
 
 #[test]
-fn enable_project_adds_the_mcp_server_to_the_repository_and_disable_removes_only_it() {
+fn setup_project_adds_the_mcp_server_to_the_repository_and_disable_removes_only_it() {
     let bed = Bed::new("claude-code-project-mcp");
     let file = bed.repo.join(".mcp.json");
     let mine = json!({"mcpServers": {"mine": {"command": "my-server"}}, "other": 1});
     fs::write(&file, mine.to_string()).unwrap();
     let (name, server) = adapter_mcp_server();
 
-    let text = bed.ok(&["enable", "--only", "claude-code", "--project"]);
+    let text = bed.ok(&["setup", "claude-code", "--project"]);
     assert!(text.contains("claude-code-mcp: changed ("), "{text}");
     let config = Bed::read(&file);
     assert_eq!(config["mcpServers"][&name], server);
     assert_eq!(config["mcpServers"]["mine"], mine["mcpServers"]["mine"]);
     assert_eq!(config["other"], 1);
     assert!(bed.repo.join(".mcp.json.adlc-next.bak").is_file());
-    // A second enable changes nothing.
-    bed.ok(&["enable", "--only", "claude-code", "--project"]);
+    // A second setup changes nothing.
+    bed.ok(&["setup", "claude-code", "--project"]);
     assert_eq!(Bed::read(&file), config);
 
     bed.ok(&["disable"]);
@@ -361,36 +352,36 @@ fn enable_project_adds_the_mcp_server_to_the_repository_and_disable_removes_only
 }
 
 #[test]
-fn enable_project_creates_the_mcp_file_and_keeps_a_changed_entry() {
+fn setup_project_creates_the_mcp_file_and_keeps_a_changed_entry() {
     let bed = Bed::new("claude-code-project-mcp-new");
     let file = bed.repo.join(".mcp.json");
-    bed.ok(&["enable", "--project"]);
+    bed.ok(&["setup", "claude-code", "--project"]);
     let (name, server) = adapter_mcp_server();
     assert_eq!(
         Bed::read(&file),
         json!({"mcpServers": {name.clone(): server}})
     );
-    // Without --project, enable does not touch the repository's file.
+    // Without --project, setup does not touch the repository's file.
     let other = Bed::new("claude-code-project-mcp-none");
-    other.ok(&["enable", "--only", "claude-code"]);
+    other.ok(&["setup", "claude-code"]);
     assert!(!other.repo.join(".mcp.json").exists());
 
     // A server of the same name that differs is the person's, and stays.
     let changed = json!({"mcpServers": {name: {"command": "/opt/adlc-next", "args": ["mcp"]}}});
     fs::write(&file, changed.to_string()).unwrap();
-    bed.ok(&["enable", "--project"]);
+    bed.ok(&["setup", "claude-code", "--project"]);
     assert_eq!(Bed::read(&file), changed);
     bed.ok(&["disable"]);
     assert_eq!(Bed::read(&file), changed);
 }
 
 #[test]
-fn enable_project_refuses_an_mcp_file_that_is_not_json_and_leaves_it_alone() {
+fn setup_project_refuses_an_mcp_file_that_is_not_json_and_leaves_it_alone() {
     let bed = Bed::new("claude-code-project-mcp-broken");
     let file = bed.repo.join(".mcp.json");
     for broken in ["{ not json", r#"{"mcpServers": []}"#] {
         fs::write(&file, broken).unwrap();
-        let output = bed.run(&["enable", "--only", "claude-code", "--project"]);
+        let output = bed.run(&["setup", "claude-code", "--project"]);
         assert!(!output.status.success(), "{output:?}");
         assert_eq!(fs::read_to_string(&file).unwrap(), broken);
         assert!(!bed.repo.join(".mcp.json.adlc-next.bak").exists());
@@ -399,12 +390,12 @@ fn enable_project_refuses_an_mcp_file_that_is_not_json_and_leaves_it_alone() {
 
 #[cfg(unix)]
 #[test]
-fn enable_project_refuses_a_symlinked_mcp_file() {
+fn setup_project_refuses_a_symlinked_mcp_file() {
     let bed = Bed::new("claude-code-project-mcp-link");
     let outside = bed.home.join("outside.json");
     fs::write(&outside, "{}").unwrap();
     std::os::unix::fs::symlink(&outside, bed.repo.join(".mcp.json")).unwrap();
-    let output = bed.run(&["enable", "--project"]);
+    let output = bed.run(&["setup", "claude-code", "--project"]);
     assert!(!output.status.success(), "{output:?}");
     assert_eq!(fs::read_to_string(&outside).unwrap(), "{}");
 }
