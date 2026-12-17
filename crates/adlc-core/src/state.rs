@@ -68,6 +68,14 @@ pub struct Question {
         skip_serializing_if = "Option::is_none"
     )]
     pub earlier_answer: Option<String>,
+    /// The owner may pick more than one option. The answer is then the chosen labels in option
+    /// order, one per line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub multiple: bool,
+    /// The question goes over the option or label limit of the native forms, so it is asked in
+    /// chat (contract §7.2, "Packet field: `questions`").
+    #[serde(default, rename = "inChat", skip_serializing_if = "std::ops::Not::not")]
+    pub in_chat: bool,
 }
 
 /// An answer, kept word for word.

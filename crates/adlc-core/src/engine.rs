@@ -2040,16 +2040,71 @@ fn question_prompt(st: &RunState) -> Option<Value> {
     let questions: Vec<Value> = st
         .questions
         .iter()
-        .map(|q| {
-            json!({"question": q.text, "header": q.id, "options": question_options(q), "multiple": false})
-        })
+        .filter(|q| !q.in_chat)
+        .map(form_entry)
         .collect();
+    if questions.is_empty() {
+        return None;
+    }
     debug_assert!(
         questions
             .iter()
             .all(|q| q["header"] != crate::approve::PROMPT_HEADER)
     );
     Some(json!({"tool": "question", "args": {"questions": questions}}))
+}
+
+/// One entry of the OpenCode `question` tool for a planner question. A `multiple` question
+/// lets the owner pick more than one option.
+pub(crate) fn form_entry(q: &Question) -> Value {
+    json!({"question": q.text, "header": q.id, "options": question_options(q), "multiple": q.multiple})
+}
+
+/// The page field for a planner question: a `Choice` for a question with options, which
+/// takes more than one pick on a `multiple` question, or an `Input` for a free-text one.
+pub(crate) fn page_field(q: &Question) -> String {
+    let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
+    if q.options.is_empty() {
+        return format!(
+            "Input({}, \"Your answer\", {}, true)",
+            quote(&q.id),
+            quote(q.recommended.as_deref().unwrap_or_default())
+        );
+    }
+    let options: Vec<String> = question_options(q)
+        .iter()
+        .map(|option| {
+            format!(
+                "{{label: {}, description: {}}}",
+                quote(option["label"].as_str().unwrap_or_default()),
+                quote(option["description"].as_str().unwrap_or_default())
+            )
+        })
+        .collect();
+    format!(
+        "Choice({}, [{}], \"Your answer\", {})",
+        quote(&q.id),
+        options.join(", "),
+        q.multiple
+    )
+}
+
+/// What the agent says in chat after a `multiple` question's numbered options.
+pub(crate) const PICK_MORE: &str = "pick one or more: 1, 3";
+
+/// The `questions` instruction for open questions that take more than one answer, or that
+/// no form shows because they go over its limits.
+pub(crate) fn chat_notes(questions: &[Question]) -> String {
+    let mut notes = String::new();
+    if questions.iter().any(|q| q.multiple) {
+        notes.push_str(&format!(
+            " A question with multiple: true takes one or more options. In chat, end its numbered options with `{PICK_MORE}`. Submit all the options the owner picks in one answer, one per line."
+        ));
+    }
+    if questions.iter().any(|q| q.in_chat) {
+        notes.push_str(" A question with inChat: true has more options or longer labels than a form shows: no form asks it, so ask it in chat.");
+    }
+    notes
 }
 
 /// The page line for a planner question that the agent asked the owner before.
@@ -2070,7 +2125,7 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
     let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
     let mut names = Vec::new();
     let mut lines = Vec::new();
-    for (i, q) in st.questions.iter().enumerate() {
+    for (i, q) in st.questions.iter().filter(|q| !q.in_chat).enumerate() {
         let name = format!("q{}", i + 1);
         let mut text = q.text.clone();
         if let Some(recommended) = q.recommended.as_deref() {
@@ -2089,35 +2144,16 @@ fn question_page(st: &RunState, repo: &Repo) -> Option<Value> {
                 text.push_str(&format!("\n\nWhy: {reason}"));
             }
         }
-        let field = if q.options.is_empty() {
-            format!(
-                "Input({}, \"Your answer\", {}, true)",
-                quote(&q.id),
-                quote(q.recommended.as_deref().unwrap_or_default())
-            )
-        } else {
-            let options: Vec<String> = question_options(q)
-                .iter()
-                .map(|option| {
-                    format!(
-                        "{{label: {}, description: {}}}",
-                        quote(option["label"].as_str().unwrap_or_default()),
-                        quote(option["description"].as_str().unwrap_or_default())
-                    )
-                })
-                .collect();
-            format!(
-                "Choice({}, [{}], \"Your answer\", false)",
-                quote(&q.id),
-                options.join(", ")
-            )
-        };
+        let field = page_field(q);
         lines.push(format!(
             "{name} = Card({}, [Text({}), {field}])",
             quote(&q.id),
             quote(&text)
         ));
         names.push(name);
+    }
+    if names.is_empty() {
+        return None;
     }
     names.push("send".into());
     let ui = format!(
@@ -2616,15 +2652,14 @@ mod tests {
             recommended: Some("CSV".into()),
             reason: Some("Portable.".into()),
             scope_only,
-            asked_by_agent: false,
-            earlier_answer: None,
+            ..Default::default()
         };
         let earlier = Question {
             asked_by_agent: true,
             ..question(&["Commas.", "Tabs."], true)
         };
         let custom = Question {
-            earlier_answer: Some("CSV, with a header".into()),
+            earlier_answer: Some("TSV".into()),
             ..earlier.clone()
         };
         let custom_recommended = Question {
@@ -2679,6 +2714,90 @@ mod tests {
                 .collect();
             assert_eq!(described, expected.map(Value::from), "{q:?}");
         }
+    }
+
+    #[test]
+    fn each_harness_shows_a_multiple_question_its_own_way() {
+        let single = Question {
+            id: "D1".into(),
+            text: "Which formats?".into(),
+            options: vec!["CSV".into(), "TSV".into(), "JSON".into()],
+            effects: vec!["Commas.".into(), "Tabs.".into(), "Objects.".into()],
+            recommended: Some("CSV".into()),
+            reason: Some("Portable.".into()),
+            ..Default::default()
+        };
+        let multiple = Question {
+            multiple: true,
+            ..single.clone()
+        };
+        let in_chat = Question {
+            in_chat: true,
+            ..single.clone()
+        };
+        let choice = |q: &Question| {
+            page_field(q)
+                .rsplit_once(", ")
+                .map(|(_, end)| end.to_string())
+        };
+        let native = |q: &Question| {
+            crate::native_question::entry(q).map(|entry| entry["multiSelect"].clone())
+        };
+        let chat = |q: &Question| {
+            let notes = chat_notes(std::slice::from_ref(q));
+            (notes.contains(PICK_MORE), notes.contains("inChat"))
+        };
+        let rows: [(&str, Value, Value); 9] = [
+            (
+                "OpenCode form, one answer",
+                form_entry(&single)["multiple"].clone(),
+                json!(false),
+            ),
+            (
+                "OpenCode form, more answers",
+                form_entry(&multiple)["multiple"].clone(),
+                json!(true),
+            ),
+            (
+                "OpenCode page, one answer",
+                json!(choice(&single)),
+                json!("false)"),
+            ),
+            (
+                "OpenCode page, more answers",
+                json!(choice(&multiple)),
+                json!("true)"),
+            ),
+            (
+                "Claude Code, one answer",
+                json!(native(&single)),
+                json!(false),
+            ),
+            (
+                "Claude Code, more answers",
+                json!(native(&multiple)),
+                json!(true),
+            ),
+            (
+                "Claude Code, over the limits",
+                json!(native(&in_chat)),
+                Value::Null,
+            ),
+            (
+                "chat, more answers",
+                json!(chat(&multiple)),
+                json!([true, false]),
+            ),
+            (
+                "chat, over the limits",
+                json!(chat(&in_chat)),
+                json!([false, true]),
+            ),
+        ];
+        for (name, got, expected) in rows {
+            assert_eq!(got, expected, "{name}");
+        }
+        assert_eq!(chat(&single), (false, false));
     }
 
     use crate::steps::stubs;
