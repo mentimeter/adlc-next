@@ -91,6 +91,9 @@ npm ci --ignore-scripts --no-audit --no-fund
 ```
 
 Without them, the TypeScript mutation vectors print `skipped: … is missing in …` locally and fail when `CI` is set.
+- **Ruby.** Install Ruby 3.2 or newer. The Ruby fixture needs no gems, because its tests use Minitest, which ships
+  with Ruby. Without Ruby, the Ruby mutation vectors and the Ruby syntax-check test print `skipped: …` locally. They
+  fail when `CI` is set.
 
 ## What is here
 
@@ -112,6 +115,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/test-first/`](vectors/test-first) | Output lines that say a test fixture did not run | 6 |
 | [`packs/rust/test-repo/`](packs/rust/test-repo) | The Rust pack's failing, passing, hollow and strong tests | 11.1 |
 | [`packs/typescript/test-repo/`](packs/typescript/test-repo) | The TypeScript pack's failing, passing, hollow and strong tests | 11.1 |
+| [`packs/ruby/test-repo/`](packs/ruby/test-repo) | The Ruby pack's failing, passing, hollow and strong tests | 11.1 |
 | [`live-run.md`](live-run.md) | The end-to-end check with real models | 15 |
 
 Test-repository packs are listed in [`test-repo-packs.txt`](../crates/adlc-conformance/test-repo-packs.txt). The

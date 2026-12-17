@@ -15,9 +15,10 @@ Use a small repository and a small request for your first run.
 | A computer | macOS on Apple silicon, or Linux (x64 or arm64). Windows and Intel Macs are not supported. |
 | Tools | git 2.39 or newer, curl 7.54 or newer and the [GitHub CLI](https://cli.github.com) (`gh`). The install script also needs Rust 1.95 or newer, from [rustup](https://rustup.rs). |
 | An agent harness | [OpenCode](https://opencode.ai) 2.x, or [Claude Code](https://code.claude.com) with Node on `PATH`. |
-| A repository | A Rust or TypeScript repository on GitHub that you can push to. A fork is fine. |
+| A repository | A Rust, TypeScript or Ruby repository on GitHub that you can push to. A fork is fine. |
 | For TypeScript | Node 24, with `typescript` and `@types/node` as development dependencies. |
 | For Rust | The repository's Rust toolchain, with `rustfmt` and `clippy`: `rustup component add rustfmt clippy`. |
+| For Ruby | Ruby and Bundler, with RuboCop in the bundle. The [Ruby pack](../packs/ruby/README.md) lists what it does not check yet. |
 | A signing key | A GPG or SSH key that signs your git commits, which GitHub shows as **Verified**. |
 | An AI key (recommended) | A [Vercel AI Gateway](https://vercel.com/ai-gateway) key. Without it, runs ask more questions. |
 
