@@ -100,6 +100,26 @@ Each language pack has default type-check and lint commands. You can replace one
 In a TypeScript monorepo, a root `package.json` script named `typecheck:affected` is used automatically,
 when its text matches the run's base commit. An explicit `staticChecks` entry wins.
 
+### Repository checks
+
+A repository can add checks of its own, such as a CODEOWNERS validator. They run at `static-checks` and fail like
+the pack checks:
+
+```json
+{ "repositoryChecks": [
+    { "name": "owners", "command": "node scripts/check-owners.js", "paths": [".github/CODEOWNERS", "docs/**"] } ] }
+```
+
+- `name` uses ASCII letters, digits, `-` and `_`. The check's key is `repository/<name>`.
+- `paths` is optional. Then the check runs only when a changed file matches one of the globs. Without `paths`, it
+  runs for every change.
+- `{files}` in the command expands to the matching changed files.
+- A run reads the list from the base branch. A change to the list applies only to later runs.
+
+When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
+asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See
+[the contract](contract.md#static-checks-that-failed-on-the-base).
+
 ### Rule packs
 
 A rule pack is a set of checks or review prose that the repository turns on. `init` writes the recommended set,

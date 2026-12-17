@@ -116,6 +116,90 @@ fn check_refuses_static_check_overrides_the_runner_refuses() {
         assert!(error.next.contains("staticChecks.rust/clippy"), "{error}");
         assert!(error.next.contains("script"), "{error}");
     }
+    // Repository checks (contract §11.1, "Repository checks"). Each row: the name, the
+    // `repositoryChecks` value, the field and the reason that the message names.
+    let owners = |extra: Value| {
+        let mut entry = json!({"name":"owners","command":"./check-owners"});
+        entry
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        entry
+    };
+    let rows = [
+        ("not a list", json!({}), "repositoryChecks", "list"),
+        (
+            "an entry that is no object",
+            json!(["./check-owners"]),
+            "repositoryChecks[0]",
+            "object",
+        ),
+        (
+            "no name",
+            json!([{"command":"./check-owners"}]),
+            "repositoryChecks[0].name",
+            "letters",
+        ),
+        (
+            "a name with a space",
+            json!([owners(json!({"name":"code owners"}))]),
+            "repositoryChecks[0].name",
+            "letters",
+        ),
+        (
+            "a repeated name",
+            json!([owners(json!({})), owners(json!({}))]),
+            "repositoryChecks[1].name",
+            "repeats",
+        ),
+        (
+            "an unknown key",
+            json!([owners(json!({"path":["docs/**"]}))]),
+            "repositoryChecks[0].path",
+            "unknown",
+        ),
+        (
+            "no command",
+            json!([{"name":"owners"}]),
+            "repositoryChecks[0].command",
+            "nonempty",
+        ),
+        (
+            "empty paths",
+            json!([owners(json!({"paths":[]}))]),
+            "repositoryChecks[0].paths",
+            "nonempty",
+        ),
+        (
+            "an absolute glob",
+            json!([owners(json!({"paths":["/docs/**"]}))]),
+            "repositoryChecks[0].paths",
+            "",
+        ),
+        (
+            "a shell character in the command",
+            json!([owners(json!({"command":"./check-owners *"}))]),
+            "repositoryChecks[0].command",
+            "'*'",
+        ),
+    ];
+    for (row, checks, field, reason) in rows {
+        let text = json!({"repositoryChecks": checks}).to_string();
+        let error = check_test_settings(&text)
+            .err()
+            .unwrap_or_else(|| panic!("{row}: an invalid entry must be refused"));
+        assert!(
+            error.message.contains(".adlc/config.json"),
+            "{row}: {error}"
+        );
+        assert!(error.message.contains(field), "{row}: {error}");
+        assert!(
+            error.message.to_lowercase().contains(reason),
+            "{row}: {error}"
+        );
+        assert!(error.next.contains("repositoryChecks"), "{row}: {error}");
+        assert!(error.next.contains("done"), "{row}: {error}");
+    }
     let text = json!({"staticChecks":{"rust/clippy": 5}}).to_string();
     let error = check_test_settings(&text).expect_err("a non-string override must be refused");
     assert!(
@@ -129,7 +213,10 @@ fn check_accepts_static_check_overrides_the_runner_accepts() {
     let text = json!({"staticChecks":{
         "typescript/typecheck":"node lint.js {files}",
         "rust/clippy":"cargo clippy -- \"-D warnings\""
-    }})
+    },"repositoryChecks":[
+        {"name":"owners","command":"./check-owners {files}","paths":["docs/**",".github/CODEOWNERS"]},
+        {"name":"links_2","command":"node scripts/links.js"}
+    ]})
     .to_string();
     assert!(check_test_settings(&text).is_ok());
 }

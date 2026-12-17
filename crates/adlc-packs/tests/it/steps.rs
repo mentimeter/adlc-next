@@ -1,6 +1,8 @@
 use crate::evidence_repo;
 #[path = "../support/lint_step.rs"]
 mod lint_step;
+#[path = "../support/repository_check_step.rs"]
+mod repository_check_step;
 #[path = "../support/runner_proof_step.rs"]
 mod runner_proof_step;
 #[path = "../support/storybook_step.rs"]
@@ -1022,6 +1024,48 @@ fn test_first_refuses_a_fixture_that_did_not_run_without_freezing() {
         "echo 'let marker = \"{marker} quoted\";'\necho 'missing behaviour'\nexit 101"
     ));
     assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass);
+}
+
+#[test]
+fn static_base_vectors_pass() {
+    const FILE: &str = "packs/static-base.jsonl";
+    let cases = adlc_conformance::vectors::parse(
+        FILE,
+        include_str!("../../../../conformance/vectors/packs/static-base.jsonl"),
+    )
+    .expect("read static-base vectors");
+    assert!(!cases.is_empty(), "add vectors to {FILE}");
+    let mut failures = Vec::new();
+    for case in cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|error| panic!("{}: {error}", case.at()));
+        let lines = |field: &str, root: &str| {
+            let output: Vec<&str> = case
+                .get(field)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|line| line.as_str().unwrap())
+                .collect();
+            let roots: Vec<String> = case
+                .value
+                .get(root)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .into_iter()
+                .collect();
+            adlc_packs::static_base::failure_lines(&output.join("\n"), &roots)
+        };
+        let same = adlc_packs::static_base::same_on_base(
+            &lines("branch", "branchRoot"),
+            &lines("base", "baseRoot"),
+        );
+        let judged = if same { "base" } else { "new" };
+        if judged != case.str("expect") {
+            failures.push(format!("{}: judged {judged}", case.at()));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

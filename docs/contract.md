@@ -1900,7 +1900,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` |
 | `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `existing-work`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
-| `static-checks` | Nothing | The language packs' static checks, adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
+| `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
 | `advisory-check` | Nothing | Known advisories of the dependency versions that the change adds (§5); critical and high ones refuse | `dependency-change` |
 | `mutation` | Strengthens tests that mutants survive | New tests pass lint; changed files pass static checks and lint; no surviving mutant on the changed lines, or each one is explained, for at most 10 mutants | `behavior-change`, including `base-proof` runs |
@@ -2875,7 +2875,50 @@ The pinning tests are `a_build_that_fails_only_in_tests_that_failed_at_test_firs
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `the_before_change_record_reads_back_and_an_odd_entry_voids_it` in
 [`test_failure.rs`](../crates/adlc-packs/src/test_failure.rs), and
-`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+`a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+[`engine.rs`](../crates/adlc-core/src/engine.rs).
+
+#### Static checks that failed on the base
+
+A static check can already fail on the run base, for example with a type error, a format error or a lint finding
+elsewhere in the project. The builder cannot fix such a failure, so the owner decides at once. The check still fails.
+
+When a static check fails at `static-checks` with an exit code, the core runs the same check once more on an export of
+the run base. The export is the one that `base-proof` uses, with the checkout's installed dependencies. The check gets
+the same command and the files of its run that exist in the base.
+
+- This holds for the language pack checks, their replaced commands and the repository checks (§11.1, "Repository
+  checks"). It does not hold for the findings of adlc-lint, the `storybook` checks, the build checks that `static-checks` runs on a moved tree, or the static
+  checks of `test-first` and `mutation`.
+- The core compares the **failure lines** of the two outputs. It reads each output from the command's log, or from
+  its tail when the log is cut. The base run's log is `<check>-base.log` beside the log of the check.
+- To get the failure lines, the core removes color codes and the white space around each line. It replaces the
+  folder that the command ran from with `.`, each `\` with `/` and each run of digits with `0`. It drops empty lines.
+- A failure is **already failing on the base** when the base run fails with an exit code, the branch output has at
+  least one failure line, and the base output holds each branch failure line at least as many times.
+
+The refusal has the cause `static-check-failed-on-base` when every failed check is already failing on the base, and
+all of these hold:
+
+- No check stopped at its time limit, was stopped by a signal, could not start or did not run.
+- No setup error happened.
+- adlc-lint found no error, and no `storybook` check failed.
+
+Then:
+
+- The message shows each failure and says that the checks also fail on the run base, before the change.
+- It adds no try. The run opens `handover-static-checks` with `retry` and `stop` at once, and `done` refuses with
+  `waiting-for-owner` until the owner answers.
+- Its next action tells the builder not to change code, and tells the owner to fix the failures on the base branch,
+  or to fix the machine or its setup.
+
+A failure that is new on the branch refuses as before, and so does a failure whose base run passes or does not run.
+No answer makes `static-checks` pass: it passes only when every static check passes.
+
+The [static-base vectors](../conformance/vectors/packs/static-base.jsonl) pin the failure lines and the comparison.
+The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` in
+[`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
+`a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the order of the checks
@@ -2989,7 +3032,7 @@ as "`build`: a failed test command" says.
 
 The pinning tests are `a_test_command_stopped_at_its_time_limit_goes_to_the_owner` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and
-`a_build_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
+`a_failure_that_the_builder_cannot_fix_asks_the_owner_without_a_try` in
 [`engine.rs`](../crates/adlc-core/src/engine.rs).
 
 #### `build`: the failure text
@@ -12885,7 +12928,9 @@ restore action.
 
 A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
 "`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries. The cause
-`test-failed-before-change` does the same (§6, "Tests that failed before the change").
+`test-failed-before-change` does the same (§6, "Tests that failed before the change"). A `static-checks` refusal with
+the cause `static-check-failed-on-base` opens `handover-static-checks` in the same way (§6, "Static checks that failed
+on the base").
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
 
@@ -21670,6 +21715,38 @@ The pinning tests are `review_fix_reruns_the_checks_on_the_final_head` in
   one argument. Without `{files}`, the command runs once for the project.
 - Repository `.adlc/config.json` `staticChecks` maps `pack/check-id` to replacement commands. The core refuses
   unknown keys. The run reads this config at the run base (§6, "The run's config").
+- A repository adds checks of its own with `repositoryChecks`. See "Repository checks".
+
+#### Repository checks
+
+A **repository check** is a static check that the repository adds in `.adlc/config.json` `repositoryChecks`, such as
+a CODEOWNERS validator. It needs no pack. The run reads the list at the run base (§6, "The run's config"), so a change
+cannot add, remove or change its own checks.
+
+`repositoryChecks` is a list of at most 32 entries. Each entry is an object with these fields:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | Required. 1 to 64 ASCII letters, digits, `-` or `_`, unique in the list. The check's key is `repository/<name>`. |
+| `command` | Required. A nonempty command. It runs without a shell, as the static commands do. |
+| `paths` | Optional. A nonempty list of relative path globs, as in `test.scopes`. |
+
+- The core refuses an unknown field, a wrong type, a repeated name, a bad glob and a command that the runner refuses.
+  The plan step and `init` check the file in the working tree in the same way.
+- A check runs at `static-checks` when a changed path matches one of its `paths`. Without `paths`, it runs for every
+  change. Run data never counts as a changed path.
+- An unquoted standalone `{files}` argument expands to the matching changed paths that still exist.
+- The checks run from the repository root, after the pack checks, in list order. Each one keeps the normal command
+  limit of a static check.
+- A check that fails refuses `static-checks` as a pack check does, with the check's key, its command and its output
+  tail. A check that also fails on the run base goes to the owner (§6, "Static checks that failed on the base").
+- A missing program is a setup error. The core does not preflight the tools of a repository check.
+- Repository checks do not run at `test-first`, beside build's tests or in mutation.
+
+The pinning tests are `repository_checks_run_for_matching_paths_and_base_failures_go_to_the_owner` in
+[`repository_check_step.rs`](../crates/adlc-packs/tests/support/repository_check_step.rs) and
+`check_refuses_static_check_overrides_the_runner_refuses` in
+[`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs).
 
 #### Nearest package
 

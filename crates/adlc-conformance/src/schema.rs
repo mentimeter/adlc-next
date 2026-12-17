@@ -1679,6 +1679,21 @@ pub const SPECS: &[Spec] = &[
         check: |_| Ok(()),
     },
     Spec {
+        file: "packs/static-base.jsonl",
+        id_prefix: "static-base.",
+        fields: &[
+            // The output of the failed static check on the branch and on the run base.
+            req("branch", Ty::StrList),
+            req("base", Ty::StrList),
+            // The folders that each command ran from, as the output names them.
+            opt("branchRoot", Ty::NonEmptyStr),
+            opt("baseRoot", Ty::NonEmptyStr),
+            // `base`: the branch fails only as the base does; `new`: the change can cause it.
+            req("expect", Ty::OneOf(&["base", "new"])),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
         file: "test-first/test-timeout.jsonl",
         id_prefix: "test-timeout.",
         fields: &[
