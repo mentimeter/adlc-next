@@ -144,6 +144,7 @@ pub use coverage::{Tools as CoverageTools, tools as coverage_tools};
 pub(crate) mod incremental;
 pub mod lint_worker;
 pub(crate) mod parallel;
+pub mod telemetry;
 
 /// The `mutation.workers` setting of the repository config at the run base `base`.
 pub fn workers_at_base(top: &Path, base: &str) -> Result<usize, PackError> {
@@ -3500,6 +3501,7 @@ fn mutation_check(
     };
     result["ms"] = json!(elapsed_ms());
     adlc_mutator::save(&state, &result).map_err(engine_error)?;
+    telemetry::record(ctx, &state, &result, attempted, started.elapsed());
     ran?;
     let budget = crate::steps::step_budget(ctx.top, ctx.run_dir);
     if baseline_cut {
