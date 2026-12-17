@@ -1,0 +1,1723 @@
+[
+ {
+  "crate": "adlc-mutator",
+  "sha": "f93675955e0563107bf300a9c7b54c3c9af49f04",
+  "subject": "perf(packs): run the classic mutation baseline only when a classic verdict needs it (#1503)",
+  "srcChurn": 36,
+  "added": 31,
+  "changed": {
+   "crates/adlc-mutator/src/lib.rs": [
+    322,
+    323,
+    324,
+    325,
+    326,
+    327,
+    328,
+    329,
+    330,
+    331,
+    332,
+    333
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    368,
+    369,
+    370,
+    371,
+    379,
+    386,
+    387,
+    388,
+    389,
+    390,
+    391,
+    392,
+    393,
+    394,
+    395,
+    396,
+    435,
+    453,
+    476
+   ]
+  },
+  "rank": 0,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "b4177abab3611572c7c787471c29788866696589",
+  "subject": "feat(core): name runs by issue key or short code (#1862)",
+  "srcChurn": 33,
+  "added": 23,
+  "changed": {
+   "crates/adlc-ticket/src/plan.rs": [
+    73,
+    74,
+    75,
+    76,
+    77,
+    78,
+    79,
+    80,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    186,
+    190,
+    641,
+    650,
+    662,
+    672,
+    773,
+    778
+   ]
+  },
+  "rank": 1,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "963736955bb117bf2c788e8b47515bf77d10e6e1",
+  "subject": "feat(packs): let mutation add lines to the tests of the run base (#1914)",
+  "srcChurn": 6,
+  "added": 3,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    2741,
+    2747,
+    2806
+   ]
+  },
+  "rank": 2,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-models",
+  "sha": "060fe9356b28d733e1c3271e5446f7731aa4f0b3",
+  "subject": "fix(models): add opt-in gateway privacy controls (#1846)",
+  "srcChurn": 34,
+  "added": 34,
+  "changed": {
+   "crates/adlc-models/src/gateway.rs": [
+    27,
+    33,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    65,
+    66,
+    67,
+    85,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    363,
+    364,
+    365,
+    366,
+    367,
+    368
+   ]
+  },
+  "rank": 3,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "15f932f0acc5df9e36d287cdf1a553d02a32333c",
+  "subject": "feat(signals): treat living specs under .adlc/specs/ as documentation, not a trust root (#1819)",
+  "srcChurn": 13,
+  "added": 9,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    408,
+    409,
+    410,
+    411,
+    412,
+    413,
+    414,
+    822,
+    857
+   ]
+  },
+  "rank": 4,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-lint",
+  "sha": "1e57c6700568643de7cfa7a4276e557053ecc853",
+  "subject": "fix(lint): size error follows text types, pure renames pass (#338)",
+  "srcChurn": 25,
+  "added": 22,
+  "changed": {
+   "crates/adlc-lint/src/lib.rs": [
+    33,
+    34,
+    308,
+    309,
+    310,
+    311,
+    312,
+    313,
+    314,
+    320,
+    325,
+    326,
+    327,
+    377,
+    378,
+    379,
+    380,
+    381,
+    382,
+    407,
+    408,
+    443
+   ]
+  },
+  "rank": 5,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "e3b757fa949985666074c6accf4eab38c1007094",
+  "subject": "feat(packs): print surviving mutants as they are found (#1400)",
+  "srcChurn": 24,
+  "added": 22,
+  "changed": {
+   "crates/adlc-mutator/src/lib.rs": [
+    14
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    272,
+    273,
+    274,
+    275,
+    276,
+    277,
+    278,
+    279,
+    280,
+    281,
+    282,
+    283,
+    284,
+    285,
+    288,
+    289,
+    290,
+    326,
+    327,
+    335,
+    474
+   ]
+  },
+  "rank": 6,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "776de0a6b2debe3cf055767926e4e5eb9561e282",
+  "subject": "fix(core): remove mechanical refusals from the plan step",
+  "srcChurn": 19,
+  "added": 10,
+  "changed": {
+   "crates/adlc-ticket/src/spec/readability.rs": [
+    149,
+    150,
+    151,
+    152,
+    153,
+    154,
+    155,
+    157,
+    158,
+    159
+   ]
+  },
+  "rank": 7,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "0ad41af1cd4a1af8d258803aa4b2e45767c39926",
+  "subject": "feat(review): add the review.autofix level setting (#1795)",
+  "srcChurn": 16,
+  "added": 14,
+  "changed": {
+   "crates/adlc-gate/src/capabilities.rs": [
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    59,
+    60,
+    61,
+    62,
+    63,
+    64,
+    67,
+    73
+   ]
+  },
+  "rank": 8,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-models",
+  "sha": "269feb1c02a43afc18d7d2ee24a95335e7d44706",
+  "subject": "feat(core): publish an interactive visual diff as a pull request artifact (#1831)",
+  "srcChurn": 9,
+  "added": 7,
+  "changed": {
+   "crates/adlc-models/src/role.rs": [
+    51,
+    52,
+    53,
+    69,
+    79,
+    95,
+    111
+   ]
+  },
+  "rank": 9,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "a34dbbd35514a39be46153ca0367fed15c00b571",
+  "subject": "fix(review): show a marked diff for a text file with a few bad bytes (#1365)",
+  "srcChurn": 17,
+  "added": 15,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    445,
+    446,
+    447,
+    448,
+    449,
+    450,
+    451,
+    452,
+    457,
+    458,
+    459,
+    475,
+    476,
+    477,
+    479
+   ]
+  },
+  "rank": 10,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-lint",
+  "sha": "5c914938dea688cfc7060c56e042f1472d7fb90f",
+  "subject": "fix(evidence): error on oversized files, drop the exemption with a gitlink, list run-data ignores (#329)",
+  "srcChurn": 18,
+  "added": 13,
+  "changed": {
+   "crates/adlc-lint/src/lib.rs": [
+    309,
+    310,
+    364,
+    365,
+    366,
+    367,
+    381,
+    384,
+    385,
+    386,
+    387,
+    388,
+    389
+   ]
+  },
+  "rank": 11,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "6f50a1b50b183e88736f903a0aa94f014cd00f95",
+  "subject": "perf(packs): run only the single tests that reach a switched mutant (#1390)",
+  "srcChurn": 11,
+  "added": 8,
+  "changed": {
+   "crates/adlc-mutator/src/lib.rs": [
+    223,
+    235,
+    236,
+    237,
+    238,
+    239,
+    242,
+    243
+   ]
+  },
+  "rank": 12,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "a4d531b3921b2fcbbb84e02f86ea97a65e2a1687",
+  "subject": "fix(ticket): reopen plan approval after the ticket lock with an answered question (#1706)",
+  "srcChurn": 6,
+  "added": 6,
+  "changed": {
+   "crates/adlc-ticket/src/plan.rs": [
+    452,
+    453,
+    454,
+    467,
+    468,
+    469
+   ]
+  },
+  "rank": 13,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "453ab62d87b1d0344968f3b708ca5099911ae388",
+  "subject": "perf(gate): start fewer git processes in the run-data patch-id tests (#1511)",
+  "srcChurn": 23,
+  "added": 14,
+  "changed": {
+   "crates/adlc-gate/src/bots.rs": [
+    203
+   ],
+   "crates/adlc-gate/src/checks.rs": [
+    133,
+    2461,
+    2499
+   ],
+   "crates/adlc-gate/src/existing_work.rs": [
+    26,
+    29
+   ],
+   "crates/adlc-gate/src/git.rs": [
+    240,
+    241,
+    242,
+    243,
+    244,
+    245
+   ],
+   "crates/adlc-gate/src/lib.rs": [
+    108
+   ],
+   "crates/adlc-gate/src/refreeze.rs": [
+    100
+   ]
+  },
+  "rank": 14,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-models",
+  "sha": "394cd9ac7a736a00751666d13fd9a97d72acafe9",
+  "subject": "fix(core): name the default judge model and the failing eval path in plain words (#843)",
+  "srcChurn": 14,
+  "added": 10,
+  "changed": {
+   "crates/adlc-models/src/call.rs": [
+    77,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    201
+   ]
+  },
+  "rank": 15,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "3afa65b087910810be731ae6bde89946091a4fb7",
+  "subject": "feat(mutation): add survivor tests to the run's own test file (#956)",
+  "srcChurn": 14,
+  "added": 10,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    342,
+    343,
+    344,
+    345,
+    350
+   ],
+   "crates/adlc-review/src/snapshot.rs": [
+    149,
+    150,
+    151,
+    152,
+    153
+   ]
+  },
+  "rank": 16,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "1a48cc222f4611d969e172bf9c5522eab114e250",
+  "subject": "perf(packs): run the test targets that cover a rust mutant's line first (#1370)",
+  "srcChurn": 32,
+  "added": 32,
+  "changed": {
+   "crates/adlc-mutator/src/generate.rs": [
+    185
+   ],
+   "crates/adlc-mutator/src/lib.rs": [
+    93,
+    94,
+    95,
+    96,
+    193,
+    194,
+    195,
+    196,
+    197,
+    198,
+    199,
+    200,
+    201,
+    202,
+    203,
+    204,
+    205,
+    213,
+    214,
+    248,
+    249,
+    250,
+    251,
+    252,
+    253,
+    254,
+    255,
+    256
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    381,
+    384,
+    393
+   ]
+  },
+  "rank": 17,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "63f416778f05c0929f01b97a5d11ef5d02ba85c9",
+  "subject": "fix(core): name the Changed tests place, decision links and premortem copy in briefs (#1271)",
+  "srcChurn": 30,
+  "added": 28,
+  "changed": {
+   "crates/adlc-ticket/src/spec.rs": [
+    306,
+    307,
+    308,
+    309,
+    312,
+    313,
+    316,
+    317,
+    320,
+    321,
+    328,
+    329,
+    330,
+    331,
+    332,
+    333,
+    334,
+    335,
+    336,
+    337,
+    338,
+    339,
+    340,
+    341,
+    342,
+    343,
+    344,
+    348
+   ]
+  },
+  "rank": 18,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "4e474458ac6904237a488148a14bbcb30ba95de7",
+  "subject": "perf(gate): start fewer git processes in evidence writes, verify and fixtures (#1472)",
+  "srcChurn": 34,
+  "added": 24,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    2310,
+    2311,
+    2312
+   ],
+   "crates/adlc-gate/src/git.rs": [
+    216,
+    217,
+    219,
+    220,
+    221,
+    222,
+    223,
+    224,
+    225,
+    226,
+    227,
+    228,
+    229,
+    232,
+    233,
+    235,
+    236,
+    237,
+    238,
+    239,
+    240
+   ]
+  },
+  "rank": 19,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-models",
+  "sha": "ac03a3a767dac32841d584cf23396c8a201548b1",
+  "subject": "fix(models): keep only the gateway decision for a reported model base, never the URL (#562)",
+  "srcChurn": 7,
+  "added": 2,
+  "changed": {
+   "crates/adlc-models/src/harness.rs": [
+    94,
+    111
+   ]
+  },
+  "rank": 20,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "1edbf1b08c9f4fda5641f9916dc0e3ba12e09fb7",
+  "subject": "Models: fall back on timeouts within the step budget, with a per-role fallback setting (#819)",
+  "srcChurn": 15,
+  "added": 3,
+  "changed": {
+   "crates/adlc-review/src/run.rs": [
+    190,
+    343,
+    344
+   ]
+  },
+  "rank": 21,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "49a40e48d44194783708074718de846354a6041c",
+  "subject": "perf(packs): stop a mutant at its first confirmed failed test and keep half-run time (#1335)",
+  "srcChurn": 37,
+  "added": 37,
+  "changed": {
+   "crates/adlc-mutator/src/generate.rs": [
+    187
+   ],
+   "crates/adlc-mutator/src/lib.rs": [
+    90,
+    91,
+    92,
+    224,
+    225,
+    226,
+    227,
+    228
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    321,
+    330,
+    331,
+    332,
+    333,
+    334,
+    335,
+    336,
+    337,
+    338,
+    339,
+    340,
+    379,
+    390,
+    413,
+    417,
+    418,
+    419,
+    420,
+    421,
+    422,
+    423,
+    424,
+    425,
+    426,
+    427,
+    428,
+    429
+   ]
+  },
+  "rank": 22,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "8e6ff724eed6962636e85536b3d0e2d19cb60811",
+  "subject": "fix(core): name the right cause and fix in four refusals (#1243)",
+  "srcChurn": 21,
+  "added": 18,
+  "changed": {
+   "crates/adlc-ticket/src/plan.rs": [
+    250,
+    251,
+    252,
+    253,
+    254,
+    255,
+    256,
+    257,
+    258,
+    259,
+    260,
+    261,
+    262,
+    263,
+    264,
+    265,
+    266,
+    267
+   ]
+  },
+  "rank": 23,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "b736e0d4682c3f5d7a00aba389ddbe414344cae3",
+  "subject": "feat(core): allow opt-in proxy answers for dogfood runs (#1455)",
+  "srcChurn": 25,
+  "added": 24,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    1722,
+    1723,
+    1724,
+    1725,
+    1726,
+    1727,
+    1728,
+    1729,
+    1730,
+    1731,
+    1732,
+    1733,
+    1734,
+    1735,
+    1736,
+    1737,
+    1738,
+    1739
+   ],
+   "crates/adlc-gate/src/lib.rs": [
+    251,
+    252,
+    253,
+    254,
+    255,
+    257
+   ]
+  },
+  "rank": 24,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "2896830deec50351538e3b5d304131d38cc5109a",
+  "subject": "Cut long lint reasons and name incomplete files in the review packet (#812)",
+  "srcChurn": 32,
+  "added": 30,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    21,
+    22,
+    23,
+    24,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    112,
+    123,
+    125,
+    154,
+    155,
+    156,
+    157,
+    158,
+    159,
+    160,
+    161,
+    162,
+    163,
+    164,
+    181
+   ]
+  },
+  "rank": 25,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "96614744235a5df44c987a4f0183c1a330241e1e",
+  "subject": "feat(packs): recheck earlier kills with their killing file after a review fix (#1080)",
+  "srcChurn": 26,
+  "added": 25,
+  "changed": {
+   "crates/adlc-mutator/src/generate.rs": [
+    184,
+    185
+   ],
+   "crates/adlc-mutator/src/lib.rs": [
+    76,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    141,
+    142,
+    191,
+    192,
+    211,
+    212,
+    213,
+    214,
+    215
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    368,
+    371,
+    373,
+    374,
+    375,
+    376,
+    384
+   ]
+  },
+  "rank": 26,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "26aead6d5af309da1b4e00edb8b7b8e1458f7758",
+  "subject": "fix(core): remove small run friction from the dogfood run (#1155)",
+  "srcChurn": 13,
+  "added": 11,
+  "changed": {
+   "crates/adlc-ticket/src/spec.rs": [
+    366,
+    367,
+    368,
+    381,
+    382,
+    383,
+    384,
+    385,
+    386,
+    387,
+    388
+   ]
+  },
+  "rank": 27,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "b40ddfe96fac92f0ee616c45cbd21a1a2a3265de",
+  "subject": "feat(evidence): allow delegated run signers by default (#1423)",
+  "srcChurn": 7,
+  "added": 4,
+  "changed": {
+   "crates/adlc-gate/src/policy.rs": [
+    21,
+    22,
+    211,
+    212
+   ]
+  },
+  "rank": 28,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "e9da1e4d7b45e1c9dca7c499befb3bc4b3aeb845",
+  "subject": "Scrub payment provider keys and flag a scrubbed gateway key in packets (#800)",
+  "srcChurn": 10,
+  "added": 8,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    18,
+    19,
+    20,
+    538,
+    539,
+    540,
+    542
+   ],
+   "crates/adlc-review/src/scrub.rs": [
+    6
+   ]
+  },
+  "rank": 29,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "17724546c1d7e1e31670c49ec99a7229e3a25134",
+  "subject": "feat(packs): record mutation kill provenance for later rechecks (#878)",
+  "srcChurn": 38,
+  "added": 38,
+  "changed": {
+   "crates/adlc-mutator/src/generate.rs": [
+    2,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94,
+    110,
+    119
+   ],
+   "crates/adlc-mutator/src/lib.rs": [
+    50,
+    51,
+    52,
+    53,
+    54,
+    55,
+    56,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    75,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123,
+    124,
+    143,
+    144,
+    145,
+    146,
+    147
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    366,
+    371
+   ]
+  },
+  "rank": 30,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "0f2703bd45b1cc25c98824574175535c90913bdb",
+  "subject": "feat(gate): judge only the child run of a stacked pull request (#877)",
+  "srcChurn": 7,
+  "added": 7,
+  "changed": {
+   "crates/adlc-ticket/src/lib.rs": [
+    117,
+    118,
+    119,
+    120,
+    121,
+    122,
+    123
+   ]
+  },
+  "rank": 31,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "ccddb45c6ca7de6ecc7e61c99aa5ec55c8e26cad",
+  "subject": "fix(core): show hidden characters as escapes in terminal approval (#1291)",
+  "srcChurn": 6,
+  "added": 6,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    671,
+    672,
+    673,
+    674,
+    675,
+    676
+   ]
+  },
+  "rank": 32,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "587bc0f73e3e02b729f8fbbd8bf725faa73beb8e",
+  "subject": "Update sha2 to 0.11 (#785)",
+  "srcChurn": 5,
+  "added": 4,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    155,
+    156,
+    157,
+    158
+   ]
+  },
+  "rank": 33,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "596db9739576d1d26082df4ff6d7a6b8f893e38c",
+  "subject": "feat(mutation): related tests per mutant, carried kills and unmutated test files (#483) (#488)",
+  "srcChurn": 30,
+  "added": 28,
+  "changed": {
+   "crates/adlc-mutator/src/generate.rs": [
+    107,
+    108,
+    109
+   ],
+   "crates/adlc-mutator/src/lib.rs": [
+    53,
+    54,
+    55,
+    56,
+    57,
+    58,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116
+   ],
+   "crates/adlc-mutator/src/run.rs": [
+    314,
+    315,
+    316,
+    317,
+    318
+   ]
+  },
+  "rank": 34,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "5d5c5a6b0d1c5dd2efb278a0c8fa0994577fe854",
+  "subject": "Bind the approved Appendix checks in plan approval and check them in the gate (#773)",
+  "srcChurn": 21,
+  "added": 21,
+  "changed": {
+   "crates/adlc-ticket/src/approval.rs": [
+    96,
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109,
+    110,
+    111,
+    112,
+    113,
+    114,
+    115,
+    116
+   ]
+  },
+  "rank": 35,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "cb063814806d8043b18da15ee7fa8d9b54a66d7f",
+  "subject": "fix(gate): count a review eval only for the team rule text of the head (#1266)",
+  "srcChurn": 18,
+  "added": 16,
+  "changed": {
+   "crates/adlc-gate/src/review_eval.rs": [
+    24,
+    25,
+    26,
+    66,
+    83,
+    84,
+    85,
+    86,
+    87,
+    88,
+    89,
+    90,
+    91,
+    92,
+    93,
+    94
+   ]
+  },
+  "rank": 36,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "06bd5014c1db2d9c2cd1ff16a855d8499bf5c21e",
+  "subject": "Add path-level lint ignores in .adlc/config.json (#763)",
+  "srcChurn": 14,
+  "added": 13,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    97,
+    98,
+    99,
+    100,
+    101,
+    102,
+    103,
+    104,
+    105,
+    106,
+    107,
+    108,
+    109
+   ]
+  },
+  "rank": 37,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-mutator",
+  "sha": "bb8028b09dad0692a315577431cb84998628a694",
+  "subject": "fix(mutation): end every done within the step budget (#333)",
+  "srcChurn": 35,
+  "added": 15,
+  "changed": {
+   "crates/adlc-mutator/src/run.rs": [
+    280,
+    308,
+    313,
+    317,
+    318,
+    319,
+    320,
+    321,
+    322,
+    323,
+    324,
+    325,
+    336,
+    337,
+    338
+   ]
+  },
+  "rank": 38,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "e09b6d0d71ddf0f06a2cce92b70c09a942e629e7",
+  "subject": "fix(ticket): accept bulleted check lines (#693)",
+  "srcChurn": 7,
+  "added": 4,
+  "changed": {
+   "crates/adlc-ticket/src/spec.rs": [
+    511,
+    547,
+    548,
+    551
+   ]
+  },
+  "rank": 39,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "171a97d694070dad40deaac88dc7ee1e9d5446d5",
+  "subject": "fix(gate): fail a feedback round that has no certificate of its own (#1263)",
+  "srcChurn": 13,
+  "added": 13,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    465,
+    466,
+    467,
+    468,
+    469,
+    470,
+    471,
+    472,
+    473,
+    474,
+    475,
+    476,
+    477
+   ]
+  },
+  "rank": 40,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "61a51357133dd129cd719e67334739cda03d3783",
+  "subject": "Keep trying earlier diffs after one does not fit, and word the repeated-check refusal to add a word (#734)",
+  "srcChurn": 9,
+  "added": 5,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    306,
+    307,
+    320,
+    344,
+    352
+   ]
+  },
+  "rank": 41,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "380c489f375a0a00089a57ccba1be101b4852c7a",
+  "subject": "fix(ticket): accept changed test sublists (#684)",
+  "srcChurn": 24,
+  "added": 17,
+  "changed": {
+   "crates/adlc-ticket/src/spec.rs": [
+    297,
+    299,
+    300,
+    301,
+    302,
+    303,
+    304,
+    305,
+    306,
+    307,
+    308,
+    310,
+    311,
+    312,
+    313,
+    314
+   ],
+   "crates/adlc-ticket/src/spec/readability.rs": [
+    110
+   ]
+  },
+  "rank": 42,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "dd315b27408d38fabdf1d4cad842a66b92150bb0",
+  "subject": "feat(claude-code): confirm a re-freeze from Claude's own prompt (#1195)",
+  "srcChurn": 22,
+  "added": 21,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    735,
+    738,
+    739,
+    740,
+    741,
+    742,
+    743,
+    744,
+    745,
+    746,
+    747
+   ],
+   "crates/adlc-gate/src/lib.rs": [
+    264,
+    265,
+    266,
+    267,
+    268,
+    269,
+    270
+   ],
+   "crates/adlc-gate/src/refreeze.rs": [
+    11,
+    12,
+    160
+   ]
+  },
+  "rank": 43,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "d2608f9690c55163a81190e9f8c2e85c334d477d",
+  "subject": "feat(signals): files the base marks generated need no test or mutation (#586) (#596)",
+  "srcChurn": 14,
+  "added": 12,
+  "changed": {
+   "crates/adlc-review/src/packet.rs": [
+    16,
+    17,
+    396,
+    397,
+    398,
+    400,
+    401,
+    402,
+    403,
+    404,
+    405,
+    406
+   ]
+  },
+  "rank": 44,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "1dd79d31fec6766b6b32c0591b6329bfca504b99",
+  "subject": "fix(planning): keep run artifacts and commits scoped (#512)",
+  "srcChurn": 10,
+  "added": 4,
+  "changed": {
+   "crates/adlc-ticket/src/json.rs": [
+    17
+   ],
+   "crates/adlc-ticket/src/spec.rs": [
+    386,
+    407,
+    519
+   ]
+  },
+  "rank": 45,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "f24814315ef1d09739f6e24d0cf40f1dbbc3e9b8",
+  "subject": "feat(core): record the core build in run state and the approval schema in evidence (#1027)",
+  "srcChurn": 24,
+  "added": 18,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    75,
+    77,
+    78,
+    79,
+    80,
+    81,
+    82,
+    83,
+    84,
+    596,
+    597,
+    598,
+    599,
+    600,
+    601,
+    602,
+    1297,
+    1497
+   ]
+  },
+  "rank": 46,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "cd0550a56c6f0c1279e7d257395579ce2681a9d9",
+  "subject": "fix(review): show a re-review the earlier changes of files the fix touches (#298)",
+  "srcChurn": 20,
+  "added": 14,
+  "changed": {
+   "crates/adlc-review/src/findings.rs": [
+    14
+   ],
+   "crates/adlc-review/src/packet.rs": [
+    161,
+    162,
+    163,
+    164,
+    165,
+    166,
+    167,
+    168,
+    169,
+    170,
+    173,
+    203,
+    204
+   ]
+  },
+  "rank": 47,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "9f62b7d722a0de83589e2bd67671031a9cc05535",
+  "subject": "feat(plan): predict changed existing tests and review each reason (#478) (#495)",
+  "srcChurn": 16,
+  "added": 11,
+  "changed": {
+   "crates/adlc-ticket/src/approval.rs": [
+    178,
+    179,
+    180,
+    181,
+    182,
+    187
+   ],
+   "crates/adlc-ticket/src/spec.rs": [
+    276,
+    277,
+    286,
+    331,
+    337
+   ]
+  },
+  "rank": 48,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "bd947a51f80912ac165a36dabfdfef2a4920bdfc",
+  "subject": "fix(gate): refuse duplicate keys in the base config and policy (#979)",
+  "srcChurn": 6,
+  "added": 6,
+  "changed": {
+   "crates/adlc-gate/src/policy.rs": [
+    82,
+    83,
+    84,
+    85,
+    86,
+    87
+   ]
+  },
+  "rank": 49,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-review",
+  "sha": "064cdc346f2415c257d2482b22f6e0179a9d1d8b",
+  "subject": "fix(review): tell the fixer a fix may add tests (#243)",
+  "srcChurn": 18,
+  "added": 12,
+  "changed": {
+   "crates/adlc-review/src/fix.rs": [
+    5
+   ],
+   "crates/adlc-review/src/step.rs": [
+    125,
+    126,
+    127,
+    128,
+    129,
+    130,
+    131,
+    132,
+    133,
+    134,
+    137
+   ]
+  },
+  "rank": 50,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "b5a77488e68e9e18d410674a7d8ad670986006f9",
+  "subject": "feat(core): one done at plan (#234, S1) (#388)",
+  "srcChurn": 16,
+  "added": 16,
+  "changed": {
+   "crates/adlc-ticket/src/lib.rs": [
+    64,
+    109,
+    110,
+    111,
+    112,
+    113
+   ],
+   "crates/adlc-ticket/src/ticket.rs": [
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34
+   ]
+  },
+  "rank": 51,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "9902c0150ba238b8f841461a881d4746f03f7ec5",
+  "subject": "fix(gate): name the real reason for a bad gate-record decision (#980)",
+  "srcChurn": 18,
+  "added": 18,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    829,
+    830,
+    831,
+    832,
+    833,
+    834,
+    835,
+    836,
+    837,
+    838,
+    839,
+    840,
+    841,
+    842,
+    843,
+    844,
+    845,
+    846
+   ]
+  },
+  "rank": 52,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-ticket",
+  "sha": "730009eb36dcac0631f5a0f8f4ac6249293eee62",
+  "subject": "fix(ticket): a wrapped Done-when line is one item (#386)",
+  "srcChurn": 30,
+  "added": 24,
+  "changed": {
+   "crates/adlc-ticket/src/spec.rs": [
+    259,
+    260,
+    261,
+    262,
+    263,
+    264,
+    265,
+    266,
+    267,
+    268,
+    269,
+    270,
+    271,
+    272,
+    273,
+    274,
+    275,
+    276,
+    277,
+    278,
+    279,
+    285,
+    286,
+    291
+   ]
+  },
+  "rank": 53,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "8b9d56779e352d24e07b671e7fc399896e77d58c",
+  "subject": "feat(core): check added dependency versions against osv advisories (#912)",
+  "srcChurn": 6,
+  "added": 5,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    21,
+    22,
+    23,
+    26,
+    173
+   ]
+  },
+  "rank": 54,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "9a4f1306ae322fce2093b6faa8f04c193e4be246",
+  "subject": "fix(core): reopen plan approval for signals raised after it (#861)",
+  "srcChurn": 11,
+  "added": 11,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    419,
+    420,
+    421,
+    422,
+    423,
+    424,
+    425,
+    426,
+    427,
+    428,
+    429
+   ]
+  },
+  "rank": 55,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "d0eaea5ac64f7b805913e9e270e5de9cad232880",
+  "subject": "fix(gate): give each ticket finding its own next action (#251) (#537)",
+  "srcChurn": 25,
+  "added": 17,
+  "changed": {
+   "crates/adlc-gate/src/ticket.rs": [
+    1,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34
+   ]
+  },
+  "rank": 56,
+  "container": "study1"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "2c8c62996404f18f21a5783860b56744089f5aa5",
+  "subject": "feat(core): text on unchecked commits is existing work, Known gaps and the default-branch refusal (#324) (#354)",
+  "srcChurn": 12,
+  "added": 12,
+  "changed": {
+   "crates/adlc-gate/src/checks.rs": [
+    280,
+    281,
+    282,
+    283,
+    284,
+    285,
+    286,
+    287,
+    288,
+    289,
+    290
+   ],
+   "crates/adlc-gate/src/existing_work.rs": [
+    101
+   ]
+  },
+  "rank": 57,
+  "container": "study2"
+ },
+ {
+  "crate": "adlc-gate",
+  "sha": "4a92819a2747bf6e3d659453e90f398e6b6863a3",
+  "subject": "fix(perf): remove repeated git work from Windows test paths (#272)",
+  "srcChurn": 9,
+  "added": 9,
+  "changed": {
+   "crates/adlc-gate/src/lib.rs": [
+    27,
+    28,
+    29,
+    30,
+    31,
+    32,
+    33,
+    34,
+    35
+   ]
+  },
+  "rank": 58,
+  "container": "study1"
+ }
+]
