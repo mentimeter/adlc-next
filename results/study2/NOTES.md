@@ -30,3 +30,9 @@
 - Corpus A extension finished: all study2 candidates walked; 11 kept commits in total (added 8e6ff724e, 26aead6d5, 0f2703bd4, 5d5c5a6b0, b5a77488e, 730009eb3). Mutants per tree across kept commits: 48. Live total 20.9 min.
   - New rejections: 4e474458a (adlc-gate warm baseline about 70 s), 1edbf1b08 (adlc-review about 26 s); parent's 9f5f809 then skipped later commits of those crates. Others rejected with passed=false: see commits.jsonl.
 - B1 top-up: none of the 6 new kept commits changes tests/it/<name>.rs, so B1 stays at 3 commits (2 with mutants).
+- A-0f2703bd4-c0-weak returned `error`: the pack's baseline syntaxCheck failed because the weak-tree recipe removed a conformance vector file added by the commit (conformance/vectors/gate/stack.jsonl), which an adlc-gate test reads with include_str!. The syntaxCheck compiles beyond the target crate, so it fails although `cargo test -p adlc-ticket` passes. Weak and strong ids differ (0 vs 1); study.py logged idMismatch. Treat 0f2703bd4 as dropped (weak-tree construction artifact), exclude from retention.
+
+## Summary (container 2)
+- Live mutate wall time: 20.9 min of the 60 min budget. 48 mutate requests: 47 ok, 1 error (A-0f2703bd4-c0-weak), 0 cut.
+- Corpus A: 11 kept commits, 10 usable (0f2703bd4 dropped).
+- Stopped early because the study2 candidate list ran out, not because of budget; remaining live budget offered to the parent.
