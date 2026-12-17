@@ -181,7 +181,9 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         // `## Changed tests` needs plan approval by its own rule (contract §4, "Changed tests").
         SignalId::ExistingTestChange => &["review"],
         SignalId::OutsideDependency => &[],
-        SignalId::DependencyChange => &["build", "advisory-check"],
+        // A version-only change takes the `minimal` path, as a typo does, plus the advisory lookup
+        // (contract §5, "`dependency-change`").
+        SignalId::DependencyChange => &["advisory-check"],
         // Adds the `spec-diff` reviewer.
         SignalId::WideChange => &["premortem", "review"],
         // Adds the `correctness` and `security` reviewers, who audit each added ignore.
@@ -217,10 +219,11 @@ pub fn explain(
             reviewers,
         };
     }
+    let minimal = keeps_minimal(added);
     let steps = ORDER
         .iter()
         .filter(|step| {
-            ["plan", "build"].contains(step)
+            (!minimal && ["plan", "build"].contains(step))
                 || added.contains(step)
                 || (**step == "static-checks"
                     && (available.contains(step) || recorded.iter().any(|s| s == *step)))
@@ -245,6 +248,15 @@ pub fn explain(
         .collect();
     Explanation { steps, reviewers }
 }
+/// Steps that check the committed change without a plan or a build. When a run wants only these,
+/// it keeps the `minimal` path and runs them after `static-checks` (contract §6).
+pub const AFTER_MINIMAL: &[&str] = &["advisory-check"];
+
+/// Whether a signal that adds `added` leaves the run on the `minimal` path.
+fn keeps_minimal(added: &[&str]) -> bool {
+    added.iter().all(|step| AFTER_MINIMAL.contains(step))
+}
+
 /// The reason of the `not-run` statement of a step that this version lacks.
 pub fn not_built(step: &str) -> String {
     format!("{step} is not built in this version of adlc-next")
@@ -268,17 +280,27 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
             || signals.contains(SignalId::WideChange)
         {
             "deep"
-        } else if wanted.is_empty() {
+        } else if keeps_minimal(&wanted) {
             "small"
         } else {
             "standard"
         }
         .into(),
     };
-    if wanted.is_empty() {
+    if keeps_minimal(&wanted) {
         out.steps.push("minimal".into());
         if available.contains(&"static-checks") {
             out.steps.push("static-checks".into());
+        }
+        for step in AFTER_MINIMAL.iter().filter(|step| wanted.contains(step)) {
+            if available.contains(step) {
+                out.steps.push((*step).into());
+            } else {
+                out.not_run.push(NotRun {
+                    step: (*step).into(),
+                    reason: not_built(step),
+                });
+            }
         }
         out.steps.extend(
             TAIL.iter()

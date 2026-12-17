@@ -449,7 +449,7 @@ export function postsIndex(posts: Post[]): string {
 // The core's step rules, read from the Rust source at build time, so the diagram on the home page cannot drift.
 export const STEPS_FILE = "crates/adlc-signals/src/steps.rs";
 
-export type StepRules = { order: string[]; built: string[]; tail: string[]; addedBy: Record<string, string[]> };
+export type StepRules = { order: string[]; built: string[]; tail: string[]; afterMinimal: string[]; addedBy: Record<string, string[]> };
 
 function rustList(source: string, name: string): string[] {
   const match = source.match(new RegExp(`pub const ${name}: &\\[&str\\] = &\\[([^\\]]*)\\];`));
@@ -470,7 +470,13 @@ export function readStepRules(source: string): StepRules {
   if (Object.keys(addedBy).length === 0) {
     throw new Error(`${STEPS_FILE}: added_by names no signal. Update readStepRules in apps/site/scripts/generate.ts.`);
   }
-  return { order: rustList(source, "ORDER"), built: rustList(source, "BUILT"), tail: rustList(source, "TAIL"), addedBy };
+  return {
+    order: rustList(source, "ORDER"),
+    built: rustList(source, "BUILT"),
+    tail: rustList(source, "TAIL"),
+    afterMinimal: rustList(source, "AFTER_MINIMAL"),
+    addedBy,
+  };
 }
 
 // The steps that a run with these signals gets, as the core's derive() in steps.rs orders them.
@@ -484,7 +490,11 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
   if (signals.includes("existing-work")) wanted.delete("test-first");
   // Like the core, the site shows only the steps that this version builds.
   const built = (step: string) => rules.built.includes(step);
-  if (wanted.size === 0) return ["minimal", ...["static-checks"].filter(built), ...rules.tail];
+  // A run that wants only checks of the committed change, such as a dependency bump, keeps the minimal path.
+  if ([...wanted].every((step) => rules.afterMinimal.includes(step))) {
+    const after = rules.afterMinimal.filter((step) => wanted.has(step));
+    return ["minimal", ...["static-checks", ...after].filter(built), ...rules.tail];
+  }
   for (const step of ["plan", "build", "static-checks"]) wanted.add(step);
   return [...rules.order.filter((step) => wanted.has(step) && built(step)), ...rules.tail];
 }
@@ -492,6 +502,7 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
 // The example changes on the home page, each with the signals that the core would find.
 export const FACTORY_EXAMPLES = [
   { id: "typo", label: "✏️ Fix a typo", signals: [], why: "No risk found. The agent just makes it, and the core still checks it." },
+  { id: "dependency", label: "📦 Bump a dependency", signals: ["dependency-change"], why: "Only versions move. The agent just makes it, and the core looks up known advisories." },
   { id: "feature", label: "✨ Add a product feature", signals: ["behavior-change"], why: "Behavior changes. Tests fail first, planted bugs test the tests, reviewers attack." },
   { id: "ci", label: "⚙️ Change CI", signals: ["trust-root-change"], why: "It changes the factory. You approve the plan, and a second model reviews." },
   { id: "payments", label: "💳 Replace payments API", signals: ["behavior-change", "sensitive-code"], why: "Payments code marked sensitive. You approve the plan, and a second model reviews." },
