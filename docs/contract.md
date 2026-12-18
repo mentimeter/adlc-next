@@ -1139,17 +1139,27 @@ Rules for the spec scan:
 
 Rules for the scope scan:
 
-- The scan runs the request path rules, without a judge, over each `scope` entry of `ticket.json` that names one file.
-  So a plan that lists `AGENTS.md` raises `trust-root-change` at `plan`. The first plan approval then records it, and a
-  build that edits that file does not reopen the approval.
-- The scan skips an entry that is empty, `.`, absolute, or has a `..` part. It skips an entry that ends in `/`, that
-  names a folder in the working tree, that holds a glob character (`*`, `?`, `[` or `{`), or that is under
-  `.adlc/changes/`. The diff check keeps all of those: it decides when the build changes a file under them.
+- The scan runs the request path rules, without a judge, over the `scope` entries of `ticket.json`. So a plan that
+  lists `AGENTS.md` raises `trust-root-change` at `plan`. The first plan approval then records it, and a build that
+  edits that file does not reopen the approval.
+- The scan skips an entry that is empty, `.`, `./`, absolute, has a `..` part, or is under `.adlc/changes/`.
+- A **folder or glob entry** ends in `/`, names a folder in the working tree or in the run base, or holds a glob
+  character (`*`, `?`, `[` or `{`). The scan expands it to the files that the run base tracks under it. A glob
+  covers each file that it matches and each file under a folder that it matches.
+- The scan runs the rules over each expanded file. A folder that only holds a matching file raises nothing itself.
+- A folder or glob entry that expands to more files than the cap raises nothing. The cap is 200 files, or the
+  `signals.scope-scan.files` value of the repository config (§12).
+- Any other entry names one file. The scan runs the rules over the entry as written, also when the run base does not
+  have the file yet.
+- The diff check keeps every path that the scan leaves out. A file that the build adds under a folder or glob entry
+  is not in the run base, so it can still reopen the approval.
 - Path matches record `from: request`, as for the spec scan. The scan adds a signal and never removes one, so a planned
   file that the build leaves alone keeps its signal.
+- The approval request names the file that raised each signal, not the entry.
 - An approval covers a signal, not a path (§9.3). A trust-root file that is not in `scope` still reopens the approval
   when the run has no recorded `trust-root-change`.
-- The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "scope"` pin these rules.
+- The vectors in `conformance/vectors/signals/rules.jsonl` with `phase: "scope"` pin these rules. Their `tracked`
+  list holds the files of the run base.
 
 General rules:
 
@@ -1171,7 +1181,8 @@ General rules:
   stats").
 - The core merges the signals from the checked statement chain into the run before it derives the run's steps.
 - When the classifier is unsure, it adds the signal. Not built yet: it also writes the case as a lesson record (§14).
-- A repository can add paths to `sensitive-code` and `trust-root-change`, and lower the `wide-change` limits (§12).
+- A repository can add paths to `sensitive-code` and `trust-root-change`, lower the `wide-change` limits, and set the
+  scope scan cap (§12).
 - Not built yet: steps added to a signal, a signal switched off for a directory, and signals locked by a policy.
 - A signal engine works rules first: paths, file types, the diff. Then one typed judgment decides what rules cannot.
   A harness judge makes it (see "The judge through the harness" below).
@@ -23601,6 +23612,10 @@ branch after `done` (§9.1, "The run branch at done").
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
+
+`signals` may also hold `"scope-scan": {"files": 200}`. It sets the cap of the scope scan (§5, "Rules for the scope
+scan"). The value is an integer from 0 to 100000. With 0, no folder or glob entry raises a signal at `plan`. The lowest
+of the base and working values applies. Without either, the cap is 200.
 
 `signals` may also hold `"behavior-change": {"nonProduction": [], "judgePaths": [], "translations": []}`. Each key is
 optional. Each is a list of path globs. A path counts only when the lists of the base and working configs both match it

@@ -102,7 +102,7 @@ pub fn rules_reply(v: &Value) -> Value {
             undecided: vec![],
         },
         Some("scope") => RuleOutcome {
-            raised: scope_path_signals(&strings(&v["scope"]), &repo)
+            raised: scope_path_signals(&strings(&v["scope"]), &strings(&v["tracked"]), &repo)
                 .into_iter()
                 .map(|(_, signal)| signal)
                 .collect(),
