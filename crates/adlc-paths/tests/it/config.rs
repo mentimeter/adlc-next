@@ -539,6 +539,8 @@ fn links_allowed_hosts_takes_distinct_host_names() {
     use adlc_paths::config::links_allowed_hosts;
     use serde_json::json;
     let many: Vec<String> = (0..51).map(|i| format!("h{i}.example")).collect();
+    // 253 characters, the longest DNS name.
+    let longest = format!("{}example", "a.".repeat(123));
     for (name, config, expected) in [
         ("absent", json!({}), Ok(vec![])),
         ("no hosts", json!({"links":{}}), Ok(vec![])),
@@ -576,6 +578,36 @@ fn links_allowed_hosts_takes_distinct_host_names() {
             "wildcard",
             json!({"links":{"allowedHosts":["*.figma.com"]}}),
             Err("links.allowedHosts"),
+        ),
+        (
+            "path",
+            json!({"links":{"allowedHosts":["figma.com/x"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "leading hyphen",
+            json!({"links":{"allowedHosts":["-a.example"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "trailing hyphen",
+            json!({"links":{"allowedHosts":["a-.example"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "long label",
+            json!({"links":{"allowedHosts":[format!("{}.example", "a".repeat(64))]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "long name",
+            json!({"links":{"allowedHosts":[format!("{}example", "a.".repeat(124))]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "longest name",
+            json!({"links":{"allowedHosts":[longest.as_str()]}}),
+            Ok(vec![longest.as_str()]),
         ),
         (
             "not text",

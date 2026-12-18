@@ -46,11 +46,14 @@ pub(crate) enum Status {
 /// The http and https links in `text`, in order, without repeats.
 pub(crate) fn find(text: &str) -> Vec<String> {
     let mut links: Vec<String> = Vec::new();
+    // The scheme matches in any case, so `HTTPS://` is a link too. ASCII lower case keeps
+    // every byte offset.
+    let lower = text.to_ascii_lowercase();
     let mut rest = text;
     let mut offset = 0;
     while let Some(i) = ["https://", "http://"]
         .iter()
-        .filter_map(|scheme| rest.find(scheme))
+        .filter_map(|scheme| lower[offset..].find(scheme))
         .min()
     {
         let before = text[..offset + i].chars().next_back();
@@ -90,7 +93,7 @@ pub(crate) fn find(text: &str) -> Vec<String> {
 /// the core reads. A Linear issue named by its key alone comes first, as `linear:<KEY>`.
 /// Writes nothing when there is no link, and removes an older list.
 ///
-/// A link that only an outside issue body holds, to a host that is not known (see
+/// A link that only an outside issue's title or body holds, to a host that is not known (see
 /// [`hosts::known`]), is listed only after the owner chose to read it. Returns the one host
 /// question about such links that have no answer yet, if any.
 pub(crate) fn save(
@@ -107,6 +110,7 @@ pub(crate) fn save(
         .filter(|issue| issue.url.is_none())
         .and_then(crate::state::NamedIssue::linear_source);
     let outside = issue.is_some_and(|issue| issue.outside);
+    let inside_links = issue.map_or(&[][..], |issue| &issue.inside_links[..]);
     let issue = std::fs::read_to_string(state_dir.join("issue.md")).unwrap_or_default();
     let mut links: Vec<String> = source.into_iter().collect();
     for link in find(request) {
@@ -114,11 +118,13 @@ pub(crate) fn save(
             links.push(link);
         }
     }
-    // The links that only the text of someone outside the repository holds.
+    // The links that only the text of someone outside the repository holds. When the body is
+    // from outside, the core cannot tell which part of issue.md holds a link, so each link
+    // waits unless a comment from inside the repository holds it too.
     let mut untrusted = Vec::new();
     for link in find(&issue) {
         if !links.contains(&link) {
-            if outside {
+            if outside && !inside_links.contains(&link) {
                 untrusted.push(link.clone());
             }
             links.push(link);
@@ -509,6 +515,7 @@ mod tests {
             read: true,
             linear: false,
             outside: false,
+            inside_links: Vec::new(),
         };
         save(&dir, &format!("fix {issue}/"), Some(&named), &[], &[]).unwrap();
         assert_eq!(listed(&dir), ["https://example.test/proto"]);
@@ -676,6 +683,13 @@ mod tests {
             ("https://g\u{456}thub.com/", false),
             ("https://[::1]/", false),
             ("https://github.com%2eevil.example/", false),
+            ("HTTPS://GITHUB.COM/acme", true),
+            ("https://github.com:/acme", true),
+            ("https://github.com:evil/", false),
+            ("https://github.com:443.evil.example/", false),
+            ("https://github.com:+443/", false),
+            ("https://evil.example\\@github.com/", false),
+            ("https://-x.github.com/", false),
         ] {
             assert_eq!(hosts::known(link, &configured), known_host, "{link}");
         }
@@ -684,19 +698,21 @@ mod tests {
     #[test]
     fn a_link_to_an_unknown_host_in_outside_text_waits_for_the_owner() {
         let dir = crate::testutil::Scratch::temp("links-host");
-        let issue = |outside| crate::state::NamedIssue {
+        let issue = |outside, inside: &[&str]| crate::state::NamedIssue {
             reference: "acme/app#7".into(),
             url: Some("https://github.com/acme/app/issues/7".into()),
             read: true,
             linear: false,
             outside,
+            inside_links: inside.iter().map(|link| link.to_string()).collect(),
         };
-        // (request, issue body, written outside, listed, waiting)
-        for (request, body, outside, listed_now, waiting) in [
+        // (request, issue body, written outside, links of inside comments, listed, waiting)
+        for (request, body, outside, inside, listed_now, waiting) in [
             (
                 "Fix it",
                 "See https://developer.mozilla.org/x",
                 true,
+                vec![],
                 vec!["https://developer.mozilla.org/x"],
                 vec![],
             ),
@@ -705,12 +721,14 @@ mod tests {
                 "See https://www.npmjs.com/package/x",
                 true,
                 vec![],
+                vec![],
                 vec!["https://www.npmjs.com/package/x"],
             ),
             (
                 "Fix https://www.npmjs.com/package/x",
                 "See https://www.npmjs.com/package/x",
                 true,
+                vec![],
                 vec!["https://www.npmjs.com/package/x"],
                 vec![],
             ),
@@ -718,6 +736,7 @@ mod tests {
                 "Fix it",
                 "See https://www.npmjs.com/package/x",
                 false,
+                vec![],
                 vec!["https://www.npmjs.com/package/x"],
                 vec![],
             ),
@@ -726,12 +745,14 @@ mod tests {
                 "See https://github.com@evil.example/x",
                 true,
                 vec![],
+                vec![],
                 vec!["https://github.com@evil.example/x"],
             ),
             (
                 "Fix it",
                 "See https://acme.slack.com/archives/C1",
                 true,
+                vec![],
                 vec!["https://acme.slack.com/archives/C1"],
                 vec![],
             ),
@@ -739,6 +760,7 @@ mod tests {
                 "Fix it",
                 "See https://www.notion.so/acme/Spec",
                 true,
+                vec![],
                 vec!["https://www.notion.so/acme/Spec"],
                 vec![],
             ),
@@ -746,12 +768,29 @@ mod tests {
                 "Fix it",
                 "See https://www.figma.com/design/x",
                 true,
+                vec![],
                 vec!["https://www.figma.com/design/x"],
                 vec![],
             ),
+            (
+                "Fix it",
+                "See https://www.npmjs.com/package/x and https://b.example/y",
+                true,
+                vec!["https://www.npmjs.com/package/x"],
+                vec!["https://www.npmjs.com/package/x"],
+                vec!["https://b.example/y"],
+            ),
+            (
+                "Fix it",
+                "See HTTPS://evil.example/x",
+                true,
+                vec![],
+                vec![],
+                vec!["HTTPS://evil.example/x"],
+            ),
         ] {
             std::fs::write(dir.join("issue.md"), format!("Body:\n```\n{body}\n```\n")).unwrap();
-            let asked = save(&dir, request, Some(&issue(outside)), &[], &[]).unwrap();
+            let asked = save(&dir, request, Some(&issue(outside, &inside)), &[], &[]).unwrap();
             assert_eq!(listed(&dir), listed_now, "{body}");
             let named: Vec<&str> = asked.as_ref().map_or(vec![], |q| hosts_named(q));
             assert_eq!(named, waiting, "{body}");
@@ -764,7 +803,7 @@ mod tests {
             "Body:\n```\nhttps://a.example/1 https://b.example/2 https://c.example/3\n```\n",
         )
         .unwrap();
-        let q = save(&dir, "Fix it", Some(&issue(true)), &[], &[])
+        let q = save(&dir, "Fix it", Some(&issue(true, &[])), &[], &[])
             .unwrap()
             .unwrap();
         assert!(hosts::is_question(&q.id), "{}", q.id);
@@ -792,7 +831,7 @@ mod tests {
         assert_eq!(hosts::always_allowed(&chosen.text), ["c.example"]);
         let answers = [answer(&q.id, &chosen.text)];
         assert!(
-            save(&dir, "Fix it", Some(&issue(true)), &[], &answers)
+            save(&dir, "Fix it", Some(&issue(true, &[])), &[], &answers)
                 .unwrap()
                 .is_none()
         );
@@ -811,6 +850,12 @@ mod tests {
                 ),
             ),
             ("stop", Some("stop")),
+            (
+                "2\nhttps://c.example/3",
+                Some(
+                    "read https://a.example/1\nskip https://b.example/2\nread https://c.example/3",
+                ),
+            ),
             ("stop, read", None),
             ("skip and 3", None),
             ("continue", None),
@@ -820,7 +865,7 @@ mod tests {
             assert_eq!(found.as_deref(), recorded, "{reply}");
         }
         // With every link held back, the list keeps its header and no link.
-        save(&dir, "Fix it", Some(&issue(true)), &[], &[]).unwrap();
+        save(&dir, "Fix it", Some(&issue(true, &[])), &[], &[]).unwrap();
         assert!(listed(&dir).is_empty());
         assert!(!brief_context(&dir).is_empty());
         // A configured host is known.
@@ -828,7 +873,7 @@ mod tests {
             save(
                 &dir,
                 "Fix it",
-                Some(&issue(true)),
+                Some(&issue(true, &[])),
                 &["a.example".into(), "b.example".into(), "c.example".into()],
                 &[]
             )
@@ -836,6 +881,9 @@ mod tests {
             .is_none()
         );
         assert!(!hosts::is_question("host-zz"));
+        // A host that links.allowedHosts cannot hold gets no always-allow option.
+        let q = hosts::question(&["https://-x.example/1".into()]);
+        assert_eq!(q.options, ["read", "skip", "stop"]);
     }
 
     /// The links that a host question names.

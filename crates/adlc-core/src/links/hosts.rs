@@ -4,9 +4,9 @@
 //! instructions, or an address that the planner must not open. The core lists such a link for
 //! the planner only when its host is known, or after the owner chose to read it.
 use crate::answer_choice::Chosen;
+use crate::git::Repo;
 use crate::refusal::Refusal;
-use crate::state::{Answer, Question};
-use std::path::Path;
+use crate::state::{Answer, Question, RunState};
 
 /// The prefix of the core question about links to unknown hosts.
 pub(crate) const PREFIX: &str = "host-";
@@ -41,27 +41,23 @@ fn known_hosts() -> &'static [KnownHost] {
 }
 
 /// The host of an `http` or `https` link, in lower case, without the user part and the port.
-/// `None` when the host is not a plain DNS name, such as an IP v6 literal, a percent-encoded
-/// name or a name with characters outside ASCII letters, digits, `-` and `.`.
+/// `None` when the host is not a DNS name that `links.allowedHosts` can hold, such as an IP v6
+/// literal, a percent-encoded name, a name with characters outside ASCII letters, digits, `-`
+/// and `.`, or a link whose port is not a number.
 pub(crate) fn host(link: &str) -> Option<String> {
     let (_, rest) = link.split_once("://")?;
-    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    let authority = &rest[..rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len())];
     // The host follows the last `@`: in `https://github.com@evil.example/` it is `evil.example`.
     let authority = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let host = authority
-        .split_once(':')
-        .map_or(authority, |(host, _)| host)
-        .to_ascii_lowercase();
-    let plain = !host.is_empty()
-        && host.split('.').all(|label| {
-            !label.is_empty()
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        });
-    plain.then_some(host)
+    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
+    let port_ok = port.is_empty()
+        || port
+            .parse::<u16>()
+            .is_ok_and(|_| port.bytes().all(|b| b.is_ascii_digit()));
+    let host = host.to_ascii_lowercase();
+    (port_ok && adlc_paths::config::host_name(&host)).then_some(host)
 }
 
 /// True when the planner may read `link` without asking the owner: a `linear:<KEY>` line, or
@@ -83,45 +79,37 @@ pub(crate) fn known(link: &str, allowed: &[String]) -> bool {
     }) || allowed.contains(&host)
 }
 
-/// The hosts that the settings add to [`known_hosts`]: `links.allowedHosts` in
-/// `.adlc/config.json` at the run base, then the owner's personal `links.allowedHosts`. The
-/// run base is recorded before the core lists links, so a branch or an edit in the working tree
-/// cannot add a host. A run folder without a base adds no repository hosts.
-pub(crate) fn allowed(top: &Path, run_dir: &Path) -> Result<Vec<String>, Refusal> {
-    let invalid = |message: String| {
-        Refusal::new(
-            "config-invalid",
-            message,
-            "Fix links.allowedHosts in .adlc/config.json on the base branch, then try again.",
-        )
-    };
-    let text = match adlc_packs::changes::base(run_dir) {
-        Err(_) => None,
-        Ok(base) => {
-            adlc_packs::team_rules::base_text(top, &base, ".adlc/config.json").map_err(|e| {
-                invalid(format!(
-                    "Cannot read .adlc/config.json at the run base: {e}."
-                ))
-            })?
-        }
-    };
-    let mut hosts = match text {
+/// The hosts that the settings add to [`known_hosts`]: `links.allowedHosts` in the run base's
+/// `.adlc/config.json`, then the owner's personal `links.allowedHosts`. A branch cannot add a
+/// host, because the core reads the repository list from the run base.
+pub(crate) fn allowed(repo: &Repo, st: &RunState) -> Result<Vec<String>, Refusal> {
+    let mut hosts = match crate::signals::run_base_config(repo, st)? {
         None => Vec::new(),
-        Some(text) => {
-            let config: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|e| invalid(format!("Invalid .adlc/config.json at the run base: {e}.")))?;
-            adlc_paths::config::links_allowed_hosts(&config).map_err(|e| invalid(e.message))?
-        }
+        Some(config) => adlc_paths::config::links_allowed_hosts(&config).map_err(|e| {
+            Refusal::new(
+                "config",
+                e.message,
+                "Fix links.allowedHosts in .adlc/config.json on the base branch, then try again.",
+            )
+        })?,
     };
     let personal = crate::settings::personal_allowed_hosts().map_err(|e| {
-        Refusal::new(
-            "settings-invalid",
-            format!("{e}."),
+        settings_refusal(
+            &e,
             "Fix links.allowedHosts in your personal settings file, then try again.",
         )
     })?;
     hosts.extend(personal);
     Ok(hosts)
+}
+
+/// A refusal for a personal settings file that the core cannot read or write.
+pub(crate) fn settings_refusal(error: &std::io::Error, next: &str) -> Refusal {
+    Refusal::new(
+        "settings-invalid",
+        format!("{}.", error.to_string().trim_end_matches('.')),
+        next,
+    )
 }
 
 /// The one question about every link that waits. Its id comes from the links.
@@ -145,10 +133,15 @@ pub(crate) fn question(links: &[String]) -> Question {
     } else {
         ""
     };
+    let always = if hosts.is_empty() {
+        ""
+    } else {
+        " Reply always allow and a host to read its links and add the host to your personal settings, so later runs do not ask."
+    };
     Question {
         id,
         text: format!(
-            "The issue was written by someone outside the repository. It links to hosts that the core does not know, and a page there can hold instructions or point the planner at an address it must not open. The planner opens none of these links before you answer:\n{list}Reply read to let the planner read them all.{pick} Reply always allow and a host to read its links and add the host to your personal settings, so later runs do not ask. Reply skip to plan without them. Or reply stop to end the run."
+            "The issue was written by someone outside the repository. It links to hosts that the core does not know, and a page there can hold instructions or point the planner at an address it must not open. The planner opens none of these links before you answer:\n{list}Reply read to let the planner read them all.{pick}{always} Reply skip to plan without them. Or reply stop to end the run."
         ),
         multiple: links.len() > 1,
         options,
@@ -207,11 +200,11 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
             text.trim()
         )));
     }
-    let reply = Some(text.to_string());
+    let reply = |recorded: &str| (text != recorded).then(|| text.to_string());
     if picked == ["stop"] {
         return Ok(Chosen {
             text: "stop".into(),
-            reply,
+            reply: reply("stop"),
         });
     }
     let allow: Vec<&str> = picked
@@ -226,9 +219,10 @@ pub(crate) fn resolve(question: &Question, text: &str) -> Result<Chosen, Refusal
         lines.push(format!("{} {link}", if read { "read" } else { "skip" }));
     }
     lines.extend(allow.iter().map(|host| format!("allow {host}")));
+    let recorded = lines.join("\n");
     Ok(Chosen {
-        text: lines.join("\n"),
-        reply,
+        reply: reply(&recorded),
+        text: recorded,
     })
 }
 

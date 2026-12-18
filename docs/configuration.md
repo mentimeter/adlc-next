@@ -327,7 +327,9 @@ record, not a setting, so `adlc-next settings` does not list it. Change it with 
 
 The file can also hold `links.allowedHosts`: the link hosts that you chose to always allow, for example
 `{"links": {"allowedHosts": ["docs.example.com"]}}`. It is a record, not a setting, so `adlc-next settings` does not
-list it. The core adds a host when you reply `always allow <host>` to a link host question. Remove a host by hand. See
+list it.
+
+The core adds a host when you reply `always allow <host>` to a link host question. Remove a host by hand. See
 [links in outside text](contract.md#links-in-outside-text).
 
 ## Environment variables

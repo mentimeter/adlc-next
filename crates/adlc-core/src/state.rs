@@ -259,6 +259,10 @@ pub struct NamedIssue {
     /// core does not know wait for the owner (contract 7.2, linked material).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside: bool,
+    /// The links in the issue's comments from inside the repository, kept only when the body is
+    /// from outside. They never wait, also when the outside body holds them too.
+    #[serde(rename = "insideLinks", default, skip_serializing_if = "Vec::is_empty")]
+    pub inside_links: Vec<String>,
 }
 
 impl NamedIssue {

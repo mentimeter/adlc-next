@@ -645,46 +645,80 @@ esac
     }
 
     /// A link that only an outside issue body holds asks the owner before any planner runs,
-    /// unless its host is known. The owner's own request and a member's body never ask.
+    /// unless its host is known. The owner's own request, a member's body and a member's
+    /// comment never ask. The owner's answer decides what the planner reads.
     #[test]
     fn an_outside_issue_link_to_an_unknown_host_asks_the_owner_first() {
-        const PACKAGE: &str = "https://www.npmjs.com/package/left-pad";
         const ISSUE: &str = "Do example/widgets#17.";
-        // (body author association, body link, request, where config allows the host, asks)
-        for (association, link, request, allowed_in, asks) in [
+        const PACKAGE: &str = "https://www.npmjs.com/package/left-pad";
+        const REQUEST_LINK: &str =
+            "Do example/widgets#17. See https://www.npmjs.com/package/left-pad";
+        // (body author association, body link, request, member comment link, where the config
+        // allows the host, owner answer, listed after the answer). No answer means that the core
+        // does not ask.
+        for (association, link, request, comment, allowed_in, answer, listed_after) in [
             (
                 "NONE",
                 "https://developer.mozilla.org/en-US/docs/Web",
                 ISSUE,
+                None,
                 "",
-                false,
+                None,
+                true,
             ),
-            ("NONE", PACKAGE, ISSUE, "", true),
-            (
-                "NONE",
-                PACKAGE,
-                "Do example/widgets#17. See https://www.npmjs.com/package/left-pad",
-                "",
-                false,
-            ),
-            ("MEMBER", PACKAGE, ISSUE, "", false),
+            ("NONE", PACKAGE, ISSUE, None, "", Some("read"), true),
+            ("NONE", PACKAGE, REQUEST_LINK, None, "", None, true),
+            ("MEMBER", PACKAGE, ISSUE, None, "", None, true),
+            ("NONE", PACKAGE, ISSUE, Some(PACKAGE), "", None, true),
             (
                 "NONE",
                 "https://github.com@evil.example/steer",
                 ISSUE,
+                None,
                 "",
+                Some("skip"),
+                false,
+            ),
+            (
+                "NONE",
+                "https://docs.example.test/guide",
+                ISSUE,
+                None,
+                "",
+                Some("always allow docs.example.test"),
                 true,
             ),
+            ("NONE", PACKAGE, ISSUE, None, "", Some("stop"), false),
             // Only the run base's config counts: an edit in the working tree adds no host.
-            ("NONE", PACKAGE, ISSUE, "working tree", true),
-            ("NONE", PACKAGE, ISSUE, "run base", false),
+            (
+                "NONE",
+                PACKAGE,
+                ISSUE,
+                None,
+                "working tree",
+                Some("skip"),
+                false,
+            ),
+            ("NONE", PACKAGE, ISSUE, None, "run base", None, true),
         ] {
-            let mut fx = Fixture::new(None, false);
+            // Its own personal settings file, so "always allow" leaves the shared one alone.
+            let settings = Repo::outside("named-issue-settings");
+            let settings_file = settings.0.join("settings.json");
+            fs::write(&settings_file, r#"{"pullRequest":{"hold":true}}"#).unwrap();
+            let mut fx = Fixture::with_env(None, false, "planning", |env| {
+                env.push(("ADLC_NEXT_SETTINGS", settings_file.to_str().unwrap().into()));
+            });
             let mut response: Value =
                 serde_json::from_slice(&fs::read(&fx.response).unwrap()).unwrap();
             response["body"] = json!(format!("See {link} for the steps."));
             response["author_association"] = json!(association);
             fs::write(&fx.response, response.to_string()).unwrap();
+            if let Some(comment) = comment {
+                let mut comments: Value =
+                    serde_json::from_slice(&fs::read(&fx.comments).unwrap()).unwrap();
+                comments[0]["body"] = json!(format!("Agreed, {comment} is the one."));
+                fs::write(&fx.comments, comments.to_string()).unwrap();
+            }
             if !allowed_in.is_empty() {
                 let path = fx.repo.0.join(".adlc/config.json");
                 let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
@@ -695,37 +729,52 @@ esac
                 }
             }
             let reply = fx.ask("start", request);
-            let row = format!("{association} {link} {request} {allowed_in}");
+            let row = format!("{association} {link} {request} {comment:?} {allowed_in} {answer:?}");
             let run = reply["run"].as_str().unwrap().to_owned();
-            let list = fx
-                .repo
-                .0
-                .join(".git/adlc-next/runs")
-                .join(&run)
-                .join("links.txt");
-            let listed = || fs::read_to_string(&list).unwrap();
-            if !asks {
+            let dir = fx.repo.0.join(".git/adlc-next/runs").join(&run);
+            let listed = || {
+                fs::read_to_string(dir.join("links.txt"))
+                    .unwrap()
+                    .ends_with(&format!("\n{link}\n"))
+            };
+            let Some(answer) = answer else {
                 assert_eq!(reply["waitingFor"], "agent", "{row}: {reply}");
                 assert!(reply["questions"].is_null(), "{row}: {reply}");
-                assert!(listed().ends_with(&format!("\n{link}\n")), "{row}");
+                assert!(listed(), "{row}");
                 continue;
-            }
+            };
             assert_eq!(reply["waitingFor"], "owner", "{row}: {reply}");
             assert!(reply["dispatch"].is_null(), "{row}: {reply}");
-            assert!(!listed().contains(&format!("\n{link}\n")), "{row}");
+            assert!(!listed(), "{row}");
             let question = &reply["questions"][0];
             let id = question["id"].as_str().unwrap().to_owned();
             assert!(id.starts_with("host-"), "{row}: {reply}");
             assert!(question["text"].as_str().unwrap().contains(link), "{row}");
-            assert_eq!(question["options"][0], "read", "{row}");
+            assert!(
+                reply["instruction"].as_str().unwrap().contains(&id),
+                "{row}: {reply}"
+            );
             let answered = fx.serve
                 .ask(
-                    &json!({"id":"answer","session":"named-issue","op":"answer","question":id,"text":"read"}).to_string(),
+                    &json!({"id":"answer","session":"named-issue","op":"answer","question":id,"text":answer}).to_string(),
                     Duration::from_secs(30),
                 )
                 .unwrap();
+            assert_eq!(listed(), listed_after, "{row}");
+            let state: Value =
+                serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
+            if answer == "stop" {
+                assert_eq!(state["status"], "stopped", "{row}: {answered}");
+                continue;
+            }
             assert_eq!(answered["waitingFor"], "agent", "{row}: {answered}");
-            assert!(listed().ends_with(&format!("\n{link}\n")), "{row}");
+            assert_eq!(answered["dispatch"]["role"], "planner", "{row}: {answered}");
+            let personal: Value =
+                serde_json::from_slice(&fs::read(&settings_file).unwrap()).unwrap();
+            let remembered = answer
+                .strip_prefix("always allow ")
+                .map_or(Value::Null, |host| json!([host]));
+            assert_eq!(personal["links"]["allowedHosts"], remembered, "{row}");
         }
     }
 

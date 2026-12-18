@@ -1179,7 +1179,7 @@ impl Engine {
             }
             // Eval runs stay hermetic: they list no links, so no link rule applies.
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
-                Self::save_links(&mut st, &repo.top, &dir)?;
+                Self::save_links(&mut st, repo, &dir)?;
             }
             let base_notice = crate::signals::start(
                 repo,

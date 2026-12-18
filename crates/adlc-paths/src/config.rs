@@ -197,8 +197,9 @@ pub fn links_allowed_hosts(config: &Value) -> Result<Vec<String>, ConfigError> {
     Ok(hosts)
 }
 
-/// A DNS name in lower case: labels of 1 to 63 letters, digits and inner hyphens, joined by dots.
-fn host_name(host: &str) -> bool {
+/// A DNS name in lower case: labels of 1 to 63 letters, digits and inner hyphens, joined by dots,
+/// at most 253 characters. `links.allowedHosts` holds only such names.
+pub fn host_name(host: &str) -> bool {
     host.len() <= 253
         && host.split('.').all(|label| {
             (1..=63).contains(&label.len())

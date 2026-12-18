@@ -205,15 +205,17 @@ pub(crate) fn picks(options: &[String], reply: &str) -> Option<std::collections:
         if after.is_empty() {
             break;
         }
+        // A line break is a separator, though trim_start already removed it.
+        let line_break = rest[..rest.len() - after.len()].contains('\n');
         let after = after
-            .strip_prefix([',', ';', '\n', '&'])
+            .strip_prefix([',', ';', '&'])
             .map(str::trim_start)
             .unwrap_or(after);
         let after = after
             .strip_prefix("and ")
             .or_else(|| after.strip_prefix("AND "))
             .unwrap_or(after);
-        if after.len() == rest.trim_start().len() {
+        if after.len() == rest.trim_start().len() && !line_break {
             return None;
         }
         rest = after.trim_start();
@@ -417,6 +419,7 @@ mod tests {
             ),
             ("2", list(&["TSV"])),
             ("CSV\nTSV", list(&["CSV", "TSV"])),
+            ("TSV\n1", list(&["CSV", "TSV"])),
             ("1, 1", list(&["CSV"])),
             // Not a list of options: the agent's words stand, as on any planner question.
             ("CSV and something else", None),
