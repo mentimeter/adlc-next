@@ -462,13 +462,13 @@ fn read(top: &Path, args: &[&str]) -> Result<std::process::Output, Refusal> {
         .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))
 }
 
-/// Like [`read`], but refuses a failed read and returns the output as text.
 /// [`read_text`] of a read that names its objects by id: inside a request, the request's
 /// object reads answer it ([`adlc_evidence::reuse_object_output`]).
 fn object_read(top: &Path, args: &[&str]) -> Result<Vec<u8>, Refusal> {
     adlc_evidence::reuse_object_output(top, args, || read_text(top, args).map(String::into_bytes))
 }
 
+/// Like [`read`], but refuses a failed read and returns the output as text.
 fn read_text(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     let output = read(top, args)?;
     if !output.status.success() {

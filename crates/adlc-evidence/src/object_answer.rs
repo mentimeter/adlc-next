@@ -6,8 +6,9 @@
 //! `git cat-file --batch`, without a new git process: a blob or commit, the type of an
 //! object, an entry at a path, a tree listing and a peeled tree or commit id. This module
 //! builds git's exact output for those reads. Every read that it does not fully
-//! understand, such as an unusual tree entry mode, a tag, a missing object, a path through
-//! a submodule or a deep recursive listing, gets `None`, and the caller runs git as before.
+//! understand, such as an unusual tree entry mode, a tag to peel or list, a missing object,
+//! a path through a submodule or a deep recursive listing, gets `None`, and the caller runs
+//! git as before.
 use std::path::Path;
 
 /// The most tree objects that one recursive listing reads through the batch. A larger tree
@@ -30,9 +31,18 @@ pub(crate) fn answer(repo: &Path, args: &[&str], width: usize) -> Option<Vec<u8>
     // checkout, the folder that holds `.git`, prints the full paths built here.
     std::fs::symlink_metadata(repo.join(".git")).ok()?;
     let mut read = args;
+    let mut literal = false;
     while let ["-c", "core.quotePath=false", rest @ ..] | ["--literal-pathspecs", rest @ ..] = read
     {
+        literal |= read[0] == "--literal-pathspecs";
         read = rest;
+    }
+    // Without `--literal-pathspecs`, git reads a path with pathspec magic in its own way.
+    if let ["ls-tree", .., "--", path] = read
+        && !literal
+        && (path.starts_with(':') || path.contains(['*', '?', '[', '\\']))
+    {
+        return None;
     }
     let objects = Objects { repo, width };
     match read {
@@ -70,6 +80,14 @@ impl Objects<'_> {
             return None;
         }
         crate::memo::any_object(self.repo, oid)?.ok()
+    }
+
+    /// The type and size of the object with the full id `oid`.
+    fn size(&self, oid: &str) -> Option<(String, usize)> {
+        if oid.len() != self.width || !crate::object_id(oid) {
+            return None;
+        }
+        crate::memo::object_size(self.repo, oid)?.ok()
     }
 
     /// The tree of the commit or tree `oid`, as `git ls-tree` and `<oid>:<path>` peel it.
@@ -122,11 +140,12 @@ impl Objects<'_> {
             Some(oid) => (oid, true),
             None => (spec.strip_suffix("^{commit}")?, false),
         };
-        let (kind, bytes) = self.read(oid)?;
-        let id = match (kind.as_str(), tree) {
-            ("commit", true) => commit_tree(&bytes, self.width)?,
-            ("tree", true) | ("commit", false) => oid.to_string(),
-            _ => return None,
+        // Git checks that the tree of a commit is in the object store and is a tree.
+        let id = if tree {
+            self.tree(oid)?.0
+        } else {
+            let (kind, _) = self.read(oid)?;
+            (kind == "commit").then(|| oid.to_string())?
         };
         Some(format!("{id}\n").into_bytes())
     }
@@ -179,27 +198,19 @@ impl Objects<'_> {
         let (_, tree) = self.tree(oid)?;
         let mut out = Vec::new();
         let mut trees = 1;
-        self.walk(&mut out, &tree, b"", options, long, recursive, &mut trees)?;
-        Some(out)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        &self,
-        out: &mut Vec<u8>,
-        tree: &[u8],
-        prefix: &[u8],
-        options: &[&str],
-        long: bool,
-        recursive: bool,
-        trees: &mut usize,
-    ) -> Option<()> {
-        for entry in entries(tree, self.width)? {
-            let mut path = prefix.to_vec();
+        // The trees still to list, each with its path prefix and its next entries. A stack
+        // instead of recursion keeps a deep tree off the call stack.
+        let mut stack = vec![(Vec::new(), entries(&tree, self.width)?.into_iter())];
+        while let Some((prefix, next)) = stack.last_mut() {
+            let Some(entry) = next.next() else {
+                stack.pop();
+                continue;
+            };
+            let mut path = prefix.clone();
             path.extend_from_slice(&entry.name);
             if recursive && entry.kind == "tree" {
-                *trees += 1;
-                if *trees > MAX_TREES {
+                trees += 1;
+                if trees > MAX_TREES {
                     return None;
                 }
                 let (kind, bytes) = self.read(&entry.oid)?;
@@ -207,12 +218,12 @@ impl Objects<'_> {
                     return None;
                 }
                 path.push(b'/');
-                self.walk(out, &bytes, &path, options, long, recursive, trees)?;
+                stack.push((path, entries(&bytes, self.width)?.into_iter()));
                 continue;
             }
-            self.print(out, &entry, &path, options, long)?;
+            self.print(&mut out, &entry, &path, options, long)?;
         }
-        Some(())
+        Some(out)
     }
 
     /// One line of `git ls-tree -z`: `<mode> <type> <id>[ <size>]\t<path>\0`, or the path
@@ -230,12 +241,14 @@ impl Objects<'_> {
                 format!("{} {} {}", entry.mode, entry.kind, entry.oid).as_bytes(),
             );
             if long {
+                // A size check must not hold a large blob in memory: the batch does not
+                // keep one that it reads only for its size.
                 let size = if entry.kind == "blob" {
-                    let (kind, bytes) = self.read(&entry.oid)?;
+                    let (kind, size) = self.size(&entry.oid)?;
                     if kind != "blob" {
                         return None;
                     }
-                    bytes.len().to_string()
+                    size.to_string()
                 } else {
                     "-".to_string()
                 };
@@ -325,17 +338,21 @@ mod tests {
         std::fs::write(path, text).unwrap();
     }
 
-    /// Each read that the batch answers prints the bytes that git prints.
+    /// Each read that the batch answers prints the bytes that git prints, without a git
+    /// process; every other read runs git. Rows share one fixture.
     #[test]
-    fn batch_answers_match_git_output() {
+    fn batch_answers_match_git_and_unusual_reads_run_git() {
         let repo = Repo::new();
-        let script = "#!/bin/sh\necho synthetic\n";
-        let deep = "synthetic deep bytes\n";
-        put(&repo.0, "tools/run.sh", script);
-        put(&repo.0, "a/b/c/deep.txt", deep);
+        put(&repo.0, "tools/run.sh", "#!/bin/sh\necho synthetic\n");
+        put(&repo.0, "a/b/c/deep.txt", "synthetic deep bytes\n");
         put(&repo.0, "a/b/c d/space name.txt", "synthetic\n");
         put(&repo.0, "a/b.txt", "synthetic b\n");
         put(&repo.0, "empty.txt", "");
+        put(
+            &repo.0,
+            "big.bin",
+            &"x".repeat(crate::batch::KEEP_BYTES + 1),
+        );
         fixtures::git(&repo.0, &["add", "-A"]);
         fixtures::git(&repo.0, &["update-index", "--chmod=+x", "tools/run.sh"]);
         #[cfg(unix)]
@@ -343,17 +360,46 @@ mod tests {
             std::os::unix::fs::symlink("a/b.txt", repo.0.join("link")).unwrap();
             fixtures::git(&repo.0, &["add", "link"]);
         }
+        fixtures::git(&repo.0, &["commit", "-q", "-m", "synthetic first"]);
+        let first = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
+        fixtures::git(&repo.0, &["tag", "-a", "-m", "synthetic", "synthetic-tag"]);
+        let tag = fixtures::git(&repo.0, &["rev-parse", "synthetic-tag"]);
+        // A submodule entry: its commit is in this object store only by chance.
+        let gitlink = format!("160000,{first},sub");
+        fixtures::git(&repo.0, &["update-index", "--add", "--cacheinfo", &gitlink]);
         fixtures::git(&repo.0, &["commit", "-q", "-m", "synthetic tree"]);
         let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
         let tree = fixtures::git(&repo.0, &["rev-parse", "HEAD^{tree}"]);
         let blob = fixtures::git(&repo.0, &["rev-parse", "HEAD:a/b.txt"]);
+        let big = fixtures::git(&repo.0, &["rev-parse", "HEAD:big.bin"]);
+        // A commit whose tree header names a blob.
+        let broken = format!(
+            "tree {blob}\nauthor S <s@example.org> 0 +0000\ncommitter S <s@example.org> 0 +0000\n\nsynthetic\n"
+        );
+        let args = [
+            "hash-object",
+            "--literally",
+            "-t",
+            "commit",
+            "-w",
+            "--stdin",
+        ];
+        let broken = fixtures::git_bytes(&repo.0, &args, broken.as_bytes());
+        let broken = String::from_utf8(broken).unwrap().trim().to_string();
+        let missing = "0".repeat(head.len());
         let spec = |path: &str| format!("{head}:{path}");
-        let rows: Vec<Vec<String>> = [
+        let rows = |rows: Vec<Vec<&str>>| -> Vec<Vec<String>> {
+            rows.into_iter()
+                .map(|row| row.into_iter().map(str::to_string).collect())
+                .collect()
+        };
+        let answered = rows(vec![
             vec!["cat-file", "blob", &blob],
             vec!["cat-file", "blob", &spec("a/b/c/deep.txt")],
             vec!["cat-file", "commit", &head],
             vec!["cat-file", "-t", &head],
             vec!["cat-file", "-t", &spec("a/b")],
+            vec!["cat-file", "-t", &tag],
             vec!["show", &spec("tools/run.sh")],
             vec!["show", &spec("empty.txt")],
             vec!["rev-parse", "--verify", &format!("{head}^{{tree}}")],
@@ -374,41 +420,14 @@ mod tests {
             vec!["ls-tree", "-l", "-z", &head, "--", "a/b/c d/space name.txt"],
             vec!["ls-tree", "-l", "-z", &head, "--", "a/b"],
             vec!["ls-tree", "-l", "-z", &head, "--", "empty.txt"],
+            vec!["ls-tree", "-l", "-z", &head, "--", "big.bin"],
+            vec!["ls-tree", "-l", "-z", &head, "--", "sub"],
             vec!["ls-tree", "-z", "--name-only", &head, "--", "a"],
             vec!["ls-tree", "-l", "-z", &head, "--", "missing/file"],
             vec!["ls-tree", "-z", &head, "--", "a/missing"],
             vec!["--literal-pathspecs", "ls-tree", "-z", &head, "--", "*.txt"],
-        ]
-        .into_iter()
-        .map(|row| row.into_iter().map(str::to_string).collect())
-        .collect();
-        let width = head.len();
-        crate::reuse_object_reads(|| {
-            for row in &rows {
-                let args: Vec<&str> = row.iter().map(String::as_str).collect();
-                let answered = answer(&repo.0, &args, width)
-                    .unwrap_or_else(|| panic!("the batch answers {args:?}"));
-                assert_eq!(
-                    String::from_utf8_lossy(&answered),
-                    String::from_utf8_lossy(&fixtures::git_bytes(&repo.0, &args, &[])),
-                    "{args:?}"
-                );
-            }
-        });
-    }
-
-    /// Reads that the batch does not answer run git, which keeps its own output and errors.
-    #[test]
-    fn unusual_reads_run_git() {
-        let repo = Repo::new();
-        put(&repo.0, "a/b.txt", "synthetic b\n");
-        fixtures::git(&repo.0, &["add", "-A"]);
-        fixtures::git(&repo.0, &["commit", "-q", "-m", "synthetic tree"]);
-        let head = fixtures::git(&repo.0, &["rev-parse", "HEAD"]);
-        let blob = fixtures::git(&repo.0, &["rev-parse", "HEAD:a/b.txt"]);
-        let missing = "0".repeat(head.len());
-        let spec = |path: &str| format!("{head}:{path}");
-        let rows: Vec<Vec<String>> = [
+        ]);
+        let unusual = rows(vec![
             // The wrong type, a missing object and a missing path are git's errors.
             vec!["cat-file", "commit", &blob],
             vec!["cat-file", "blob", &missing],
@@ -416,25 +435,59 @@ mod tests {
             vec!["cat-file", "blob", &spec("a/b.txt/c")],
             vec!["show", &spec("a")],
             vec!["rev-parse", "--verify", &format!("{blob}^{{tree}}")],
+            // Git checks the tree that a commit names.
+            vec!["rev-parse", "--verify", &format!("{broken}^{{tree}}")],
+            vec!["ls-tree", "-z", &broken],
+            // A tag is peeled by git.
+            vec!["cat-file", "commit", &tag],
+            vec!["rev-parse", "--verify", &format!("{tag}^{{commit}}")],
+            vec!["ls-tree", "-z", &tag],
+            // A path through a submodule.
+            vec!["cat-file", "-t", &spec("sub")],
+            vec!["cat-file", "blob", &spec("sub/a/b.txt")],
+            vec!["ls-tree", "-z", &head, "--", "sub/a"],
             // Paths that git reads with its own rules.
             vec!["cat-file", "blob", &spec("./a/b.txt")],
             vec!["ls-tree", "-z", &head, "--", "a/"],
             vec!["ls-tree", "-z", &head, "--", "a/b.txt/c"],
+            vec!["ls-tree", "-z", &head, "--", "*.txt"],
             vec!["ls-tree", "-r", "-z", &head, "--", "a"],
             vec!["ls-tree", "-r", "-l", "-z", &head],
             vec!["ls-tree", "-z", &blob],
-        ]
-        .into_iter()
-        .map(|row| row.into_iter().map(str::to_string).collect())
-        .collect();
+        ]);
         crate::reuse_object_reads(|| {
-            for row in &rows {
+            for row in &answered {
+                let args: Vec<&str> = row.iter().map(String::as_str).collect();
+                let read = || Err(format!("git ran for {args:?}"));
+                let bytes = crate::reuse_object_output(&repo.0, &args, read).unwrap();
+                let expected = fixtures::git_bytes(&repo.0, &args, &[]);
+                assert!(
+                    bytes == expected,
+                    "{args:?}\n{}\n{}",
+                    String::from_utf8_lossy(&bytes),
+                    String::from_utf8_lossy(&expected)
+                );
+            }
+            // A blob read only for its size is not kept.
+            assert!(!crate::memo::object_kept(&repo.0, &big));
+            assert!(crate::memo::object_kept(&repo.0, &blob));
+            for row in &unusual {
                 let args: Vec<&str> = row.iter().map(String::as_str).collect();
                 assert_eq!(answer(&repo.0, &args, head.len()), None, "{args:?}");
             }
+            // A commit is its own ancestor without git, but only a full id of a commit.
+            for (name, ancestor, expected) in [
+                ("full commit id", head.as_str(), true),
+                ("ref name", "HEAD", false),
+                ("blob id", blob.as_str(), false),
+                ("missing id", missing.as_str(), false),
+            ] {
+                let answer =
+                    crate::reuse_ancestry(&repo.0, ancestor, ancestor, || Ok::<_, ()>(false));
+                assert_eq!(answer, Ok(expected), "{name}");
+            }
         });
         // A folder below the top prints paths relative to itself, so git lists it.
-        std::fs::create_dir_all(repo.0.join("a")).unwrap();
         crate::reuse_object_reads(|| {
             let args = ["ls-tree", "-r", "-z", head.as_str()];
             assert_eq!(answer(&repo.0.join("a"), &args, head.len()), None);

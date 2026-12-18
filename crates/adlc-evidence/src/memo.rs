@@ -287,6 +287,22 @@ pub(crate) fn any_object(
     from_batch(repo, oid, |batch| batch.read_any(oid))?.transpose()
 }
 
+/// The type and size of the object `oid` in `repo`, through the request's object batch,
+/// with the same `None` cases as [`any_object`]. A large object is not kept.
+pub(crate) fn object_size(repo: &Path, oid: &str) -> Option<Result<(String, usize), crate::Error>> {
+    from_batch(repo, oid, |batch| batch.size(oid))?.transpose()
+}
+
+/// Whether the request's object batch keeps the bytes of `oid` in `repo`.
+#[cfg(test)]
+pub(crate) fn object_kept(repo: &Path, oid: &str) -> bool {
+    MEMO.with_borrow(|memo| {
+        memo.objects
+            .get(repo)
+            .is_some_and(|objects| objects.borrow().contains_key(oid))
+    })
+}
+
 pub(crate) fn message(repo: &Path, oid: &str) -> Option<Result<Option<Vec<u8>>, crate::Error>> {
     let message = from_batch(repo, oid, |batch| batch.message(oid))?;
     Some(message.and_then(|message| match message {
