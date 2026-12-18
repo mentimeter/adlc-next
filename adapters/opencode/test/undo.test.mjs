@@ -194,7 +194,7 @@ test("plugin copies share pending undo, and only snapshot guards can defer it", 
   assert.equal(second.pending(), false);
 });
 
-test("an undo during an existing-work answer follows the admitted run", async t => {
+test("an undo during an retroactive answer follows the admitted run", async t => {
   const fake = fakeContext(process.cwd()), requests = [];
   fake.ctx.session.context = async () => [{ type: "user", id: "start" }, { type: "assistant", id: "m-1" }];
   let child, readyAnswer;
@@ -209,7 +209,7 @@ test("an undo during an existing-work answer follows the admitted run", async t 
       if (request.op === "answer") readyAnswer(request);
       else {
         const reply = { id: request.id, ok: true, decision: "allow" };
-        if (request.op === "start") reply.questions = [{ id: "existing-work-choice-example" }];
+        if (request.op === "start") reply.questions = [{ id: "retroactive-choice-example" }];
         child.stdout.write(`${JSON.stringify(reply)}\n`);
       }
       done();
@@ -222,7 +222,7 @@ test("an undo during an existing-work answer follows the admitted run", async t 
   const cleanup = await (await loadPlugin()).setup(fake.ctx);
   try {
     await fake.drive({ args: { action: "start", request: "Synthetic request" } });
-    const answer = fake.drive({ args: { action: "answer", question: "existing-work-choice-example", text: "These commits" } });
+    const answer = fake.drive({ args: { action: "answer", question: "retroactive-choice-example", text: "These commits" } });
     const request = await answering;
     await fake.drive({ kind: "event", event: { type: "session.revert.staged", created: Date.now() + 1,
       data: { sessionID: "s-1", revert: { messageID: "start" } } } });

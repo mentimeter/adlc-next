@@ -1,5 +1,5 @@
 //! The judge through a harness dispatch, for the signal judge at `start` and `done` and for the
-//! existing-work relation at `start` (contract 5).
+//! retroactive relation at `start` (contract 5).
 //!
 //! The core writes the typed question to a packet file and refuses the call with a `judge`
 //! dispatch. The agent runs the subagent and repeats the call with the reply text. The core

@@ -1,6 +1,6 @@
-//! The GitHub approval of existing work (contract §10, "GitHub approval of existing
+//! The GitHub approval of a retroactive run (contract §10, "GitHub approval of existing
 //! work"). A plan approval with `Adlc-Approver: github` counts only when the trusted base
-//! allows it, `planApproval.existing-work` is the plan's only approval gate, and the host
+//! allows it, `planApproval.retroactive` is the plan's only approval gate, and the host
 //! confirms each approver that the run recorded. Any doubt fails closed.
 use crate::{Comments, bots::HOST_NEXT, git};
 use adlc_evidence::{Change, Error};
@@ -67,7 +67,7 @@ pub(crate) struct Host<'a> {
     pub(crate) pr: u64,
 }
 
-/// Why a GitHub approval of existing work does not count, or `Ok` when it counts.
+/// Why a GitHub approval of a retroactive run does not count, or `Ok` when it counts.
 /// `change` names the run and the trusted base; `approval_gates` are the plan's approval
 /// gates; `changed` the paths that the pull request changes.
 pub(crate) fn check(
@@ -79,15 +79,13 @@ pub(crate) fn check(
     changed: &[String],
     host: &Host<'_>,
 ) -> Result<(), String> {
-    if approval_gates != [adlc_signals::gates::EXISTING_WORK] {
-        return Err(
-            "the plan has other plan-approval gates than planApproval.existing-work".into(),
-        );
+    if approval_gates != [adlc_signals::gates::RETROACTIVE] {
+        return Err("the plan has other plan-approval gates than planApproval.retroactive".into());
     }
     if !adlc_signals::gates::github_approval(table, changed) {
-        return Err("the trusted base keeps planApproval.existing-work with a person".into());
+        return Err("the trusted base keeps planApproval.retroactive with a person".into());
     }
-    let work = &ticket["existingWork"];
+    let work = &ticket["retroactive"];
     let owner = &work["owner"];
     if owner["kind"] != "pr-approvers" {
         return Err("the run recorded no approvers of the head".into());

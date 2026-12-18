@@ -12,7 +12,7 @@ fn gaps_covered(gaps: &str, appendix: &str) -> Covered {
     approval::covered_ticket(
         &spec::parse(&text).unwrap(),
         &serde_json::json!({
-            "decisions":[], "existingWork":{"base":"a".repeat(40), "head":"b".repeat(40),
+            "decisions":[], "retroactive":{"base":"a".repeat(40), "head":"b".repeat(40),
             "patchId":"c".repeat(40), "owner":{"kind":"runner", "reason":"no-token"},
             "intent":{"source":"commits"}}
         }),
@@ -136,7 +136,7 @@ fn hash_is_pinned() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
-        existing_work: None,
+        retroactive: None,
         tests: None,
         retractions: Vec::new(),
     };
@@ -380,7 +380,7 @@ fn approval_digest_vectors_contract() {
             changed_tests: None,
             outside_states: None,
             decisions: vec![("D1".into(), "CSV".into())],
-            existing_work: None,
+            retroactive: None,
             tests: base.tests,
             retractions: Vec::new(),
         };
@@ -410,7 +410,7 @@ fn approval_evidence_vectors_contract() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
-        existing_work: None,
+        retroactive: None,
         tests: Some(Tests {
             required: true,
             skip_reason: None,

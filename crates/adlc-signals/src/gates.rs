@@ -22,14 +22,14 @@ pub const OBSOLETE_GATES: &[&str] = &["refreeze"];
 /// The low-risk gates: `standard` and `autonomous` let the rules settle them.
 const LOW_RISK: &[&str] = &["questions", "planApproval.unclear-request", "handover"];
 
-/// The plan-approval gate of existing work. A GitHub approval of the head can also settle
+/// The plan-approval gate of a retroactive run. A GitHub approval of the head can also settle
 /// it (see [`github_approval`]).
-pub const EXISTING_WORK: &str = "planApproval.existing-work";
+pub const RETROACTIVE: &str = "planApproval.retroactive";
 
 /// The risky gates: only `autonomous` lets a run settle them, and only with a person's grant.
 const RISKY: &[&str] = &[
     "planApproval.existing-test-change",
-    EXISTING_WORK,
+    RETROACTIVE,
     "planApproval.sensitive-code",
     "waiverNotBuilt",
 ];
@@ -578,8 +578,8 @@ pub fn approval_gates<'a>(signals: impl IntoIterator<Item = &'a crate::SignalId>
     gates
 }
 
-/// Whether a GitHub approval of the head may settle [`EXISTING_WORK`] for a change to
-/// `changed` (contract §12, "GitHub approval of existing work"). `table` is the base's
+/// Whether a GitHub approval of the head may settle [`RETROACTIVE`] for a change to
+/// `changed` (contract §12, "GitHub approval of a retroactive run"). `table` is the base's
 /// effective table, `None` without a `humanGates` section. It is on by default. It is off
 /// when a file names the gate `person`, when `max` keeps the gate at `person` (`strict` or
 /// `standard`), or when a `paths` entry caps the gate at `person` for a changed path.
@@ -588,7 +588,7 @@ pub fn github_approval(table: Option<&Effective>, changed: &[String]) -> bool {
         return true;
     };
     let named_person = table.gates.iter().any(|row| {
-        row.gate == EXISTING_WORK && row.value == GateValue::Person && row.source != Origin::Default
+        row.gate == RETROACTIVE && row.value == GateValue::Person && row.source != Origin::Default
     });
     let capped = table.paths.iter().any(|rule| {
         rule.gate == GateValue::Person
@@ -598,7 +598,7 @@ pub fn github_approval(table: Option<&Effective>, changed: &[String]) -> bool {
                     .any(|pattern| adlc_paths::glob::matches(pattern, path))
             })
     });
-    let kept = cap(table.max, EXISTING_WORK) == GateValue::Person;
+    let kept = cap(table.max, RETROACTIVE) == GateValue::Person;
     !named_person && !kept && !capped
 }
 

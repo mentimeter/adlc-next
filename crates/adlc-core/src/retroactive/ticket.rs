@@ -1,4 +1,4 @@
-//! Existing-work fields use the same digest-checked write and seal as other run fields.
+//! Retroactive fields use the same digest-checked write and seal as other run fields.
 use crate::{refusal::Refusal, state, steps::CheckCtx};
 use serde_json::{Value, json};
 
@@ -10,7 +10,7 @@ pub fn for_ticket(work: &Value) -> Value {
 pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     let repo = crate::git::discover(ctx.top)?;
     let st = state::load(&repo.common_dir, ctx.run)?;
-    let Some(work) = &st.existing_work else {
+    let Some(work) = &st.retroactive else {
         return Ok(());
     };
     let path = ctx
@@ -34,7 +34,7 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     let mut baseline = adlc_packs::test_record::core_run_fields(ctx.state_dir)
         .map_err(error)?
         .unwrap_or(json!({}));
-    baseline["existingWork"] = for_ticket(work);
+    baseline["retroactive"] = for_ticket(work);
     let expected = adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
     let steps: Vec<_> = signals
         .derived
@@ -78,25 +78,25 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `D1` is reserved for the intent answer of an existing-work run, so a planner question may not
+/// `D1` is reserved for the intent answer of a retroactive run, so a planner question may not
 /// take it. Runs the reserved-id rule for a plan step.
 pub(crate) fn check_reserved_questions(ctx: &CheckCtx) -> Result<(), Refusal> {
-    let is_existing_work = std::fs::read(ctx.state_dir.join("state.json"))
+    let is_retroactive = std::fs::read(ctx.state_dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .is_some_and(|state| state.get("existingWork").is_some_and(|w| !w.is_null()));
-    reserved_question_ids(ctx.top, ctx.folder, is_existing_work, ctx.answers)
+        .is_some_and(|state| state.get("retroactive").is_some_and(|w| !w.is_null()));
+    reserved_question_ids(ctx.top, ctx.folder, is_retroactive, ctx.answers)
 }
 
-/// Refuses a `questions.json` entry with id `D1` in an existing-work run. The refusal names the
+/// Refuses a `questions.json` entry with id `D1` in a retroactive run. The refusal names the
 /// lowest planner id from `D2` that the run does not use yet.
 pub(crate) fn reserved_question_ids(
     top: &std::path::Path,
     folder: &str,
-    is_existing_work: bool,
+    is_retroactive: bool,
     answers: &[state::Answer],
 ) -> Result<(), Refusal> {
-    if !is_existing_work {
+    if !is_retroactive {
         return Ok(());
     }
     let listed: Option<Value> =

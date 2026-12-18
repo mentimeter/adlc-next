@@ -1,4 +1,4 @@
-//! Read a whole-request GitHub pull request link for existing work.
+//! Read a whole-request GitHub pull request link for a retroactive run.
 use std::{path::Path, time::Instant};
 
 #[derive(Debug, PartialEq, Eq)]

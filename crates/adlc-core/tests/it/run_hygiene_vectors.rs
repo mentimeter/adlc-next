@@ -317,10 +317,10 @@ fn spec_readability_vectors_run_at_planning_stages() {
             _ => "Keep exported rows readable.",
         };
         let mut spec = support::planning::SPEC.replace(original, case.str("intent"));
-        if case.get("existingWork") == true {
+        if case.get("retroactive") == true {
             let path = dir.join("ticket.json");
             let mut ticket: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            ticket["existingWork"] = json!({
+            ticket["retroactive"] = json!({
                 "base":"a".repeat(40), "baseRef":"refs/remotes/origin/HEAD",
                 "head":"b".repeat(40), "patchId":"c".repeat(40), "commitCount":1,
                 "commits":[], "owner":{"kind":"runner", "reason":"no-token",

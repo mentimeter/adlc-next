@@ -466,7 +466,7 @@ impl Drop for Serve {
 #[derive(Default)]
 pub struct HarnessJudge {
     answers: std::collections::VecDeque<Option<Value>>,
-    /// The relation reply for existing work.
+    /// The relation reply for a retroactive run.
     pub relation: Option<String>,
     /// The text of each packet that the core dispatched, in order.
     pub packets: Vec<String>,

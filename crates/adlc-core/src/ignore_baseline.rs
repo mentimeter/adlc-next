@@ -505,8 +505,8 @@ mod tests {
             &repo3,
             "start",
             (
-                crate::existing_work::entry::DIRTY_NEXT,
-                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                crate::retroactive::entry::DIRTY_NEXT,
+                crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
             ),
         )
         .unwrap();
@@ -575,8 +575,8 @@ mod tests {
             &repo5,
             "start",
             (
-                crate::existing_work::entry::DIRTY_NEXT,
-                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                crate::retroactive::entry::DIRTY_NEXT,
+                crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
             ),
         )
         .unwrap_err();
@@ -597,8 +597,8 @@ mod tests {
             &repo5,
             "start",
             (
-                crate::existing_work::entry::DIRTY_NEXT,
-                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                crate::retroactive::entry::DIRTY_NEXT,
+                crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
             ),
         )
         .unwrap();

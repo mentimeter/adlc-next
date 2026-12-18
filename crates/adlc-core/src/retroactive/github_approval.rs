@@ -1,6 +1,6 @@
-//! The GitHub approval of existing work (contract §6, "Who settles `plan-approval`").
+//! The GitHub approval of a retroactive run (contract §6, "Who settles `plan-approval`").
 //!
-//! When reviewers approved the head of existing work on GitHub, their approval settles the
+//! When reviewers approved the head of a retroactive run on GitHub, their approval settles the
 //! plan approval, unless the base policy keeps it with a person. The statement carries
 //! `Adlc-Actor: policy` and `Adlc-Approver: github`. The gate checks the approvers against
 //! the host again.
@@ -10,13 +10,13 @@ use crate::{
     refusal::Refusal,
     state::{self, RunState, RunStatus},
 };
-use adlc_signals::gates::EXISTING_WORK;
+use adlc_signals::gates::RETROACTIVE;
 use serde_json::{Value, json};
 
 /// The approver of a GitHub approval, as the run log and the `gate-record` name it.
 pub(crate) const APPROVER: &str = "github";
 
-/// Settles the open plan approval of existing work with the reviewers' approval of the
+/// Settles the open plan approval of a retroactive run with the reviewers' approval of the
 /// head on GitHub. Returns whether it did. Real runs only. A failure before the statement
 /// leaves the question for a person; a failure after it keeps the answer.
 pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<bool, Refusal> {
@@ -36,7 +36,7 @@ pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<
     let before = st.clone();
     let at = crate::engine::now_millis();
     let question = format!("approval-{}", &covered.hash()[7..19]);
-    let gates = vec![EXISTING_WORK.to_string()];
+    let gates = vec![RETROACTIVE.to_string()];
     let logged = json!({
         "source": APPROVER,
         "approver": APPROVER,
@@ -59,7 +59,7 @@ pub(crate) fn settle(engine: &Engine, repo: &Repo, st: &mut RunState) -> Result<
             // The decision's log line comes first: a signed statement always has it.
             state::append_log(
                 &state::run_dir(&repo.common_dir, &st.run),
-                &json!({"ts":at,"event":"policy-decision","gate":EXISTING_WORK,"question":question,"answer":"approve","by":"policy","approver":APPROVER}),
+                &json!({"ts":at,"event":"policy-decision","gate":RETROACTIVE,"question":question,"answer":"approve","by":"policy","approver":APPROVER}),
             )
             .map_err(|_| {
                 Refusal::new(
@@ -107,7 +107,7 @@ struct Approving {
 }
 
 fn approving_owner(st: &RunState) -> Option<Approving> {
-    let owner = &st.existing_work.as_ref()?["owner"];
+    let owner = &st.retroactive.as_ref()?["owner"];
     if owner["kind"] != "pr-approvers" || owner["changesRequestedCount"].as_u64().unwrap_or(0) > 0 {
         return None;
     }
@@ -125,7 +125,7 @@ fn approving_owner(st: &RunState) -> Option<Approving> {
 }
 
 /// Whether the run base's policy lets a GitHub approval settle the plan approval of
-/// existing work for the paths that the run changed. Any doubt leaves it with a person.
+/// a retroactive run for the paths that the run changed. Any doubt leaves it with a person.
 fn base_allows(repo: &Repo, st: &RunState) -> bool {
     let Ok(Some(base)) = crate::signals::trusted_run_base(repo, st) else {
         return false;

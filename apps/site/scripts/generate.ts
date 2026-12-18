@@ -487,7 +487,7 @@ export function stepsFor(rules: StepRules, signals: string[]): string[] {
     if (!steps) throw new Error(`${signal} is not a signal in ${STEPS_FILE}. Fix the example in apps/site/scripts/generate.ts.`);
     for (const step of steps) wanted.add(step);
   }
-  if (signals.includes("existing-work")) wanted.delete("test-first");
+  if (signals.includes("retroactive")) wanted.delete("test-first");
   // Like the core, the site shows only the steps that this version builds.
   const built = (step: string) => rules.built.includes(step);
   // A run that wants only checks of the committed change, such as a dependency bump, keeps the minimal path.

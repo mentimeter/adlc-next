@@ -413,7 +413,7 @@ fn repository_conformance_data_read_by_other_crates_uses_full_tests() {
         "conformance/vectors/evidence/scrub.jsonl",
         "conformance/vectors/signing/identity.jsonl",
         "conformance/vectors/review/reviewers.jsonl",
-        "conformance/vectors/existing-work/base-proof.jsonl",
+        "conformance/vectors/retroactive/base-proof.jsonl",
         "conformance/vectors/mutator/substitute.jsonl",
         "conformance/vectors/path-rules/glob.jsonl",
         "conformance/vectors/planning/decision-links.jsonl",

@@ -76,7 +76,7 @@ fn blocked_resume_needs_the_owner_to_confirm_the_current_page() {
         json!({"session":"s-2","request":"Fix an unrelated view"}),
     ));
     assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
-    let prompt = model.one(Call::send_with("confirm", json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume the existing work"})));
+    let prompt = model.one(Call::send_with("confirm", json!({"session":"s-2","kind":"resume-run","params":{"run":run},"reason":"Resume the retroactive run"})));
     assert_eq!(prompt["ok"], true, "{prompt}");
     // A form answer without the forwarded nonce confirms nothing.
     let form = invoke_chat(

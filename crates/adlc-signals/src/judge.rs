@@ -445,7 +445,7 @@ mod tests {
             (SignalId::SensitiveCode, false),
             (SignalId::OwnershipChange, false),
             (SignalId::TrustRootChange, false),
-            (SignalId::ExistingWork, false),
+            (SignalId::Retroactive, false),
             (SignalId::LintIgnore, false),
         ] {
             assert_eq!(harness_may_drop(id), may, "{id:?}");

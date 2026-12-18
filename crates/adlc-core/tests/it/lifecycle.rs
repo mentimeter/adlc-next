@@ -296,7 +296,7 @@ fn start_reports_the_repair_when_it_exposes_dirty_run_files() {
     let repo = Repo::new("start-repair-reveals-work");
     let folder = repo.0.join(".adlc/changes/old");
     std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("spec.md"), "existing work\n").unwrap();
+    std::fs::write(folder.join("spec.md"), "retroactive mode\n").unwrap();
     let old = repo.git(&["rev-parse", "HEAD"]);
     let mut serve = repo.serve("stubs");
     let reply = ask(&mut serve, "start");
@@ -313,7 +313,7 @@ fn start_reports_the_repair_when_it_exposes_dirty_run_files() {
     assert_ne!(repo.git(&["rev-parse", "HEAD"]), old);
     assert_eq!(
         std::fs::read_to_string(folder.join("spec.md")).unwrap(),
-        "existing work\n"
+        "retroactive mode\n"
     );
     let repaired_head = repo.git(&["rev-parse", "HEAD"]);
     drop(serve);

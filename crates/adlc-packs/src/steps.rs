@@ -27,7 +27,7 @@ pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
         .and_then(|base| config::step_budget(top, Some(&base)))
         .unwrap_or(STEP_BUDGET)
 }
-pub struct ExistingWork {
+pub struct Retroactive {
     pub head: String,
     pub intent_source: String,
 }
@@ -52,7 +52,7 @@ pub struct Ctx<'a> {
     /// last passing static-checks tree, falling back to the build tree.
     pub built_tree: Option<String>,
     /// Starting head and intent source from the core's sealed ticket.
-    pub existing_work: Option<ExistingWork>,
+    pub retroactive: Option<Retroactive>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum Verdict {

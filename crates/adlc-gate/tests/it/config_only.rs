@@ -59,7 +59,7 @@ impl Fixture {
             .unwrap()
             .patch_id
             .unwrap();
-        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Update configuration","source":{"kind":"existing-work","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"existing-work","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"existingWork":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":1,"commits":[{"sha":recorded,"subject":"Synthetic change"}],"owner":{"kind":"runner","reason":"no-open-pull-request","head":recorded,"readAt":"2026-11-12T00:00:00Z"},"intent":{"source":"commits"}}});
+        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Update configuration","source":{"kind":"retroactive","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"retroactive","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"retroactive":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":1,"commits":[{"sha":recorded,"subject":"Synthetic change"}],"owner":{"kind":"runner","reason":"no-open-pull-request","head":recorded,"readAt":"2026-11-12T00:00:00Z"},"intent":{"source":"commits"}}});
         adlc_ticket::ticket::from_bytes(&serde_json::to_vec(&ticket).unwrap(), ID).unwrap();
         let spec_path = format!(".adlc/changes/{ID}/spec.md");
         let ticket_path = format!(".adlc/changes/{ID}/ticket.json");
@@ -80,7 +80,7 @@ impl Fixture {
         }
     }
     fn proof_evidence(&self) -> Value {
-        json!({"schema":"adlc.base-proof/1", "base":self.ticket["existingWork"]["base"], "head":self.proof,
+        json!({"schema":"adlc.base-proof/1", "base":self.ticket["retroactive"]["base"], "head":self.proof,
             "command":null, "scope":null, "testPaths":[], "testPathCount":0,
             "runA":null, "runB":null, "runC":null, "kind":"config-only-no-test"})
     }
@@ -134,7 +134,7 @@ impl Fixture {
                     ticket: ID.into(),
                     step: (*step).into(),
                     result: StepResult::Pass,
-                    signals: vec!["behavior-change".into(), "existing-work".into()],
+                    signals: vec!["behavior-change".into(), "retroactive".into()],
                     reviewers: if *step == "review" {
                         vec![Reviewer {
                             id: "spec-diff".into(),
@@ -170,8 +170,8 @@ impl Fixture {
                     .push(self.store_proof(&self.proof_evidence()));
             }
             if matches!(*step, "base-proof" | "certificate") {
-                let mut work = self.ticket["existingWork"].clone();
-                work["schema"] = json!("adlc.existing-work/1");
+                let mut work = self.ticket["retroactive"].clone();
+                work["schema"] = json!("adlc.retroactive/1");
                 let mut evidence = put_evidence(
                     &self.repo.0,
                     ID,
@@ -179,7 +179,7 @@ impl Fixture {
                     &serde_json::to_vec(&work).unwrap(),
                 )
                 .unwrap();
-                evidence.name = "existing-work".into();
+                evidence.name = "retroactive".into();
                 st.predicate.evidence.push(evidence);
             }
             edit(&mut st);
@@ -222,10 +222,10 @@ impl Fixture {
         self.proof = self.head.clone();
     }
     fn bind_recorded(&mut self) {
-        self.ticket["existingWork"]["base"] = json!(self.base);
-        self.ticket["existingWork"]["head"] = json!(self.recorded);
-        self.ticket["existingWork"]["owner"]["head"] = json!(self.recorded);
-        self.ticket["existingWork"]["patchId"] = json!(
+        self.ticket["retroactive"]["base"] = json!(self.base);
+        self.ticket["retroactive"]["head"] = json!(self.recorded);
+        self.ticket["retroactive"]["owner"]["head"] = json!(self.recorded);
+        self.ticket["retroactive"]["patchId"] = json!(
             subject(&self.repo.0, &self.recorded, Some(&self.base))
                 .unwrap()
                 .patch_id
@@ -720,7 +720,7 @@ fn request_tests_cannot_be_hidden_by_canceling_a_prior_deletion() {
     std::fs::create_dir_all(f.repo.0.join("tests")).unwrap();
     f.repo
         .commit("tests/behavior.rs", "#[test] fn existing() {}\n");
-    f.ticket["existingWork"]["intent"]["source"] = json!("request");
+    f.ticket["retroactive"]["intent"]["source"] = json!("request");
     f.bind_recorded();
     f.chain(STEPS, SPEC, true, |_| {});
     f.fail_no_test();

@@ -1,8 +1,8 @@
-//! Existing-work claims are checked against objects, never by running PR code.
+//! Retroactive claims are checked against objects, never by running PR code.
 use crate::{
     checks::matching_subject,
     git,
-    report::{ExistingCommit, ExistingWork, name},
+    report::{ExistingCommit, Retroactive, name},
 };
 use adlc_evidence::{Change, Digest, Error, Secret};
 use serde_json::Value;
@@ -13,9 +13,9 @@ pub(crate) fn check(
     ticket: &Value,
     findings: &mut Vec<String>,
     secret: &Secret,
-) -> Result<Option<ExistingWork>, Error> {
-    let Some(work) = ticket.get("existingWork") else {
-        findings.push("Missing existingWork record for base-proof; restore the approved ticket and restart the run.".into());
+) -> Result<Option<Retroactive>, Error> {
+    let Some(work) = ticket.get("retroactive") else {
+        findings.push("Missing retroactive record for base-proof; restore the approved ticket and restart the run.".into());
         return Ok(None);
     };
     // ticket::find has already validated object ids and the record's shape.
@@ -27,21 +27,21 @@ pub(crate) fn check(
     let original = git::resolve(top, recorded).ok();
     if let Some(original) = &original {
         let Ok(trusted) = git::merge_base(top, &view.base, original) else {
-            findings.push("Existing-work recorded head is outside this pull request's history; restart the run for this pull request.".into());
+            findings.push("The retroactive run's recorded head is outside this pull request's history; restart the run for this pull request.".into());
             return Ok(None);
         };
         if base != trusted {
-            findings.push("Existing-work base differs from the gate's merge-base; restart the run from the trusted base.".into());
+            findings.push("The retroactive run's base differs from the gate's merge-base; restart the run from the trusted base.".into());
         }
         let actual = adlc_evidence::subject(top, original, Some(Change { base, run: id }))?;
         if actual.patch_id.as_deref() != Some(patch) {
-            findings.push("Existing-work recorded head has a different patch id; restart the run for this change.".into());
+            findings.push("The retroactive run's recorded head has a different patch id; restart the run for this change.".into());
         }
         if git::is_ancestor(top, original, &view.head)? && base != merge {
-            findings.push("Existing-work base differs from the gate's merge-base; restart the run from the trusted base.".into());
+            findings.push("The retroactive run's base differs from the gate's merge-base; restart the run from the trusted base.".into());
         }
     } else if git::resolve(top, base).is_err() || !git::is_ancestor(top, base, &merge)? {
-        findings.push("Existing-work base is missing or outside the gate's base history; fetch the base history and restart the run from the trusted base.".into());
+        findings.push("The retroactive run's base is missing or outside the gate's base history; fetch the base history and restart the run from the trusted base.".into());
     }
     // A clean rebase may remove both original objects. The approved record pins
     // the patch id, just as a signed statement does for matching_subject.
@@ -67,7 +67,7 @@ pub(crate) fn check(
         None,
     )?
     else {
-        findings.push("Existing-work recorded head is outside this pull request's history; restart the run for this pull request.".into());
+        findings.push("The retroactive run's recorded head is outside this pull request's history; restart the run for this pull request.".into());
         return Ok(None);
     };
     let history = git::text(
@@ -91,7 +91,7 @@ pub(crate) fn check(
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
-    Ok(Some(ExistingWork {
+    Ok(Some(Retroactive {
         base: merge,
         head,
         commit_count: history.lines().count(),

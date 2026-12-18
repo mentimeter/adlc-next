@@ -212,9 +212,9 @@ fn existing_test_signal() -> Signal {
     }
 }
 
-/// The commit that existing tests are read from: `B` for existing work, else the run's start.
+/// The commit that existing tests are read from: `B` for a retroactive run, else the run's start.
 fn test_base(st: &RunState) -> Option<&str> {
-    st.existing_work
+    st.retroactive
         .as_ref()
         .and_then(|work| work["base"].as_str())
         .or_else(|| {
@@ -289,16 +289,16 @@ fn existing_test_refusal(
 /// The part of an existing-test refusal for a line that holds a focus or skip marker.
 const MARKER_NEXT: &str = " If a match is not a focus or skip marker, reword the line. Otherwise, list the file with a reason under ## Changed tests.";
 
-/// Check the paths the core found before planning (B..H for existing work).
+/// Check the paths the core found before planning (B..H for a retroactive run).
 pub(crate) fn check_planned_existing_tests(ctx: &CheckCtx) -> Result<(), Refusal> {
     if !load(ctx.state_dir)?.is_some_and(|run| {
-        run.signals.contains(SignalId::ExistingWork)
+        run.signals.contains(SignalId::Retroactive)
             || run.signals.contains(SignalId::ExistingTestChange)
     }) {
         return Ok(());
     }
     let st = state::load_from_dir(ctx.state_dir, ctx.run)?;
-    let planned_head = if let Some(work) = &st.existing_work {
+    let planned_head = if let Some(work) = &st.retroactive {
         work["head"].as_str().map(str::to_owned)
     } else {
         head(ctx.top)?
@@ -390,7 +390,7 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
 
 #[derive(Default)]
 struct ChainChecks {
-    existing_work: bool,
+    retroactive: bool,
     tests_required: bool,
     mutation_recorded: bool,
     review_recorded: bool,
@@ -401,7 +401,7 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     let entries = adlc_evidence::checked_chain(top, run).map_err(evidence)?;
     let ids = adlc_evidence::entry_signals(&entries).map_err(evidence)?;
     let mut checks = ChainChecks {
-        existing_work: ids.iter().any(|id| id == "existing-work"),
+        retroactive: ids.iter().any(|id| id == "retroactive"),
         tests_required: ids.iter().any(|id| id == "behavior-change"),
         ..Default::default()
     };
@@ -422,18 +422,18 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
 }
 
 /// Read-only verbs preserve their normal behavior, while still refusing a
-/// dropped existing-work claim before constructing any packet.
-pub(crate) fn check_existing_work(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal> {
+/// dropped retroactive claim before constructing any packet.
+pub(crate) fn check_retroactive(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal> {
     let Some(run) = load(dir)? else {
         return Ok(());
     };
     let chain = chain_checks(top, &st.run)?;
-    if run.signals.contains(SignalId::ExistingWork) != st.existing_work.is_some()
-        || (chain.existing_work && st.existing_work.is_none())
+    if run.signals.contains(SignalId::Retroactive) != st.retroactive.is_some()
+        || (chain.retroactive && st.retroactive.is_none())
     {
         return Err(Refusal::new(
             "signals-state",
-            "The existing-work claim disagrees between state, signals or the checked chain.",
+            "The retroactive claim disagrees between state, signals or the checked chain.",
             restart_next(dir),
         ));
     }
@@ -443,20 +443,20 @@ pub(crate) fn check_existing_work(top: &Path, dir: &Path, st: &RunState) -> Resu
         .get(st.open)
         .is_some_and(|step| step == "base-proof")
     {
-        check_existing_work_ticket(top, dir, st)?;
+        check_retroactive_ticket(top, dir, st)?;
     }
     Ok(())
 }
 
-pub(crate) fn check_existing_work_ticket(
+pub(crate) fn check_retroactive_ticket(
     top: &Path,
     dir: &Path,
     st: &RunState,
 ) -> Result<(), Refusal> {
     let expected = st
-        .existing_work
+        .retroactive
         .as_ref()
-        .map(crate::existing_work::ticket::for_ticket);
+        .map(crate::retroactive::ticket::for_ticket);
     let ticket = adlc_ticket::ticket::load(
         &top.join(format!(".adlc/changes/{}/ticket.json", st.folder())),
         &st.run,
@@ -464,14 +464,14 @@ pub(crate) fn check_existing_work_ticket(
     .map_err(|_| {
         Refusal::new(
             "signals-state",
-            "Cannot read the ticket's existingWork record.",
+            "Cannot read the ticket's retroactive record.",
             restart_next(dir),
         )
     })?;
-    if ticket.get("existingWork") != expected.as_ref() {
+    if ticket.get("retroactive") != expected.as_ref() {
         return Err(Refusal::new(
             "signals-state",
-            "The existingWork record differs between state.json and ticket.json.",
+            "The retroactive record differs between state.json and ticket.json.",
             restart_next(dir),
         ));
     }
@@ -505,12 +505,12 @@ fn verified(
         ));
     }
     let chain = chain_checks(top, &st.run)?;
-    if run.signals.contains(SignalId::ExistingWork) != st.existing_work.is_some()
-        || (chain.existing_work && st.existing_work.is_none())
+    if run.signals.contains(SignalId::Retroactive) != st.retroactive.is_some()
+        || (chain.retroactive && st.retroactive.is_none())
     {
         return Err(Refusal::new(
             "signals-state",
-            "The existing-work claim disagrees between state, signals or the checked chain.",
+            "The retroactive claim disagrees between state, signals or the checked chain.",
             restart_next(dir),
         ));
     }
@@ -564,7 +564,7 @@ pub(crate) fn frozen_base(top: &Path, run: &str, dir: &Path) -> Result<Option<St
     let signals = verified(top, dir, &st, &[])?;
     let base = checked_base(dir, &st, &signals)?;
     let start = match st
-        .existing_work
+        .retroactive
         .as_ref()
         .and_then(|w| w["base"].as_str())
         .map(str::to_string)
@@ -1406,10 +1406,10 @@ pub(crate) fn move_base(
     save(dir, run, st)
 }
 
-/// Saves `run`, derived on `to` by [`rederive_at`], as the signals of an existing-work run whose
+/// Saves `run`, derived on `to` by [`rederive_at`], as the signals of a retroactive run whose
 /// commits the core replayed onto `to`. The recorded base moves to `to` and the starting commit
 /// to `head`, the replay of the recorded head.
-pub(crate) fn move_existing_work_base(
+pub(crate) fn move_retroactive_base(
     top: &Path,
     dir: &Path,
     st: &mut RunState,
@@ -1732,8 +1732,8 @@ fn run_fields(run: &RunSignals, st: &RunState, baseline: Option<&Value>) -> Valu
     if run.judge.as_deref() == Some(UNAVAILABLE_JUDGE) {
         fields["judge"] = json!(UNAVAILABLE_JUDGE);
     }
-    if let Some(work) = &st.existing_work {
-        fields["existingWork"] = crate::existing_work::ticket::for_ticket(work);
+    if let Some(work) = &st.retroactive {
+        fields["retroactive"] = crate::retroactive::ticket::for_ticket(work);
     }
     fields
 }
@@ -1880,8 +1880,8 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
                 .clone(),
         );
     }
-    if st.existing_work.is_some() {
-        ticket["request"]["source"]["kind"] = json!("existing-work");
+    if st.retroactive.is_some() {
+        ticket["request"]["source"]["kind"] = json!("retroactive");
     } else if let Some(issue) = &st.named_issue {
         ticket["request"]["source"] = json!({"kind": "issue", "ref": issue.reference});
         ticket["links"]["issue"] = json!(issue.url);
@@ -1939,10 +1939,10 @@ pub(crate) fn start(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     let text = config(&repo.top).map_err(config_error)?;
     let start_head = head(&repo.top)?;
-    let (base, base_ref) = if let Some(work) = &st.existing_work {
+    let (base, base_ref) = if let Some(work) = &st.retroactive {
         (
             work["base"].as_str().map(str::to_string),
-            Some(crate::existing_work::local::BASE_REF.into()),
+            Some(crate::retroactive::local::BASE_REF.into()),
         )
     } else {
         match start_head.as_deref() {
@@ -1962,9 +1962,9 @@ pub(crate) fn start(
     // A bad `models` section still refuses, as it does for the other roles.
     ModelsConfig::from_config_json(text.as_deref()).map_err(config_error)?;
     let mut signals = SignalSet::default();
-    let branch = if let Some(work) = &st.existing_work {
+    let branch = if let Some(work) = &st.retroactive {
         signals.merge([Signal {
-            id: SignalId::ExistingWork,
+            id: SignalId::Retroactive,
             from: Source::Branch,
             reason: "This branch already has committed work that no run has checked.".into(),
         }]);
@@ -2067,7 +2067,7 @@ pub(crate) fn start(
             "Give the eval request a change that adds a plan step, such as a behavior change, or run it as a real run.",
         ));
     }
-    let stack_parent = match (&st.existing_work, &base, &start_head) {
+    let stack_parent = match (&st.retroactive, &base, &start_head) {
         (None, Some(base), Some(head)) => stack_parent(&repo.top, base, head, &st.run)?,
         _ => None,
     };
@@ -2163,7 +2163,7 @@ const SCOPE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Reads the code facts in a change's scope for the request judgment without a judge (§5,
 /// "`outside-dependency`"). The scope is each path that the request names and that exists, and the changed
-/// files of existing work. A named folder holds its tracked and untracked files that git does not ignore.
+/// files of a retroactive run. A named folder holds its tracked and untracked files that git does not ignore.
 /// Any read failure, a symbolic link or a scope over the limits makes the scope unreadable, so the signal
 /// is added.
 fn scope_facts(top: &Path, request: &str, existing: Option<&Diff>) -> adlc_signals::ScopeFacts {
@@ -3351,12 +3351,12 @@ pub(crate) fn after_with_eval(
         verified.map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
         let expected = adlc_packs::test_record::sealed_ticket_digest(&dir)
             .map_err(|e| Refusal::new("not-ready", e.message, e.next))?;
-        if st.existing_work.is_none()
+        if st.retroactive.is_none()
             && let Some(issue) = &st.named_issue
         {
             baseline["namedIssue"] = json!({"ref": issue.reference, "url": issue.url});
         }
-        if st.existing_work.is_none() {
+        if st.retroactive.is_none() {
             baseline["stackParent"] = json!(run.stack_parent);
         }
         let fields = run_fields(&run, st, Some(&baseline));
@@ -3493,7 +3493,7 @@ pub fn why(dir: &Path, table: &StepTable, id: &str) -> Result<Option<Value>, Ref
         return Ok(Some(json!({
             "ok": true,
             "step": id,
-            "why": "Existing work proves its tests against the base instead of claiming they were written first.",
+            "why": "Retroactive mode proves its tests against the base instead of claiming they were written first.",
             "signals": step_signals(dir, id)?
         })));
     }

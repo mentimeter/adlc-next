@@ -23,7 +23,7 @@ pub(crate) fn merged(repo: &Repo, head: &str) -> Option<Merged> {
     .ok()?;
 
     // `merge-tree` can run a configured merge driver. Leave those checkouts on
-    // the existing-work path rather than executing a program from clone config.
+    // the retroactive path rather than executing a program from clone config.
     let drivers = local::output(
         top,
         &[

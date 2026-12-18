@@ -1532,16 +1532,16 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
     ),
     ("steps.second-opinion-absent-not-run", &[]),
     (
-        "steps.existing-work-behavior",
+        "steps.retroactive-behavior",
         &["correctness", "spec-diff", "tests"],
     ),
-    ("steps.existing-work-no-behavior", &["spec-diff"]),
+    ("steps.retroactive-no-behavior", &["spec-diff"]),
     (
-        "steps.existing-work-sensitive",
+        "steps.retroactive-sensitive",
         &["correctness", "security", "spec-diff", "tests"],
     ),
     (
-        "steps.existing-work-base-proof-unavailable",
+        "steps.retroactive-base-proof-unavailable",
         &["correctness", "spec-diff", "tests"],
     ),
     ("steps.dependency-change-takes-the-minimal-path", &[]),

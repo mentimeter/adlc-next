@@ -1218,7 +1218,7 @@ fn start_on_default_branch_hands_off_new_work_before_clean_check() {
         );
     }
 
-    // No request checks existing work instead of handing off.
+    // No request checks unchecked commits instead of handing off.
     std::fs::remove_file(&settings).unwrap();
     let no_request = serve_with(
         &f.main,
@@ -1699,12 +1699,12 @@ fn pr_link_routing_cases() {
                 reply["questions"].as_array().is_none_or(Vec::is_empty),
                 "{name}: {reply}"
             );
-            let run = reply["run"].as_str().expect("existing work starts");
+            let run = reply["run"].as_str().expect("retroactive run starts");
             let state: Value =
                 serde_json::from_slice(&std::fs::read(runs.join(run).join("state.json")).unwrap())
                     .unwrap();
-            assert_eq!(state["existingWork"]["base"], base, "{state}");
-            assert_eq!(state["existingWork"]["head"], head, "{state}");
+            assert_eq!(state["retroactive"]["base"], base, "{state}");
+            assert_eq!(state["retroactive"]["head"], head, "{state}");
             continue;
         }
         let no_run = !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none();
@@ -1827,12 +1827,12 @@ fn pr_link_routing_cases() {
                     &env,
                 );
                 assert_eq!(started["step"], "plan", "{name}: {started}");
-                let run = started["run"].as_str().expect("existing work starts");
+                let run = started["run"].as_str().expect("retroactive run starts");
                 let state: Value = serde_json::from_slice(
                     &std::fs::read(runs.join(run).join("state.json")).unwrap(),
                 )
                 .unwrap();
-                assert_eq!(state["existingWork"]["head"], head, "{name}: {state}");
+                assert_eq!(state["retroactive"]["head"], head, "{name}: {state}");
                 assert_eq!(
                     std::fs::read_to_string(&log)
                         .unwrap()
@@ -1923,12 +1923,12 @@ fn pr_link_routing_cases() {
                 assert_eq!(recovered["step"], "plan", "{name}: {recovered}");
                 let run = recovered["run"]
                     .as_str()
-                    .expect("the target can start existing work");
+                    .expect("the target can start a retroactive run");
                 let state: Value = serde_json::from_slice(
                     &std::fs::read(runs.join(run).join("state.json")).unwrap(),
                 )
                 .unwrap();
-                assert_eq!(state["existingWork"]["head"], head, "{name}: {state}");
+                assert_eq!(state["retroactive"]["head"], head, "{name}: {state}");
                 assert_eq!(
                     git(&f.main, &["rev-parse", "HEAD"]),
                     original_head,
@@ -2123,12 +2123,12 @@ fn pr_link_routing_cases() {
                             assert_eq!(started["step"], "plan", "{name}: {started}");
                             let run = started["run"]
                                 .as_str()
-                                .expect("closed PR starts as existing work");
+                                .expect("closed PR starts as a retroactive run");
                             let state: Value = serde_json::from_slice(
                                 &std::fs::read(runs.join(run).join("state.json")).unwrap(),
                             )
                             .unwrap();
-                            assert_eq!(state["existingWork"]["head"], head, "{name}: {state}");
+                            assert_eq!(state["retroactive"]["head"], head, "{name}: {state}");
                         }
                     }
                 }

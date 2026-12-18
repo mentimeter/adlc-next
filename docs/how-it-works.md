@@ -104,7 +104,7 @@ Some examples:
 | `trust-root-change` | The change touches CI, agent instructions or other files that control the process. | Plan approval, a second opinion. |
 | `ownership-change` | The change touches CODEOWNERS files. | Plan approval by a person. With no other trust-root file, no second opinion. |
 | `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
-| `existing-work` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
+| `retroactive` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
 | `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
 | `existing-test-change` | The change edits an existing test. | The `tests` reviewer. No plan and no failing test. |
 

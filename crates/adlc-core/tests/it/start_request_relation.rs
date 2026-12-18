@@ -9,7 +9,7 @@ use std::{
 };
 
 const SESSION: &str = "request-owner";
-const QUESTION_PREFIX: &str = "existing-work-choice-";
+const QUESTION_PREFIX: &str = "retroactive-choice-";
 const AMBIGUOUS: &str = "Add a payment retry";
 
 fn question_id(packet: &Value) -> String {
@@ -182,11 +182,11 @@ impl Fixture {
         let run = packet["run"].as_str().expect("run id").to_owned();
         let state = self.state(&run);
         assert_eq!(state["request"], request, "{state}");
-        assert_eq!(state["existingWork"]["base"], self.base, "{state}");
-        assert_eq!(state["existingWork"]["head"], self.head, "{state}");
-        assert_eq!(state["existingWork"]["commitCount"], 1, "{state}");
+        assert_eq!(state["retroactive"]["base"], self.base, "{state}");
+        assert_eq!(state["retroactive"]["head"], self.head, "{state}");
+        assert_eq!(state["retroactive"]["commitCount"], 1, "{state}");
         assert_eq!(
-            state["existingWork"]["intent"]["source"], "request",
+            state["retroactive"]["intent"]["source"], "request",
             "{state}"
         );
         run
@@ -214,7 +214,7 @@ fn relation_packet(reply: &Value, request: &str) -> String {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("existing-work relation"),
+            .contains("retroactive relation"),
         "{reply}"
     );
     let dispatch = &reply["refusal"]["dispatch"];
@@ -252,7 +252,7 @@ fn relation(value: &str) -> String {
 }
 
 #[test]
-fn a_related_harness_reply_starts_existing_work() {
+fn a_related_harness_reply_starts_retroactive() {
     let request = "Document the invoice export format";
     let mut f = Fixture::new("relation-judge-related");
     // The planning table keeps the signal judge out of this start.
@@ -270,7 +270,7 @@ fn an_unrelated_harness_reply_refuses_without_git_changes() {
     let packet = judged_start(&mut f, request, Some(&relation("unrelated")));
     assert!(is_refusal(&packet), "{packet}");
     assert_eq!(
-        packet["refusal"]["code"], "existing-work-unrelated-request",
+        packet["refusal"]["code"], "retroactive-unrelated-request",
         "{packet}"
     );
     assert!(packet["run"].is_null(), "{packet}");
@@ -439,7 +439,7 @@ fn ambiguous_request_can_select_these_commits_once() {
     let replay = f.answer(&question, "These commits");
     assert!(is_refusal(&replay), "{replay}");
     assert_eq!(f.state(&run)["request"], AMBIGUOUS);
-    assert_eq!(f.state(&run)["existingWork"]["head"], f.head);
+    assert_eq!(f.state(&run)["retroactive"]["head"], f.head);
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn status_keeps_a_pending_request_question_without_starting_a_run() {
 
     let status = f.ask("status", json!({}));
     assert_eq!(
-        status["refusal"]["code"], "existing-work-choice-pending",
+        status["refusal"]["code"], "retroactive-choice-pending",
         "{status}"
     );
     assert_eq!(
@@ -470,7 +470,7 @@ fn ambiguous_request_can_select_new_work_without_touching_the_branch() {
     let packet = f.answer(&question, "New work");
     assert!(is_refusal(&packet), "{packet}");
     assert_eq!(
-        packet["refusal"]["code"], "existing-work-unrelated-request",
+        packet["refusal"]["code"], "retroactive-unrelated-request",
         "{packet}"
     );
     let next = packet["refusal"]["next"].as_str().unwrap().to_lowercase();
@@ -511,7 +511,7 @@ fn delayed_answer_cannot_settle_a_later_question() {
     let first = question_id(&f.start_ambiguous());
     let declined = f.answer(&first, "New work");
     assert_eq!(
-        declined["refusal"]["code"], "existing-work-unrelated-request",
+        declined["refusal"]["code"], "retroactive-unrelated-request",
         "{declined}"
     );
     f.assert_no_run();
@@ -592,7 +592,7 @@ fn a_new_start_replaces_a_stale_question_without_reusing_its_answer() {
     f.assert_no_run();
     let refused = f.answer(&new, "New work");
     assert_eq!(
-        refused["refusal"]["code"], "existing-work-unrelated-request",
+        refused["refusal"]["code"], "retroactive-unrelated-request",
         "{refused}"
     );
 }
@@ -612,7 +612,7 @@ fn pending_next_survives_a_serve_restart_without_another_judge_dispatch() {
     assert_eq!(next["ok"], true, "{next}");
     assert_eq!(next["questions"], first["questions"], "{next}");
     assert_eq!(next["request"], first["request"], "{next}");
-    assert_eq!(next["existingWork"], first["existingWork"], "{next}");
+    assert_eq!(next["retroactive"], first["retroactive"], "{next}");
     f.assert_no_run();
 
     f.restart(&[]);
@@ -620,14 +620,14 @@ fn pending_next_survives_a_serve_restart_without_another_judge_dispatch() {
     assert_eq!(resumed["ok"], true, "{resumed}");
     assert_eq!(resumed["questions"], first["questions"], "{resumed}");
     assert_eq!(resumed["request"], first["request"], "{resumed}");
-    assert_eq!(resumed["existingWork"], first["existingWork"], "{resumed}");
+    assert_eq!(resumed["retroactive"], first["retroactive"], "{resumed}");
     let repeated = f.ask("start", fields);
     assert_eq!(repeated["questions"], first["questions"], "{repeated}");
     f.assert_no_run();
 
     let declined = f.answer(&question, "New work");
     assert_eq!(
-        declined["refusal"]["code"], "existing-work-unrelated-request",
+        declined["refusal"]["code"], "retroactive-unrelated-request",
         "{declined}"
     );
     f.assert_no_run();
@@ -726,7 +726,7 @@ fn concurrent_starts_wait_for_the_first(
     });
     ready_rx.recv_timeout(Duration::from_secs(10)).unwrap();
     let early = second_rx.recv_timeout(Duration::from_secs(1));
-    assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
+    assert_no_pending_questions(&f.repo.join(".git/adlc-next/retroactive-pending"));
 
     tools.release();
     let started = worker.join().unwrap();
@@ -745,7 +745,7 @@ fn concurrent_starts_wait_for_the_first(
     assert!(is_refusal(&second), "{second}");
     assert_eq!(second["refusal"]["code"], "run-open", "{second}");
     assert_no_relation_question(&second);
-    assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
+    assert_no_pending_questions(&f.repo.join(".git/adlc-next/retroactive-pending"));
     let runs = f.repo.join(".git/adlc-next/runs");
     assert_eq!(std::fs::read_dir(&runs).unwrap().count(), 1);
 
@@ -791,7 +791,7 @@ fn concurrent_starts_wait_for_the_first(
             }
         }
     }
-    assert_no_pending_questions(&f.repo.join(".git/adlc-next/existing-work-pending"));
+    assert_no_pending_questions(&f.repo.join(".git/adlc-next/retroactive-pending"));
     assert_eq!(std::fs::read_dir(runs).unwrap().count(), 1);
 }
 
@@ -866,12 +866,12 @@ fn choosing_these_commits_cannot_bypass_an_independently_opened_run() {
 
     let packet = f.answer(&question, "These commits");
     assert!(is_refusal(&packet), "{packet}");
-    assert_eq!(packet["refusal"]["code"], "existing-work-choice-run-open");
+    assert_eq!(packet["refusal"]["code"], "retroactive-choice-run-open");
     assert_eq!(f.state(&run), original);
     for op in ["next", "done", "approve", "status", "why"] {
         let reply = f.ask(op, json!({}));
         assert_eq!(
-            reply["refusal"]["code"], "existing-work-choice-run-open",
+            reply["refusal"]["code"], "retroactive-choice-run-open",
             "{reply}"
         );
         assert_eq!(f.state(&run), original, "{op}: {reply}");
@@ -890,7 +890,7 @@ fn choosing_these_commits_cannot_bypass_an_independently_opened_run() {
         let reply = f.ask(op, extra);
         assert!(is_refusal(&reply), "{reply}");
         assert_eq!(
-            reply["refusal"]["code"], "existing-work-choice-run-open",
+            reply["refusal"]["code"], "retroactive-choice-run-open",
             "{reply}"
         );
         assert_eq!(f.state(&run), original, "{op}: {reply}");

@@ -657,7 +657,7 @@ const ALL_GATES: &[&str] = &[
     "planApproval.unclear-request",
     "handover",
     "planApproval.sensitive-code",
-    "planApproval.existing-work",
+    "planApproval.retroactive",
     "planApproval.existing-test-change",
     "waiverNotBuilt",
     "planApproval.trust-root-change",
@@ -866,7 +866,7 @@ fn the_model_approver_never_sees_what_the_rules_keep_for_a_person() {
         (
             "approver-out-of-scope",
             vec!["sensitive-code"],
-            vec!["planApproval.existing-work"],
+            vec!["planApproval.retroactive"],
         ),
     ] {
         let Some((mut model, run, _keys)) = granted(label, &scope, approver_models()) else {

@@ -560,8 +560,8 @@ fn logged_approvers(event: &Value) -> Vec<&'static str> {
     let named = |value: &Value| {
         if value == crate::approver::MODEL {
             crate::approver::MODEL
-        } else if value == crate::existing_work::github_approval::APPROVER {
-            crate::existing_work::github_approval::APPROVER
+        } else if value == crate::retroactive::github_approval::APPROVER {
+            crate::retroactive::github_approval::APPROVER
         } else {
             APPROVER
         }
@@ -635,7 +635,7 @@ fn base_has_section(repo: &Repo, st: &RunState) -> bool {
 const GITHUB_WORDS: &str = "GitHub reviewers approved the code; no person approved the spec";
 
 fn by_github(decision: &Value) -> bool {
-    decision["approver"] == crate::existing_work::github_approval::APPROVER
+    decision["approver"] == crate::retroactive::github_approval::APPROVER
 }
 
 /// One line per policy decision, for a notice or the finished reply.
@@ -1165,9 +1165,9 @@ impl Engine {
         if st.eval || st.status != RunStatus::Open || st.questions.is_empty() {
             return Ok(false);
         }
-        // The reviewers' approval of existing work on GitHub settles its plan approval,
+        // The reviewers' approval of a retroactive run on GitHub settles its plan approval,
         // with or without a `humanGates` section (contract §6).
-        if crate::existing_work::github_approval::settle(self, repo, st)? {
+        if crate::retroactive::github_approval::settle(self, repo, st)? {
             return Ok(true);
         }
         let Some(policy) = Policy::of_run(repo, st) else {
@@ -1616,7 +1616,7 @@ mod tests {
         st.waiting_for = state::WaitingFor::Owner;
         // The answer to D1 writes the decisions file. A folder in its place fails that
         // write after the question left the open list.
-        st.existing_work = Some(json!({"intent":{"source":"none"}}));
+        st.retroactive = Some(json!({"intent":{"source":"none"}}));
         std::fs::create_dir(dir.join("decisions.json")).unwrap();
         let policy = Policy::of_run(&repo, &st).unwrap();
         let mut settler = AfterDecision {
@@ -1942,11 +1942,11 @@ mod tests {
             Some(Settles::Grant)
         );
         // The grant opens only the gates that it names.
-        assert_eq!(policy.settles("planApproval.existing-work"), None);
+        assert_eq!(policy.settles("planApproval.retroactive"), None);
         assert!(policy.allows_approval(&["planApproval.sensitive-code".into()]));
         assert!(!policy.allows_approval(&[
             "planApproval.sensitive-code".into(),
-            "planApproval.existing-work".into()
+            "planApproval.retroactive".into()
         ]));
         assert_eq!(
             policy.grant_for(&["planApproval.sensitive-code".into()]),
@@ -2128,10 +2128,10 @@ mod tests {
             policy.settles("planApproval.sensitive-code"),
             Some(Settles::Grant)
         );
-        assert_eq!(policy.settles("planApproval.existing-work"), None);
+        assert_eq!(policy.settles("planApproval.retroactive"), None);
         // A changed grant file no longer matches its commit, so it opens nothing.
         let mut tampered = record.clone();
-        tampered.grant = grant_body(&["planApproval.existing-work"]).to_string();
+        tampered.grant = grant_body(&["planApproval.retroactive"]).to_string();
         tampered.id = adlc_signals::grants::id(tampered.grant.as_bytes());
         std::fs::write(
             state::run_dir(&repo.common_dir, &st.run).join("grant.json"),

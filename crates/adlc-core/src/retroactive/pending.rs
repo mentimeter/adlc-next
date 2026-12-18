@@ -16,7 +16,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
-const ID_PREFIX: &str = "existing-work-choice-";
+const ID_PREFIX: &str = "retroactive-choice-";
 const EXISTING: &str = "These commits";
 const NEW: &str = "New work";
 const FILE: &str = "pending.json";
@@ -69,13 +69,13 @@ fn packet(pending: &Pending) -> Value {
         "questions": [pending.question],
         "branch": pending.branch,
         "request": pending.start.get("request"),
-        "existingWork": pending.work,
+        "retroactive": pending.work,
     })
 }
 
 fn io_error(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
-        "existing-work-pending-io",
+        "retroactive-pending-io",
         format!("Cannot read or save the pending question: {error}."),
         "Check the common Git directory, then repeat the request.",
     )
@@ -83,7 +83,7 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
 
 fn stale() -> Refusal {
     Refusal::new(
-        "existing-work-choice-stale",
+        "retroactive-choice-stale",
         "The pending question no longer matches this branch's committed work.",
         "Do not use this answer. Check the branch and commits, then call start again.",
     )
@@ -91,7 +91,7 @@ fn stale() -> Refusal {
 
 fn invalid_record() -> Refusal {
     Refusal::new(
-        "existing-work-pending-invalid",
+        "retroactive-pending-invalid",
         "The saved pending question is invalid.",
         "Do not use its answer. Check the pending state in the common Git directory, then start again in a new session.",
     )
@@ -149,7 +149,7 @@ fn folder(repo: &Repo, session: &str) -> Result<(PathBuf, String), Refusal> {
     let mut dir = repo.common_dir.clone();
     for name in [
         "adlc-next",
-        "existing-work-pending",
+        "retroactive-pending",
         tree.as_str(),
         &hash(session.as_bytes()),
     ] {
@@ -186,7 +186,7 @@ fn find_folder(repo: &Repo, session: &str) -> Result<Option<(PathBuf, String)>, 
     let mut dir = repo.common_dir.clone();
     for name in [
         "adlc-next",
-        "existing-work-pending",
+        "retroactive-pending",
         tree.as_str(),
         &hash(session.as_bytes()),
     ] {
@@ -370,8 +370,8 @@ pub(crate) fn ask(
     if let Some(existing) = existing {
         if existing != pending {
             return Err(Refusal::new(
-                "existing-work-choice-pending",
-                "A different existing-work question is already pending in this session.",
+                "retroactive-choice-pending",
+                "A different retroactive question is already pending in this session.",
                 "Answer the pending question, or start again in a new session. Do not reuse an old answer.",
             ));
         }
@@ -483,7 +483,7 @@ pub(crate) fn take(
     let pending = read(&dir)?.ok_or_else(|| {
         Refusal::new(
             "unknown-question",
-            "There is no pending existing-work question in this session and worktree.",
+            "There is no pending retroactive question in this session and worktree.",
             "Call start again to ask a new question.",
         )
     })?;
@@ -491,7 +491,7 @@ pub(crate) fn take(
     if pending.question.id != id {
         return Err(Refusal::new(
             "unknown-question",
-            "The answer does not match the pending existing-work question.",
+            "The answer does not match the pending retroactive question.",
             "Call next to see the current question, then submit its id and the owner's choice.",
         ));
     }
@@ -560,7 +560,7 @@ pub(crate) fn finish(repo: &Repo, session: &str, question_id: &str) -> Result<()
     if pending.question.id != question_id {
         return Err(Refusal::new(
             "unknown-question",
-            "The question to finish does not match the pending existing-work question.",
+            "The question to finish does not match the pending retroactive question.",
             "Leave the current question pending and use its id only after acting on its answer.",
         ));
     }
@@ -573,7 +573,7 @@ pub(crate) fn finish(repo: &Repo, session: &str, question_id: &str) -> Result<()
 fn base_available(repo: &Repo) -> Result<bool, Refusal> {
     let failed = || {
         Refusal::new(
-            "existing-work-read",
+            "retroactive-read",
             "Cannot read the origin HEAD ref.",
             "Check the local Git refs and objects, then retry.",
         )
@@ -729,7 +729,7 @@ mod tests {
         testutil::git(&repo.top, &["commit", "--allow-empty", "-qm", "Moved"]).unwrap();
         assert_eq!(
             peek(&repo, "s").unwrap_err().code,
-            "existing-work-choice-stale"
+            "retroactive-choice-stale"
         );
         assert!(exists(&repo, "s").unwrap());
         testutil::git(&repo.top, &["switch", "-qc", "other"]).unwrap();
@@ -766,14 +766,14 @@ mod tests {
         let before = fs::read(dir.join(FILE)).unwrap();
         assert_eq!(
             exists(&repo, "s").unwrap_err().code,
-            "existing-work-pending-invalid"
+            "retroactive-pending-invalid"
         );
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
 
         fs::write(dir.join(FILE), b"not json").unwrap();
         assert_eq!(
             exists(&repo, "s").unwrap_err().code,
-            "existing-work-pending-invalid"
+            "retroactive-pending-invalid"
         );
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), b"not json");
     }
@@ -795,11 +795,11 @@ mod tests {
         changed.insert("request".into(), json!("Different request"));
         assert_eq!(
             ask(&repo, "s", &changed, &work).unwrap_err().code,
-            "existing-work-choice-pending"
+            "retroactive-choice-pending"
         );
         assert!(peek(&repo, "s").unwrap().is_some());
         let (path, _) = folder(&repo, "../../outside").unwrap();
-        assert!(path.starts_with(repo.common_dir.join("adlc-next/existing-work-pending")));
+        assert!(path.starts_with(repo.common_dir.join("adlc-next/retroactive-pending")));
         assert!(
             path.file_name()
                 .unwrap()
@@ -833,7 +833,7 @@ mod tests {
         // A stale Repo must not cause deletion based on outdated branch data.
         assert_eq!(
             discard_stale_on_start(&repo, "s").unwrap_err().code,
-            "existing-work-choice-stale"
+            "retroactive-choice-stale"
         );
         let other = git::discover(&repo.top).unwrap();
         assert!(discard_stale_on_start(&other, "s").unwrap());
@@ -862,17 +862,17 @@ mod tests {
         save(&dir, &pending).unwrap();
         assert_eq!(
             discard_stale_on_start(&repo, "s").unwrap_err().code,
-            "existing-work-pending-invalid"
+            "retroactive-pending-invalid"
         );
         assert_eq!(
             finish(&repo, "s", &question_id).unwrap_err().code,
-            "existing-work-pending-invalid"
+            "retroactive-pending-invalid"
         );
         assert!(dir.join(FILE).exists());
         testutil::git(&repo.top, &["symbolic-ref", "--delete", local::BASE_REF]).unwrap();
         assert_eq!(
             discard_stale_on_start(&repo, "s").unwrap_err().code,
-            "existing-work-pending-invalid"
+            "retroactive-pending-invalid"
         );
         assert!(dir.join(FILE).exists());
         testutil::git(
@@ -887,7 +887,7 @@ mod tests {
         fs::write(&target, "invalid ref\n").unwrap();
         assert_eq!(
             discard_stale_on_start(&repo, "s").unwrap_err().code,
-            "existing-work-read"
+            "retroactive-read"
         );
         assert_eq!(fs::read(dir.join(FILE)).unwrap(), before);
         fs::write(&target, format!("{}\n", work["base"].as_str().unwrap())).unwrap();
@@ -907,17 +907,17 @@ mod tests {
             }
             assert_eq!(
                 local::gather(&repo).unwrap_err().code,
-                "existing-work-no-base"
+                "retroactive-no-base"
             );
             assert_eq!(
                 peek(&repo, "s").unwrap_err().code,
-                "existing-work-choice-stale"
+                "retroactive-choice-stale"
             );
             assert_eq!(
                 take(&repo, "s", &answer(&first_id, EXISTING))
                     .unwrap_err()
                     .code,
-                "existing-work-choice-stale"
+                "retroactive-choice-stale"
             );
             assert!(exists(&repo, "s").unwrap());
             assert!(discard_stale_on_start(&repo, "s").unwrap());

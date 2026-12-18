@@ -24,8 +24,8 @@ pub trait Comments {
         ))
     }
     /// The reviews of the pull request, in the host's order. A host that cannot report
-    /// them fails each GitHub approval of existing work (contract §10, "GitHub approval of
-    /// existing work").
+    /// them fails each GitHub approval of a retroactive run (contract §10, "GitHub approval of
+    /// a retroactive run").
     fn reviews(&self, _pr: u64) -> Result<Vec<crate::github_approval::Review>, Error> {
         Err(error(
             "The host did not report the pull request reviews.",

@@ -412,7 +412,7 @@ fn run_ab(
     Ok((a, b, kind))
 }
 
-/// The original existing work must not acquire new non-metadata work after its head.
+/// The original unchecked commits must not acquire new non-metadata work after its head.
 /// `folder` names the run folder under `.adlc/changes`.
 pub fn only_run_metadata_between(
     top: &std::path::Path,
@@ -429,34 +429,34 @@ pub fn only_run_metadata_between(
                 .args(args),
             &[],
         )
-        .map_err(|e| error(format!("Cannot read existing-work history: {e}.")))
+        .map_err(|e| error(format!("Cannot read retroactive history: {e}.")))
     };
     let ancestor = read(&["merge-base", "--is-ancestor", &base, &head])?;
     if !ancestor.status.success() {
         if ancestor.status.code() == Some(1) {
             return Ok(false);
         }
-        return Err(error("Cannot check existing-work history."));
+        return Err(error("Cannot check retroactive history."));
     }
     let history = read(&["rev-list", "--parents", &format!("{base}..{head}")])?;
     if !history.status.success() {
-        return Err(error("Cannot read existing-work history."));
+        return Err(error("Cannot read retroactive history."));
     }
     let history = std::str::from_utf8(&history.stdout)
-        .map_err(|e| error(format!("Invalid existing-work history: {e}.")))?;
+        .map_err(|e| error(format!("Invalid retroactive history: {e}.")))?;
     let prefix = format!(".adlc/changes/{folder}/");
     for line in history.lines() {
         let mut ids = line.split_whitespace();
         let commit = ids
             .next()
-            .ok_or_else(|| error("Invalid existing-work history."))?;
+            .ok_or_else(|| error("Invalid retroactive history."))?;
         let parents: Vec<_> = ids.collect();
         let Some(&first_parent) = parents.first() else {
             return Ok(false);
         };
         let valid = adlc_evidence::object_id;
         if !valid(commit) || !parents.iter().all(|parent| valid(parent)) {
-            return Err(error("Invalid existing-work commit in history."));
+            return Err(error("Invalid retroactive commit in history."));
         }
         // A merge can put the recorded branch on either side. Compare it with
         // a parent that contains the recorded head, if there is one. Each side
@@ -470,13 +470,13 @@ pub fn only_run_metadata_between(
                     break;
                 }
                 if ancestor.status.code() != Some(1) {
-                    return Err(error("Cannot check existing-work merge history."));
+                    return Err(error("Cannot check retroactive merge history."));
                 }
             }
         }
         let diff = adlc_signals::diff_between(top, parent, commit).map_err(|e| {
             error(format!(
-                "Cannot read paths after the existing-work head: {e}."
+                "Cannot read paths after the retroactive head: {e}."
             ))
         })?;
         if diff.files.iter().any(|file| {
@@ -520,7 +520,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         run_c: None,
         kind: "no-tests-required",
     };
-    let head_run = if let Some(work) = &ctx.existing_work {
+    let head_run = if let Some(work) = &ctx.retroactive {
         if work.intent_source == "request" {
             let diff = adlc_signals::diff_between(ctx.top, &work.head, &proof.head)
                 .map_err(|e| error(format!("Cannot read new request test paths: {e}.")))?;
@@ -545,7 +545,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
     if head_run.is_none()
         && ctx.tests_required
         && ctx.config_only_no_test
-        && let Some(work) = &ctx.existing_work
+        && let Some(work) = &ctx.retroactive
         && adlc_signals::config_only_between(ctx.top, &proof.base, &work.head, ctx.folder)
             .map_err(|e| error(format!("Cannot check existing config changes: {e}.")))?
         && adlc_signals::config_only_between(ctx.top, &proof.base, &proof.head, ctx.folder)

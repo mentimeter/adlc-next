@@ -324,14 +324,14 @@ fn head_or_unborn(repo: &Repo) -> Result<Option<String>, Refusal> {
         .ok_or_else(|| io_error("cannot read HEAD"))?;
     let reference = format!("refs/heads/{branch}");
     let symbolic =
-        crate::existing_work::local::output(&repo.top, &["symbolic-ref", "--quiet", "HEAD"])
+        crate::retroactive::local::output(&repo.top, &["symbolic-ref", "--quiet", "HEAD"])
             .map_err(|_| io_error("cannot read HEAD"))?;
     if !symbolic.status.success()
         || std::str::from_utf8(&symbolic.stdout).ok().map(str::trim) != Some(reference.as_str())
     {
         return Err(io_error("cannot read HEAD"));
     }
-    let exists = crate::existing_work::local::output(
+    let exists = crate::retroactive::local::output(
         &repo.top,
         &["show-ref", "--verify", "--quiet", &reference],
     )

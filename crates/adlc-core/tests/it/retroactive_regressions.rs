@@ -4,9 +4,8 @@ use crate::fixture;
 // Adapted from the review's hollow-extra-test reproduction.
 #[test]
 fn extra_work_tests_that_pass_at_head_are_refused() {
-    if fixture::isolated(
-        "existing_work_regressions::extra_work_tests_that_pass_at_head_are_refused",
-    ) {
+    if fixture::isolated("retroactive_regressions::extra_work_tests_that_pass_at_head_are_refused")
+    {
         return;
     }
     let run = existing_steps::Run::open_with_request(
@@ -39,7 +38,7 @@ fn extra_work_tests_that_pass_at_head_are_refused() {
 #[test]
 fn base_proof_evidence_write_failure_stays_not_ready() {
     if fixture::isolated(
-        "existing_work_regressions::base_proof_evidence_write_failure_stays_not_ready",
+        "retroactive_regressions::base_proof_evidence_write_failure_stays_not_ready",
     ) {
         return;
     }
@@ -57,9 +56,9 @@ fn base_proof_evidence_write_failure_stays_not_ready() {
 }
 
 #[test]
-fn existing_work_build_names_the_premortem_cover_record() {
+fn retroactive_build_names_the_premortem_cover_record() {
     if fixture::isolated(
-        "existing_work_regressions::existing_work_build_names_the_premortem_cover_record",
+        "retroactive_regressions::retroactive_build_names_the_premortem_cover_record",
     ) {
         return;
     }
@@ -103,7 +102,7 @@ fn existing_work_build_names_the_premortem_cover_record() {
 #[test]
 fn planner_question_with_the_reserved_intent_id_is_refused() {
     if fixture::isolated(
-        "existing_work_regressions::planner_question_with_the_reserved_intent_id_is_refused",
+        "retroactive_regressions::planner_question_with_the_reserved_intent_id_is_refused",
     ) {
         return;
     }
