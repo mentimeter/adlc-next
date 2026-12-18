@@ -401,6 +401,15 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
             true,
         ),
         (
+            "done naming a wrong step",
+            |f| {
+                f.dispatch_call();
+                let done = f.ask("holder", "done", json!({"step":"after"}));
+                assert_eq!(done["ok"], false, "{done}");
+            },
+            false,
+        ),
+        (
             "wait limit passed",
             |f| {
                 f.dispatch_call();
@@ -440,10 +449,35 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
             false,
         ),
         (
+            "direct replacement dispatch after refused done",
+            |f| {
+                f.dispatch_call();
+                let done = f.ask("holder", "done", json!({}));
+                assert_eq!(done["ok"], false, "{done}");
+                f.dispatch_call();
+            },
+            false,
+        ),
+        (
             "replacement dispatch after wait limit",
             |f| {
                 f.dispatch_call();
                 f.age(LIMIT_MS);
+                let reoffer = f.ask("holder", "next", json!({}));
+                assert_eq!(reoffer["dispatch"]["role"], "fixer", "{reoffer}");
+                f.dispatch_call();
+            },
+            false,
+        ),
+        (
+            "replacement dispatch after future call time",
+            |f| {
+                f.dispatch_call();
+                let path = f.dir.join("dispatch-wait.json");
+                let mut record: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                let issued = record["issuedAt"].as_u64().unwrap();
+                record["issuedAt"] = json!(issued.saturating_add(60_000));
+                fs::write(path, record.to_string()).unwrap();
                 let reoffer = f.ask("holder", "next", json!({}));
                 assert_eq!(reoffer["dispatch"]["role"], "fixer", "{reoffer}");
                 f.dispatch_call();
@@ -479,9 +513,26 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
             }
         }
     }
-    // Non-fixer dispatches keep their existing packet behaviour while outstanding.
+    // Non-fixer dispatches keep their existing packet and turn-end return behaviour.
     let other = Fixture::new();
+    other.stop(false);
+    assert_eq!(other.nudges(), 1);
     other.dispatch_call();
     let reply = other.ask("holder", "next", json!({}));
     assert_eq!(reply["dispatch"]["role"], "premortem", "{reply}");
+    other.ask("child", "turn-ended", json!({"parentSession":"holder"}));
+    let after_return = other.ask("holder", "next", json!({}));
+    assert_eq!(
+        after_return["dispatch"]["role"], "premortem",
+        "{after_return}"
+    );
+    let stop = other.stop(false);
+    assert!(
+        stop["nudge"]
+            .as_str()
+            .unwrap()
+            .starts_with("The open step is `premortem`."),
+        "{stop}"
+    );
+    assert_eq!(other.nudges(), 1);
 }
