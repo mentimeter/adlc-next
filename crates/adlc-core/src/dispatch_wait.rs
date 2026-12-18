@@ -90,8 +90,8 @@ fn remove(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Records a packet's dispatch offer. The same offer keeps its record, so one
-/// offer has one wait window.
+/// Records a packet's dispatch offer. An active offer or wait keeps its record, so one
+/// offer has one wait window. A returned or expired record is replaced by the new offer.
 pub(crate) fn record_offer(
     dir: &Path,
     run: &str,
@@ -100,9 +100,36 @@ pub(crate) fn record_offer(
     role: &str,
     holder: &str,
 ) -> io::Result<()> {
+    record_offer_at(
+        dir,
+        run,
+        step,
+        open,
+        role,
+        holder,
+        crate::engine::now_millis(),
+    )
+}
+
+fn record_offer_at(
+    dir: &Path,
+    run: &str,
+    step: &str,
+    open: usize,
+    role: &str,
+    holder: &str,
+    now: u64,
+) -> io::Result<()> {
     let _guard = guard(dir)?;
     if read(dir).is_some_and(|old| {
-        old.open == open && old.step == step && old.role == role && old.holder == holder
+        old.open == open
+            && old.step == step
+            && old.role == role
+            && old.holder == holder
+            && !old.returned
+            && old
+                .issued_at
+                .is_none_or(|issued| now.saturating_sub(issued) < WAIT_LIMIT_MS)
     }) {
         return Ok(());
     }
@@ -130,9 +157,9 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// The holder's allowed subagent call issues the offered dispatch. Only the
-/// first call starts the wait window. Returns the step and the role of the holder's offer,
-/// for each such call.
+/// The holder's allowed subagent call issues the offered dispatch. While a wait window is
+/// active, later calls do not extend it. A call after a return or past the wait limit starts
+/// a new window. Returns the step and the role of the holder's offer, for each such call.
 pub(crate) fn record_issue(
     dir: &Path,
     session: &str,
@@ -146,11 +173,35 @@ pub(crate) fn record_issue(
         return Ok(None);
     }
     let offer = (wait.step.clone(), wait.role.clone());
-    if wait.issued_at.is_none() {
+    let expired = wait
+        .issued_at
+        .is_some_and(|issued| now.saturating_sub(issued) >= WAIT_LIMIT_MS);
+    if wait.issued_at.is_none() || wait.returned || expired {
         wait.issued_at = Some(now);
+        wait.returned = false;
+        wait.told = false;
         write(dir, &wait)?;
     }
     Ok(Some(offer))
+}
+
+/// Marks an issued dispatch of `role` at `open` as returned, when `done` runs for the step.
+/// Harnesses that report no child turn end (such as Claude Code) and launches that failed or
+/// stopped still release the packet guard on `done`.
+pub(crate) fn mark_role_returned(dir: &Path, open: usize, role: &str) -> io::Result<()> {
+    let _guard = guard(dir)?;
+    match read(dir) {
+        Some(mut wait)
+            if wait.open == open
+                && wait.role == role
+                && wait.issued_at.is_some()
+                && !wait.returned =>
+        {
+            wait.returned = true;
+            write(dir, &wait)
+        }
+        _ => Ok(()),
+    }
 }
 
 /// The holder's allowed subagent call while a saved counted refusal is open at `step`. No

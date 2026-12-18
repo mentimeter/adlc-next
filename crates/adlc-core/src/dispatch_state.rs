@@ -116,8 +116,13 @@ pub(crate) fn waiting_packet(role: &str, step: &str, packet: &mut Value) {
     // Nothing changed since the dispatch, so the agent tells the owner nothing (contract
     // §7.2, "Packet field: `quiet`").
     packet["quiet"] = json!(true);
+    let next_action = if role == "fixer" {
+        "Wait for it to return, then call done. If it already returned, failed to start, or stopped, commit any fix and call done."
+    } else {
+        "Wait for it to return, then call next."
+    };
     packet["instruction"] = json!(format!(
-        "A {role} is already running for {step}. Do not dispatch it again. {} Wait for it to return, then call next.",
+        "A {role} is already running for {step}. Do not dispatch it again. {} {next_action}",
         crate::next_step::QUIET
     ));
 }

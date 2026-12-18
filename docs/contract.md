@@ -12839,14 +12839,24 @@ A fixer edits the working tree, so two fixers for one step would edit the same f
 "Rules for `done`: a dispatched subagent of any role" (below) to prevent a second fixer.
 
 While the fixer dispatch for the open step is outstanding, a packet that would dispatch a `fixer` has `dispatch: null`,
-`waitingFor: subagent` and `quiet: true`. This applies to every session, also a session that resumes the run.
+`waitingFor: subagent` and `quiet: true`. Its instruction tells the agent to wait for the fixer to return and call
+`done`, or to commit any fix and call `done` if the fixer already returned, failed to start, or stopped. This applies to
+every session, also a session that resumes the run.
 
 The fixer dispatch is outstanding when all of these hold:
 
 - the record's role is `fixer`, and its step is the open step;
 - the holder made its subagent call;
-- no session that the holder started reported a turn end since that call;
+- neither a session that the holder started reported a turn end nor the agent called `done` for the open step since that
+  call;
 - less than 30 minutes passed since that call.
+
+Harnesses such as Claude Code report no child turn end, and a failed or cancelled launch starts no child. Calling `done`
+for the open step marks the fixer record returned on every harness, so a refused `done` (for example after a failed test
+rerun) lets the next `next` offer the fixer again without waiting for the 30-minute limit.
+
+A new offer or dispatch call after a return or after the 30-minute limit starts a new wait window, so a replacement
+fixer is also held while it works.
 
 A missing or unreadable record, or a call time later than now, does not hold the dispatch. The packet then offers the
 fixer as before. Only the packet changes: the fixer's tries, nudges and turn-end rules stay as below. The pinning test
