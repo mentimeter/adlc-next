@@ -6,8 +6,9 @@ packages:
 # Astro's optional image library. That library bundles a native LGPL component.
 #
 # css-what below 8.1.0 has security advisories (GHSA-9j36-46c5-8qff, GHSA-2xp8-p559-r942, GHSA-4x64-245j-54h4).
-# Astro pulls it through svgo and css-select, which still ask for css-what ^7. Version 8 only drops the CommonJS
-# build, and Node 24 can require() an ES module. Remove this override when svgo allows css-what 8.1.0 or later.
+# Astro pulls it through svgo and css-select, which still ask for css-what ^7. Version 8 drops the CommonJS build,
+# and Node 24 can require() an ES module. Version 8.1.0 also parses selectors more strictly. Remove this override
+# when svgo allows css-what 8.1.0 or later.
 overrides:
   sharp: "-"
   "css-what@<8.1.0": "8.1.0"
