@@ -2414,11 +2414,11 @@ fn nothing_to_mutate_notice_lists_file_names_with_line_ranges() {
     for (lines, expected) in [
         (
             json!({
-                "app/src/controls/Indicator.tsx": [75, 80, 85, 138, 139, 140, 141],
-                "packages/pane/src/Section.tsx": [119, 105, 113],
+                "web/src/badge/Badge.tsx": [75, 80, 85, 138, 139, 140, 141],
+                "web/src/toolbar/Toolbar.tsx": [119, 105, 113],
             }),
             Some(format!(
-                "{head}\n- Indicator.tsx: lines 75, 80, 85, 138\u{2013}141\n- Section.tsx: lines 105, 113, 119"
+                "{head}\n- Badge.tsx: lines 75, 80, 85, 138\u{2013}141\n- Toolbar.tsx: lines 105, 113, 119"
             )),
         ),
         (
