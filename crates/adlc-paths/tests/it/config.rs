@@ -533,3 +533,85 @@ fn load_refuses_a_pattern_that_matches_everything() {
     let error = load_harness_owned(&root.path).unwrap_err();
     assert!(error.message.contains("wildcard"), "{error}");
 }
+
+#[test]
+fn links_allowed_hosts_takes_distinct_host_names() {
+    use adlc_paths::config::links_allowed_hosts;
+    use serde_json::json;
+    let many: Vec<String> = (0..51).map(|i| format!("h{i}.example")).collect();
+    for (name, config, expected) in [
+        ("absent", json!({}), Ok(vec![])),
+        ("no hosts", json!({"links":{}}), Ok(vec![])),
+        (
+            "hosts in lower case",
+            json!({"links":{"allowedHosts":["Docs.Example.com","figma.com"]}}),
+            Ok(vec!["docs.example.com", "figma.com"]),
+        ),
+        (
+            "repeat",
+            json!({"links":{"allowedHosts":["figma.com","FIGMA.com"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "too many",
+            json!({"links":{"allowedHosts":many}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "scheme",
+            json!({"links":{"allowedHosts":["https://figma.com"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "port",
+            json!({"links":{"allowedHosts":["figma.com:443"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "empty label",
+            json!({"links":{"allowedHosts":[".figma.com"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "wildcard",
+            json!({"links":{"allowedHosts":["*.figma.com"]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "not text",
+            json!({"links":{"allowedHosts":[7]}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "not a list",
+            json!({"links":{"allowedHosts":"figma.com"}}),
+            Err("links.allowedHosts"),
+        ),
+        (
+            "not an object",
+            json!({"links":["figma.com"]}),
+            Err("set links to an object"),
+        ),
+        (
+            "unknown key",
+            json!({"links":{"allowedHosts":[],"hosts":[]}}),
+            Err("unknown key links.hosts"),
+        ),
+    ] {
+        let found = links_allowed_hosts(&config);
+        match expected {
+            Ok(hosts) => assert_eq!(
+                found,
+                Ok(hosts.iter().map(|h| h.to_string()).collect()),
+                "{name}"
+            ),
+            Err(wanted) => {
+                let message = found.unwrap_err().message;
+                assert!(
+                    message.starts_with(FILE) && message.contains(wanted),
+                    "{name}: {message}"
+                );
+            }
+        }
+    }
+}

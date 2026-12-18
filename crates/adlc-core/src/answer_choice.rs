@@ -175,7 +175,7 @@ fn pick(question: &Question, reply: &str, text: &str, n: usize) -> Result<Chosen
 /// `and` or `&`. The longest option text wins, so a text with a comma still matches.
 /// `None` when any part of the reply is not an option, or when a number could also
 /// be the start of an option's text.
-fn picks(options: &[String], reply: &str) -> Option<std::collections::BTreeSet<usize>> {
+pub(crate) fn picks(options: &[String], reply: &str) -> Option<std::collections::BTreeSet<usize>> {
     let numbers = !options.iter().any(|o| starts_with_number(o));
     let mut chosen = std::collections::BTreeSet::new();
     let mut rest = reply.trim();

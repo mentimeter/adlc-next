@@ -644,6 +644,75 @@ esac
         }
     }
 
+    /// A link that only an outside issue body holds asks the owner before any planner runs,
+    /// unless its host is known. The owner's own request and a member's body never ask.
+    #[test]
+    fn an_outside_issue_link_to_an_unknown_host_asks_the_owner_first() {
+        const PACKAGE: &str = "https://www.npmjs.com/package/left-pad";
+        // (body author association, body link, request, asks)
+        for (association, link, request, asks) in [
+            (
+                "NONE",
+                "https://developer.mozilla.org/en-US/docs/Web",
+                "Do example/widgets#17.",
+                false,
+            ),
+            ("NONE", PACKAGE, "Do example/widgets#17.", true),
+            (
+                "NONE",
+                PACKAGE,
+                "Do example/widgets#17. See https://www.npmjs.com/package/left-pad",
+                false,
+            ),
+            ("MEMBER", PACKAGE, "Do example/widgets#17.", false),
+            (
+                "NONE",
+                "https://github.com@evil.example/steer",
+                "Do example/widgets#17.",
+                true,
+            ),
+        ] {
+            let mut fx = Fixture::new(None, false);
+            let mut response: Value =
+                serde_json::from_slice(&fs::read(&fx.response).unwrap()).unwrap();
+            response["body"] = json!(format!("See {link} for the steps."));
+            response["author_association"] = json!(association);
+            fs::write(&fx.response, response.to_string()).unwrap();
+            let reply = fx.ask("start", request);
+            let row = format!("{association} {link} {request}");
+            let run = reply["run"].as_str().unwrap().to_owned();
+            let list = fx
+                .repo
+                .0
+                .join(".git/adlc-next/runs")
+                .join(&run)
+                .join("links.txt");
+            let listed = || fs::read_to_string(&list).unwrap();
+            if !asks {
+                assert_eq!(reply["waitingFor"], "agent", "{row}: {reply}");
+                assert!(reply["questions"].is_null(), "{row}: {reply}");
+                assert!(listed().ends_with(&format!("\n{link}\n")), "{row}");
+                continue;
+            }
+            assert_eq!(reply["waitingFor"], "owner", "{row}: {reply}");
+            assert!(reply["dispatch"].is_null(), "{row}: {reply}");
+            assert!(!listed().contains(&format!("\n{link}\n")), "{row}");
+            let question = &reply["questions"][0];
+            let id = question["id"].as_str().unwrap().to_owned();
+            assert!(id.starts_with("host-"), "{row}: {reply}");
+            assert!(question["text"].as_str().unwrap().contains(link), "{row}");
+            assert_eq!(question["options"][0], "read", "{row}");
+            let answered = fx.serve
+                .ask(
+                    &json!({"id":"answer","session":"named-issue","op":"answer","question":id,"text":"read"}).to_string(),
+                    Duration::from_secs(30),
+                )
+                .unwrap();
+            assert_eq!(answered["waitingFor"], "agent", "{row}: {answered}");
+            assert!(listed().ends_with(&format!("\n{link}\n")), "{row}");
+        }
+    }
+
     #[test]
     fn issue_context_rescrubs_a_secret_split_by_format_characters() {
         let mut fx = Fixture::new(None, false);

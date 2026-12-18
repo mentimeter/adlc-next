@@ -152,6 +152,64 @@ pub fn pull_request_artifacts(config: &Value) -> Result<Option<ArtifactsLevel>, 
         .and_then(ArtifactsLevel::parse))
 }
 
+/// The most hosts in `links.allowedHosts`.
+pub const LINKS_ALLOWED_HOSTS_MAX: usize = 50;
+
+/// `links.allowedHosts`: the hosts whose links the planner reads without an owner question,
+/// besides the core's known hosts. Each host is in lower case. The personal settings file
+/// holds a record with the same shape.
+pub fn links_allowed_hosts(config: &Value) -> Result<Vec<String>, ConfigError> {
+    let Some(section) = config.get("links") else {
+        return Ok(Vec::new());
+    };
+    let fields = section
+        .as_object()
+        .ok_or_else(|| error(format!("{FILE}: set links to an object, or remove it.")))?;
+    if let Some(key) = fields.keys().find(|key| *key != "allowedHosts") {
+        return Err(error(format!(
+            "{FILE}: unknown key links.{key}. Remove it; use only allowedHosts."
+        )));
+    }
+    let Some(value) = fields.get("allowedHosts") else {
+        return Ok(Vec::new());
+    };
+    let invalid = || {
+        error(format!(
+            "{FILE}: set links.allowedHosts to a list of at most {LINKS_ALLOWED_HOSTS_MAX} distinct host names, such as \"docs.example.com\", without a scheme, a port or a path, or remove it."
+        ))
+    };
+    let mut hosts: Vec<String> = Vec::new();
+    for host in value
+        .as_array()
+        .filter(|list| list.len() <= LINKS_ALLOWED_HOSTS_MAX)
+        .ok_or_else(invalid)?
+    {
+        let host = host
+            .as_str()
+            .map(str::to_ascii_lowercase)
+            .filter(|host| host_name(host))
+            .ok_or_else(invalid)?;
+        if hosts.contains(&host) {
+            return Err(invalid());
+        }
+        hosts.push(host);
+    }
+    Ok(hosts)
+}
+
+/// A DNS name in lower case: labels of 1 to 63 letters, digits and inner hyphens, joined by dots.
+fn host_name(host: &str) -> bool {
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 /// The most characters of `screenshots.comment`.
 pub const SCREENSHOTS_COMMENT_MAX: usize = 200;
 

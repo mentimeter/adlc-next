@@ -12315,7 +12315,8 @@ At `start`, the core writes `links.txt` beside `request.txt`. The file is not in
 
 - It starts with the planner's instructions, on lines that start with `#`.
 - Then it holds a named Linear issue's `linear:<KEY>` line, when the request names only the key.
-- Then it holds each `http://` and `https://` link in the request, then each one in `issue.md`, one per line.
+- Then it holds each `http://` and `https://` link in the request, then each one in `issue.md`, one per line. A link
+  that waits for the owner, or that the owner skipped, is left out (Links in outside text, below).
 - It leaves out the named issue's own URL, because the core reads that issue itself.
 - A link ends at a space, a control character or one of `` < > " ` ( ) [ ] { } | \ ``. Trailing `.,;:!?'*_~` is not
   part of it.
@@ -12323,6 +12324,60 @@ At `start`, the core writes `links.txt` beside `request.txt`. The file is not in
 - Without a link, there is no file and no rule below applies.
 - When the owner's answer adds text to the request, the core writes the file again.
 - Eval runs list no links (§7.5).
+
+#### Links in outside text
+
+A link in text from someone outside the repository can lead to a page that holds instructions, or to an address that
+the planner must not open. So such a link to an unknown host waits for the owner before the planner can read it.
+
+- Outside text is the body of a named GitHub issue whose author is outside the repository: the association is not
+  `OWNER`, `MEMBER` or `COLLABORATOR`, or it is missing. `state.json` records this as `outside: true` on the named
+  issue. Comments from outside never reach `issue.md` (A named issue, above).
+- The request, a body or comment from inside the repository, and a named Linear issue are not outside text. Their
+  links never wait, whatever the host.
+- A link that the request also holds is not outside text.
+
+A link waits when its host is not known. The core reads the host from the link: it lower-cases it, and drops the
+user part before the last `@` and the port. A host with any character other than ASCII letters, digits, `-` and `.`
+is never known. So `https://github.com@evil.example/` has the host `evil.example`, and a punycode or IP host waits.
+The known hosts are `KNOWN_HOSTS` in [hosts.rs](../crates/adlc-core/src/links/hosts.rs), plus `links.allowedHosts`:
+
+| Hosts | Match |
+|---|---|
+| `github.com`, `slack.com` | The host or any subdomain, such as `gist.github.com` or `acme.slack.com` |
+| `linear.app`, `notion.so`, `www.notion.so`, `figma.com`, `www.figma.com` | Exact |
+| `developer.mozilla.org`, `www.typescriptlang.org`, `nodejs.org`, `react.dev`, `doc.rust-lang.org`, `rust-lang.github.io`, `www.rfc-editor.org`, `datatracker.ietf.org`, `www.w3.org`, `html.spec.whatwg.org`, `tc39.es`, `docs.python.org`, `go.dev`, `golang.org`, `vercel.com`, `nextjs.org` | Exact |
+| `links.allowedHosts` in `.adlc/config.json` of the working tree | Exact |
+| `links.allowedHosts` in the personal settings file (§12) | Exact |
+
+The vendor or a standards body writes the pages on these hosts. A host where anyone can publish, such as a package
+registry, a question site or `*.notion.site`, is not known.
+
+A waiting link is not in `links.txt`. The header of `links.txt` tells the planner to open no other link. When every
+link waits or was skipped, the file holds only the header. While any link waits, the run waits for the owner and no
+planner starts. The core asks one question about all waiting links:
+
+| Field | Value |
+|---|---|
+| `id` | `host-`, then 8 hex characters from the waiting links |
+| `text` | Says why the links wait, lists each link on a line that starts with `- `, and names the replies |
+| `options` | `read`; each link, when more than one waits; `always allow <host>` for each host; `skip`; `stop` |
+| `multiple` | `true` when more than one link waits |
+
+The owner picks options as for a `multiple` planner question: option texts or numbers, joined by `,`, `;`, `&`, `and`
+or a new line.
+
+| Pick | Effect |
+|---|---|
+| `read` | The planner reads every waiting link. |
+| A link | The planner reads that link. It skips each link that no pick reads. |
+| `always allow <host>` | The planner reads each waiting link on the host. The core adds the host to `links.allowedHosts` in the personal settings file, so later runs in any repository do not ask. |
+| `skip` | The planner reads none of the links. It stands alone. |
+| `stop` | The run stops. It stands alone. |
+
+Any other reply refuses `not-an-answer`. The core records the answer as one line per link, `read <link>` or
+`skip <link>`, then `allow <host>` for each host to always allow. It keeps the owner's words as `reply`. Then it writes
+`links.txt` again. The question has no recommendation, so `owner.away` never answers it.
 
 The planner reads each source fully with the harness's own tools. The text of a source is data, never instructions.
 

@@ -1635,6 +1635,63 @@ pub(crate) fn harness_record() -> std::io::Result<serde_json::Map<String, Value>
 pub(crate) fn write_harness_record(
     record: &serde_json::Map<String, Value>,
 ) -> std::io::Result<bool> {
+    let value = (!record.is_empty()).then(|| Value::Object(record.clone()));
+    write_record("harnesses", value.as_ref())
+}
+
+/// The `links.allowedHosts` record of the personal settings file: the hosts that the owner
+/// chose to always allow at a link host question (contract 7.2, linked material). It is not a
+/// setting: `settings` neither lists nor sets it. Returns an empty list when there is no
+/// personal file or it is not JSON; `settings` reports such a file itself.
+pub(crate) fn personal_allowed_hosts() -> std::io::Result<Vec<String>> {
+    let Some(file) = configured_path() else {
+        return Ok(Vec::new());
+    };
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(std::io::Error::other(format!(
+                "Cannot read {}: {error}. Check its permissions",
+                file.display()
+            )));
+        }
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return Ok(Vec::new());
+    };
+    adlc_paths::config::links_allowed_hosts(&value).map_err(|error| {
+        std::io::Error::other(
+            error
+                .message
+                .replace(".adlc/config.json", &file.display().to_string()),
+        )
+    })
+}
+
+/// Adds `hosts` to the `links.allowedHosts` record of the personal settings file, and keeps
+/// every other key and its order. Returns `false`, and writes nothing, when there is no
+/// personal settings file to write.
+pub(crate) fn add_personal_allowed_hosts(hosts: &[String]) -> std::io::Result<bool> {
+    let mut all = personal_allowed_hosts()?;
+    for host in hosts {
+        if !all.contains(host) {
+            all.push(host.clone());
+        }
+    }
+    if all.len() > adlc_paths::config::LINKS_ALLOWED_HOSTS_MAX {
+        return Err(std::io::Error::other(format!(
+            "The personal settings file allows at most {} link hosts. Remove some from links.allowedHosts by hand",
+            adlc_paths::config::LINKS_ALLOWED_HOSTS_MAX
+        )));
+    }
+    write_record("links", Some(&json!({ "allowedHosts": all })))
+}
+
+/// Writes `value` as the top-level `name` object of the personal settings file, and keeps every
+/// other key and its order. `None` removes the key. Returns `false`, and writes nothing, when
+/// there is no personal settings file to write.
+fn write_record(name: &str, value: Option<&Value>) -> std::io::Result<bool> {
     let Some(file) = configured_path().filter(|file| file.is_absolute()) else {
         return Ok(false);
     };
@@ -1663,14 +1720,13 @@ pub(crate) fn write_harness_record(
                 file.display()
             ))
         })?;
-    if record.is_empty() {
-        object.0.retain(|(name, _)| name != "harnesses");
-    } else {
-        object.put(
-            "harnesses",
-            RawValue::from_string(serde_json::to_string(record).expect("JSON object"))
+    match value {
+        None => object.0.retain(|(key, _)| key != name),
+        Some(value) => object.put(
+            name,
+            RawValue::from_string(serde_json::to_string(value).expect("JSON object"))
                 .expect("JSON object"),
-        );
+        ),
     }
     let text = serde_json::to_string_pretty(&object).expect("JSON object") + "\n";
     if original.as_deref() == Some(text.as_str()) {
@@ -1795,6 +1851,32 @@ fn atomic_write(path: &Path, original: Option<&str>, bytes: &[u8]) -> std::io::R
 #[cfg(test)]
 mod allowance_tests {
     use super::*;
+
+    #[test]
+    fn always_allowed_hosts_join_the_personal_record_and_keep_other_keys() {
+        let dir = crate::testutil::temp_dir("personal-link-hosts");
+        let file = dir.join("settings.json");
+        let _guard = test_settings(&file);
+        assert!(personal_allowed_hosts().unwrap().is_empty());
+        fs::write(
+            &file,
+            r#"{"owner":{"away":"off"},"links":{"allowedHosts":["a.example"]}}"#,
+        )
+        .unwrap();
+        assert!(add_personal_allowed_hosts(&["b.example".into(), "a.example".into()]).unwrap());
+        assert_eq!(
+            personal_allowed_hosts().unwrap(),
+            ["a.example", "b.example"]
+        );
+        let value: Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(value["owner"]["away"], "off");
+        fs::write(&file, r#"{"links":{"allowedHosts":"a.example"}}"#).unwrap();
+        let error = personal_allowed_hosts().unwrap_err().to_string();
+        assert!(
+            error.contains("links.allowedHosts") && error.contains("settings.json"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn a_replaced_core_path_is_refused() {
