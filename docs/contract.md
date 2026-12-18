@@ -11767,8 +11767,11 @@ Follow-ups in the record:
 - The record has the key `schema`. Version 2 adds `schema` and `followUps`. `stats` joined it as one more optional key,
   and the version stayed 2. A later section can join in the same way, unless an older reader would read it wrongly. A
   reader skips a key that it does not know.
-- A run with findings but no decision still gets a record. A run that has finished also gets one, for its `stats`, when
-  its branch holds the run folder. A run with none of these, such as a stopped run with no answer, gets none.
+- A run with findings but no decision still gets a record. A run that has finished also gets one, for its `stats`. This
+  includes a run on the `minimal` path, whose branch then holds a run folder with only `run-record.json`. A run with
+  none of these, such as a stopped run with no answer, gets none.
+- The record of a finished run with no decision and no finding holds the stats only. When its commit fails, the
+  finish goes on without it, and the run log keeps the reason.
 - `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
   `followUps` of the record at `HEAD`.
 

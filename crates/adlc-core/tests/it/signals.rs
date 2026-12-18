@@ -3555,7 +3555,14 @@ fn minimal_static_checks_accept_a_later_docs_edit_without_a_plan() {
     let reply = r.call(&["done"]);
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(reply["step"].is_null(), "{reply}");
-    assert!(!r.repo.join(format!(".adlc/changes/{id_folder}")).exists());
+    // No plan: the run folder holds only the run record, with the stats of the finish.
+    let folder = r.repo.join(format!(".adlc/changes/{id_folder}"));
+    let mut names: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["run-record.json"]);
     assert_eq!(r.chain(id).last().unwrap()["predicate"]["step"], "minimal");
     assert_eq!(r.judge.borrow().signal_packets(), 1);
 }
@@ -3659,6 +3666,21 @@ fn version_only_dependency_bump_takes_the_minimal_path() {
         "{}",
         chain[1]
     );
+    // A minimal run has no decision, but its branch still gets a record with the run's stats.
+    let folder = signing_fixture::git(
+        &r.repo,
+        &["ls-tree", "-r", "--name-only", "HEAD", ".adlc/changes/"],
+    );
+    let files: Vec<_> = folder.lines().collect();
+    assert_eq!(files.len(), 1, "{folder}");
+    assert!(files[0].ends_with("/run-record.json"), "{folder}");
+    let record: Value = serde_json::from_str(&signing_fixture::git(
+        &r.repo,
+        &["show", &format!("HEAD:{}", files[0])],
+    ))
+    .unwrap();
+    assert_eq!(record["decisions"], json!([]), "{record}");
+    assert!(record["stats"]["steps"].is_array(), "{record}");
 }
 
 #[test]
