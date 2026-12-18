@@ -88,6 +88,35 @@ fn check_lines_refuse_duplicates_and_show_the_form() {
     assert!(problems[0].next.contains("exactly one"));
 }
 
+/// Run C keys on this mark, so a doubtful form still counts as planned extra work.
+#[test]
+fn plans_extra_work_reads_not_built_yet_done_when_lines() {
+    let text = fixture("good");
+    for (line, expected) in [
+        ("Not built yet: rows export as CSV.", true),
+        ("- Not built yet: rows export as CSV.", true),
+        ("* Not built yet: rows export as CSV.", true),
+        ("2. Not built yet: rows export as CSV.", true),
+        ("```\nNot built yet: an example.\n```", true),
+        ("Rows export as CSV; this is not built yet.", false),
+        ("not built yet: rows export as CSV.", false),
+        ("Not built yet rows export as CSV.", false),
+    ] {
+        let plan = text.replace("Empty input works.", &format!("Empty input works.\n{line}"));
+        assert_eq!(
+            spec::parse(&plan).unwrap().plans_extra_work(),
+            expected,
+            "{line:?}"
+        );
+    }
+    assert!(!spec::parse(&text).unwrap().plans_extra_work());
+    let elsewhere = text.replace(
+        "Remote storage.",
+        "Remote storage.\nNot built yet: wrong section.",
+    );
+    assert!(!spec::parse(&elsewhere).unwrap().plans_extra_work());
+}
+
 #[test]
 fn config_no_test_reason_requires_one_explicit_behavior_choice() {
     let text = fixture("good");

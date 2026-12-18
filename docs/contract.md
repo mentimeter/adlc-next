@@ -1063,10 +1063,11 @@ For a retroactive run, the planner writes an as-built spec from `B..H`.
 - `Intent` comes from the selected intent source (§7.2).
 - `Done when` describes behavior that the diff shows.
 - With intent source `request`, the planner may also add lines and runnable checks for extra work that the owner asks
-  for. It marks them as not built yet.
+  for. Each such `Done when` line starts with `Not built yet:`, after an optional list marker
+  ([`NOT_BUILT_YET`](../crates/adlc-ticket/src/spec.rs)).
 - After approval, `base-proof` takes the new tests for that work. The run of the base plus these tests must fail.
-- When any test path changed after the recorded head `H`, the selected command must also fail at HEAD. This happens
-  before `build` makes it pass.
+- When the approved spec has a `Not built yet:` line and a test path changed after the recorded head `H`, the selected
+  command must also fail at HEAD ("`base-proof`: Run C"). This happens before `build` makes it pass.
 - The planner never adds work that nobody asked for.
 
 These are planner instructions. The owner's approval and `spec-diff` check them. They are not a proof of what the diff
@@ -2429,7 +2430,8 @@ person approves the plan, or the reviewers' approval of the head on GitHub settl
 approval of a retroactive run").
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
-tests join the changed tests that the core proves against the base. `build` then makes them pass.
+tests join the changed tests that the core proves against the base. `build` then makes them pass. The agent also adds
+and commits tests there when the commits have none. Those tests check the commits and pass at HEAD.
 
 `build` starts with "Call done. Only change code to make a failing check pass."
 
@@ -2504,9 +2506,11 @@ action is the pack's `setup.fix`, done in that folder in the checkout.
 
 #### `base-proof`: Run C
 
-Run C runs after A and B only when both hold:
+Run C runs after A and B only when all of these hold:
 
 - The intent source is `request`.
+- The approved spec has a `Not built yet:` line in `Done when`. When the core cannot read the plan, or no approval
+  covers it, it counts the spec as having one.
 - A pack test path changed in `H..HEAD`.
 
 Run C compares two isolated exports:
@@ -2530,11 +2534,13 @@ A zero C2 exit refuses `base-proof-passes-at-head`:
 
 > These new tests already pass, so they prove nothing about the extra work.
 
-Next: "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call
-done. If it does not, stop this run, commit these tests, and start again."
+Next: "The approved spec marks extra work `Not built yet:`. Make a test for that work fail until `build` writes the code,
+then call done."
 
-When no test path changed after `H`, there is no Run C. Then only the approved `Check N` guards extra requested work.
-There is no failing-at-HEAD proof. Other intent sources never use Run C.
+When the approved spec has no `Not built yet:` line, a test that changed after `H` checks the commits. Run A and Run B
+alone decide the proof, as they do after a restart that records a later `H`. When no test path changed after `H`, there
+is no Run C either. In both cases only the approved `Check N` guards extra requested work. There is no failing-at-HEAD
+proof. Other intent sources never use Run C.
 
 #### `base-proof`: outcomes
 

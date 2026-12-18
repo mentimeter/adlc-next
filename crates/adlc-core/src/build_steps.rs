@@ -493,6 +493,19 @@ pub(crate) fn base_proof_step() -> Step {
         dispatch: None,
     }
 }
+/// Whether the approved plan marks extra work `Not built yet:`, so `base-proof` runs Run C
+/// (contract §6, "`base-proof`: Run C"). Without a readable plan that an approval covers, the
+/// core cannot tell, so it keeps Run C.
+fn plans_extra_work(ctx: &CheckCtx) -> bool {
+    let Ok(plan) = crate::planning::checked_plan(ctx.top, ctx.run) else {
+        return true;
+    };
+    if plan.spec.plans_extra_work() {
+        return true;
+    }
+    let digest = adlc_ticket::approval::covered_ticket(&plan.spec, &plan.ticket).hash();
+    !crate::planning::has_approval_for_digest(ctx.top, ctx.run, None, &digest).unwrap_or(false)
+}
 fn base_proof(ctx: &CheckCtx) -> Outcome {
     use crate::refusal::Refusal;
     check(ctx, "base-proof", |pack| {
@@ -846,6 +859,7 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
         pack.retroactive = ticket.get("retroactive").map(|work| steps::Retroactive {
             head: work["head"].as_str().unwrap_or_default().into(),
             intent_source: work["intent"]["source"].as_str().unwrap_or_default().into(),
+            extra_work: plans_extra_work(ctx),
         });
     }
     if matches!(step, "base-proof" | "build" | "static-checks" | "mutation") {
@@ -1197,6 +1211,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
             Some(steps::Retroactive {
                 head: head.into(),
                 intent_source: work["intent"]["source"].as_str()?.into(),
+                extra_work: plan.spec.plans_extra_work(),
             })
         };
         checked()

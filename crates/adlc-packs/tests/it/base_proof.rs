@@ -231,6 +231,7 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
     ctx.retroactive = Some(steps::Retroactive {
         head: head.clone(),
         intent_source: "commits".into(),
+        extra_work: true,
     });
     assert!(
         base_proof::check(&ctx, &s.base)
@@ -266,6 +267,7 @@ fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
         ctx.retroactive = Some(steps::Retroactive {
             head,
             intent_source: "request".into(),
+            extra_work: true,
         });
         assert!(
             base_proof::check(&ctx, &s.base)
@@ -297,6 +299,7 @@ fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
         ctx.retroactive = Some(steps::Retroactive {
             head,
             intent_source: "request".into(),
+            extra_work: true,
         });
         assert!(
             base_proof::check(&ctx, &s.base)
@@ -342,6 +345,7 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
     ctx.retroactive = Some(steps::Retroactive {
         head,
         intent_source: "request".into(),
+        extra_work: true,
     });
     assert!(
         base_proof::check(&ctx, &s.base)
@@ -405,6 +409,7 @@ fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
         ctx.retroactive = Some(steps::Retroactive {
             head,
             intent_source: "commits".into(),
+            extra_work: true,
         });
         let proof = base_proof::check(&ctx, &s.base);
         if source_work {
@@ -428,6 +433,7 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
     ctx.retroactive = Some(steps::Retroactive {
         head,
         intent_source: "commits".into(),
+        extra_work: true,
     });
     std::fs::rename(
         s.top.join(".adlc/config.json"),
@@ -1141,28 +1147,44 @@ fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
     ctx.retroactive = Some(steps::Retroactive {
         head: head.into(),
         intent_source: source.into(),
+        extra_work: true,
     });
     ctx
 }
 
+/// Tests added after the recorded head that pass there: with planned extra work they prove
+/// nothing about it, so Run C refuses them. Without it they check the commits, as a restart
+/// would count them, so Run A and Run B decide alone.
 #[cfg(unix)]
 #[test]
-fn extra_work_tests_that_pass_at_head_are_refused() {
-    let s = scripted(
-        "if grep -q 'answer(), 2' tests/new.rs 2>/dev/null && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
-    );
-    s.change();
-    let head = support::git(&s.top, &["rev-parse", "HEAD"]);
-    write(&s.top, "tests/extra.rs", "#[test] fn hollow() {}\n");
-    support::commit(&s.top);
-    let mut ctx = head_context(&s, &head, "request");
-    ctx.tests_required = true;
-    ctx.config_only_no_test = true; // Even a stale flag cannot suppress Run C.
-    let err = base_proof::check(&ctx, &s.base).unwrap_err();
-    assert_eq!(err.code(), "base-proof-passes-at-head");
-    assert!(err.message.contains("These new tests already pass"));
-    assert!(s.state.join("output/base-proof/run-c1.log").exists());
-    assert!(s.state.join("output/base-proof/run-c2.log").exists());
+fn tests_that_pass_at_head_are_refused_only_for_extra_work() {
+    for extra_work in [true, false] {
+        let s = scripted(
+            "if grep -q 'answer(), 2' tests/new.rs 2>/dev/null && grep -q '{ 1 }' src/lib.rs; then exit 1; fi",
+        );
+        s.change();
+        let head = support::git(&s.top, &["rev-parse", "HEAD"]);
+        write(&s.top, "tests/extra.rs", "#[test] fn hollow() {}\n");
+        support::commit(&s.top);
+        let mut ctx = head_context(&s, &head, "request");
+        ctx.retroactive.as_mut().unwrap().extra_work = extra_work;
+        ctx.tests_required = true;
+        ctx.config_only_no_test = true; // Even a stale flag cannot suppress Run C.
+        let result = base_proof::check(&ctx, &s.base);
+        let ran_c = s.state.join("output/base-proof/run-c1.log").exists();
+        if extra_work {
+            let err = result.unwrap_err();
+            assert_eq!(err.code(), "base-proof-passes-at-head");
+            assert!(err.message.contains("These new tests already pass"));
+            assert!(ran_c && s.state.join("output/base-proof/run-c2.log").exists());
+        } else {
+            let proof = result.unwrap().evidence();
+            assert!(proof["runC"].is_null(), "{proof}");
+            assert_eq!(proof["runA"], 0);
+            assert_ne!(proof["runB"], 0);
+            assert!(!ran_c);
+        }
+    }
 }
 
 #[cfg(unix)]

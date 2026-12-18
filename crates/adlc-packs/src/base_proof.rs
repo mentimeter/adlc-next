@@ -63,7 +63,7 @@ impl Decision {
             Self::Refuse("base-proof-passes-at-head") => {
                 let mut error = PackError::new(
                     "These new tests already pass, so they prove nothing about the extra work.",
-                    "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, ask the owner to stop this run with the `confirm` action, kind `stop`, commit these tests, and start again.",
+                    "The approved spec marks extra work `Not built yet:`. Make a test for that work fail until `build` writes the code, then call done.",
                 );
                 error.kind = crate::ErrorKind::Refusal("base-proof-passes-at-head");
                 Err(error)
@@ -521,7 +521,7 @@ pub fn check(ctx: &Ctx, base: &str) -> Result<Proof, PackError> {
         kind: "no-tests-required",
     };
     let head_run = if let Some(work) = &ctx.retroactive {
-        if work.intent_source == "request" {
+        if work.intent_source == "request" && work.extra_work {
             let diff = adlc_signals::diff_between(ctx.top, &work.head, &proof.head)
                 .map_err(|e| error(format!("Cannot read new request test paths: {e}.")))?;
             let mut paths = BTreeSet::new();
