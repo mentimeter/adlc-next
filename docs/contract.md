@@ -12863,6 +12863,9 @@ The core records each planner or builder offer apart from run state. An offer al
 - If no child was recorded, the holder's turn end clears a started offer.
 - After ten minutes without a tool call, the next dispatch says to make sure the earlier agent has stopped. Then the
   agent may dispatch again.
+- A tool call or a core request, such as `done`, from the record's bound child renews the record, also after the ten
+  minutes. A long `done` makes no tool call, so the child still counts as running when it returns. A late call from
+  any other session does not renew the record. A new offer still replaces an expired record.
 - Tracking failures do not change the operation or the guard.
 
 A planner can end without a report to the agent. Each packet with a planner `dispatch` says what to do then:
@@ -13612,7 +13615,9 @@ A child's tool call can refresh the record after the wake was set. A scheduled w
 stays silent: it adds no nudge, try, count or dispatch. If the run waits for the agent, and the record is the
 session's own for the open step, the reply carries a new `wakeAfterMs` for the refreshed expiry. Otherwise it carries
 none. The core classifies the record once, from one read and one clock reading, so a record is never both running and
-expired.
+expired. A renewal by the bound child (see "Running planners and builders") makes an expired record running again.
+The pinning test is `only_the_bound_child_renews_an_expired_record` in
+[`dispatch_in_flight.rs`](../crates/adlc-core/tests/it/dispatch_in_flight.rs).
 
 A scheduled wake after expiry nudges as an unscheduled turn end would. An expired record does not prove that the child
 stopped, so that nudge, and each unscheduled nudge while the record stays expired, says the child may still be
@@ -23226,9 +23231,7 @@ pass the examples of the base and of the head.
 | `pass` | None of the above. |
 
 The report line reads `security catches a/b → c/d · planted bugs a/b → c/d · false flags a → c · new rule <id> caught
-n/m`. The `review-eval` workflow runs the eval on pull requests that change Markdown files or examples. It builds the
-core from the base, posts the report on the pull request and skips with a notice when the `AI_GATEWAY_API_KEY`
-secret of the `review-eval` environment is not set.
+n/m`.
 
 #### Review eval in a run
 

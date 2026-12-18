@@ -1362,3 +1362,72 @@ fn claude_code_stop_outside_a_run_stays_silent() {
         assert!(stop["nudge"].is_null(), "{stop}");
     }
 }
+
+/// A bound child that still works renews its expired record, so the holder gets no second
+/// dispatch. Each row expires the record, then makes one late call. `true` means the record
+/// is live again and the holder's `next` says to wait.
+#[test]
+fn only_the_bound_child_renews_an_expired_record() {
+    type Late = fn(&Fixture);
+    let rows: &[(&str, Late, bool)] = &[
+        (
+            "bound child tool call",
+            |f| {
+                f.tool("child", Some("holder"), "read");
+            },
+            true,
+        ),
+        (
+            "bound child tool call without parent",
+            |f| {
+                f.tool("child", None, "read");
+            },
+            true,
+        ),
+        (
+            "bound child done",
+            |f| {
+                f.ask("child", "done", json!({}));
+            },
+            true,
+        ),
+        (
+            "other child of the holder",
+            |f| {
+                f.tool("other", Some("holder"), "read");
+            },
+            false,
+        ),
+        (
+            "unrelated session",
+            |f| {
+                f.tool("stranger", None, "read");
+            },
+            false,
+        ),
+        ("no late call", |_| {}, false),
+    ];
+    for (case, late, renewed) in rows {
+        let (f, _) = Fixture::new("builder");
+        f.tool("holder", None, "task");
+        f.tool("child", Some("holder"), "read");
+        f.expire();
+        late(&f);
+        let record: Value =
+            serde_json::from_slice(&fs::read(f.dir.join("dispatch.json")).unwrap()).unwrap();
+        assert_eq!(record["lastSeen"] != json!(1), *renewed, "{case}: {record}");
+        let reply = f.ask("holder", "next", json!({}));
+        if *renewed {
+            f.waiting(&reply, "builder");
+        } else {
+            assert_eq!(reply["dispatch"]["role"], "builder", "{case}: {reply}");
+            assert!(
+                reply["instruction"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("The earlier builder made no tool call for 10 minutes."),
+                "{case}: {reply}"
+            );
+        }
+    }
+}

@@ -293,9 +293,12 @@ fn record_start_inner(
         return Ok(());
     }
     let _lock = lock(dir)?;
-    let Some(mut record) =
-        read(dir).filter(|r| !r.expired(now) && offer.is_none_or(|offer| offer == r.offered_at))
-    else {
+    // The bound child's own call proves that it still works, so it also renews an expired
+    // record. Any other late call does not.
+    let Some(mut record) = read(dir).filter(|r| {
+        (!r.expired(now) || r.child.as_deref() == Some(session))
+            && offer.is_none_or(|offer| offer == r.offered_at)
+    }) else {
         return Ok(());
     };
     let mut changed = false;
@@ -346,6 +349,13 @@ fn record_start_inner(
     Ok(())
 }
 
+/// A core request from `session`, such as its `done`, renews the record when `session` is
+/// its bound child. A long `done` makes no tool call, so without this the record could expire
+/// while the child still works.
+pub(crate) fn record_child_request(dir: &Path, session: &str) -> io::Result<()> {
+    record_start_at(dir, session, None, "", crate::engine::now_millis())
+}
+
 /// The record as it is now, for a caller that classifies it with `phase`.
 pub(crate) fn snapshot(dir: &Path) -> Option<InFlight> {
     read(dir)
@@ -355,8 +365,8 @@ pub(crate) fn in_flight(dir: &Path, open: usize, now: u64) -> Option<InFlight> {
     read(dir).filter(|r| r.open == open && r.started_at.is_some() && !r.expired(now))
 }
 
-// Keep an expired record only to explain the retry; it cannot be revived by
-// a late heartbeat. The next offer replaces it.
+// Keep an expired record to explain the retry. Only a call or request from its bound
+// child renews it. The next offer replaces it.
 pub(crate) fn stale(dir: &Path, open: usize, now: u64) -> Option<InFlight> {
     read(dir).filter(|r| r.open == open && r.expired(now))
 }
