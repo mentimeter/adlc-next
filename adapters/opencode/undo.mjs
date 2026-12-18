@@ -639,7 +639,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
       type: "object",
       properties: {
         action: { ...text(), enum: ["start", "next", "done", "answer", "approve", "status", "why", "rebase", "confirm"] },
-        request: text(), run: text(), step: text(), question: text(), text: text(), reply: text(),
+        request: text(), run: text(), step: text(), question: text(), text: text(), reply: text(), promptRefused: text(),
         items: { type: "array", items: text() },
         params: { type: "object" },
         judgeReplies: { type: "object", additionalProperties: text() },

@@ -1,0 +1,34 @@
+{
+  "ticketKeys": [
+    "decisions",
+    "id",
+    "judge",
+    "links",
+    "request",
+    "retractions",
+    "retroactive",
+    "schema",
+    "scope",
+    "signals",
+    "size",
+    "steps",
+    "tests",
+    "title"
+  ],
+  "signalIds": [
+    "behavior-change",
+    "sensitive-code",
+    "trust-root-change",
+    "ownership-change",
+    "unclear-request",
+    "retroactive",
+    "existing-test-change",
+    "outside-dependency",
+    "dependency-change",
+    "wide-change",
+    "lint-ignore",
+    "gate-policy-change",
+    "removal",
+    "test-setup-change"
+  ]
+}

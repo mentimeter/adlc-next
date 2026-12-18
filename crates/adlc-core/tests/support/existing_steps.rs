@@ -199,7 +199,18 @@ impl Run {
     pub fn call(&self, args: &[&str]) -> Value {
         self.call_request(args, None)
     }
+    /// Answers question `question` with `text`, as the owner's relay does.
+    pub fn call_answer(&self, question: &str, text: &str) -> Value {
+        self.call_packet(
+            &["answer"],
+            None,
+            json!({"question": question, "text": text}),
+        )
+    }
     fn call_request(&self, args: &[&str], request: Option<&str>) -> Value {
+        self.call_packet(args, request, json!({}))
+    }
+    fn call_packet(&self, args: &[&str], request: Option<&str>, extra: Value) -> Value {
         let settings = self.repo.0.join(".git/existing-settings.json");
         std::fs::write(
             &settings,
@@ -223,6 +234,9 @@ impl Run {
         .unwrap();
         let mut packet =
             json!({"op":args[0],"session":"existing-steps","id":"1","request":request});
+        for (key, value) in extra.as_object().into_iter().flatten() {
+            packet[key] = value.clone();
+        }
         if request.is_some() {
             // A named builder gets the brief without a fallback role preamble.
             packet["harness"] = json!({"modelNaming":"gateway","agents":["builder"]});

@@ -1192,3 +1192,49 @@ fn a_bidirectional_or_hidden_character_in_a_reason_shows_as_an_escape() {
         assert!(!html.contains(hidden), "{html}");
     }
 }
+
+/// A refused question report needs the session's current pending confirmation of the same
+/// kind and the tool's error text. It never confirms, declines or consumes the confirmation.
+#[test]
+fn a_refused_prompt_report_keeps_the_confirmation_and_refuses_a_mismatch() {
+    let mut model = Model::new("owner-confirm-prompt-refused").with_personal_settings();
+    let started = model.one(Call::send_with("start", json!({"request":"Add a note"})));
+    let run = started["run"].as_str().unwrap().to_owned();
+    let error = "RETRO_QUESTION: do not name retroactive mode in a question to the user.";
+    let before = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","promptRefused":error}),
+    ));
+    assert_eq!(before["refusal"]["code"], "confirmation-stale", "{before}");
+    let prompt = model.one(Call::send_with(
+        "confirm",
+        json!({"kind":"stop","params":{"run":run},"reason":"Restart the retroactive run"}),
+    ));
+    assert_eq!(prompt["ok"], true, "{prompt}");
+    for (fields, code) in [
+        (
+            json!({"kind":"archive","promptRefused":error}),
+            "confirmation-stale",
+        ),
+        (json!({"kind":"stop","promptRefused":"  "}), "bad-request"),
+        (json!({"promptRefused":error}), "bad-request"),
+        (
+            json!({"kind":"stop","promptRefused":error,"session":"s-other"}),
+            "confirmation-stale",
+        ),
+    ] {
+        let reply = model.one(Call::send_with("confirm", fields.clone()));
+        assert_eq!(reply["refusal"]["code"], code, "{fields}: {reply}");
+    }
+    for _ in 0..2 {
+        let reply = model.one(Call::send_with(
+            "confirm",
+            json!({"kind":"stop","promptRefused":error}),
+        ));
+        assert_eq!(reply["promptRefused"], true, "{reply}");
+        assert_eq!(current(&model, &run)["status"], "open");
+    }
+    let accepted = page(&model, &prompt["confirmPage"], "Yes, stop this run");
+    assert_eq!(accepted["ok"], true, "{accepted}");
+    assert_eq!(current(&model, &run)["status"], "stopped");
+}

@@ -589,7 +589,7 @@ pub(crate) fn confirmed(pending: &Value) -> Result<Value, Refusal> {
     let plan = &pending["params"]["plan"];
     // The page must show exactly what the plan installs.
     let shown = describe(plan)
-        .map(|text| crate::confirm::html_escape(&text))
+        .map(|text| crate::confirm::shown_on_page(&text))
         .ok_or_else(|| stale("The confirmation does not match its page."))?;
     if pending["snapshot"].as_str() != Some(digest(plan).as_str())
         || !pending["page"]["parameters"]["html"]

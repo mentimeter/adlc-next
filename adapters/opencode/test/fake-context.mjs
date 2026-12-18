@@ -118,6 +118,30 @@ export function fakeContext(directory, options = {}) {
       const answered = await call({ tool: page ? "openchamber_render" : "question", args: input, result: { content: [], output } });
       return { pending, answered };
     }
+    if (action.kind === "guarded-confirm") {
+      // Another plugin's question guard, as a legacy ADLC install has it: it refuses a question
+      // tool call whose header, question or option labels name retroactive mode, before the
+      // tool runs. Option descriptions are not checked.
+      if (action.guard) ctx.tool.hook("execute.before", e => {
+        if (e.tool !== "question") return;
+        const words = /\bretro(?:active(?:ly)?)?\b/;
+        for (const q of e.input?.questions ?? [])
+          if ([q.header, q.question, ...(q.options ?? []).map(o => o?.label)].some(t => typeof t === "string" && words.test(t.toLowerCase())))
+            throw new Error("RETRO_QUESTION: do not name retroactive mode in a question to the user. Ask the question that the legacy script prints, unchanged.");
+      });
+      const pending = await call({ args: { action: "confirm", kind: "stop", params: {}, reason: action.reason } });
+      const prompt = pending.result.confirmPrompt.args;
+      const answers = action.then === "dismiss" ? [] : [["Yes, stop this run"]];
+      const asked = await call({ tool: "question", args: prompt, result: { content: [], output: { answers } } })
+        .then(r => ({ ok: true, result: r.result }), error => ({ ok: false, error: error.message }));
+      if (asked.ok) return { pending, asked };
+      const refused = await call({ args: { action: "confirm", kind: "stop", promptRefused: asked.error } });
+      let answered = null;
+      if (action.then === "relay") answered = await call({ args: { action: "confirm", kind: "stop", reply: "Yes, stop this run" } });
+      for (const button of action.then === "page" ? action.buttons : [])
+        answered = await call({ tool: "openchamber_render", args: pending.result.confirmPage, result: { content: [], output: { data: { button } } } });
+      return { pending, asked, refused, answered };
+    }
     if (action.kind === "prompts") return prompts.splice(0);
     if (action.kind === "stall-lookups") { stalled = true; return null; }
     if (action.kind === "start-before-command") {

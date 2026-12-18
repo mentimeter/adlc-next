@@ -3178,3 +3178,106 @@ fn a_fake_trusted_tool_inside_the_checkout_refuses_with_the_fixture_marker() {
     support::write_executable(&tools.path.join("git"), "#!/bin/sh\nexit 0\n", 0o755);
     assert!(tools.path.join("git").is_file());
 }
+
+/// The spent-reminder handover at `plan` tells the owner about a refused `done`, and says that
+/// done was never called only when no `done` was refused since the last `retry`. Each row: whether the plan is written but not committed, the refused `done`
+/// calls, whether a `retry` came after them, and the expected start of the handover text. After the cause is fixed and the owner replies `retry`, the step goes on.
+#[test]
+fn handover_names_a_done_refused_before_a_try() {
+    const NONE: &str =
+        "The agent ended its turn at step `plan` after 3 reminders without calling done.";
+    const COUNTED: &str = "The agent called done at step `plan` and the core refused it.";
+    type Row<'a> = (&'a str, bool, &'a [Value], bool, &'a str, &'a str);
+    let cases: [Row; 4] = [
+        (
+            "plan files uncommitted, twice",
+            true,
+            &[json!({}), json!({})],
+            false,
+            COUNTED,
+            "uncommitted-changes",
+        ),
+        (
+            "unknown step",
+            false,
+            &[json!({"step":"not-a-step"})],
+            false,
+            COUNTED,
+            "unknown-step",
+        ),
+        ("no done", false, &[], false, NONE, ""),
+        (
+            "retry since the refusal",
+            true,
+            &[json!({})],
+            true,
+            NONE,
+            "uncommitted-changes",
+        ),
+    ];
+    for (name, planned, calls, retried, intro, code) in cases {
+        let (repo, e) = engine();
+        let run = started(&e);
+        let id = run["run"].as_str().unwrap();
+        if planned {
+            support::planning::write_plan(&repo, id);
+        }
+        let mut message = String::new();
+        for call in calls {
+            let refused = ask(&e, "s-1", "done", call.clone());
+            support::model::assert_refusal(&refused, code);
+            message = refused["refusal"]["message"].as_str().unwrap().to_owned();
+        }
+        if retried {
+            spend_nudges(&e);
+            assert!(
+                turn(&e, "s-1")["nudge"]
+                    .to_string()
+                    .contains("handover-plan")
+            );
+            let answer = ask(
+                &e,
+                "s-1",
+                "answer",
+                json!({"question":"handover-plan","text":"retry"}),
+            );
+            assert_eq!(answer["ok"], true, "{name}: {answer}");
+        }
+        spend_nudges(&e);
+        let handover = turn(&e, "s-1");
+        assert!(
+            handover["nudge"].to_string().contains("handover-plan"),
+            "{name}: {handover}"
+        );
+        let (_, state) = nudge_state(&repo, &run);
+        let text = &state.questions[0].text;
+        assert!(text.starts_with(intro), "{name}: {text}");
+        if intro != NONE {
+            assert!(
+                text.contains(message.lines().next().unwrap()),
+                "{name}: {message}\n{text}"
+            );
+            assert!(!text.contains("without calling done"), "{name}: {text}");
+        }
+        assert_eq!(state.questions[0].options, ["retry", "stop"], "{name}");
+        let answer = ask(
+            &e,
+            "s-1",
+            "answer",
+            json!({"question":"handover-plan","text":"retry"}),
+        );
+        assert_eq!(answer["ok"], true, "{name}: {answer}");
+        support::planning::write_plan(&repo, id);
+        let first = ask(&e, "s-1", "done", json!({}));
+        assert!(
+            support::planning::commit_after_refusal(&repo, &first),
+            "{name}: {first}"
+        );
+        let advanced = ask(&e, "s-1", "done", json!({}));
+        assert_eq!(advanced["ok"], true, "{name}: {advanced}");
+        assert!(
+            !advanced["questions"].to_string().contains("handover-plan"),
+            "{name}: {advanced}"
+        );
+    }
+}

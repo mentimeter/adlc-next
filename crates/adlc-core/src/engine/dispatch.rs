@@ -584,7 +584,9 @@ impl Engine {
                     ));
                 }
             }
-            return if obj.contains_key("reply") {
+            return if obj.contains_key("promptRefused") {
+                crate::confirm::prompt_refused(&repo, obj, &session)
+            } else if obj.contains_key("reply") {
                 crate::confirm::relay(&repo, obj, &session, self.serve)
             } else {
                 crate::confirm::request(&repo, obj, &session)

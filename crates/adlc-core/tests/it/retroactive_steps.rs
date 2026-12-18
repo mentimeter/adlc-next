@@ -538,3 +538,224 @@ fn deleting_the_ticket_seal_after_base_proof_is_refused() {
     assert!(reply["refusal"].to_string().contains("ticket"), "{reply}");
     assert!(run.chain().iter().all(|s| s.predicate.step != "build"));
 }
+
+struct YesStop;
+impl adlc_core::stop::Confirm for YesStop {
+    fn confirm(&mut self, _: &str) -> bool {
+        true
+    }
+}
+
+/// Saves `run` as a core before the retroactive rename would have: the run files named in
+/// `files` keep `existingWork` and the `existing-work` signal. Committed bytes, the seal and
+/// the evidence stay as the current core wrote them.
+fn save_with_old_names(run: &Run, files: &[&str]) {
+    fn rename_signals(value: &mut Value) {
+        for signal in value["signals"].as_array_mut().into_iter().flatten() {
+            if signal["id"] == "retroactive" {
+                signal["id"] = json!("existing-work");
+            }
+        }
+    }
+    fn rename_key(value: &mut Value) {
+        let object = value.as_object_mut().unwrap();
+        let work = object.remove("retroactive").unwrap();
+        object.insert("existingWork".into(), work);
+    }
+    let signals_path = run.dir().join("signals.json");
+    if files.contains(&"signals.json") {
+        let mut signals: Value =
+            serde_json::from_slice(&std::fs::read(&signals_path).unwrap()).unwrap();
+        rename_signals(&mut signals);
+        std::fs::write(&signals_path, serde_json::to_vec_pretty(&signals).unwrap()).unwrap();
+    }
+    let mut state = run.state();
+    if files.contains(&"state.json") {
+        rename_key(&mut state);
+    }
+    // The older core saved the digest of the signals that it wrote.
+    let digest = adlc_evidence::lower_hex(&<sha2::Sha256 as sha2::Digest>::digest(
+        std::fs::read(&signals_path).unwrap(),
+    ));
+    state["signals_sha256"] = json!(digest);
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
+    if files.contains(&"ticket.json") {
+        let path = run.repo.0.join(format!(
+            ".adlc/changes/{}/ticket.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ));
+        let mut ticket = run.ticket();
+        rename_key(&mut ticket);
+        rename_signals(&mut ticket);
+        std::fs::write(&path, serde_json::to_vec_pretty(&ticket).unwrap()).unwrap();
+        git(&run.repo.0, &["add", "-f", "--", path.to_str().unwrap()]);
+        git(
+            &run.repo.0,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Older ticket"],
+        );
+    }
+}
+
+/// A run that a core saved before the retroactive rename refuses `run-saved-names` and
+/// changes no file, whichever of its files keeps an old name. The owner can still stop it.
+#[test]
+fn a_run_saved_before_the_retroactive_rename_refuses_and_changes_nothing() {
+    if fixture::isolated(
+        "retroactive_steps::a_run_saved_before_the_retroactive_rename_refuses_and_changes_nothing",
+    ) {
+        return;
+    }
+    let cases: [(&[&str], &[&str]); 4] = [
+        (
+            &["state.json", "signals.json", "ticket.json"],
+            &[
+                "state.json `existingWork`",
+                "signals.json `existing-work`",
+                "ticket.json `existingWork`",
+                "ticket.json `existing-work`",
+            ],
+        ),
+        (&["state.json"], &["state.json `existingWork`"]),
+        (&["signals.json"], &["signals.json `existing-work`"]),
+        (
+            &["ticket.json"],
+            &["ticket.json `existingWork`", "ticket.json `existing-work`"],
+        ),
+    ];
+    for (files, names) in cases {
+        let run = Run::open(true, false, false, false);
+        save_with_old_names(&run, files);
+        let snapshot = || {
+            (
+                std::fs::read(run.dir().join("state.json")).unwrap(),
+                std::fs::read(run.dir().join("signals.json")).unwrap(),
+                git(&run.repo.0, &["rev-parse", "HEAD"]),
+                git(&run.repo.0, &["status", "--porcelain"]),
+                run.chain().len(),
+            )
+        };
+        let before = snapshot();
+        for verb in ["next", "done"] {
+            let reply = run.call(&[verb]);
+            assert_eq!(
+                reply["refusal"]["code"], "run-saved-names",
+                "{files:?} {verb}: {reply}"
+            );
+            let message = reply["refusal"]["message"].as_str().unwrap();
+            for name in names {
+                assert!(message.contains(name), "{files:?} {name}: {reply}");
+            }
+            assert!(
+                message.contains("was saved by adlc-next "),
+                "{files:?}: {reply}"
+            );
+            assert!(
+                reply["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains("kind `stop`"),
+                "{reply}"
+            );
+            assert!(!reply.to_string().contains(".git/"), "{reply}");
+        }
+        assert!(before == snapshot(), "{files:?}");
+        let repo = adlc_core::git::discover(&run.repo.0).unwrap();
+        adlc_core::stop::stop(&repo, Some(&run.id), &mut YesStop).unwrap();
+        assert_eq!(run.state()["status"], "stopped", "{files:?}");
+        assert_eq!(run.chain().len(), before.4, "{files:?}");
+    }
+}
+
+/// A current-format run reports why its ticket is unreadable, apart from a disagreement.
+#[test]
+fn an_unreadable_ticket_names_its_cause_apart_from_a_disagreement() {
+    if fixture::isolated(
+        "retroactive_steps::an_unreadable_ticket_names_its_cause_apart_from_a_disagreement",
+    ) {
+        return;
+    }
+    let path = |run: &Run| {
+        run.repo.0.join(format!(
+            ".adlc/changes/{}/ticket.json",
+            adlc_evidence::run_folder::name(&run.id, None)
+        ))
+    };
+    type Change = fn(&mut Value);
+    let cases: [(Change, &str); 2] = [
+        (
+            |ticket| {
+                ticket["unexpected"] = json!(true);
+            },
+            "Cannot read the ticket's retroactive record: ticket.json is unreadable or invalid. /",
+        ),
+        (
+            |ticket| {
+                ticket["retroactive"]["commitCount"] = json!(99);
+            },
+            "The retroactive record differs between state.json and ticket.json.",
+        ),
+    ];
+    for (change, message) in cases {
+        let run = Run::open(true, false, false, false);
+        let mut ticket = run.ticket();
+        change(&mut ticket);
+        std::fs::write(path(&run), serde_json::to_vec_pretty(&ticket).unwrap()).unwrap();
+        let state = std::fs::read(run.dir().join("state.json")).unwrap();
+        let reply = run.call(&["next"]);
+        assert_eq!(reply["refusal"]["code"], "signals-state", "{reply}");
+        assert!(
+            reply["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(message),
+            "{reply}"
+        );
+        assert_eq!(std::fs::read(run.dir().join("state.json")).unwrap(), state);
+    }
+}
+
+/// At `base-proof`, `done` with an uncommitted test refuses before it counts a try. After the
+/// spent reminders, the handover shows that refusal, not a claim that done was never called.
+/// After the owner commits the test and replies `retry`, the step goes on.
+#[test]
+fn base_proof_handover_shows_the_uncommitted_refusal() {
+    if fixture::isolated("retroactive_steps::base_proof_handover_shows_the_uncommitted_refusal") {
+        return;
+    }
+    let run = Run::open(true, false, false, false);
+    std::fs::write(
+        run.repo.0.join("tests/extra.rs"),
+        "#[test]\nfn extra() { assert_eq!(synthetic_answer::answer(), 42); }\n",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let reply = run.call(&["done"]);
+        assert_eq!(reply["refusal"]["code"], "uncommitted-changes", "{reply}");
+    }
+    for _ in 0..3 {
+        let reply = run.call(&["turn-ended"]);
+        assert!(reply["nudge"].to_string().contains("base-proof"), "{reply}");
+    }
+    let reply = run.call(&["turn-ended"]);
+    assert!(
+        reply["nudge"].to_string().contains("handover-base-proof"),
+        "{reply}"
+    );
+    let state = run.state();
+    let text = state["questions"][0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("The agent called done at step `base-proof`, and the core refused it before counting a try."),
+        "{text}"
+    );
+    assert!(text.contains("tests/extra.rs"), "{text}");
+    assert!(!text.contains("without calling done"), "{text}");
+    assert!(state["flail"].get("base-proof").is_none(), "{state}");
+    git(&run.repo.0, &["add", "--", "tests/extra.rs"]);
+    git(
+        &run.repo.0,
+        &["commit", "--quiet", "--no-gpg-sign", "-m", "Extra test"],
+    );
+    let answer = run.call_answer("handover-base-proof", "retry");
+    assert_eq!(answer["ok"], true, "{answer}");
+    run.prove();
+}
