@@ -644,6 +644,16 @@ fn decide_line(
                 "Tell the owner that the pull request is ready. The owner merges it.".into(),
             );
         }
+        // The owner has not approved the plan yet, so `plan` only reads GitHub (contract
+        // section 8, "`gh` while planning").
+        if ctx.step == "plan"
+            && let Some(form) = shell::gh_github_write(command)
+        {
+            return deny(
+                format!("Step `plan` only reads GitHub; `{form}` can change GitHub."),
+                "Read GitHub with `gh issue view|list|status`, `gh pr view|list|diff|checks|status`, `gh repo view`, `gh run view|list` or `gh api` with GET. Put the GitHub change in the plan; it runs in a later step, after the owner approves the plan.".into(),
+            );
+        }
     }
     if !crate::tools::supported_harness(&ctx.harness) {
         return deny(
