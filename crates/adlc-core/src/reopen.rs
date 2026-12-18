@@ -1015,7 +1015,8 @@ fn move_reviews(repo: &git::Repo, st: &RunState, dir: &Path, round: &Value) -> R
 }
 
 /// Whether `commit` is a person's statement with the signature that a signed approval needs:
-/// the `person` actor and, when the clone signs with git, a signature header. The chain check
+/// the `person` actor and, when the clone signs with git, a signature header or the mark that
+/// git could not sign it. The chain check
 /// alone reads only the statements' shape, and a step can write a local ref.
 fn person_signed(top: &std::path::Path, commit: &str) -> bool {
     if !adlc_evidence::actor(top, commit).is_ok_and(|actor| actor == "person") {
@@ -1024,7 +1025,7 @@ fn person_signed(top: &std::path::Path, commit: &str) -> bool {
     let git_signed = crate::signing::load(top)
         .map(|settings| matches!(settings.signer, adlc_evidence::Signer::Git))
         .unwrap_or(true);
-    !git_signed || adlc_evidence::signature_shaped(top, commit).unwrap_or(false)
+    !git_signed || adlc_evidence::signed_or_fell_back(top, commit).unwrap_or(false)
 }
 
 /// Completes a reopen that stopped after its `feedback-round` statement was signed and

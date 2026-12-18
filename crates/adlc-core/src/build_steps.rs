@@ -1200,7 +1200,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
                             .is_some_and(|e| e.plan == digest)
                         && adlc_evidence::actor(ctx.top, commit).ok()? == "person"
                         && (matches!(signer, adlc_evidence::Signer::Unsigned)
-                            || adlc_evidence::signature_shaped(ctx.top, commit).ok()?),
+                            || adlc_evidence::signed_or_fell_back(ctx.top, commit).ok()?),
                 )
             };
             if !person_approved(&current_digest, false)?

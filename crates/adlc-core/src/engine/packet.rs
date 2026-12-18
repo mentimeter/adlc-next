@@ -14,6 +14,18 @@ use crate::steps::CheckCtx;
 use crate::timing;
 use serde_json::{Value, json};
 
+/// The notice for the request in which git could not sign a statement (contract §12, "Signing").
+pub(crate) const SIGNING_FALLBACK_NOTICE: &str = "Git could not sign a statement of this run, so the core wrote it unsigned, and it writes the rest of this run's statements unsigned too. The run goes on, but the gate will not certify it. Do not change git config or .adlc/config.json. Tell the owner in your next reply: to get a certified run, they fix git signing, which adlc-next doctor checks, and start a new run.";
+
+/// Whether a statement of `run` fell back to unsigned because git could not sign it.
+fn signing_fell_back(repo: &Repo, run: &str) -> bool {
+    adlc_evidence::read_chain(&repo.top, run).is_ok_and(|entries| {
+        entries
+            .iter()
+            .any(|(commit, _)| adlc_evidence::signing_fell_back(&repo.top, commit).unwrap_or(false))
+    })
+}
+
 impl Engine {
     /// The step packet of contract 7.2, with `ok: true`.
     pub fn packet(&self, st: &RunState, repo: &Repo) -> Result<Value, Refusal> {
@@ -50,6 +62,9 @@ impl Engine {
         } else {
             "Tell the owner the run is finished.".to_string()
         };
+        if !st.eval && signing_fell_back(repo, &st.run) {
+            text.push_str(" Also tell the owner that the run is not certified: git could not sign its statements, so the core wrote them unsigned. To get a certified run, the owner fixes git signing, which adlc-next doctor checks, and starts a new run.");
+        }
         if let Some(items) = crate::human_gates::without_you(repo, st) {
             text.push_str(&format!(
                 " Under the heading \"Decided without you\", list each decision that the human gate policy made and each away answer: {items}."
@@ -77,7 +92,27 @@ impl Engine {
         text
     }
 
+    /// The packet, with the notice when a statement of this request fell back to unsigned.
     pub(super) fn packet_inner(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        settings: &Settings,
+    ) -> Result<Value, Refusal> {
+        let mut packet = self.packet_body(st, repo, settings)?;
+        if adlc_evidence::take_signing_fallback() {
+            let notice = match packet["notice"].as_str() {
+                Some(earlier) if !earlier.is_empty() => {
+                    format!("{earlier} {SIGNING_FALLBACK_NOTICE}")
+                }
+                _ => SIGNING_FALLBACK_NOTICE.to_string(),
+            };
+            packet["notice"] = json!(notice);
+        }
+        Ok(packet)
+    }
+
+    fn packet_body(
         &self,
         st: &RunState,
         repo: &Repo,

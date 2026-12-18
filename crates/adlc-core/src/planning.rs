@@ -1449,7 +1449,8 @@ pub(crate) fn approval_coverage(
         } else if actor == "policy" && policy_lapsed(top, run) {
             coverage = ApprovalCoverage::PolicyLapsed;
         } else if matches!(signer, Signer::Unsigned | Signer::Eval { .. })
-            || signature_shaped(top, &commit).map_err(crate::signing::evidence_error)?
+            || adlc_evidence::signed_or_fell_back(top, &commit)
+                .map_err(crate::signing::evidence_error)?
         {
             return Ok(ApprovalCoverage::Covered);
         }
