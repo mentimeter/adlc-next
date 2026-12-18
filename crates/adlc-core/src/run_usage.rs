@@ -572,6 +572,18 @@ fn with_full_marker(run_dir: &Path, mut harness: Value) -> Value {
 
 /// Compute a read-only usage summary from the persisted run facts.
 pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) -> Value {
+    summary_from(run_dir, entries, state, now, None)
+}
+
+/// [`summary`] for a part of the log. `started` is when the part starts: harness messages
+/// before it count in no step. Without it, the first accepted `start` of `entries` starts it.
+pub(crate) fn summary_from(
+    run_dir: &Path,
+    entries: &[Value],
+    state: &RunState,
+    now: u64,
+    started: Option<u64>,
+) -> Value {
     let log = match usage::read(&run_dir.join("usage.jsonl")) {
         Ok(log) => log,
         Err(_) => return Value::Null,
@@ -599,10 +611,12 @@ pub fn summary(run_dir: &Path, entries: &[Value], state: &RunState, now: u64) ->
             ),
         );
     }
-    let started = entries
-        .iter()
-        .find(|e| e["request"]["op"] == "start" && e["reply"]["ok"] == true)
-        .and_then(|e| e["ts"].as_u64());
+    let started = started.or_else(|| {
+        entries
+            .iter()
+            .find(|e| e["request"]["op"] == "start" && e["reply"]["ok"] == true)
+            .and_then(|e| e["ts"].as_u64())
+    });
     let Some(started) = started else {
         return Value::Null;
     };

@@ -2,7 +2,7 @@
 //! (contract §7.1, "Run stats from the records").
 //!
 //! It reads each committed `.adlc/changes/<run>/run-record.json` with a `stats` section,
-//! sums the numbers by step, model or month, and writes nothing. A run counts once, from the
+//! sums the numbers by step, model, month or core version, and writes nothing. A run counts once, from the
 //! newest record that has a section. It does not read run folders.
 
 use crate::refusal::Refusal;
@@ -17,6 +17,7 @@ pub enum By {
     Step,
     Model,
     Month,
+    Version,
 }
 
 impl By {
@@ -26,6 +27,7 @@ impl By {
             "step" => Some(Self::Step),
             "model" => Some(Self::Model),
             "month" => Some(Self::Month),
+            "version" => Some(Self::Version),
             _ => None,
         }
     }
@@ -35,6 +37,7 @@ impl By {
             Self::Step => "step",
             Self::Model => "model",
             Self::Month => "month",
+            Self::Version => "version",
         }
     }
 }
@@ -248,6 +251,206 @@ fn rank(key: &str, by: By) -> (usize, String) {
     }
 }
 
+/// The review counts that the totals keep for each reviewer, in the order of the text table.
+const FINDING_COUNTS: [&str; 6] = [
+    "raised",
+    "confirmed",
+    "dismissed",
+    "notFixed",
+    "disputed",
+    "followUps",
+];
+
+/// The totals of the parts beside `steps` over the `stats` sections of the runs: the
+/// retroactive runs, the planned scope, the feedback rounds and the review findings by
+/// reviewer (contract §7.1, "Run stats from the records"). A part that no section holds has
+/// zero runs.
+pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
+    let mut retroactive = (0u64, Sum::new());
+    let mut scope = [0u64; 4];
+    let mut rounds = RoundTotals::default();
+    let mut findings = BTreeMap::<(String, String), (BTreeSet<usize>, [u64; 6])>::new();
+    let mut changes = CoreChanges::default();
+    for (index, stats) in sections.into_iter().enumerate() {
+        changes.add(&stats["cores"]);
+        if let Some(part) = stats.get("retroactive").filter(|part| part.is_object()) {
+            retroactive.0 += 1;
+            retroactive.1.add(part["commits"].as_u64());
+        }
+        if let Some(part) = stats.get("scope").filter(|part| part.is_object()) {
+            let unplanned = part["unplanned"].as_u64().unwrap_or(0);
+            scope[0] += 1;
+            scope[1] += u64::from(unplanned > 0);
+            scope[2] += part["changed"].as_u64().unwrap_or(0);
+            scope[3] += unplanned;
+        }
+        rounds.add(&stats["feedbackRounds"]);
+        for step in stats["findings"].as_array().into_iter().flatten() {
+            let name = step["step"].as_str().unwrap_or("unknown");
+            for reviewer in step["reviewers"].as_array().into_iter().flatten() {
+                let id = reviewer["id"].as_str().unwrap_or("unknown");
+                let (runs, counts) = findings
+                    .entry((name.to_owned(), id.to_owned()))
+                    .or_default();
+                runs.insert(index);
+                for (count, key) in counts.iter_mut().zip(FINDING_COUNTS) {
+                    *count += reviewer[key].as_u64().unwrap_or(0);
+                }
+            }
+        }
+    }
+    let mut keys: Vec<&(String, String)> = findings.keys().collect();
+    keys.sort_by_key(|(step, id)| (rank(step, By::Step), id.clone()));
+    let findings: Vec<Value> = keys
+        .into_iter()
+        .map(|key| {
+            let (runs, counts) = &findings[key];
+            let mut row = serde_json::Map::new();
+            row.insert("step".into(), json!(key.0));
+            row.insert("id".into(), json!(key.1));
+            row.insert("runs".into(), json!(runs.len()));
+            for (count, name) in counts.iter().zip(FINDING_COUNTS) {
+                row.insert(name.into(), json!(count));
+            }
+            Value::Object(row)
+        })
+        .collect();
+    json!({
+        "retroactive": {
+            "runs": retroactive.0,
+            "commits": retroactive.1.value,
+            "countComplete": retroactive.1.complete,
+        },
+        "scope": {
+            "runs": scope[0],
+            "unplannedRuns": scope[1],
+            "changed": scope[2],
+            "unplanned": scope[3],
+        },
+        "feedbackRounds": rounds.to_json(),
+        "findings": findings,
+        "coreChanges": changes.to_json(),
+    })
+}
+
+/// The core builds that took over a run after it started.
+#[derive(Default)]
+struct CoreChanges {
+    runs: u64,
+    changes: u64,
+    steps: BTreeMap<String, u64>,
+    after_refusal: BTreeMap<String, u64>,
+    after_stop: u64,
+}
+
+impl CoreChanges {
+    fn add(&mut self, cores: &Value) {
+        let later = cores
+            .as_array()
+            .map_or(&[][..], |cores| cores.get(1..).unwrap_or_default());
+        if later.is_empty() {
+            return;
+        }
+        self.runs += 1;
+        for core in later {
+            self.changes += 1;
+            let step = core["step"].as_str().unwrap_or("unknown");
+            *self.steps.entry(step.to_owned()).or_default() += 1;
+            if core["after"]["stopped"] == true {
+                self.after_stop += 1;
+            } else if let Some(code) = core["after"]["refusal"].as_str() {
+                *self.after_refusal.entry(code.to_owned()).or_default() += 1;
+            }
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "runs": self.runs,
+            "changes": self.changes,
+            "steps": self.steps,
+            "afterRefusal": self.after_refusal,
+            "afterStop": self.after_stop,
+        })
+    }
+}
+
+/// The sums of the feedback rounds of the runs.
+#[derive(Default)]
+struct RoundTotals {
+    runs: u64,
+    rounds: u64,
+    items: BTreeMap<String, u64>,
+    adopted: u64,
+    wall: Option<Sum>,
+    cost: f64,
+    cost_unknown: bool,
+}
+
+impl RoundTotals {
+    fn add(&mut self, rounds: &Value) {
+        let rounds = rounds.as_array().map(Vec::as_slice).unwrap_or_default();
+        if rounds.is_empty() {
+            return;
+        }
+        self.runs += 1;
+        let wall = self.wall.get_or_insert_with(Sum::new);
+        for round in rounds {
+            self.rounds += 1;
+            for (kind, count) in round["items"].as_object().into_iter().flatten() {
+                *self.items.entry(kind.clone()).or_default() += count.as_u64().unwrap_or(0);
+            }
+            self.adopted += round["adopted"].as_u64().unwrap_or(0);
+            for step in round["steps"].as_array().into_iter().flatten() {
+                wall.add(step["wallMs"].as_u64());
+            }
+            // A round that the core took without its usage has no `costUsd`.
+            if round.get("costUsd").is_none() {
+                self.cost_unknown = true;
+                continue;
+            }
+            let (cost, complete) = read::cost(round);
+            self.cost += cost;
+            self.cost_unknown |= !complete;
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        let wall = self.wall.as_ref();
+        json!({
+            "runs": self.runs,
+            "rounds": self.rounds,
+            "items": self.items,
+            "adopted": self.adopted,
+            "wallMs": wall.map_or(0, |sum| sum.value),
+            "timeComplete": wall.is_none_or(|sum| sum.complete),
+            "costUsd": (self.cost * 1e9).round() / 1e9,
+            "costComplete": !self.cost_unknown,
+        })
+    }
+}
+
+/// The version of the core build that took a section: the last of its `cores`, or `unknown`.
+fn finishing_version(stats: &Value) -> &str {
+    stats["cores"]
+        .as_array()
+        .and_then(|cores| cores.last())
+        .and_then(|core| core["version"].as_str())
+        .unwrap_or("unknown")
+}
+
+/// Versions in semantic order, oldest first. Text that is not a version, such as `unknown`,
+/// follows, by text.
+fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+    match crate::writer::compare_versions(a, b) {
+        Some(order) => order,
+        None => {
+            let valid = |v: &str| crate::writer::compare_versions(v, v).is_some();
+            valid(b).cmp(&valid(a)).then_with(|| a.cmp(b))
+        }
+    }
+}
+
 /// The `stats --records` reply for the clone at `cwd`.
 pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
@@ -261,8 +464,12 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             match by {
-                By::Step | By::Month => {
-                    let key = if by == By::Step { name } else { &record.month };
+                By::Step | By::Month | By::Version => {
+                    let key = match by {
+                        By::Step => name,
+                        By::Month => &record.month,
+                        _ => finishing_version(&record.stats),
+                    };
                     let row = rows.entry(key.to_owned()).or_insert_with(|| Row::new(true));
                     row.add_times(&record.run, step);
                     for entry in usage {
@@ -287,13 +494,18 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
         }
     }
     let mut keys: Vec<&String> = rows.keys().collect();
-    keys.sort_by_key(|key| rank(key, by));
+    if by == By::Version {
+        keys.sort_by(|a, b| version_order(a, b));
+    } else {
+        keys.sort_by_key(|key| rank(key, by));
+    }
     Ok(json!({
         "ok": true,
         "by": by.name(),
         "records": records,
         "runs": found.len(),
         "rows": keys.iter().map(|key| rows[*key].to_json(key)).collect::<Vec<_>>(),
+        "totals": totals(found.iter().map(|record| &record.stats)),
     }))
 }
 
@@ -383,12 +595,168 @@ pub fn render(reply: &Value) -> String {
         out.push_str(line.trim_end());
         out.push('\n');
     }
-    if partial {
+    let (text, totals_partial) = render_totals(&reply["totals"]);
+    out.push_str(&text);
+    if partial || totals_partial {
         out.push_str("+ Some values are unknown. The number is a lower bound.\n");
     }
     out.push_str(&format!(
         "{} runs with stats, of {} runs with a record.\n",
         reply["runs"], reply["records"]
     ));
+    out
+}
+
+/// A count of a totals part, or 0 when it is left out.
+fn n(part: &Value, key: &str) -> u64 {
+    part[key].as_u64().unwrap_or(0)
+}
+
+/// The lines of the totals under the table: one line for each part that a run holds, and a
+/// table of the reviewers. Also whether a total has an unknown part.
+pub fn render_totals(totals: &Value) -> (String, bool) {
+    let mut out = String::new();
+    let mut partial = false;
+    let part = &totals["retroactive"];
+    if n(part, "runs") > 0 {
+        let mark = if part["countComplete"] == false {
+            partial = true;
+            "+"
+        } else {
+            ""
+        };
+        out.push_str(&format!(
+            "\nretroactive runs: {}, with {}{mark} commits\n",
+            n(part, "runs"),
+            n(part, "commits")
+        ));
+    }
+    let part = &totals["scope"];
+    if n(part, "runs") > 0 {
+        out.push_str(&format!(
+            "\nchanged files: {} in {} runs, {} outside the planned scope in {} runs\n",
+            n(part, "changed"),
+            n(part, "runs"),
+            n(part, "unplanned"),
+            n(part, "unplannedRuns")
+        ));
+    }
+    let part = &totals["feedbackRounds"];
+    if n(part, "runs") > 0 {
+        let items: Vec<String> = part["items"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(kind, count)| format!("{} {kind}", count.as_u64().unwrap_or(0)))
+            .collect();
+        let time_mark = if part["timeComplete"] == false {
+            "+"
+        } else {
+            ""
+        };
+        let cost_mark = if part["costComplete"] == false {
+            "+"
+        } else {
+            ""
+        };
+        partial |= !time_mark.is_empty() || !cost_mark.is_empty();
+        out.push_str(&format!(
+            "\nfeedback rounds: {} in {} runs, items: {}, adopted commits: {}, wall {}{time_mark}, cost_usd {:.2}{cost_mark}\n",
+            n(part, "rounds"),
+            n(part, "runs"),
+            if items.is_empty() { "none".to_owned() } else { items.join(", ") },
+            n(part, "adopted"),
+            crate::run_stats::duration(n(part, "wallMs")),
+            part["costUsd"].as_f64().unwrap_or(0.0),
+        ));
+    }
+    let part = &totals["coreChanges"];
+    if n(part, "runs") > 0 {
+        let counts = |key: &str| -> String {
+            let list: Vec<String> = part[key]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, count)| format!("{name} {}", count.as_u64().unwrap_or(0)))
+                .collect();
+            if list.is_empty() {
+                "none".to_owned()
+            } else {
+                list.join(", ")
+            }
+        };
+        out.push_str(&format!(
+            "\nadlc-next changed mid-run: {} times in {} runs, at steps: {}, after refusals: {}, after stops: {}\n",
+            n(part, "changes"),
+            n(part, "runs"),
+            counts("steps"),
+            counts("afterRefusal"),
+            n(part, "afterStop"),
+        ));
+    }
+    let reviewers = totals["findings"].as_array().cloned().unwrap_or_default();
+    if !reviewers.is_empty() {
+        let mut table = vec![
+            [
+                "review_step",
+                "reviewer",
+                "runs",
+                "raised",
+                "confirmed",
+                "dismissed",
+                "not_fixed",
+                "disputed",
+                "follow_ups",
+            ]
+            .map(str::to_owned),
+        ];
+        for row in &reviewers {
+            let text = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+            let count = |key: &str| n(row, key).to_string();
+            table.push([
+                text("step"),
+                text("id"),
+                count("runs"),
+                count("raised"),
+                count("confirmed"),
+                count("dismissed"),
+                count("notFixed"),
+                count("disputed"),
+                count("followUps"),
+            ]);
+        }
+        out.push('\n');
+        out.push_str(&align(&table, 2));
+    }
+    (out, partial)
+}
+
+/// The rows as columns: the first `left` columns to the left, the rest to the right.
+fn align<const N: usize>(table: &[[String; N]], left: usize) -> String {
+    let widths: Vec<usize> = (0..N)
+        .map(|col| {
+            table
+                .iter()
+                .map(|row| row[col].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    let mut out = String::new();
+    for row in table {
+        let mut line = String::new();
+        for (col, cell) in row.iter().enumerate() {
+            if col > 0 {
+                line.push_str("  ");
+            }
+            if col < left {
+                line.push_str(&format!("{cell:<w$}", w = widths[col]));
+            } else {
+                line.push_str(&format!("{cell:>w$}", w = widths[col]));
+            }
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
     out
 }

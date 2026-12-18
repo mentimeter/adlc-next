@@ -283,8 +283,15 @@ fn feedback_rounds(entries: &[Value], now: u64) -> Vec<Value> {
 
 /// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
 /// no step of P1 to P5 before its first feedback round. `steps` covers the log up to the first
-/// feedback round, and `feedbackRounds` each round after it.
-pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<Value> {
+/// feedback round, and `feedbackRounds` each round after it. `writer` is the core build that
+/// takes the section, as run state's `writer` names it: with it, the section gets `cores`.
+pub fn build(
+    dir: &Path,
+    entries: &[Value],
+    st: &RunState,
+    now: u64,
+    writer: Option<&Value>,
+) -> Option<Value> {
     let first = parts::round_starts(entries)
         .first()
         .copied()
@@ -321,11 +328,168 @@ pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<V
     if !findings.is_empty() {
         section.insert("findings".into(), json!(findings));
     }
-    let rounds = feedback_rounds(entries, now);
+    set_rounds(&mut section, dir, entries, st, now);
+    set_cores(&mut section, entries, writer);
+    Some(Value::Object(section))
+}
+
+/// Sets `cores` of `section` from the log, when `core` names the build that takes it.
+fn set_cores(section: &mut Map<String, Value>, entries: &[Value], core: Option<&Value>) {
+    if let Some(core) = core {
+        section.insert("cores".into(), json!(parts::cores(entries, core)));
+    }
+}
+
+/// The `stats` section that a record holds, after a later finish of the run: `section` with
+/// its `feedbackRounds` and `cores` taken from the log again. The steps up to the first finish
+/// stay.
+pub fn after_round(
+    mut section: Map<String, Value>,
+    dir: &Path,
+    entries: &[Value],
+    st: &RunState,
+    now: u64,
+    core: Option<&Value>,
+) -> Value {
+    set_rounds(&mut section, dir, entries, st, now);
+    set_cores(&mut section, entries, core);
+    Value::Object(section)
+}
+
+/// Sets `feedbackRounds` of `section` from the log, and leaves it out when the log has no
+/// round. A round that holds its usage in `section` stays as it is. The last round finishes
+/// now, so it takes its usage: the harness messages of its steps, and the core calls of its
+/// steps that `section` does not hold yet. Spend lines have no time, so the core counts a
+/// call by its step, role and model.
+fn set_rounds(
+    section: &mut Map<String, Value>,
+    dir: &Path,
+    entries: &[Value],
+    st: &RunState,
+    now: u64,
+) {
+    let mut rounds = feedback_rounds(entries, now);
+    let previous = section
+        .remove("feedbackRounds")
+        .and_then(|rounds| match rounds {
+            Value::Array(rounds) => Some(rounds),
+            _ => None,
+        })
+        .unwrap_or_default();
+    for (round, old) in rounds.iter_mut().zip(previous) {
+        if old.get("costUsd").is_some() && old["round"] == round["round"] {
+            *round = old;
+        }
+    }
+    if let (Some(&start), Some(last)) = (parts::round_starts(entries).last(), rounds.last())
+        && last.get("costUsd").is_none()
+    {
+        let held = held_core_calls(section, &rounds[..rounds.len() - 1]);
+        let usage = crate::run_usage::summary_from(
+            dir,
+            &entries[start + 1..],
+            st,
+            now,
+            entries[start]["ts"].as_u64(),
+        );
+        let core = adlc_models::spend::by_call(&dir.join("spend.jsonl")).ok();
+        if let Some(last) = rounds.last_mut() {
+            round_usage(last, &usage, core.map(|core| new_calls(core, &held)));
+        }
+    }
     if !rounds.is_empty() {
         section.insert("feedbackRounds".into(), json!(rounds));
     }
-    Some(Value::Object(section))
+}
+
+/// The core calls that the steps of `section` and `rounds` hold: input and output tokens and
+/// cost, by step, role and model.
+fn held_core_calls(section: &Map<String, Value>, rounds: &[Value]) -> BTreeMap<CallKey, Totals> {
+    let steps = section
+        .get("steps")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .chain(
+            rounds
+                .iter()
+                .flat_map(|round| round["steps"].as_array().into_iter().flatten()),
+        );
+    let mut held = BTreeMap::<CallKey, Totals>::new();
+    for step in steps {
+        let name = step["step"].as_str().unwrap_or_default();
+        for entry in step["usage"].as_array().into_iter().flatten() {
+            if entry["source"] != "core" {
+                continue;
+            }
+            let role = entry["role"].as_str().unwrap_or_default();
+            let model = read::alias(entry).unwrap_or_default();
+            let totals = held
+                .entry((name.to_owned(), role.to_owned(), model.to_owned()))
+                .or_default();
+            totals.tokens_in += entry["tokens"]["input"].as_u64().unwrap_or(0);
+            totals.tokens_out += entry["tokens"]["output"].as_u64().unwrap_or(0);
+            totals.cost_usd += read::cost(entry).0;
+        }
+    }
+    held
+}
+
+/// The core calls of `all` beyond those that `held` counts. A call with nothing new is left
+/// out.
+fn new_calls(
+    all: BTreeMap<CallKey, Totals>,
+    held: &BTreeMap<CallKey, Totals>,
+) -> BTreeMap<CallKey, Totals> {
+    all.into_iter()
+        .filter_map(|(key, mut totals)| {
+            if let Some(old) = held.get(&key) {
+                totals.tokens_in = totals.tokens_in.saturating_sub(old.tokens_in);
+                totals.tokens_out = totals.tokens_out.saturating_sub(old.tokens_out);
+                totals.cost_usd = nano((totals.cost_usd - old.cost_usd).max(0.0));
+            }
+            (totals.tokens_in > 0 || totals.tokens_out > 0 || totals.cost_usd > 0.0)
+                .then_some((key, totals))
+        })
+        .collect()
+}
+
+/// A cost in dollars to the nearest nano-dollar, so that a sum or a difference of costs leaves
+/// no rounding noise.
+fn nano(cost: f64) -> f64 {
+    (cost * 1e9).round() / 1e9
+}
+
+/// Adds `usage` to each step of `round`, and the sum of their cost as the round's `costUsd`.
+/// `usage` is the harness summary of the round, `Null` when a usage file is unreadable.
+fn round_usage(round: &mut Value, usage: &Value, core: Option<BTreeMap<CallKey, Totals>>) {
+    let mut cost = 0.0;
+    let mut complete = !usage.is_null() && usage_status(usage) == "recorded";
+    for step in round["steps"].as_array_mut().into_iter().flatten() {
+        let name = step["step"].as_str().unwrap_or_default().to_owned();
+        if usage.is_null() {
+            step["usage"] = Value::Null;
+            continue;
+        }
+        let calls: Vec<_> = core
+            .iter()
+            .flatten()
+            .filter(|((step, _, _), _)| *step == name)
+            .collect();
+        let entries = step_usage(&usage["harness"]["byStep"][&name], &calls);
+        for entry in &entries {
+            let (value, known) = read::cost(entry);
+            cost += value;
+            complete &= known;
+        }
+        step["usage"] = json!(entries);
+    }
+    let cost = nano(cost);
+    round["costUsd"] = if complete {
+        json!(cost)
+    } else {
+        json!({"value": cost, "complete": false})
+    };
 }
 
 /// The log event that names the settings that can add time to the run.
@@ -397,19 +561,17 @@ pub(crate) fn refresh(st: &mut RunState, dir: &Path, top: &Path) {
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let now = crate::engine::now_millis();
+    let core = crate::writer::Writer::current().json();
+    let core = Some(&core);
     if st.run_record.is_some()
-        && let Some(Value::Object(section)) = st.stats.as_mut()
+        && matches!(st.stats, Some(Value::Object(_)))
+        && let Some(Value::Object(section)) = st.stats.take()
     {
-        let rounds = feedback_rounds(&entries, now);
-        if rounds.is_empty() {
-            section.remove("feedbackRounds");
-        } else {
-            section.insert("feedbackRounds".into(), json!(rounds));
-        }
+        st.stats = Some(after_round(section, dir, &entries, st, now, core));
         return;
     }
     let scope = parts::read_scope(top, dir, st);
-    st.stats = build(dir, &entries, st, now);
+    st.stats = build(dir, &entries, st, now, core);
     if let Some(Value::Object(section)) = st.stats.as_mut()
         && let Some(scope) = scope
     {
@@ -609,10 +771,47 @@ fn n(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
 
-/// The lines of the block for the parts beside `steps`: the retroactive run, the planned
-/// scope, the review findings and the feedback rounds. Empty when the section has none.
+/// The lines of the block for the parts beside `steps`: the core builds, the retroactive run,
+/// the planned scope, the review findings and the feedback rounds. Empty when the section has none.
 fn parts_text(stats: &Value) -> String {
     let mut text = String::new();
+    let cores: Vec<String> = stats["cores"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|core| {
+            let mut line = format!(
+                "`{}`",
+                plain(&one_line(core["build"].as_str().unwrap_or("unknown"), 80))
+            );
+            if let Some(step) = core["step"].as_str() {
+                line.push_str(&format!(" from `{}`", plain(&one_line(step, 40))));
+            }
+            if let Some(round) = core["round"].as_u64() {
+                line.push_str(&format!(" in feedback round {round}"));
+            }
+            let after = &core["after"];
+            if after["stopped"] == true {
+                line.push_str(" after a stop");
+            } else if let Some(code) = after["refusal"].as_str() {
+                line.push_str(&format!(
+                    " after the refusal `{}`",
+                    plain(&one_line(code, 40))
+                ));
+                if let Some(cause) = after["cause"].as_str() {
+                    line.push_str(&format!(" (`{}`)", plain(&one_line(cause, 40))));
+                }
+            }
+            line
+        })
+        .collect();
+    if !cores.is_empty() {
+        let label = if cores.len() == 1 { "build" } else { "builds" };
+        text.push_str(&format!(
+            "\nadlc-next {label}: {}.\n",
+            cores.join(", then ")
+        ));
+    }
     let work = &stats["retroactive"];
     if work.is_object() {
         let mut line = "\nRetroactive run".to_owned();
@@ -672,8 +871,15 @@ fn parts_text(stats: &Value) -> String {
             })
             .collect();
         let source = plain(&one_line(round["source"].as_str().unwrap_or("–"), 40));
+        let cost = match round.get("costUsd") {
+            None => "–".to_owned(),
+            Some(_) => match read::cost(round) {
+                (value, true) => format!("${value:.2}"),
+                (value, false) => format!("≥ ${value:.2}"),
+            },
+        };
         rows.push_str(&format!(
-            "| {} | {source} | {} | {} | {} | {} | {} |\n",
+            "| {} | {source} | {} | {} | {} | {} | {} | {cost} |\n",
             n(round, "round"),
             items.join(", "),
             n(round, "adopted"),
@@ -683,7 +889,7 @@ fn parts_text(stats: &Value) -> String {
         ));
     }
     if !rows.is_empty() {
-        text.push_str("\n| Feedback round | Source | Items | Adopted commits | Wall | Owner wait | Core |\n|---|---|---|---|---|---|---|\n");
+        text.push_str("\n| Feedback round | Source | Items | Adopted commits | Wall | Owner wait | Core | Cost |\n|---|---|---|---|---|---|---|---|\n");
         text.push_str(&rows);
     }
     text

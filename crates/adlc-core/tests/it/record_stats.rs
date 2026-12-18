@@ -69,14 +69,16 @@ fn stats_over_two_commits_groups_by_step_model_and_month() {
     assert_eq!(full, slim);
 }
 
-/// The `--by step`, `--by model` and `--by month` replies over the same runs, in one form.
-fn records_by_step_model_and_month(slim: bool) -> [Value; 3] {
+/// The `--by step`, `--by model`, `--by month` and `--by version` replies over the same runs,
+/// in one form.
+fn records_by_step_model_and_month(slim: bool) -> [Value; 4] {
     let dir = scratch_repo("record-stats");
     let dir = &dir.path;
     std::fs::write(dir.join("README.md"), "Synthetic\n").unwrap();
     git(dir, &["add", "-A"]);
     git(dir, &["commit", "--quiet", "-m", "Base"]);
-    let section = |build_wall, cost| {
+    // The build that took each section: 0.9.0 sorts before 0.10.0 by semantic version.
+    let section = |build_wall, cost, version: &str| {
         let steps = json!([
             step(
                 slim,
@@ -93,16 +95,17 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 3] {
                 json!([usage(slim, "team/mid", 100, cost)])
             ),
         ]);
+        let cores = json!([{"version": version, "build": format!("{version}+commit.0")}]);
         if slim {
-            json!({"steps": steps})
+            json!({"steps": steps, "cores": cores})
         } else {
-            json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": steps})
+            json!({"coveredUntil": "finish", "usageStatus": "recorded", "reapprovals": [], "steps": steps, "cores": cores})
         }
     };
     commit_record(
         dir,
         "T-1",
-        Some(section(2000, Some(0.5))),
+        Some(section(2000, Some(0.5), "0.10.0")),
         "2026-11-20T10:00:00Z",
     );
     // A record without stats and a run without a record add nothing.
@@ -111,13 +114,13 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 3] {
     commit_record(
         dir,
         "T-3",
-        Some(section(4000, None)),
+        Some(section(4000, None, "0.9.0")),
         "2026-12-02T10:00:00Z",
     );
     commit_record(
         dir,
         "T-3",
-        Some(section(4500, None)),
+        Some(section(4500, None, "0.9.0")),
         "2026-12-03T10:00:00Z",
     );
 
@@ -175,6 +178,16 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 3] {
     assert_eq!(months, ["2026-11", "2026-12"]);
     assert_eq!(by_month["rows"][1]["runs"], 1);
 
+    let by_version = rows(&["--records", "--by", "version", "--json"]);
+    let versions: Vec<&str> = by_version["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["key"].as_str().unwrap())
+        .collect();
+    assert_eq!(versions, ["0.9.0", "0.10.0"]);
+    assert_eq!(by_version["rows"][0]["wallMs"], 5500);
+
     let (code, text, _) = stats(dir, &["--records"]);
     assert_eq!(code, 0);
     assert!(text.starts_with("step"), "{text}");
@@ -183,7 +196,7 @@ fn records_by_step_model_and_month(slim: bool) -> [Value; 3] {
         "{text}"
     );
     assert!(text.contains("+ Some values are unknown."), "{text}");
-    [by_step, by_model, by_month]
+    [by_step, by_model, by_month, by_version]
 }
 
 #[test]
