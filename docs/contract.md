@@ -6113,8 +6113,8 @@ The agent calls `done` with `text` set to the whole description, at most 65536 b
 Before the check, the core removes a footer block that the text holds, so an agent can start from the open description.
 The core checks the text with its footer block added, so the check reads the whole body file. A text
 that holds a section of the core, or a folded block titled `ADLC run stats`, refuses `pull-request-description` with the
-rule `core-sections`. A body of more than 65536 bytes with the footer block added refuses with `description-size`.
-If the footer alone exceeds that limit, the refusal says so. The core does not shorten the findings to fit.
+rule `core-sections`. The core fits the footer to the 65536-byte body limit before it saves. If it cannot fit the
+body, it refuses with `description-size` and leaves the previous body file unchanged.
 
 This `done` adds no try and does not read the host. The agent then runs
 `gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
@@ -6197,8 +6197,8 @@ finding list, shows the severity counts in the summary, and keeps the hint outsi
   the link shows the line.
 - A disputed entry ends with `Verifier reason:` and the reason. A not-fixed entry whose fix the core reverted ends with
   `Reason:` and the check that the fix failed.
-- The text and the reason are a reviewer's. The core includes them in full and puts each entry on one line. It replaces
-  whitespace and control characters with spaces and escapes Markdown and HTML in them.
+- The text and the reason are a reviewer's. The core includes them in full when the body fits and puts each entry on
+  one line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
 - The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
   The entries, not the hint, name every id.
 - Without a certified commit or a host, an entry has no link.
@@ -6242,8 +6242,19 @@ that the author wrote is never taken for the block:
 
 The core writes the block when `done` saves the body file. At each check of the open pull request, the core also
 compares the description with the same body and the current block. This also applies when the run keeps an earlier
-description, and after a feedback round. When the two differ, the core writes the body with the current block to the
-body file, and the check refuses with the command `gh pr edit N --body-file <path>`. The core never asks first.
+description, and after a feedback round. When the two differ and the body fits, the core writes the body with the current
+block to the body file, and the check refuses with the command `gh pr edit N --body-file <path>`.
+
+The same size check applies when the core saves a new description or checks an open pull request:
+
+1. Keep all finding text and reasons if the body fits.
+2. Otherwise omit the text and reasons of low findings. Keep their IDs and counts, and say where to read the full text.
+3. If the body still does not fit, ask a cheap harness subagent once for shorter versions of the other findings and reasons.
+   The core accepts only a reply for the current findings, with the same IDs and reasons where it expects them. The core
+   escapes and measures the result. It reuses the checked reply while those findings stay the same and labels shortened text.
+4. If the body cannot fit, refuse with `description-size`. Say when the footer alone exceeds the limit, and do not offer
+   a command that posts an oversized body. Leave the previous body file, the author's text and the full run records unchanged.
+
 `the_footer_block_is_appended_or_replaced_and_the_author_text_stays` in
 [follow_ups.rs](../crates/adlc-core/src/pull_request_step/follow_ups.rs) pins the cases.
 
