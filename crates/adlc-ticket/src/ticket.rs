@@ -251,9 +251,67 @@ pub(crate) fn check_digest(bytes: &[u8], expected: Option<&str>) -> io::Result<(
     Ok(())
 }
 
+/// The top-level keys of a ticket in written order: what a reader looks for first comes first,
+/// and the long, growing `decisions` list comes last. Other keys go before `retroactive`, by name.
+pub const KEY_ORDER: &[&str] = &[
+    "schema",
+    "title",
+    "size",
+    "scope",
+    "id",
+    "request",
+    "links",
+    "signals",
+    "judge",
+    "retractions",
+    "steps",
+    "tests",
+    "retroactive",
+    "decisions",
+];
+
+/// A ticket as JSON text with its top-level keys in [`KEY_ORDER`]. `pretty` indents by two
+/// spaces, as `serde_json::to_string_pretty` does; otherwise the text is compact.
+pub fn text(ticket: &Value, pretty: bool) -> String {
+    let Some(object) = ticket.as_object() else {
+        return if pretty {
+            serde_json::to_string_pretty(ticket).expect("a JSON value serializes")
+        } else {
+            ticket.to_string()
+        };
+    };
+    let mut entries: Vec<_> = object.iter().collect();
+    entries.sort_by(|(a, _), (b, _)| rank(a).cmp(&rank(b)));
+    let entries = entries.into_iter().map(|(key, value)| {
+        let key = Value::from(key.as_str()).to_string();
+        if pretty {
+            let value = serde_json::to_string_pretty(value).expect("a JSON value serializes");
+            format!("  {key}: {}", value.replace('\n', "\n  "))
+        } else {
+            format!("{key}:{value}")
+        }
+    });
+    let entries: Vec<String> = entries.collect();
+    match (pretty, entries.is_empty()) {
+        (_, true) => "{}".into(),
+        (true, false) => format!("{{\n{}\n}}", entries.join(",\n")),
+        (false, false) => format!("{{{}}}", entries.join(",")),
+    }
+}
+
+/// Where `key` goes in [`KEY_ORDER`]. An unknown key goes before `retroactive`, by name.
+fn rank(key: &str) -> (usize, &str) {
+    let tail = KEY_ORDER.len() - 2;
+    match KEY_ORDER.iter().position(|known| *known == key) {
+        Some(index) if index < tail => (index, ""),
+        Some(index) => (index + 1, ""),
+        None => (tail, key),
+    }
+}
+
 pub(crate) fn write_ticket(path: &Path, value: &Value, previous: &[u8]) -> io::Result<Write> {
     let previous_sha256 = adlc_evidence::lower_hex(&Sha256::digest(previous));
-    let bytes = write_json_bytes(path, value)?;
+    let bytes = write_text(path, text(value, true))?;
     let sha256 = adlc_evidence::lower_hex(&Sha256::digest(&bytes));
     Ok(Write {
         previous_sha256,
@@ -267,7 +325,12 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> io::Result<()> {
     write_json_bytes(path, value).map(|_| ())
 }
 fn write_json_bytes(path: &Path, value: &Value) -> io::Result<Vec<u8>> {
-    let mut text = serde_json::to_string_pretty(value).map_err(io::Error::other)?;
+    write_text(
+        path,
+        serde_json::to_string_pretty(value).map_err(io::Error::other)?,
+    )
+}
+fn write_text(path: &Path, mut text: String) -> io::Result<Vec<u8>> {
     text.push('\n');
     let bytes = text.into_bytes();
     // Same-directory rename leaves readers with a complete old or new document.

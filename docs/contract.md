@@ -13832,6 +13832,9 @@ Ticket bytes:
 - The core rewrites `ticket.json` only when a run field differs in value from its own.
 - Equal values keep the planner's bytes, and the core seals those bytes.
 - The brief's ticket shape holds the core's current run fields.
+- The core writes the top-level keys in this order: `schema`, `title`, `size`, `scope`, `id`, `request`, `links`,
+  `signals`, `judge`, `retractions`, `steps`, `tests`, then any other key by name, then `retroactive` and `decisions`.
+  Nested keys are sorted by name. The brief's ticket shape uses the same order.
 
 The commit flow for a new plan, and for the planner's answer links at `questions`:
 

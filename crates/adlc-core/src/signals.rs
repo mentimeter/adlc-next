@@ -1846,6 +1846,7 @@ pub(crate) const UNAVAILABLE_JUDGE: &str = "unavailable";
 
 pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal> {
     let mut ticket = json!({
+        "schema": "adlc.ticket/1",
         "id": st.run,
         "title": "<title>",
         "request": {"text": "<request text>", "source": {"kind": "text", "ref": null}},
@@ -1886,9 +1887,8 @@ pub(crate) fn ticket_shape(dir: &Path, st: &RunState) -> Result<String, Refusal>
         ticket["request"]["source"] = json!({"kind": "issue", "ref": issue.reference});
         ticket["links"]["issue"] = json!(issue.url);
     }
-    // Keep schema first so the inline shape is easy to find.
-    let compact = ticket.to_string();
-    let shape = readable_shape(&format!(r#"{{"schema":"adlc.ticket/1",{}"#, &compact[1..]));
+    // The shape has the key order that the core writes, so the planner's bytes have it too.
+    let shape = readable_shape(&adlc_ticket::ticket::text(&ticket, false));
     Ok(if retractable.is_empty() {
         shape
     } else {

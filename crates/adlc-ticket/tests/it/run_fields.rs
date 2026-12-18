@@ -423,3 +423,57 @@ fn the_core_stack_parent_replaces_the_planner_value() {
         assert_eq!(written["links"]["issue"], value["links"]["issue"]);
     }
 }
+
+#[test]
+fn the_core_rewrite_writes_keys_in_reading_order() {
+    let (_dir, path) = ticket();
+    let mut value: Value =
+        serde_json::from_str(include_str!("../fixtures/tickets/good/retractions.json")).unwrap();
+    value["extra"] = json!(true);
+    std::fs::write(&path, value.to_string()).unwrap();
+    let retroactive = json!({"commits": ["0123456789abcdef0123456789abcdef01234567"]});
+    let baseline = json!({"signals": [], "steps": ["plan"], "judge": "unavailable",
+        "retroactive": retroactive});
+    let written = adlc_ticket::set_run_fields(
+        &path,
+        &json!([]),
+        &strings(&json!(["plan", "build"])),
+        "small",
+        false,
+        Some(&baseline),
+        None,
+    )
+    .unwrap()
+    .unwrap();
+    let text = String::from_utf8(written.bytes().to_vec()).unwrap();
+    let keys: Vec<&str> = text
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("  \"")?
+                .split_once("\":")
+                .map(|(key, _)| key)
+        })
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "schema",
+            "title",
+            "size",
+            "scope",
+            "id",
+            "request",
+            "links",
+            "signals",
+            "judge",
+            "retractions",
+            "steps",
+            "tests",
+            "extra",
+            "retroactive",
+            "decisions"
+        ]
+    );
+    let written: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(written["retroactive"], retroactive);
+}
