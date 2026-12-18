@@ -3846,7 +3846,7 @@ pub fn nothing_to_mutate_notice(lines: &Value) -> Option<String> {
     if files.is_empty() {
         return None;
     }
-    let name = |file: &str| file.rsplit('/').next().unwrap_or(file).to_owned();
+    let name = |file: &str| file.split('/').next_back().unwrap_or(file).to_owned();
     let mut text =
         String::from("Mutation testing had nothing to test in these changes, so the run goes on:");
     for (file, numbers) in files.iter().take(NOTHING_TO_MUTATE_FILES_SHOWN) {
