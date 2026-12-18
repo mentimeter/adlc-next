@@ -56,9 +56,87 @@ pub fn test_support(path: &str) -> bool {
         .any(|glob| adlc_paths::glob::matches(glob, path))
 }
 
-/// Whether `path` is no production code by its path: a story or a test support file.
+/// Whether `path` is no production code by its path: a story, a test support file or a path
+/// that the repository lists under `signals.behavior-change.nonProduction`.
 pub fn non_production(path: &str, repo: &RepoRules) -> bool {
-    repo.is_story(path) || test_support(path)
+    repo.is_story(path) || test_support(path) || repo.is_listed_non_production(path)
+}
+
+/// Whether either side of the change is a symbolic link.
+fn link(file: &FileChange) -> bool {
+    file.symlink_changed || file.old_link || file.new_link
+}
+
+/// Ignore files of formatters and linters: each line is a path that the tool skips.
+const IGNORE_FILES: &[&str] = &[
+    ".prettierignore",
+    ".eslintignore",
+    ".stylelintignore",
+    ".markdownlintignore",
+    ".oxlintignore",
+];
+/// Formatter and linter configs whose top-level `ignorePatterns` list names skipped paths.
+const IGNORE_PATTERN_CONFIGS: &[&str] = &[".oxfmtrc.json", ".oxlintrc.json", ".eslintrc.json"];
+
+/// Whether a modified file only changes which paths a formatter or a linter skips: an ignore file,
+/// or the `ignorePatterns` list of a JSON config (contract §5, "Paths that change no behavior").
+/// The match is by the exact file name. Any other change to the config still counts.
+pub(crate) fn ignore_list_only(file: &FileChange) -> bool {
+    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+    if file.status != crate::Status::Modified || file.binary || link(file) {
+        return false;
+    }
+    if IGNORE_FILES.contains(&name) {
+        return true;
+    }
+    if !IGNORE_PATTERN_CONFIGS.contains(&name) {
+        return false;
+    }
+    let without = |text: Option<&str>| {
+        let mut value: Value = serde_json::from_str(text?).ok()?;
+        let object = value.as_object_mut()?;
+        let patterns = object.remove("ignorePatterns");
+        if patterns.is_some_and(|list| strings(&list).is_none()) {
+            return None;
+        }
+        Some(value)
+    };
+    match (without(file.old.as_deref()), without(file.new.as_deref())) {
+        (Some(old), Some(new)) => old == new,
+        _ => false,
+    }
+}
+
+/// The `testFiles` globs and markers of each built-in pack whose `testFiles` match `path`.
+fn test_packs(path: &str) -> Vec<&'static (&'static [&'static str], &'static [&'static str])> {
+    TEST_FILES
+        .iter()
+        .filter(|(globs, _)| {
+            globs
+                .iter()
+                .any(|glob| adlc_paths::glob::matches(glob, path))
+        })
+        .collect()
+}
+
+/// Whether a built-in pack's `testFiles` match `path`.
+pub(crate) fn test_file(path: &str) -> bool {
+    !test_packs(path).is_empty()
+}
+
+/// Whether a change to a pack test file only changes tests: the file stays, and no line that the
+/// change adds holds a focus or skip marker of a pack whose `testFiles` match the path. A deleted
+/// or renamed test, or a new skip, still counts (contract §5, "Paths that change no behavior").
+pub(crate) fn test_only(file: &FileChange, added: &str) -> bool {
+    let packs = test_packs(&file.path);
+    !packs.is_empty()
+        && matches!(file.status, crate::Status::Added | crate::Status::Modified)
+        && !file.binary
+        && !link(file)
+        && packs.iter().all(|(_, markers)| {
+            let markers: Vec<String> = markers.iter().map(|m| (*m).to_owned()).collect();
+            adlc_paths::focus_markers::find(added, &markers).is_none()
+        })
 }
 
 fn extension(path: &str) -> Option<String> {

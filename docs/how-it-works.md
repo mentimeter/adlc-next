@@ -106,9 +106,23 @@ Some examples:
 | `unclear-request` | The request is ambiguous. | Questions for the owner, plan approval. |
 | `existing-work` | The work is already on the branch, made without `adlc-next`. | Plan approval, a base proof instead of failing tests first, a review against the spec. |
 | `dependency-change` | Each changed file only moves dependency versions: a lockfile, a version in a manifest, a pnpm catalog or an override. | A lookup of known advisories. No plan and no failing test. |
+| `existing-test-change` | The change edits an existing test. | The `tests` reviewer. No plan and no failing test. |
 
 A change with no signal takes the `minimal` path: the main agent makes the change itself and commits it.
-A dependency bump takes the same path, as a typo does. The core still checks the diff, and new signals can add steps.
+A dependency bump and a test fix take the same path, as a typo does. The core still checks the diff, and new signals
+can add steps.
+
+These changes raise no `behavior-change`, so they also take the `minimal` path:
+
+- copy, formatting and styling, such as CSS classes, colors, sizes and spacing;
+- test edits that skip or delete no test;
+- formatter and linter ignore lists;
+- a new feature flag that no code reads yet, or a literal property value of an existing analytics call, in a path
+  that the repository lists under `signals.behavior-change.judgePaths`;
+- paths that the repository lists under `signals.behavior-change.nonProduction`, such as dev-only code or site
+  content data.
+
+The exact rules are in [the contract](contract.md#paths-that-change-no-behavior).
 
 ### The main steps
 

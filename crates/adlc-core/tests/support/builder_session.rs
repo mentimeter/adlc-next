@@ -381,23 +381,27 @@ fn appending_ignore_to_an_existing_test_file_records_the_signal() {
 }
 
 #[test]
-fn minimal_test_rewrite_escalates_to_a_plan_and_build() {
+fn minimal_test_rewrite_that_ignores_a_test_escalates_to_a_plan_and_build() {
     let (mut f, started) = BuilderRun::start(false, false, true);
     assert_eq!(started["step"], "minimal", "{started}");
+    // A test edit alone stays minimal. One that ignores a test needs a plan.
     std::fs::write(
         f.top.join("tests/ready.rs"),
-        BASE_TEST.replace("assert!(!", "assert!("),
+        BASE_TEST
+            .replace("assert!(!", "assert!(")
+            .replace("#[test]\n", "#[test]\n#[ignore]\n"),
     )
     .unwrap();
     commit(&f.top);
     let planned = f.ask("s", "done", json!({}));
     assert_eq!(planned["step"], "plan", "{planned}");
     assert!(existing_test_signal(&f));
+    // The signal adds only review; the ignored test brings the plan and build.
     let why = f.ask("s", "why", json!({"step":"existing-test-change"}));
     assert!(
         why["steps"].as_array().is_some_and(|steps| steps
             .iter()
-            .any(|s| s["step"] == "build" && s["state"] == "in-run")),
+            .any(|s| s["step"] == "review" && s["state"] == "in-run")),
         "{why}"
     );
     assert!(

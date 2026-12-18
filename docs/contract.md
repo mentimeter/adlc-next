@@ -1111,7 +1111,7 @@ The starting list of signals:
 | `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
 | `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
-| `existing-test-change` | `review` with reviewer `tests` |
+| `existing-test-change` | `review` with reviewer `tests`. The run keeps the `minimal` path: `review` runs after `static-checks` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
 | `gate-policy-change` | `plan-approval`. Only with a `humanGates` section (§12) |
@@ -1412,6 +1412,11 @@ work, it checks from `B`.
   `testFiles` match that path.
 - The rule still trusts other appended code, such as hoisted mocks or top-level hooks.
 - A normal run treats the starting tests as passing. For existing work, `base-proof` checks the base when required.
+- The signal keeps the `minimal` path. A run whose signals add nothing else runs `minimal`, `static-checks`, `review`
+  with the `tests` reviewer, and `pull-request`. Any other signal that adds `review`, such as `test-setup-change`, still
+  plans.
+- A run on the `minimal` path has no `spec.md` and no `ticket.json`. The review packet then holds a fixed note in place
+  of the spec, and an empty ticket. A run that has one of the two documents and lacks the other still refuses.
 
 #### `outside-dependency`
 
@@ -1535,8 +1540,9 @@ Other rules:
 - A major version bump is not a special case. Static checks still run on the changed tree.
 - Any other edit, a rename, a binary file, or a mode or symlink change follows the normal rules.
 - Code in the same diff still raises `behavior-change`.
-- The request judgment asks whether the request changes behavior, or only docs, formatting, copy or dependency
-  versions. A request to bump, pin or override a dependency version is a dependency version change.
+- The request judgment asks whether the request changes behavior, or only docs, formatting, copy, styling, tests or
+  dependency versions. A request to bump, pin or override a dependency version is a dependency version change. The
+  other kinds are in "Paths that change no behavior" below.
 
 #### `advisory-check`
 
@@ -1750,6 +1756,11 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 |---|---|
 | A story of the `storybook` pack (§11.2) | None |
 | A test support file of a built-in pack | None |
+| A path that the repository lists under `signals.behavior-change.nonProduction` | None |
+| A pack test file that is added or edited, where no added line holds a focus or skip marker | None |
+| A pack test file that is deleted or renamed, or whose added lines hold a focus or skip marker | Raised |
+| A formatter or linter ignore list | None |
+| An edit to a path that the repository lists under `signals.behavior-change.judgePaths` | The judge decides |
 | An image swap: a `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico` or `avif` file | The judge decides |
 | An SVG file whose text cannot run code on either side | The judge decides |
 | An SVG file whose text can run code on either side | Raised |
@@ -1768,6 +1779,45 @@ Test support files:
 
 - A **test support file** is code that only tests run, such as a mock. The `testSupport` globs of a built-in pack
   match it. The TypeScript pack sets `**/__mocks__/**`, `**/__fixtures__/**` and `**/setupTests.*`.
+
+Listed paths:
+
+- `signals.behavior-change.nonProduction` lists paths that never run in production, such as dev-only code, data
+  files under a docs folder or site content data. Each repository names its own paths.
+- `signals.behavior-change.judgePaths` lists paths whose edits the judge decides, such as a feature flag registry or
+  an analytics helper.
+- Both are path globs in `.adlc/config.json` (§12, "Repository `signals`"). The rule reads the config of the run base
+  and the current config. A path counts only when both lists match it. So a branch can narrow a list, but never add a
+  path.
+- The gate reads both lists only from the repository's config. An organisation policy neither adds nor removes one.
+- A listed path is no production code: mutation skips it, as it skips a story.
+
+Test files:
+
+- A **pack test file** is a path that the `testFiles` globs of a built-in pack match.
+- An added line holds a marker when a `testFocusSkipMarkers` entry of a pack whose `testFiles` match the path is in
+  it. The match is the one of `existing-test-change` (§5, "`existing-test-change`"), so `it . skip(` counts too.
+- A test edit that also raises `test-setup-change`, such as a dropped `mod` line, still raises the signal.
+- A test-only change thus takes the `minimal` path. An edit to an existing test adds `existing-test-change`, which
+  adds the `tests` reviewer.
+
+Ignore lists:
+
+- An ignore list is a modified file named `.prettierignore`, `.eslintignore`, `.stylelintignore`,
+  `.markdownlintignore` or `.oxlintignore`.
+- A modified `.oxfmtrc.json`, `.oxlintrc.json` or `.eslintrc.json` is an ignore list when both sides parse as JSON
+  objects, and they are equal without their top-level `ignorePatterns` lists. Any other change raises the signal.
+
+The judge:
+
+- The diff judgment asks whether the changes alter behavior rather than only copy, formatting or styling.
+- Styling is CSS classes or values, such as colors, sizes, spacing and layering. A class that hides, shows or disables
+  an element alters behavior.
+- A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing
+  analytics call, alter no behavior. A change to an analytics schema, or a new value that code computes, does.
+- In a `tsx`, `jsx`, `vue`, `svelte` or `html` file, a change whose only other edits are added or removed lines that
+  each hold one string, such as a class name in a `clsx` list, goes to the judge too.
+- [`rules.rs`](../crates/adlc-signals/src/rules.rs) holds the exact questions.
 
 Images and YAML:
 
@@ -1976,12 +2026,12 @@ Every step has the same shape:
 - a check that **the core runs itself** before it moves on.
 
 When a run has no signal, it gets the `minimal` step. So does a run whose signals add no step other than
-`advisory-check`, such as a dependency bump. A signal can switch on a step that this version lacks. That step
+`advisory-check`, such as a dependency bump, and a test fix, whose `existing-test-change` adds only `review`. A signal can switch on a step that this version lacks. That step
 gets a `not-run` statement with its reason, and the run asks a person.
 
 | Step | The agent does | The core checks | When |
 |---|---|---|---|
-| `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check` |
+| `minimal` | Makes the change and commits it | The signals of the diff; new ones add steps; done requires a clean tree | No signal, or only signals that add no step other than `advisory-check`, and `review` for `existing-test-change` |
 | `plan` | Writes and commits the ticket and the spec | Rule checks: fields present, each done-when line has a check, checks can run and none repeats the test command; run folder clean after core updates | Any signal |
 | `questions` | Relays the core's questions, each option's effect, the recommended answer and reason; submits the answers; commits plan files | Each planner question has exactly one recommended answer and a one-line reason; every answer is linked to a spec change or marked no change; run folder clean after core updates | `unclear-request`, or the planner needs a decision |
 | `plan-approval` | Shows the approval request; relays the owner's approval or requested changes; commits any changed plan files | A person's `plan-approval` statement, from the terminal or chat, whose digest matches the covered text; run folder clean after core updates | Approval signals; technical ones go to an engineer when the owner is not one |
@@ -2535,8 +2585,8 @@ not count:
 - a file whose inline test modules alone changed (§11.1);
 - a file in the run's own folder.
 
-A story and a test support file raise no `behavior-change` (§5, "Paths that change no behavior"), so they do not
-count either. So docs, tests, stories and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
+A story, a test support file and a path that the repository lists under `nonProduction` raise no `behavior-change`
+(§5, "Paths that change no behavior"), so they do not count either. So docs, tests, stories and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
 holds the rule.
 
 When the run reschedules `test-first`, the core records HEAD, the build's commit, as the boundary. Only tests may change
@@ -23412,6 +23462,10 @@ branch after `done` (§9.1, "The run branch at done").
 
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
+
+`signals` may also hold `"behavior-change": {"nonProduction": [], "judgePaths": []}`. Both keys are optional. Each is
+a list of path globs. A path counts only when the lists of the base and working configs both match it (§5, "Paths that
+change no behavior"). Other keys refuse `config`.
 
 #### Repository `advisories`
 

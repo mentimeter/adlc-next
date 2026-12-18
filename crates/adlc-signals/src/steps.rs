@@ -179,6 +179,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
         // A changed existing test gets the tests reviewer. A plan that lists it under
         // `## Changed tests` needs plan approval by its own rule (contract §4, "Changed tests").
+        // It keeps the `minimal` path: a test fix runs `review` after `static-checks`.
         SignalId::ExistingTestChange => &["review"],
         SignalId::OutsideDependency => &[],
         // A version-only change takes the `minimal` path, as a typo does, plus the advisory lookup
@@ -219,7 +220,7 @@ pub fn explain(
             reviewers,
         };
     }
-    let minimal = keeps_minimal(added);
+    let minimal = keeps_minimal(id);
     let steps = ORDER
         .iter()
         .filter(|step| {
@@ -248,13 +249,16 @@ pub fn explain(
         .collect();
     Explanation { steps, reviewers }
 }
-/// Steps that check the committed change without a plan or a build. When a run wants only these,
-/// it keeps the `minimal` path and runs them after `static-checks` (contract §6).
-pub const AFTER_MINIMAL: &[&str] = &["advisory-check"];
+/// Steps that check the committed change without a plan or a build. When a run's signals want only
+/// these, it keeps the `minimal` path and runs them after `static-checks`, in [`ORDER`] (contract §6).
+pub const AFTER_MINIMAL: &[&str] = &["advisory-check", "review"];
 
-/// Whether a signal that adds `added` leaves the run on the `minimal` path.
-fn keeps_minimal(added: &[&str]) -> bool {
-    added.iter().all(|step| AFTER_MINIMAL.contains(step))
+/// Whether signal `id` leaves the run on the `minimal` path. `review` stays after `minimal` only for
+/// `existing-test-change`: a test fix gets the `tests` reviewer without a plan (contract §5).
+pub fn keeps_minimal(id: SignalId) -> bool {
+    added_by(id).iter().all(|step| {
+        AFTER_MINIMAL.contains(step) && (*step != "review" || id == SignalId::ExistingTestChange)
+    })
 }
 
 /// The reason of the `not-run` statement of a step that this version lacks.
@@ -266,6 +270,7 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
     for s in signals.iter() {
         wanted.extend_from_slice(added_by(s.id));
     }
+    let minimal = signals.iter().all(|s| keeps_minimal(s.id));
     if signals.contains(SignalId::ExistingWork) {
         wanted.retain(|step| *step != "test-first");
     }
@@ -280,19 +285,22 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
             || signals.contains(SignalId::WideChange)
         {
             "deep"
-        } else if keeps_minimal(&wanted) {
+        } else if minimal {
             "small"
         } else {
             "standard"
         }
         .into(),
     };
-    if keeps_minimal(&wanted) {
+    if minimal {
         out.steps.push("minimal".into());
         if available.contains(&"static-checks") {
             out.steps.push("static-checks".into());
         }
-        for step in AFTER_MINIMAL.iter().filter(|step| wanted.contains(step)) {
+        let after = ORDER
+            .iter()
+            .filter(|step| AFTER_MINIMAL.contains(step) && wanted.contains(step));
+        for step in after {
             if available.contains(step) {
                 out.steps.push((*step).into());
             } else {

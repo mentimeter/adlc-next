@@ -217,6 +217,13 @@ pub struct RepoRules {
     /// means that config does not turn the pack on. A path is a story only when every list
     /// matches it, so a branch config can narrow the stories of its base but never widen them.
     pub stories: Vec<Vec<String>>,
+    /// The `signals.behavior-change.nonProduction` globs, one list for each config read. A path
+    /// that every list matches raises no `behavior-change`. An empty list matches nothing, so a
+    /// branch config can narrow the base list but never widen it.
+    pub non_production: Vec<Vec<String>>,
+    /// The `signals.behavior-change.judgePaths` globs, one list for each config read. The judge
+    /// decides a code edit to a path that every list matches.
+    pub judge_paths: Vec<Vec<String>>,
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -244,6 +251,18 @@ impl RepoRules {
                         if !valid {
                             return Err(ConfigError {
                                 message: "Use only lines, files and modules, each an integer from 1 to 100000, for signals.wide-change in .adlc/config.json.".into(),
+                            });
+                        }
+                        continue;
+                    }
+                    if id == "behavior-change" {
+                        let valid = rule.as_object().is_some_and(|o| {
+                            o.keys()
+                                .all(|k| ["nonProduction", "judgePaths"].contains(&k.as_str()))
+                        });
+                        if !valid {
+                            return Err(ConfigError {
+                                message: "Use only nonProduction and judgePaths, each a list of path globs, for signals.behavior-change in .adlc/config.json.".into(),
                             });
                         }
                         continue;
@@ -278,6 +297,14 @@ impl RepoRules {
             .map(String::from);
         Ok(Self {
             stories: vec![rules::non_production::stories(value.as_ref())],
+            non_production: vec![adlc_paths::config::patterns_at(
+                text,
+                &["signals", "behavior-change", "nonProduction"],
+            )?],
+            judge_paths: vec![adlc_paths::config::patterns_at(
+                text,
+                &["signals", "behavior-change", "judgePaths"],
+            )?],
             human_gates: gates.is_some(),
             floor: gates.map(|gates| gates.floor_paths).unwrap_or_default(),
             policy: policy.into_iter().collect(),
@@ -308,7 +335,25 @@ impl RepoRules {
         self.floor.extend(other.floor);
         self.policy.extend(other.policy);
         self.stories.extend(other.stories);
+        self.non_production.extend(other.non_production);
+        self.judge_paths.extend(other.judge_paths);
         self
+    }
+    /// The rules without the `signals.behavior-change` globs. The gate reads them only from the
+    /// repository's config, as a run does, so an organisation policy neither adds nor removes one.
+    pub fn without_behavior_paths(mut self) -> Self {
+        self.non_production.clear();
+        self.judge_paths.clear();
+        self
+    }
+    /// Whether every config read lists `path` under `signals.behavior-change.nonProduction`
+    /// (contract §5, "Paths that change no behavior").
+    pub fn is_listed_non_production(&self, path: &str) -> bool {
+        every_list_matches(&self.non_production, path)
+    }
+    /// Whether every config read lists `path` under `signals.behavior-change.judgePaths`.
+    pub fn is_judge_path(&self, path: &str) -> bool {
+        every_list_matches(&self.judge_paths, path)
     }
     /// The rules without the story globs. The gate reads the `storybook` pack only from the
     /// repository's config, as a run does, so an organisation policy neither turns it on nor off.
@@ -334,6 +379,12 @@ impl RepoRules {
         self.policy.clear();
         self
     }
+}
+fn every_list_matches(lists: &[Vec<String>], path: &str) -> bool {
+    !lists.is_empty()
+        && lists
+            .iter()
+            .all(|globs| adlc_paths::glob::any_match(globs, path))
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
