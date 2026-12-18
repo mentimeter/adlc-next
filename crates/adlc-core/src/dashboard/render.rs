@@ -582,6 +582,21 @@ pub fn started_in(started: u64, now: u64, zone: &jiff::tz::TimeZone) -> String {
 }
 
 // ANSI is added after cutting/padding, never included in width calculations.
+/// The live view shows Session after In step. Every other index keeps its place.
+const LIVE_ORDER: [usize; 9] = [0, 1, 2, 3, 5, 6, 7, 4, 8];
+
+/// `items` in display order: the live order in the live view, else as given.
+fn ordered<T: Clone>(items: &[T], live: bool) -> Vec<T> {
+    if live {
+        LIVE_ORDER
+            .iter()
+            .map(|&index| items[index].clone())
+            .collect()
+    } else {
+        items.to_vec()
+    }
+}
+
 fn fields(
     values: &[String],
     widths: &[usize],
@@ -850,8 +865,8 @@ fn table_inner(
         style.bold.then_some("1")
     };
     let header = fields(
-        &titles,
-        &header_widths,
+        &ordered(&titles, live),
+        &ordered(&header_widths, live),
         &vec![header_code; titles.len()],
         &[],
         style,
@@ -989,7 +1004,14 @@ fn table_inner(
             let dim = row.state == State::Abandoned && (style.bold || style.color);
             let mut links = [None; 9];
             links[3] = row.branch_url.as_deref();
-            let line = fields(&values, &widths, &codes, &links, style, cols);
+            let line = fields(
+                &ordered(&values, live),
+                &ordered(&widths, live),
+                &ordered(&codes, live),
+                &ordered(&links, live),
+                style,
+                cols,
+            );
             if line.is_empty() {
                 continue;
             }
