@@ -6,6 +6,8 @@
 mod existing_steps;
 #[path = "../../../adlc-evidence/tests/support/repo.rs"]
 mod fixture;
+#[path = "../support/host_update.rs"]
+mod host_update;
 #[path = "../support/planning_hygiene_vectors.rs"]
 mod planning_hygiene_vectors;
 #[path = "../support/pull_server.rs"]
@@ -105,6 +107,7 @@ mod review_statements;
 mod route_pin;
 mod run_branch_push;
 mod run_hygiene_vectors;
+mod run_merge;
 mod run_passes_gate;
 mod run_record_vectors;
 mod run_stats_vectors;

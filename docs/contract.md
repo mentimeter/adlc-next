@@ -2048,7 +2048,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `review` | Dispatches the harness reviewers, then the verifier, the dismissal check or the fixer; commits their allowed changes | Validates reviewer answers; a verifier confirms or dismisses each finding; a dismissal check upholds or rejects each dismissal | By signal |
 | `second-opinion` | Dispatches the `reviewer.second-opinion` subagent, then the verifier, the dismissal check or the fixer; commits their allowed changes | A model of a third family reviews; on a harness without `subagents` it does not run, and the statement says so | By signal |
 | `certificate` | Nothing. The core's closing action, not an agent step | Writes and signs the final statement, pushes the refs and the run's branch unless it is origin's default branch (§9.3) | Always (a minimal one with no signals) |
-| `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
+| `pull-request` | Writes the title and the description by the guide file, checks the description with `done`, and opens the pull request with the body file | An open pull request at the certified commit, or at an update merge of it (§9.3), has a description that passes the structure rules, and a title that matches the repository's title pattern; the tool never merges | Unless personal `pullRequest.hold` is true |
 
 Not built yet: the smaller steps named in the signal table. They are `consumer-list`, `rollback-note`,
 `visual-check` and `consent`. They will follow the same shape. The opt-in `visual-check` rule pack
@@ -6619,7 +6619,7 @@ It refuses, and writes nothing, in these cases:
 | `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
-| `head-moved` | The recorded head is not the certified commit. Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit follows the certificate. Or commits follow it, and a remote decision names no `head`. |
+| `head-moved` | The recorded head is neither the certified commit nor an update of it (§9.3, "The run branch"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit, HEAD, nor an update of HEAD. Or a merge commit follows the certificate on the local branch. Or commits follow it, and a remote decision names no `head`. |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
 | `bad-request` | No item, a repeated item or more than 20 items. |
@@ -6665,9 +6665,12 @@ The [reopen recovery vectors](../conformance/vectors/feedback/reopen-recover.jso
 Someone can commit, and push, after the certificate and outside any run. A round adopts those commits instead of
 refusing them:
 
-- HEAD must continue the certified commit, and the pull request's head must be the certified commit or HEAD.
-- No adopted commit is a merge. A merge, such as an update from the default branch, moves the run onto another base,
-  so the reopen refuses `head-moved`.
+- HEAD must continue the certified commit, and the pull request's head must be the certified commit, HEAD, or an
+  update of HEAD from the default branch (§9.3, "The run branch").
+- No adopted commit is a merge. A local merge, such as an update from the default branch, puts changes that are not
+  part of the run into the round's diff, so the reopen refuses `head-moved`. The next action says to remove the
+  merge from the local branch. An update merge can stay on origin's branch: the round's certificate adds it, and the
+  round's diff holds only the round's change.
 - The round record keeps `base`, the certified commit. It adds `head`, HEAD at the reopen, and `adopted`: up to 50
   `{sha, subject}` entries, oldest first, with scrubbed subjects.
 - The round's `build`, `static-checks`, `mutation` and `review` check the adopted commits with the builder's own
@@ -13733,6 +13736,23 @@ not reach this check: `done` recovers it first, or refuses `mutant-leftover`. Se
 - For hidden index flags, the next action instead names clearing skip-worktree and assume-unchanged on the listed
   paths.
 
+#### Rules for `done`: a merge in an open run
+
+An open run keeps its own history linear. A merge commit brings changes from another branch, such as the default
+branch, into the diff that every later check and review reads.
+
+- `done` refuses `run-merge` when the run branch holds a merge commit after the commit where the run started. It
+  checks this before the open step's check, in every step.
+- A merge that the branch held before `start` does not count. The run base comes after it.
+- A retroactive run does not use this rule. Its own rules handle merges (§7.2, "Retroactive mode: base and moved
+  work").
+- The message names the oldest merge commit. The next action names the commit before the merge, the commands that
+  remove the merge from the local branch, and `adlc-next move` to build on a newer base.
+- An [update merge](glossary.md) can stay on origin's run branch. The core adds it after the certificate (§9.3, "The
+  run branch").
+
+The pinning test is `done_refuses_a_merge_made_after_start` in [`run_merge.rs`](../crates/adlc-core/tests/it/run_merge.rs).
+
 #### Rules for `done`: changes outside the commit guard
 
 In `test-first` and `mutation`, a changed path may lie outside what the commit guard lets the step commit. The refusal
@@ -18633,6 +18653,11 @@ commits survive when a cloud container is reclaimed.
   No other ref, no `+` spec and no force.
 - **Fast-forward only.** When origin's run branch is not in HEAD's history, the core pushes nothing. It never
   replaces origin's branch.
+- **An update from the default branch.** When origin's run branch is an update of HEAD (§9.3, "The run branch"), the
+  core pushes nothing and merges nothing into the local branch. The reply has `branchPush: {ok: true, head,
+  deferred: "update-merge", message}`. The message names origin's tip. The next `done` reads origin again.
+- **Other changes.** When origin's run branch is not in HEAD's history and is not an update, the reply has
+  `branchPush: {ok: false}`. The message says that origin's branch holds other commits or was rewritten.
 - **Not the default branch.** The core never pushes origin's default branch.
 - **Failure.** A push never changes the reply's result. A failure adds `branchPush: {ok: false, message, next}` to
   the reply, and the next `done` tries again. A bad setting adds the same field and pushes nothing.
@@ -18640,7 +18665,8 @@ commits survive when a cloud container is reclaimed.
 - **Time.** Before the push, the core sends the publication time limit, as for evidence publication.
 
 The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/it/run_branch_push.rs) and in
-[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs).
+[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs). The cases of origin's branch are the
+table of `a_change_on_origin_after_the_push_waits_only_for_a_clean_update`.
 
 ### 9.2 A statement
 
@@ -19668,9 +19694,40 @@ branch is the run's branch.
   namespace origin accepts. Such a branch would be pushed into the branch mirror.
 - The core never forces the branch.
 - Origin's branch can exist without being contained in the certified commit. Then publication pushes nothing and names
-  the conflict.
+  the conflict, unless origin's branch is an update of the certified commit (see below).
 - A rebase changes the certified change. So the owner either replaces origin's branch by hand, or starts a new run on a
-  new branch.
+  new branch. GitHub's "Update with rebase" is such a rebase.
+
+A person can merge origin's default branch into the run branch on the host, for example with GitHub's "Update branch"
+button. Origin's tip `T` is an **update** of a local commit `H` when all of these hold:
+
+- `T` is not in the history of `H`.
+- The core reads origin's default branch tip `D` from origin. When it cannot, it uses the local tracking ref.
+- At least one commit, and at most 200, is in the history of `T` and in neither the history of `H` nor of `D`.
+- Each of those commits is a merge with exactly two parents. Its tree is the tree that `git merge-tree --write-tree`
+  makes from its parents, with no conflict. So it has no edit of its own.
+
+When the clone lacks `T`, the core fetches origin's branch without writing a ref. Any object that the clone cannot
+read means no update.
+
+At close, when origin's branch is an update of the certified commit `C`:
+
+1. The core writes one merge commit. Its parents are `C`, then `T`. Its tree is `git merge-tree --write-tree C T`.
+   It signs when `C` is signed or the owner's git signs every commit.
+2. It pushes that commit to the run branch, fast-forward over `T`, in place of `C`. The local branch stays at `C`.
+3. The close event names the merge commit. The certificate still names `C`. The patch id of the merge from its
+   merge base is the patch id of `C` (§9.2), so the gate passes without a new review.
+4. When `C` and `T` conflict, the core pushes nothing and names the conflict. The owner merges and resolves it by
+   hand. The gate reviews the difference of a hand-resolved conflict.
+
+The `pull-request` step accepts a pull request head that is an update of the certified commit. A feedback round
+accepts a recorded head, or a pull request head, that is an update of the certified commit or of HEAD (§6, "Commits
+made after the certificate").
+
+The cases are the table of `certificate_merges_only_a_clean_update_on_origin` in
+[`certificate.rs`](../crates/adlc-core/tests/it/certificate.rs). The end-to-end check is
+`an_update_merge_on_the_pull_request_passes_gate_and_reopens` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 The core reads the default branch from two sources:
 

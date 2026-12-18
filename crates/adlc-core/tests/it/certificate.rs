@@ -708,8 +708,10 @@ fn failed_feature_branch_push_retry_includes_branch() {
     rejected_push_retry("feature");
 }
 
+/// The certificate fetches a tip of origin's branch that the clone lacks, to check whether it is
+/// an update from the default branch. A tip that is not one names the conflict itself.
 #[test]
-fn missing_remote_commit_names_ancestry_check_failure() {
+fn missing_remote_commit_is_fetched_and_names_the_conflict() {
     let (repo, remote) = feature_repo();
     let other = Repo::new();
     other.commit("remote.txt", "synthetic remote change\n");
@@ -722,18 +724,29 @@ fn missing_remote_commit_names_ancestry_check_failure() {
     let before = git(&remote, &["for-each-ref", "refs/adlc/"]);
     let reply = ask(&engine, "done");
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
+    let tip = git(&other.0, &["rev-parse", "HEAD"]);
     assert!(
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("Could not check whether the certified commit contains origin's `feature`:"),
+            .contains(&format!(
+                "origin's `feature` is at `{tip}`, which the certified commit"
+            )),
+        "{reply}"
+    );
+    assert!(
+        reply["refusal"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not a clean update from the default branch"),
         "{reply}"
     );
     assert_eq!(
         reply["refusal"]["next"],
-        "Fetch origin's `feature` (unshallow the clone if needed), then retry done."
+        "Ask the owner to replace origin's `feature` by hand if its commits are obsolete, or start a new run on a new branch. Then retry done."
     );
     assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), before);
+    assert_eq!(git(&remote, &["rev-parse", "refs/heads/feature"]), tip);
 }
 
 #[test]
@@ -1047,4 +1060,74 @@ fn closing_statement_names_an_external_pack_from_the_base_with_its_digest() {
             "digest": adlc_packs::external::digest(&files),
         })
     );
+}
+
+/// Origin's run branch changed on the host while the run was open, as GitHub's "Update branch"
+/// does (contract §9.3, "The run branch"). The certificate adds a clean update from the default
+/// branch with one merge commit, whose first parent is the certified commit. Any other change,
+/// and an update that conflicts with the certified commit, pushes nothing.
+#[test]
+fn certificate_merges_only_a_clean_update_on_origin() {
+    use crate::host_update::{OriginChange, change_origin};
+    // (the change on origin, the certified commit conflicts with the update, a merge is pushed)
+    for (change, conflict, merged) in [
+        (OriginChange::UpdateMerge, false, true),
+        (OriginChange::TwoUpdateMerges, false, true),
+        (OriginChange::UpdateMerge, true, false),
+        (OriginChange::HandEditedMerge, false, false),
+        (OriginChange::OtherBranchMerge, false, false),
+        (OriginChange::Rebase, false, false),
+    ] {
+        let case = format!("{change:?}, conflict {conflict}");
+        let (repo, remote) = feature_repo();
+        git(&repo.0, &["push", "--quiet", "origin", "main"]);
+        repo.commit("feature.txt", "synthetic feature\n");
+        git(&repo.0, &["push", "--quiet", "origin", "feature"]);
+        let tip = change_origin(&remote, "feature", change);
+        // The host's update changed `main-update.txt`; a conflicting run changes it too.
+        let certified = if conflict {
+            repo.commit("main-update.txt", "the run's own text\n")
+        } else {
+            repo.commit("feature.txt", "synthetic feature, certified\n")
+        };
+        let engine = tail_engine(&repo);
+        let started = ask(&engine, "start");
+        let run = started["run"].as_str().unwrap();
+        let reply = ask(&engine, "done");
+        let origin = git(&remote, &["rev-parse", "refs/heads/feature"]);
+        assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), certified, "{case}");
+        if !merged {
+            assert_eq!(reply["refusal"]["code"], "evidence", "{case}: {reply}");
+            let message = reply["refusal"]["message"].as_str().unwrap();
+            let expected = if conflict {
+                "conflicts with the certified commit"
+            } else {
+                "not a clean update"
+            };
+            assert!(message.contains(expected), "{case}: {reply}");
+            assert_eq!(origin, tip, "{case}");
+            continue;
+        }
+        assert_eq!(reply["step"], "pull-request", "{case}: {reply}");
+        let parents = git(&remote, &["rev-list", "--parents", "-n1", &origin]);
+        assert_eq!(parents, format!("{origin} {certified} {tip}"), "{case}");
+        // The merge adds nothing of its own: the certified change plus the default branch.
+        let merged_tree = git(&repo.0, &["merge-tree", "--write-tree", &certified, &tip]);
+        assert_eq!(
+            git(&remote, &["rev-parse", &format!("{origin}^{{tree}}")]),
+            merged_tree
+        );
+        let event = events(&repo, run).last().unwrap().clone();
+        assert_eq!(event["pushed"], true, "{case}: {event}");
+        assert!(
+            event["message"].as_str().unwrap().contains(&origin),
+            "{case}: {event}"
+        );
+        let st: Value = serde_json::from_str(&git(
+            &remote,
+            &["show", &format!("refs/adlc/cert/{run}:statement.json")],
+        ))
+        .unwrap();
+        assert_eq!(st["subject"][0]["digest"]["gitCommit"], certified, "{case}");
+    }
 }

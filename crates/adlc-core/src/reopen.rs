@@ -275,6 +275,14 @@ pub(crate) fn adopted_commits(top: &Path, base: &str, head: &str) -> Result<Vec<
     Ok(adopted)
 }
 
+/// Whether `tip` is an update of `head` from origin's default branch. A read that fails counts
+/// as no update, so the caller keeps its refusal.
+fn origin_update(top: &std::path::Path, branch: &str, head: &str, tip: &str) -> bool {
+    !branch.is_empty()
+        && tip != head
+        && adlc_evidence::update_on_origin(top, branch, head, tip).unwrap_or(false)
+}
+
 fn head_moved() -> Refusal {
     for_owner(
         "head-moved",
@@ -293,8 +301,8 @@ fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(
     if merges {
         return Err(for_owner(
             "head-moved",
-            "A merge commit follows the certified commit. A round adopts only plain commits, and a merge moves the run onto another base.",
-            "Remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
+            "A merge commit follows the certified commit on the local branch. A round adopts only plain commits: a merge brings changes that are not part of this run, such as an update from the default branch, into the round's diff.",
+            "Remove the merge from the local branch, for example by rebasing the commits after the certificate onto the certified commit, then ask for the reopen again. An update from the default branch can stay on origin's branch: the core adds it after the round's certificate.",
         ));
     }
     // A page binds the adopted commits it showed; a remote decision binds the head it names.
@@ -1057,7 +1065,12 @@ pub(crate) fn check(
             "Start a new run for the change that the feedback asks for.",
         ));
     }
-    if recorded_head != certified_commit {
+    // The pull request step records the core's merge of the certified commit and an update
+    // from the default branch when origin held one (contract §9.3, "The run branch").
+    let branch = st.branch.clone().unwrap_or_default();
+    if recorded_head != certified_commit
+        && !origin_update(&repo.top, &branch, &certified_commit, &recorded_head)
+    {
         return Err(head_moved());
     }
     // Commits made after the certificate, outside any run, join the round. Its checks cover
@@ -1094,8 +1107,12 @@ pub(crate) fn check(
             "Start a new run for the change that the feedback asks for.",
         ));
     }
-    // A pull request head that moved to HEAD holds only the adopted commits.
-    if pull_request["headMoved"] == true && (adopted.is_empty() || pull_request["headSha"] != head)
+    // A pull request head that moved to HEAD holds only the adopted commits. A head that holds
+    // an update of HEAD from the default branch adds no change: the round's certificate adds it.
+    let pull_head = pull_request["headSha"].as_str().unwrap_or_default();
+    if pull_request["headMoved"] == true
+        && (adopted.is_empty() || pull_head != head)
+        && !origin_update(&repo.top, &branch, &head, pull_head)
     {
         return Err(for_owner(
             "head-moved",

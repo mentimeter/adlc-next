@@ -239,6 +239,10 @@ pub struct CloseReport {
     pub pushed: bool,
     pub message: String,
     pub next: String,
+    /// The merge of the certified commit and an update from the default branch that origin's
+    /// branch held. The core pushed it to the run branch in place of the certified commit.
+    #[serde(rename = "updateMerge", skip_serializing_if = "Option::is_none")]
+    pub update_merge: Option<String>,
 }
 
 #[derive(Debug)]

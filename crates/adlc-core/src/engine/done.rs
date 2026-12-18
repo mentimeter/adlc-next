@@ -294,6 +294,8 @@ impl Engine {
         // check reads the working tree, so the clean-tree check never names the mutant.
         crate::mutant_leftover::recover_for_done(repo, st, &dir)?;
         crate::signals::check_state(&repo.top, &dir, st, &self.table)?;
+        // A merge after start puts other changes into the diff that every later check reads.
+        crate::run_merge::check(repo, &dir, st)?;
         let steps = crate::signals::ids(&dir, &self.table)?;
         let open = crate::signals::step_at(&dir, &self.table, st.open).ok_or_else(|| {
             Refusal::new(

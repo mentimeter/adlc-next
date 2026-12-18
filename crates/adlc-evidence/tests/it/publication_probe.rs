@@ -784,7 +784,10 @@ fn run_branch_repo() -> (Repo, std::path::PathBuf, String) {
 fn the_run_branch_push_moves_only_that_branch_and_only_forward() {
     let (repo, remote, head) = run_branch_repo();
     let main = git(&remote, &["rev-parse", "refs/heads/main"]);
-    assert!(push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        adlc_evidence::RunBranchPush::Pushed
+    );
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), head);
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), main);
     let mut refs = remote_refs(&remote);
@@ -797,17 +800,26 @@ fn the_run_branch_push_moves_only_that_branch_and_only_forward() {
         ]
     );
     // Nothing new: no push.
-    assert!(!push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        adlc_evidence::RunBranchPush::Unchanged
+    );
     // A new commit fast-forwards the branch.
     let next = repo.commit("work.txt", "two\n");
-    assert!(push_run_branch(&repo.0, "run/push", &next).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &next).unwrap(),
+        adlc_evidence::RunBranchPush::Pushed
+    );
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), next);
 }
 
 #[test]
 fn a_diverged_remote_run_branch_is_never_forced() {
     let (repo, remote, head) = run_branch_repo();
-    assert!(push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        adlc_evidence::RunBranchPush::Pushed
+    );
     // Rewrite local history so origin's branch is no longer contained.
     git(&repo.0, &["reset", "--quiet", "--hard", "HEAD~1"]);
     let other = repo.commit("other.txt", "other\n");
@@ -825,7 +837,10 @@ fn the_run_branch_push_skips_without_origin_and_refuses_the_default_branch_or_a_
     let repo = Repo::new();
     git(&repo.0, &["checkout", "--quiet", "-b", "run/push"]);
     let head = repo.commit("work.txt", "one\n");
-    assert!(!push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        adlc_evidence::RunBranchPush::Unchanged
+    );
 
     let (repo, remote, head) = run_branch_repo();
     // HEAD is not the head that the core checked.

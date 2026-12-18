@@ -113,19 +113,26 @@ pub fn close_run_with_packs(
         req.namespace,
         &publisher,
     ) {
-        Ok(branch_published) => issued(
-            true,
-            &match req.branch {
-                Some(branch) if branch_published => {
-                    format!("Certificate refs and branch `{branch}` were pushed.")
-                }
-                Some(branch) => format!(
-                    "Certificate refs were pushed; branch `{branch}` was left out because it is origin's default branch."
-                ),
-                None => "Certificate refs were pushed.".into(),
-            },
-            "Continue to the pull request.",
-        ),
+        Ok(published) => {
+            let mut report = issued(
+                true,
+                &match req.branch {
+                    Some(branch) if published.included => match &published.update_merge {
+                        Some(merge) => format!(
+                            "Certificate refs and branch `{branch}` were pushed. Origin's branch held an update from the default branch, so the branch is at `{merge}`, a clean merge of the certified commit and that update."
+                        ),
+                        None => format!("Certificate refs and branch `{branch}` were pushed."),
+                    },
+                    Some(branch) => format!(
+                        "Certificate refs were pushed; branch `{branch}` was left out because it is origin's default branch."
+                    ),
+                    None => "Certificate refs were pushed.".into(),
+                },
+                "Continue to the pull request.",
+            );
+            report.update_merge = published.update_merge;
+            report
+        }
         Err(e) => {
             let (e, next) = match e {
                 evidence::PublishError::BranchConflict(e)
@@ -275,6 +282,7 @@ fn report(
         pushed,
         message: message.into(),
         next: next.into(),
+        update_merge: None,
     }
 }
 fn failed(e: Error) -> CloseReport {

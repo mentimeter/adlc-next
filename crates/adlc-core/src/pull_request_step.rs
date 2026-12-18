@@ -972,7 +972,12 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 }],
             });
         }
-        if pr.head_sha != certified {
+        // Origin's branch may hold the core's merge of the certified commit and an update from
+        // the default branch (contract §9.3, "The run branch"). That head adds no change.
+        let update = pr.head_sha != certified
+            && adlc_evidence::update_on_origin(ctx.top, branch, certified, &pr.head_sha)
+                .unwrap_or(false);
+        if pr.head_sha != certified && !update {
             return Ok(not_ready(
                 "The pull request head differs from the certified commit.",
                 format!(

@@ -157,11 +157,23 @@ pub(crate) fn push_branch_after_done(
     }
     before_push();
     match adlc_evidence::push_run_branch(&repo.top, &branch, &head) {
-        Ok(pushed) => {
+        Ok(adlc_evidence::RunBranchPush::Pushed) => {
             st.branch_pushed = Some(head.clone());
-            if pushed {
-                reply["branchPush"] = serde_json::json!({"ok": true, "head": head});
-            }
+            reply["branchPush"] = serde_json::json!({"ok": true, "head": head});
+        }
+        Ok(adlc_evidence::RunBranchPush::Unchanged) => {
+            st.branch_pushed = Some(head.clone());
+        }
+        // The next `done` reads origin again, so a later head is checked on its own.
+        Ok(adlc_evidence::RunBranchPush::Deferred { tip }) => {
+            reply["branchPush"] = serde_json::json!({
+                "ok": true,
+                "head": head,
+                "deferred": "update-merge",
+                "message": format!(
+                    "Origin's `{branch}` holds an update from the default branch at {tip}. The core does not push the run's commits over it and does not merge it into the local branch: review checks only this run's change. After the certificate, the core pushes one clean merge of the certified commit and that update."
+                ),
+            });
         }
         Err(error) => {
             reply["branchPush"] = serde_json::json!({

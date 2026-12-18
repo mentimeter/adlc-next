@@ -204,3 +204,55 @@ fn a_refused_done_still_pushes_the_commits() {
     assert_eq!(reply["branchPush"]["ok"], true, "{reply}");
     assert_eq!(remote_branch(&remote), Some(head(&repo)));
 }
+
+/// Origin's run branch changes on the host after the first push, as GitHub's "Update branch"
+/// does while review runs (contract §9.3, "The run branch"). A clean update from the default
+/// branch waits for the certificate; any other change keeps the refusal. The local branch never
+/// gets a merge.
+#[test]
+fn a_change_on_origin_after_the_push_waits_only_for_a_clean_update() {
+    use crate::host_update::{OriginChange, change_origin, merges};
+    for (change, deferred) in [
+        (OriginChange::UpdateMerge, true),
+        (OriginChange::TwoUpdateMerges, true),
+        (OriginChange::HandEditedMerge, false),
+        (OriginChange::OtherBranchMerge, false),
+        (OriginChange::Rebase, false),
+    ] {
+        let (repo, remote) = setup(Some(json!({"pushRunBranch": true})));
+        let engine = engine(&repo, false);
+        call(&engine, "start");
+        repo.commit("work.txt", "one\n");
+        let reply = call(&engine, "done");
+        assert_eq!(reply["branchPush"]["ok"], true, "{change:?}: {reply}");
+        let reply = call(&engine, "done");
+        assert_eq!(reply["step"], "mutation", "{change:?}: {reply}");
+        let tip = change_origin(&remote, BRANCH, change);
+        let local = repo.commit("work.txt", "two\n");
+        let reply = call(&engine, "done");
+        assert_eq!(reply["step"], "finish", "{change:?}: {reply}");
+        assert_eq!(reply["branchPush"]["ok"], deferred, "{change:?}: {reply}");
+        let message = reply["branchPush"]["message"].as_str().unwrap_or_default();
+        if deferred {
+            assert_eq!(
+                reply["branchPush"]["deferred"], "update-merge",
+                "{change:?}: {reply}"
+            );
+            assert_eq!(reply["branchPush"]["head"], local, "{change:?}: {reply}");
+            assert!(message.contains(&tip), "{change:?}: {reply}");
+        } else {
+            assert!(
+                reply["branchPush"].get("deferred").is_none(),
+                "{change:?}: {reply}"
+            );
+            assert!(
+                message.contains("not a clean update"),
+                "{change:?}: {reply}"
+            );
+        }
+        // Nothing moves on origin, and the local branch stays linear.
+        assert_eq!(remote_branch(&remote), Some(tip), "{change:?}");
+        assert_eq!(head(&repo), local, "{change:?}");
+        assert!(merges(&repo.0, "main..HEAD").is_empty(), "{change:?}");
+    }
+}

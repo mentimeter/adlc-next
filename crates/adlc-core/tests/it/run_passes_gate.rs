@@ -7363,3 +7363,129 @@ fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
     let packet = run.call(&["next"]);
     assert_eq!(packet["step"], "build", "{packet}");
 }
+
+/// A person merges a newer default branch into the certified pull request on the host, as
+/// GitHub's "Update branch" does (contract §9.3, "The run branch"). The gate passes on that
+/// merge against the newer base, and a feedback round reopens on it without adopting the
+/// default branch's commits. A merge with an edit of its own is not an update.
+#[cfg(unix)]
+#[test]
+fn an_update_merge_on_the_pull_request_passes_gate_and_reopens() {
+    use crate::host_update::advance_main;
+    if fixture::isolated(
+        "run_passes_gate::an_update_merge_on_the_pull_request_passes_gate_and_reopens",
+    ) {
+        return;
+    }
+    let (run, _) = scoped_review_fixed();
+    for next in ["static-checks", "mutation"] {
+        assert_eq!(run.call(&["done"])["step"], next);
+    }
+    let finished = run.call(&["done"]);
+    assert!(finished["step"].is_null(), "{finished}");
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    // The host's update: a newer default branch, merged into the certified commit.
+    let newer = advance_main(&run.remote, "main-update.md", "A newer default branch.\n");
+    git(&run.repo.0, &["fetch", "--quiet", "origin"]);
+    let merge = |extra: Option<&str>| {
+        let tree = match extra {
+            None => git(
+                &run.repo.0,
+                &["merge-tree", "--write-tree", &certified, &newer],
+            ),
+            Some(text) => {
+                let clean = git(
+                    &run.repo.0,
+                    &["merge-tree", "--write-tree", &certified, &newer],
+                );
+                let blob = String::from_utf8(
+                    fixture::output(
+                        &run.repo.0,
+                        &["hash-object", "-w", "--stdin"],
+                        text.as_bytes(),
+                    )
+                    .stdout,
+                )
+                .unwrap();
+                let mut entries = git(&run.repo.0, &["ls-tree", &clean]);
+                entries.push_str(&format!("\n100644 blob {}\thand-edit.md", blob.trim()));
+                String::from_utf8(
+                    fixture::output(&run.repo.0, &["mktree"], format!("{entries}\n").as_bytes())
+                        .stdout,
+                )
+                .unwrap()
+                .trim()
+                .to_owned()
+            }
+        };
+        git(
+            &run.repo.0,
+            &[
+                "commit-tree",
+                "--no-gpg-sign",
+                "-p",
+                &certified,
+                "-p",
+                &newer,
+                "-m",
+                "Merge branch 'main'",
+                &tree,
+            ],
+        )
+    };
+    let update = merge(None);
+    let edited = merge(Some("Not from the default branch.\n"));
+    assert!(adlc_evidence::is_update(&run.repo.0, &certified, &update, &newer).unwrap());
+    assert!(!adlc_evidence::is_update(&run.repo.0, &certified, &edited, &newer).unwrap());
+
+    // The gate on the pull request's new head and base.
+    let server = gate_server::Server::new();
+    let token = ["gh", "p_", &"z".repeat(36)].concat();
+    let output = support::command()
+        .current_dir(&run.repo.0)
+        .env("GITHUB_API_URL", &server.url)
+        .env("GITHUB_TOKEN", &token)
+        .env_remove("GH_TOKEN")
+        .env_remove("ADLC_NEXT_BIN")
+        .args([
+            "verify",
+            "--base",
+            &newer,
+            "--head",
+            &update,
+            "--pr",
+            "7",
+            "--repo",
+            "example/project",
+            "--remote",
+            "offline",
+            "--mode",
+            "enforce",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // The pull request step recorded the update merge as the pull request's head.
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"main","headSha":update}).to_string(),
+    )
+    .unwrap();
+    let edited_head = reopen(&run, &edited, &["review-comment-61"], true).unwrap_err();
+    assert_eq!(edited_head.code, "head-moved", "{edited_head:?}");
+    let reply = reopen(&run, &update, &["review-comment-61"], true).unwrap();
+    assert!(
+        reply
+            .get("adopted")
+            .is_none_or(|adopted| adopted.as_array().is_none_or(Vec::is_empty)),
+        "{reply}"
+    );
+    // The local branch stays at the certified commit: the default branch never joins the round.
+    assert_eq!(git(&run.repo.0, &["rev-parse", "HEAD"]), certified);
+}
