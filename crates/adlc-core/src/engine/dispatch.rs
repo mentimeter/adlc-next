@@ -1492,6 +1492,9 @@ impl Engine {
         if did_done && reply["ok"] == false {
             self.reoffer_open_dispatch(&dir, &st, &repo);
         }
+        // The builder or planner itself asked, so it still works (contract §7.2, "Running
+        // planners and builders").
+        let _ = crate::dispatch_state::record_child_request(&dir, &session);
         let _ = record_dispatch(&dir, &st, &reply);
         Ok(reply)
     }
