@@ -117,6 +117,7 @@ These changes raise no `behavior-change`, so they also take the `minimal` path:
 - copy, formatting and styling, such as CSS classes, colors, sizes and spacing;
 - test edits that skip or delete no test;
 - formatter and linter ignore lists;
+- translation strings in a JSON locale file, such as `locales/sv.json`, when every placeholder stays the same;
 - a new feature flag that no code reads yet, or a literal property value of an existing analytics call, in a path
   that the repository lists under `signals.behavior-change.judgePaths`;
 - paths that the repository lists under `signals.behavior-change.nonProduction`, such as dev-only code or site

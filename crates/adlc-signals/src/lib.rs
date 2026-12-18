@@ -224,6 +224,9 @@ pub struct RepoRules {
     /// The `signals.behavior-change.judgePaths` globs, one list for each config read. The judge
     /// decides a code edit to a path that every list matches.
     pub judge_paths: Vec<Vec<String>>,
+    /// The `signals.behavior-change.translations` globs, one list for each config read. A path
+    /// that every list matches is a translation file, besides the built-in locale layouts.
+    pub translations: Vec<Vec<String>>,
 }
 impl RepoRules {
     pub fn from_config_json(text: Option<&str>) -> Result<Self, ConfigError> {
@@ -257,12 +260,14 @@ impl RepoRules {
                     }
                     if id == "behavior-change" {
                         let valid = rule.as_object().is_some_and(|o| {
-                            o.keys()
-                                .all(|k| ["nonProduction", "judgePaths"].contains(&k.as_str()))
+                            o.keys().all(|k| {
+                                ["nonProduction", "judgePaths", "translations"]
+                                    .contains(&k.as_str())
+                            })
                         });
                         if !valid {
                             return Err(ConfigError {
-                                message: "Use only nonProduction and judgePaths, each a list of path globs, for signals.behavior-change in .adlc/config.json.".into(),
+                                message: "Use only nonProduction, judgePaths and translations, each a list of path globs, for signals.behavior-change in .adlc/config.json.".into(),
                             });
                         }
                         continue;
@@ -305,6 +310,10 @@ impl RepoRules {
                 text,
                 &["signals", "behavior-change", "judgePaths"],
             )?],
+            translations: vec![adlc_paths::config::patterns_at(
+                text,
+                &["signals", "behavior-change", "translations"],
+            )?],
             human_gates: gates.is_some(),
             floor: gates.map(|gates| gates.floor_paths).unwrap_or_default(),
             policy: policy.into_iter().collect(),
@@ -337,6 +346,7 @@ impl RepoRules {
         self.stories.extend(other.stories);
         self.non_production.extend(other.non_production);
         self.judge_paths.extend(other.judge_paths);
+        self.translations.extend(other.translations);
         self
     }
     /// The rules without the `signals.behavior-change` globs. The gate reads them only from the
@@ -344,6 +354,7 @@ impl RepoRules {
     pub fn without_behavior_paths(mut self) -> Self {
         self.non_production.clear();
         self.judge_paths.clear();
+        self.translations.clear();
         self
     }
     /// Whether every config read lists `path` under `signals.behavior-change.nonProduction`
@@ -354,6 +365,10 @@ impl RepoRules {
     /// Whether every config read lists `path` under `signals.behavior-change.judgePaths`.
     pub fn is_judge_path(&self, path: &str) -> bool {
         every_list_matches(&self.judge_paths, path)
+    }
+    /// Whether every config read lists `path` under `signals.behavior-change.translations`.
+    pub fn is_listed_translation(&self, path: &str) -> bool {
+        every_list_matches(&self.translations, path)
     }
     /// The rules without the story globs. The gate reads the `storybook` pack only from the
     /// repository's config, as a run does, so an organisation policy neither turns it on nor off.
