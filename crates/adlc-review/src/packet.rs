@@ -549,8 +549,32 @@ impl Packet {
             mutation_explanations: self.has_mutation_explanations(),
             flaky_tests: self.has_flaky_tests(),
             unproven_tests: self.has_unproven_tests(),
+            outside_states: self.has_outside_states(),
             visual_changes: !self.visual_changes.is_empty(),
         }
+    }
+
+    /// Whether the `tests` reviewer reads `## Outside states`: the run raised
+    /// `outside-dependency`, or the spec has the section (contract §6, "`tests` reviewer:
+    /// `## Outside states`"). The core, not the reviewer, decides that the change reaches an
+    /// outside dependency.
+    pub(crate) fn has_outside_states(&self) -> bool {
+        let raised = serde_json::from_str::<Value>(&self.ticket).is_ok_and(|ticket| {
+            ticket["signals"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|signal| {
+                    signal["id"] == "outside-dependency" || signal == "outside-dependency"
+                })
+        });
+        // Only the part above the `---` line: the Appendix may quote a heading.
+        raised
+            || self
+                .spec
+                .lines()
+                .take_while(|line| line.trim_end() != "---")
+                .any(|line| line.trim_end() == "## Outside states")
     }
 
     pub(crate) fn has_flaky_tests(&self) -> bool {

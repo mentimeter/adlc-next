@@ -5672,6 +5672,12 @@ The `tests` reviewer reads `## Outside states` against the diff. It flags:
 - each state with no test and no reason,
 - a missing section, when the diff touches an outside dependency.
 
+The core gives the reviewer this rule only when the packet's `ticket.json` holds `outside-dependency`, or when the spec
+has the section above its `---` line. Without either, the planner was not asked for the section, so its absence is not
+a finding. The pinning test is
+`tests_reviewer_reads_outside_states_only_when_the_run_reaches_an_outside_dependency` in
+[`harness.rs`](../crates/adlc-review/tests/it/harness.rs).
+
 #### `tests` reviewer: test setup
 
 The `tests` reviewer flags a change that stops a test from running, or that lets it pass without a check of the

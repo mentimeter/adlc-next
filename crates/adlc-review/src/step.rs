@@ -927,7 +927,10 @@ fn review(ctx: &StepContext, state: &mut State) -> Result<Action> {
                 ctx.config,
                 &ids,
                 &|id| answer_path(ctx.folder, round, id),
-                crate::reviewers::TestsData::default(),
+                crate::reviewers::TestsData {
+                    outside_states: packet.has_outside_states(),
+                    ..Default::default()
+                },
                 packet.has_lint_ignores(),
             )?,
         )?;
