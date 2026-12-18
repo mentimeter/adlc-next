@@ -6695,7 +6695,7 @@ It refuses, and writes nothing, in these cases:
 | `not-certified` | The statement chain does not end with a certificate. When it ends with a `feedback-round` statement, the next action is `adlc-next next`, which completes that round. |
 | `feedback-round-limit` | The run already took the rounds that `pullRequest.feedbackRounds` allows (§12). |
 | `config` | `.adlc/config.json` is not valid, or `pullRequest.feedbackRounds` is not valid. |
-| `head-moved` | The recorded head is not the certified commit. Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit follows the certificate. Or commits follow it, and a remote decision names no `head`. |
+| `head-moved` | The recorded head is neither the certified commit nor an update merge over it (§9.1, "Update merges"). Or HEAD does not continue the certified commit. Or the pull request's head is neither the certified commit nor HEAD. Or a merge commit that is not an update merge follows the certificate. Or the certified change does not replay cleanly onto the merged default-branch commit. Or commits follow it, and a remote decision names no `head`. |
 | `pull-request-closed` | The pull request is closed or merged. |
 | `unknown-feedback-item` | An id is not in the current listing. The refusal names only an id of the listed shape. |
 | `bad-request` | No item, a repeated item or more than 20 items. |
@@ -6742,10 +6742,19 @@ Someone can commit, and push, after the certificate and outside any run. A round
 refusing them:
 
 - HEAD must continue the certified commit, and the pull request's head must be the certified commit or HEAD.
-- No adopted commit is a merge. A merge, such as an update from the default branch, moves the run onto another base,
-  so the reopen refuses `head-moved`.
+- An adopted merge must be an update merge (§9.1, "Update merges"), checked against the tip of origin's default
+  branch. Any other merge moves the run onto another base, so the reopen refuses `head-moved`.
 - The round record keeps `base`, the certified commit. It adds `head`, HEAD at the reopen, and `adopted`: up to 50
-  `{sha, subject}` entries, oldest first, with scrubbed subjects.
+  `{sha, subject}` entries, oldest first, with scrubbed subjects. Commits that origin's default branch holds are not
+  adopted.
+- After update merges, the round record also holds `replay`: the tree of `git merge-tree --write-tree --merge-base
+  <certified base> <merged default commit> <certified commit>`. The certified base is the merge base of the certified
+  commit and the default branch's tip. The merged default commit is the merge base of HEAD and that tip. Each passed
+  `review` and `second-opinion` then starts its reopened round at `replay`, not at the certified commit. So the round
+  reviews only the builder's fix and the adopted plain commits. A replay that conflicts refuses `head-moved`.
+- The round record then also holds `defaultTip`, the tip of origin's default branch that the reopen checked. The core
+  moves the local `refs/remotes/origin/<default branch>` forward to it, as `git fetch` would. So the round's statements
+  and its certificate take their patch ids from the merged default-branch commit, as the gate does.
 - The round's `build`, `static-checks`, `mutation` and `review` check the adopted commits with the builder's own
   changes, as one diff since the certificate. Its certificate covers them.
 - Each source binds the adopted commits:
@@ -13886,6 +13895,24 @@ These clear the saved message:
 Local excludes still do not hide untracked paths. This rule does not change the commit scope. A file
 that a check creates at a path that a pack declares in `checkOutputs` does not reach this check: the core removes it
 after the check (§11.1, "Check outputs").
+
+#### Rules for `done`: a merge in an open run
+
+The run's local history stays linear. Only the core adds an **update merge** of the default branch, after the
+certificate (§9.1, "Update merges"). A `git pull` or `git merge` of the default branch would put code that is not part
+of the change into review's diff.
+
+- `done` refuses `run-merge` for every step from `build` on when `git rev-list --merges <since>..HEAD` is not empty.
+  `<since>` is the run base. In a feedback round, it is the round record's `head`, or its `base` when the round adopted
+  no commit (§6, "Commits made after the certificate").
+- `review` and `second-opinion` make the same check before they build a packet.
+- The message names the oldest such merge commit.
+- The next action asks the owner to reset the run branch to the merge's first parent with `git reset --keep`, and to
+  use `adlc-next move` during `build` to take a newer base.
+- A retroactive run does not make the check: it certifies commits that exist.
+
+The pinning test is `a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 ### 7.3 Modes of the binary
 
 | Mode | Use |
@@ -18759,6 +18786,12 @@ commits survive when a cloud container is reclaimed.
   No other ref, no `+` spec and no force.
 - **Fast-forward only.** When origin's run branch is not in HEAD's history, the core pushes nothing. It never
   replaces origin's branch.
+- **An update merge.** When origin's run branch is an update merge (see "Update merges" below), the push skips without
+  a failure. It adds `branchPush: {ok: true, deferred: "update-merge", head, notice}`. The notice says that review
+  checks only the branch's own change and that the core adds the update at close. The core does not merge locally.
+- **A rewritten branch.** Any other origin branch that HEAD does not hold, such as one that "Update with rebase"
+  rewrote, adds `branchPush: {ok: false, message, next}`. The message says that origin's branch was rewritten and that
+  a rebase changes the certified change. The next action names the two choices of §9.3, "The run branch".
 - **Not the default branch.** The core never pushes origin's default branch.
 - **Failure.** A push never changes the reply's result. A failure adds `branchPush: {ok: false, message, next}` to
   the reply, and the next `done` tries again. A bad setting adds the same field and pushes nothing.
@@ -18767,6 +18800,31 @@ commits survive when a cloud container is reclaimed.
 
 The pinning tests are in [`run_branch_push.rs`](../crates/adlc-core/tests/it/run_branch_push.rs) and in
 [`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs).
+
+#### Update merges
+
+An **update merge** is a merge of origin's default branch into the run branch, such as the one that the host's
+**Update branch** button writes. [`update_merge.rs`](../crates/adlc-evidence/src/update_merge.rs) holds the one check
+that every part uses. Origin's branch tip `M` is an update merge only when all of these hold:
+
+- `M` has exactly two parents.
+- The first parent is in HEAD's history.
+- The second parent is in the history of origin's default branch, after a fetch of that branch. Or the second parent
+  is itself an update merge, such as the core's close-time merge below.
+- `M`'s tree equals `git merge-tree --write-tree <first parent> <second parent>`, and that merge is clean. So nobody
+  edited the merge by hand.
+- The clone configures no merge driver, which `merge-tree` would run.
+
+Where an update merge changes what the core does:
+
+| Moment | Rule |
+|---|---|
+| `done` in an open run | The branch push skips with `deferred: "update-merge"` ("The run branch at done" above). |
+| Close | The core writes a merge of the certified commit and `M`, and pushes it fast-forward (§9.3, "The run branch"). |
+| A feedback round | The reopen adopts update merges after the certificate (§6, "Commits made after the certificate"). |
+
+The certificate stays valid through an update merge. Its patch id comes from the current merge base, and a clean merge
+of the base branch keeps it (§9.2, "Subject and patch id").
 
 ### 9.2 A statement
 
@@ -19797,10 +19855,22 @@ branch is the run's branch.
 - `start` refuses with `publication-refused` for the owner on a branch named `adlc` or under `adlc/`, whatever
   namespace origin accepts. Such a branch would be pushed into the branch mirror.
 - The core never forces the branch.
-- Origin's branch can exist without being contained in the certified commit. Then publication pushes nothing and names
-  the conflict.
+- Origin's branch can exist without being contained in the certified commit. When it is an update merge (§9.1,
+  "Update merges"), the core writes a merge of the certified commit and origin's tip with `git merge-tree
+  --write-tree`. The certified commit is the first parent. The core signs it as the clone signs its commits
+  (`commit.gpgSign`) and pushes it fast-forward with the certificate refs. The local branch stays at the certified
+  commit. The gate needs no new review, because the merge keeps the patch id.
+- A conflict in that merge pushes nothing and names the conflict for the owner.
+- Any other origin branch that the certified commit does not hold pushes nothing and names the conflict. The message
+  says that origin's branch was rewritten, for example by "Update with rebase".
 - A rebase changes the certified change. So the owner either replaces origin's branch by hand, or starts a new run on a
   new branch.
+- The `pull-request` step accepts a pull request head that is an update merge over the certified commit.
+
+The pinning tests are `close_merges_the_certified_commit_with_an_update_merge_and_never_a_conflict` in
+[`publication_probe.rs`](../crates/adlc-evidence/tests/it/publication_probe.rs) and
+`an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate` in
+[`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 The core reads the default branch from two sources:
 

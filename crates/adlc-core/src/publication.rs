@@ -111,6 +111,10 @@ pub(crate) fn push_run_branch_setting(top: &Path) -> Result<PushRunBranch, Refus
     }
 }
 
+/// The notice of a run branch push that an update merge on origin defers (contract §9.1,
+/// "Update merges").
+pub(crate) const UPDATE_MERGE_NOTICE: &str = "Origin's run branch holds an update from the default branch, so the core pushed nothing. Review checks only the branch's own change. The core adds the update when the run closes. Do not pull or merge the default branch into the run branch.";
+
 /// After a `done` reply: push the run branch when the setting and the session allow it and HEAD
 /// moved since the last push. The push never changes the step's result. Its outcome goes into
 /// the reply's `branchPush` only when the core tried to push.
@@ -159,8 +163,19 @@ pub(crate) fn push_branch_after_done(
     match adlc_evidence::push_run_branch(&repo.top, &branch, &head) {
         Ok(pushed) => {
             st.branch_pushed = Some(head.clone());
-            if pushed {
-                reply["branchPush"] = serde_json::json!({"ok": true, "head": head});
+            match pushed {
+                adlc_evidence::RunBranchPush::Current => {}
+                adlc_evidence::RunBranchPush::Pushed => {
+                    reply["branchPush"] = serde_json::json!({"ok": true, "head": head});
+                }
+                adlc_evidence::RunBranchPush::UpdateMerge => {
+                    reply["branchPush"] = serde_json::json!({
+                        "ok": true,
+                        "deferred": "update-merge",
+                        "head": head,
+                        "notice": UPDATE_MERGE_NOTICE,
+                    });
+                }
             }
         }
         Err(error) => {

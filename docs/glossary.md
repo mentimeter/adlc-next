@@ -67,4 +67,5 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Switched build** | One build of a private copy of the source that holds every mutant of a change, each behind a switch. A mutant is then one test run with its switch set, without a rebuild. See [the contract](contract.md#mutation-switched-build). |
 | **Ticket** | `ticket.json`: the machine data of a run, such as the request, signals, steps and answers. |
 | **Trust root** | A file that controls the process, such as CI workflows, agent instructions or `.adlc/config.json`. A change to one needs approval. |
+| **Update merge** | A clean merge of origin's default branch into a run branch, such as the one that the host's **Update branch** button writes. The run's own history stays linear: only the core adds such an update, after the certificate. See [the contract](contract.md#update-merges). |
 | **Verifier** | An AI subagent that checks each review finding at or above the [autofix level](#autofix-level) against the code, to filter out invented ones. |

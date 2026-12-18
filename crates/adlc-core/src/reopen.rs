@@ -253,15 +253,31 @@ pub(crate) struct Checked {
     pub limit: u8,
     /// The picked items, as the round record keeps them.
     pub items: Vec<Value>,
+    /// With update merges after the certificate: the tree of the certified change replayed onto
+    /// the newest merged default-branch commit, and the tip of origin's default branch. The
+    /// round's review diffs from the tree.
+    pub replay: Option<(String, String)>,
 }
 
 /// The most adopted commits that a round lists by subject. The round still adopts the rest.
 const ADOPTED_LIMIT: usize = 50;
 
 /// The commits from `base` (excluded) to `head`, oldest first, each with its scrubbed subject.
-pub(crate) fn adopted_commits(top: &Path, base: &str, head: &str) -> Result<Vec<Value>, Refusal> {
+/// Commits that the default branch's tip `default_tip` holds are not adopted: an update merge
+/// brings them in (contract §6, "Commits made after the certificate").
+pub(crate) fn adopted_commits(
+    top: &Path,
+    base: &str,
+    head: &str,
+    default_tip: Option<&str>,
+) -> Result<Vec<Value>, Refusal> {
     let read = crate::retroactive::local::read;
-    let list = read(top, &["rev-list", "--reverse", &format!("{base}..{head}")])?;
+    let range = format!("{base}..{head}");
+    let not_default = default_tip.map(|tip| format!("^{tip}"));
+    let mut args = vec!["rev-list", "--reverse", range.as_str()];
+    args.extend(not_default.as_deref());
+    args.push("--");
+    let list = read(top, &args)?;
     let mut adopted = Vec::new();
     for sha in list.lines().take(ADOPTED_LIMIT) {
         let subject = read(top, &["show", "-s", "--format=%s", sha])?;
@@ -284,8 +300,8 @@ fn head_moved() -> Refusal {
 }
 
 /// Whether `source` may adopt `adopted` commits after the certificate, `merges` of them merge
-/// commits (contract §6, "Commits made after the certificate"). A merge brings in other commits,
-/// such as the default branch, so it is a base move, not an amend.
+/// commits that are not update merges (contract §6, "Commits made after the certificate"). Such
+/// a merge brings in other commits, so it is a base move, not an amend.
 fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(), Refusal> {
     if adopted == 0 {
         return Ok(());
@@ -293,7 +309,7 @@ fn check_adoption(source: &Source<'_>, adopted: usize, merges: bool) -> Result<(
     if merges {
         return Err(for_owner(
             "head-moved",
-            "A merge commit follows the certified commit. A round adopts only plain commits, and a merge moves the run onto another base.",
+            "A merge commit follows the certified commit, and it is not a clean merge of origin's default branch. A round adopts plain commits and update merges only; another merge moves the run onto another base.",
             "Remove the merge from the run's branch, for example by rebasing the commits after the certificate onto it, then ask for the reopen again.",
         ));
     }
@@ -473,6 +489,13 @@ pub fn prompt(st: &RunState, round: &Value) -> String {
     }
     text.push_str("\nThe run opens again at build. Each fix goes through the test command, the run's checks, mutation on changed lines and review of the new diff. A new certificate then updates the same pull request. This is signed in your name.");
     text
+}
+
+/// The latest feedback round's record, if the run took a round.
+pub(crate) fn latest_round(dir: &Path) -> Option<Value> {
+    let bytes = std::fs::read(dir.join(ROUND_FILE)).ok()?;
+    let round: Value = serde_json::from_slice(&bytes).ok()?;
+    (round["schema"] == ROUND_SCHEMA).then_some(round)
 }
 
 /// The round that a build at `open` belongs to, if a feedback round queued it.
@@ -716,6 +739,7 @@ pub(crate) fn reopen_from(
         adopted,
         rounds,
         items,
+        replay,
         ..
     } = check(repo, st, ids, snapshot, &source)?;
     let dir = state::run_dir(&repo.common_dir, &st.run);
@@ -727,6 +751,10 @@ pub(crate) fn reopen_from(
         &items,
     );
     adopt(&mut round, &checked_head, &adopted);
+    if let Some((replay, tip)) = &replay {
+        round["replay"] = json!(replay);
+        round["defaultTip"] = json!(tip);
+    }
     match &mut source {
         Source::Terminal(confirm) => {
             if !confirm.confirm(&prompt(st, &round)) {
@@ -850,6 +878,8 @@ fn finish(
         crate::signals::schedule_feedback_round(repo, st, table)?
     };
     round["build"] = json!(build);
+    move_reviews(repo, st, &dir, round)?;
+    track_default(repo, round)?;
     state::save_json_atomic(&dir, ROUND_FILE, &round).map_err(|error| {
         Refusal::new(
             "state-io",
@@ -904,6 +934,84 @@ fn finish(
         )
     })?;
     Ok((picked, queued))
+}
+
+/// After update merges, the local ref of origin's default branch moves forward to the tip that
+/// the reopen checked, as `git fetch` would move it. The round's statements and its certificate
+/// then take their merge base past the merged default-branch commits, as the gate does.
+fn track_default(repo: &git::Repo, round: &Value) -> Result<(), Refusal> {
+    let Some(tip) = round["defaultTip"].as_str() else {
+        return Ok(());
+    };
+    let Some(branch) = crate::worktree::default_branch(&repo.top) else {
+        return Ok(());
+    };
+    let reference = format!("refs/remotes/origin/{branch}");
+    let Some(old) = local_default_tip(&repo.top, &branch) else {
+        return Ok(());
+    };
+    if old == tip || !crate::signals::is_ancestor(&repo.top, &old, tip)? {
+        return Ok(());
+    }
+    crate::git::git(
+        &repo.top,
+        &[
+            "update-ref",
+            "-m",
+            "adlc-next: feedback round after an update merge",
+            &reference,
+            tip,
+            &old,
+        ],
+    )
+    .map(|_| ())
+    .map_err(|error| {
+        Refusal::new(
+            "state-io",
+            format!("Cannot move {reference} to {tip}: {}", error.message),
+            format!("Run git fetch origin {branch}, then call next."),
+        )
+    })
+}
+
+/// After update merges, each passed review and second opinion moves from the certified tree
+/// to the round's replay tree, so the round's review checks only its own change.
+fn move_reviews(repo: &git::Repo, st: &RunState, dir: &Path, round: &Value) -> Result<(), Refusal> {
+    let (Some(replay), Some(certified)) = (round["replay"].as_str(), round["base"].as_str()) else {
+        return Ok(());
+    };
+    let reviewed = crate::retroactive::local::read(
+        &repo.top,
+        &["rev-parse", "--verify", &format!("{certified}^{{tree}}")],
+    )?;
+    let base = crate::signals::load(dir)?
+        .and_then(|signals| signals.base)
+        .unwrap_or_else(|| certified.to_owned());
+    for kind in [
+        adlc_review::step::Kind::Review,
+        adlc_review::step::Kind::SecondOpinion,
+    ] {
+        adlc_review::step::move_passed_tree(
+            &repo.top,
+            dir,
+            &st.run,
+            &base,
+            kind,
+            reviewed.trim(),
+            replay,
+        )
+        .map_err(|message| {
+            Refusal::new(
+                "state-io",
+                format!(
+                    "Cannot move the {} to the round's base: {message}",
+                    kind.id()
+                ),
+                "Make the run folder writable, then call next.",
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// Whether `commit` is a person's statement with the signature that a signed approval needs:
@@ -1057,29 +1165,54 @@ pub(crate) fn check(
             "Start a new run for the change that the feedback asks for.",
         ));
     }
-    if recorded_head != certified_commit {
+    if recorded_head != certified_commit
+        && !crate::run_merge::updates_certified(&repo.top, &recorded_head, &certified_commit)
+    {
         return Err(head_moved());
     }
     // Commits made after the certificate, outside any run, join the round. Its checks cover
     // them with the builder's own changes (contract §6, "Commits made after the certificate").
-    let adopted = if head == certified_commit {
-        Vec::new()
-    } else if crate::signals::is_ancestor(&repo.top, &certified_commit, &head)? {
-        adopted_commits(&repo.top, &certified_commit, &head)?
-    } else {
+    if head != certified_commit
+        && !crate::signals::is_ancestor(&repo.top, &certified_commit, &head)?
+    {
         return Err(head_moved());
-    };
-    let merges = !adopted.is_empty()
-        && !crate::retroactive::local::read(
+    }
+    let merges = if head == certified_commit {
+        String::new()
+    } else {
+        crate::retroactive::local::read(
             &repo.top,
             &[
                 "rev-list",
                 "--merges",
                 &format!("{certified_commit}..{head}"),
+                "--",
             ],
         )?
-        .is_empty();
-    check_adoption(source, adopted.len(), merges)?;
+    };
+    // Update merges of origin's default branch join the round too. Its review then starts at
+    // the certified change replayed onto the newest merged default-branch commit.
+    let update = if merges.trim().is_empty() {
+        None
+    } else {
+        update_merges(&repo.top, &certified_commit, &head, merges.lines())?
+    };
+    let adopted = if head == certified_commit {
+        Vec::new()
+    } else {
+        adopted_commits(
+            &repo.top,
+            &certified_commit,
+            &head,
+            update.as_ref().map(|(tip, _)| tip.as_str()),
+        )?
+    };
+    let replay = update.map(|(tip, replay)| (replay, tip));
+    check_adoption(
+        source,
+        adopted.len(),
+        !merges.trim().is_empty() && replay.is_none(),
+    )?;
     require_clean(repo)?;
     let snapshot = snapshot(&repo.top, number)?;
     let findings =
@@ -1147,7 +1280,76 @@ pub(crate) fn check(
         rounds,
         limit,
         items,
+        replay,
     })
+}
+
+/// When every merge in `merges`, the merges after the certified commit `certified` up to
+/// `head`, is an update merge: the tip of origin's default branch and the replay tree of the
+/// round. `None` when one is not an update merge. A replay that conflicts refuses `head-moved`.
+fn update_merges<'a>(
+    top: &Path,
+    certified: &str,
+    head: &str,
+    mut merges: impl Iterator<Item = &'a str>,
+) -> Result<Option<(String, String)>, Refusal> {
+    let Some(default_tip) = default_tip(top) else {
+        return Ok(None);
+    };
+    let evidence = |e: adlc_evidence::Error| Refusal::new("evidence", e.message, e.next);
+    if !merges.all(|merge| {
+        adlc_evidence::is_update_merge(top, merge.trim(), head, &default_tip).unwrap_or(false)
+    }) {
+        return Ok(None);
+    }
+    let read = crate::retroactive::local::read;
+    let certified_base = read(top, &["merge-base", certified, &default_tip])?;
+    let merged = read(top, &["merge-base", head, &default_tip])?;
+    let replay = adlc_evidence::clean_merge_with_base(
+        top,
+        certified_base.trim(),
+        merged.trim(),
+        certified,
+    )
+    .map_err(evidence)?
+    .ok_or_else(|| {
+        for_owner(
+            "head-moved",
+            "The certified change does not apply cleanly to the default-branch commit that the update merge brought in, so a round cannot review only its own change.",
+            "Start a new run for the change that the feedback asks for.",
+        )
+    })?;
+    Ok(Some((default_tip, replay)))
+}
+
+/// The tip of origin's default branch, fetched when origin answers in time, else the local
+/// tracking ref.
+pub(crate) fn default_tip(top: &Path) -> Option<String> {
+    let branch = crate::worktree::default_branch(top)?;
+    adlc_evidence::with_git_deadline(
+        Some(std::time::Instant::now() + crate::worktree::FETCH_LIMIT),
+        || adlc_evidence::fetch_branch_tip(top, &branch),
+    )
+    .or_else(|| local_default_tip(top, &branch))
+}
+
+/// The local tracking ref of origin's default branch `branch`.
+fn local_default_tip(top: &Path, branch: &str) -> Option<String> {
+    crate::retroactive::local::read(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/remotes/origin/{branch}^{{commit}}"),
+        ],
+    )
+    .ok()
+    .map(|tip| tip.trim().to_owned())
+}
+
+/// The local tip of origin's default branch, for a listing that does not fetch.
+pub(crate) fn local_default(top: &Path) -> Option<String> {
+    local_default_tip(top, &crate::worktree::default_branch(top)?)
 }
 
 #[cfg(test)]

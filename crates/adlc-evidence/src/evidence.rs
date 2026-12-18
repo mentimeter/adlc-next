@@ -675,20 +675,32 @@ impl From<Error> for PublishError {
     }
 }
 
-/// Returns whether the closing publication includes the run's branch.
+/// What the closing publication did with the run's branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ClosingBranch {
+    /// The publication left the branch out: no branch, or origin's default branch.
+    Left,
+    /// The branch is at the certified commit on origin.
+    Certified,
+    /// Origin's branch held an update merge. The core pushed this merge of the certified
+    /// commit and that update merge (contract §9.3, "The run branch").
+    Merged(String),
+}
+
+/// Returns what the closing publication did with the run's branch.
 pub(crate) fn publish_with(
     repo: &Path,
     ticket: &str,
     branch: Option<(&str, &str)>,
     namespace: Namespace,
     publisher: &crate::program::Publisher,
-) -> Result<bool, PublishError> {
+) -> Result<ClosingBranch, PublishError> {
     if !publisher.has_origin()? {
-        return Ok(false);
+        return Ok(ClosingBranch::Left);
     }
     let local = local_refs(repo, ticket)?;
     if local.is_empty() {
-        return Ok(false);
+        return Ok(ClosingBranch::Left);
     }
     // ls-remote origin reads the fetch URL, which may not be the push target.
     let (destinations, _) = push_destinations(publisher, "origin")?;
@@ -700,6 +712,7 @@ pub(crate) fn publish_with(
     };
     let mut differing = std::collections::BTreeSet::new();
     let mut branch_differs = false;
+    let mut update_merges = std::collections::BTreeSet::new();
     let names: Vec<String> = local
         .iter()
         .map(|(reference, _)| namespace.remote_name(reference))
@@ -716,13 +729,21 @@ pub(crate) fn publish_with(
             .map(|(oid, reference)| (reference, oid))
             .collect();
         if let Some((name, certified, reference)) = &branch {
-            branch_differs |= branch_needs_push(
+            match origin_branch(
                 repo,
+                publisher,
+                destination,
                 name,
                 certified,
                 remote.get(reference.as_str()).copied(),
                 "certified",
-            )?;
+            )? {
+                OriginBranch::Behind => branch_differs = true,
+                OriginBranch::Current => {}
+                OriginBranch::UpdateMerge(tip) => {
+                    update_merges.insert(tip);
+                }
+            }
         }
         for ((reference, oid), name) in local.iter().zip(&names) {
             let found = remote.get(name.as_str()).copied();
@@ -740,16 +761,50 @@ pub(crate) fn publish_with(
         .filter(|((reference, _), _)| differing.contains(reference.as_str()))
         .map(|((reference, _), name)| format!("{reference}:{name}"))
         .collect();
-    if let Some((_, certified, reference)) = &branch
-        && branch_differs
-    {
-        specs.push(format!("{certified}:{reference}"));
+    let mut outcome = match &branch {
+        Some(_) => ClosingBranch::Certified,
+        None => ClosingBranch::Left,
+    };
+    if let Some((name, certified, reference)) = &branch {
+        // An update merge on origin joins the certified commit in a merge that the core writes,
+        // so the push stays a fast-forward and keeps the person's update.
+        let tips: Vec<&String> = update_merges.iter().collect();
+        match tips.as_slice() {
+            [] if branch_differs => specs.push(format!("{certified}:{reference}")),
+            [] => {}
+            [tip] => {
+                let merged = merge_certified(repo, certified, tip)
+                    .map_err(PublishError::Preparation)?
+                    .ok_or_else(|| {
+                        PublishError::BranchConflict(Error::new(
+                            format!(
+                                "origin's `{name}` is at the update merge `{tip}`, which conflicts with the certified commit `{certified}`. Publication pushed nothing."
+                            ),
+                            format!(
+                                "Ask the owner to resolve the conflict by hand: merge origin's `{name}` into the run's branch, or replace origin's `{name}` with the certified commit. Then retry done."
+                            ),
+                        ))
+                    })?;
+                specs.push(format!("{merged}:{reference}"));
+                outcome = ClosingBranch::Merged(merged);
+            }
+            _ => {
+                return Err(PublishError::BranchConflict(Error::new(
+                    format!(
+                        "origin's push URLs hold different update merges of `{name}`, so the core cannot choose one."
+                    ),
+                    format!(
+                        "Ask the owner to bring every push URL of origin to the same `{name}`, then retry done."
+                    ),
+                )));
+            }
+        }
     }
     if !specs.is_empty() {
         push_specs(publisher, "origin", &specs)
             .map_err(|error| PublishError::Push { error, specs })?;
     }
-    Ok(branch.is_some())
+    Ok(outcome)
 }
 
 /// The core only fast-forwards a branch mirror. A mirror that the local ref
@@ -794,39 +849,185 @@ fn mirror_ancestry_error(mirror: &str, detail: &str) -> PublishError {
     ))
 }
 
+/// What origin's run branch holds, compared with the commit `head` that the core would push.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OriginBranch {
+    /// Origin has no such branch, or `head` continues it: a fast-forward push.
+    Behind,
+    /// Origin's branch is at `head`.
+    Current,
+    /// Origin's branch is an update merge of origin's default branch into commits that `head`
+    /// holds (contract §9.1, "Update merges"). It holds the tip.
+    UpdateMerge(String),
+}
+
+/// Reads origin's branch at `destination` against `head`. A tip that `head` does not contain
+/// is an update merge, or a refusal that names a rewritten branch.
+pub(crate) fn origin_branch(
+    repo: &Path,
+    publisher: &crate::program::Publisher,
+    destination: &str,
+    branch: &str,
+    head: &str,
+    remote: Option<&str>,
+    kind: &str,
+) -> Result<OriginBranch, PublishError> {
+    let Some(oid) = remote else {
+        return Ok(OriginBranch::Behind);
+    };
+    if oid == head {
+        return Ok(OriginBranch::Current);
+    }
+    let checked = |error: Error| ancestry_error(branch, &error.message, kind);
+    // A tip that HEAD holds is local: the common fast-forward reads nothing more from origin.
+    let local = git::resolve(repo, &format!("{oid}^{{commit}}"))
+        .ok()
+        .flatten()
+        .is_some();
+    if local && crate::update_merge::is_ancestor(repo, oid, head).map_err(checked)? {
+        return Ok(OriginBranch::Behind);
+    }
+    // HEAD does not hold the tip: it is an update merge, or origin's branch was rewritten.
+    let update = match fetch_for_update(repo, publisher, destination, branch, oid)
+        .map_err(checked)?
+    {
+        Some(default_tip) => {
+            crate::update_merge::is_update_merge(repo, oid, head, &default_tip).map_err(checked)?
+        }
+        None => false,
+    };
+    if update {
+        Ok(OriginBranch::UpdateMerge(oid.to_owned()))
+    } else {
+        Err(PublishError::BranchConflict(rewritten(
+            branch, oid, head, kind,
+        )))
+    }
+}
+
+/// The refusal for an origin branch that `head` does not contain and that is no update merge.
+fn rewritten(branch: &str, oid: &str, head: &str, kind: &str) -> Error {
+    Error::new(
+        format!(
+            "origin's `{branch}` is at `{oid}`, which the {kind} commit `{head}` does not contain. It is not a clean merge of origin's default branch into the run's commits, so origin's branch was rewritten, for example by \"Update with rebase\", or holds commits that the run does not. A rebase changes the certified change."
+        ),
+        format!(
+            "Ask the owner to choose: replace origin's `{branch}` by hand with the run's commits, which drops the rewrite, or start a new run on a new branch. Then retry done."
+        ),
+    )
+}
+
+/// Fetches origin's branch tip `tip` and the tip of origin's default branch at `destination`
+/// when they are not local. Returns the default branch's tip, or `None` when origin names no
+/// default branch, or names `branch`.
+fn fetch_for_update(
+    repo: &Path,
+    publisher: &crate::program::Publisher,
+    destination: &str,
+    branch: &str,
+    tip: &str,
+) -> Result<Option<String>, Error> {
+    let default = match remote_default(publisher, destination)? {
+        Some(default) if default != branch => default,
+        _ => return Ok(None),
+    };
+    let reference = format!("refs/heads/{default}");
+    let listed = ls_remote(publisher, destination, "--refs", &[&reference])?;
+    let Some(default_tip) = listed
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .find_map(|(oid, name)| (name == reference && crate::object_id(oid)).then_some(oid))
+        .map(str::to_owned)
+    else {
+        return Ok(None);
+    };
+    let have = |oid: &str| {
+        git::resolve(repo, &format!("{oid}^{{commit}}"))
+            .ok()
+            .flatten()
+            .is_some()
+    };
+    let mut wanted = Vec::new();
+    if !have(tip) {
+        wanted.push(format!("refs/heads/{branch}"));
+    }
+    if !have(&default_tip) {
+        wanted.push(reference);
+    }
+    if !wanted.is_empty() {
+        let pack;
+        let mut args = vec![
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-prune",
+            "--no-recurse-submodules",
+            "--no-auto-maintenance",
+            "--no-write-fetch-head",
+            "--refmap=",
+        ];
+        if crate::program::local_url(destination) {
+            pack = format!(
+                "--upload-pack={}",
+                publisher.pack("upload-pack", destination)?
+            );
+            args.push(&pack);
+        }
+        args.extend(["--", destination]);
+        args.extend(wanted.iter().map(String::as_str));
+        publisher.text(&args)?;
+    }
+    Ok(Some(default_tip))
+}
+
+/// Writes the close-time merge of the certified commit `certified` and origin's update merge
+/// `tip`, signed as the clone signs its commits. `None` when the two conflict.
+fn merge_certified(repo: &Path, certified: &str, tip: &str) -> Result<Option<String>, Error> {
+    let Some(tree) = crate::update_merge::clean_merge(repo, certified, tip)? else {
+        return Ok(None);
+    };
+    let sign = git::output(repo, &["config", "--bool", "commit.gpgSign"], &[])
+        .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).trim() == "true");
+    if sign {
+        crate::program::signing_programs(repo)?;
+    }
+    let commit = git::text(
+        repo,
+        &[
+            "commit-tree",
+            if sign { "-S" } else { "--no-gpg-sign" },
+            &tree,
+            "-p",
+            certified,
+            "-p",
+            tip,
+            "-m",
+            UPDATE_MERGE_MESSAGE,
+        ],
+        &[],
+    )?;
+    Ok(Some(commit))
+}
+
+/// The message of the core's close-time merge.
+pub(crate) const UPDATE_MERGE_MESSAGE: &str =
+    "Merge origin's update of the run branch into the certified commit";
+
 fn branch_needs_push(
     repo: &Path,
+    publisher: &crate::program::Publisher,
+    destination: &str,
     branch: &str,
     head: &str,
     remote: Option<&str>,
     kind: &str,
 ) -> Result<bool, PublishError> {
-    let Some(oid) = remote else { return Ok(true) };
-    if oid == head {
-        return Ok(false);
-    }
-    let out = git::output(
-        repo,
-        &["merge-base", "--is-ancestor", "--end-of-options", oid, head],
-        &[],
+    Ok(
+        match origin_branch(repo, publisher, destination, branch, head, remote, kind)? {
+            OriginBranch::Behind => true,
+            OriginBranch::Current | OriginBranch::UpdateMerge(_) => false,
+        },
     )
-    .map_err(|error| ancestry_error(branch, &error.message, kind))?;
-    match out.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Err(PublishError::BranchConflict(Error::new(
-            format!(
-                "origin's `{branch}` is at `{oid}`, which the {kind} commit `{head}` does not contain."
-            ),
-            format!(
-                "Ask the owner to replace origin's `{branch}` by hand if its commits are obsolete, or start a new run on a new branch. Then retry done."
-            ),
-        ))),
-        _ => Err(ancestry_error(
-            branch,
-            String::from_utf8_lossy(&out.stderr).trim(),
-            kind,
-        )),
-    }
 }
 
 fn ancestry_error(branch: &str, detail: &str, kind: &str) -> PublishError {
@@ -963,8 +1164,8 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .find_map(|(oid, name)| (name == reference).then_some(oid));
-        differs |=
-            branch_needs_push(repo, branch, head, tip, "plan").map_err(PublishError::into_error)?;
+        differs |= branch_needs_push(repo, &publisher, destination, branch, head, tip, "plan")
+            .map_err(PublishError::into_error)?;
     }
     if differs {
         push_specs(&publisher, "origin", &[format!("{head}:{reference}")])?;
@@ -972,13 +1173,26 @@ pub fn publish_plan_branch(repo: &Path, branch: &str, head: &str) -> Result<Stri
     Ok(default)
 }
 
+/// What the run branch push after `done` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunBranchPush {
+    /// Nothing to push: no origin, or every push URL already holds HEAD.
+    Current,
+    /// The core pushed HEAD.
+    Pushed,
+    /// Origin's branch holds an update merge, so the core pushed nothing. The core adds the
+    /// update at close (contract §9.1, "Update merges").
+    UpdateMerge,
+}
+
 /// Pushes the checked-out run branch to origin's branch of the same name, so commits survive a
 /// lost checkout. One spec, `<head>:refs/heads/<branch>`, fast-forward only and never forced; no
-/// other ref. `Ok(false)` without origin, or when every push URL already holds `head`.
-pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Error> {
+/// other ref. [`RunBranchPush::Current`] without origin, or when every push URL already holds
+/// `head`. An update merge on origin defers the push to close.
+pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<RunBranchPush, Error> {
     let publisher = crate::program::Publisher::new(repo)?;
     if !publisher.has_origin()? {
-        return Ok(false);
+        return Ok(RunBranchPush::Current);
     }
     let reference = format!("refs/heads/{branch}");
     if publisher
@@ -1002,19 +1216,37 @@ pub fn push_run_branch(repo: &Path, branch: &str, head: &str) -> Result<bool, Er
         ));
     }
     let mut differs = false;
+    let mut deferred = false;
     for destination in destinations.lines() {
         let remote = ls_remote(&publisher, destination, "--refs", &[&reference])?;
         let tip = remote
             .lines()
             .filter_map(|line| line.split_once('\t'))
             .find_map(|(oid, name)| (name == reference).then_some(oid));
-        differs |= branch_needs_push(repo, branch, head, tip, "run branch")
-            .map_err(PublishError::into_error)?;
+        match origin_branch(
+            repo,
+            &publisher,
+            destination,
+            branch,
+            head,
+            tip,
+            "run branch",
+        )
+        .map_err(PublishError::into_error)?
+        {
+            OriginBranch::Behind => differs = true,
+            OriginBranch::Current => {}
+            OriginBranch::UpdateMerge(_) => deferred = true,
+        }
+    }
+    if deferred {
+        return Ok(RunBranchPush::UpdateMerge);
     }
     if differs {
         push_specs(&publisher, "origin", &[format!("{head}:{reference}")])?;
+        return Ok(RunBranchPush::Pushed);
     }
-    Ok(differs)
+    Ok(RunBranchPush::Current)
 }
 
 /// Pushes only the named run's existing refs, with no force or wildcard.

@@ -808,6 +808,10 @@ impl Run {
         assert!(packet["step"].is_null(), "{packet}");
     }
     fn verify(&self) -> Output {
+        self.verify_at(&self.base.clone())
+    }
+    /// Runs the gate on HEAD against the base `base`, as a pull request against that commit.
+    fn verify_at(&self, base: &str) -> Output {
         let model_calls = self.models.requests().len();
         let reviewed = self
             .chain()
@@ -835,7 +839,7 @@ impl Run {
             .args([
                 "verify",
                 "--base",
-                &self.base,
+                base,
                 "--head",
                 "HEAD",
                 "--pr",
@@ -7366,4 +7370,189 @@ fn a_move_that_cannot_keep_the_evidence_refuses_and_changes_nothing() {
     unmoved(&run, &head, chain, &state);
     let packet = run.call(&["next"]);
     assert_eq!(packet["step"], "build", "{packet}");
+}
+
+/// A person's change on origin, made in a clone of origin: `main` gains `default-only.md`.
+/// With `merge`, origin's run branch then merges `main`, as the host's Update branch button
+/// does. Returns `main`'s new tip and the merge.
+fn person_update(run: &Run, merge: bool) -> (String, Option<String>) {
+    let clone = run.repo.0.join(".git/person");
+    git(
+        &run.repo.0,
+        &[
+            "clone",
+            "--quiet",
+            run.remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let person = |args: &[&str]| {
+        let mut all = vec![
+            "-c",
+            "user.name=Person",
+            "-c",
+            "user.email=person@example.org",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        all.extend_from_slice(args);
+        git(&clone, &all)
+    };
+    std::fs::write(clone.join("default-only.md"), "# Default branch\n").unwrap();
+    person(&["add", "--", "default-only.md"]);
+    person(&["commit", "--quiet", "-m", "Change the default branch"]);
+    person(&["push", "--quiet", "origin", "main"]);
+    let main = person(&["rev-parse", "HEAD"]);
+    if !merge {
+        return (main, None);
+    }
+    person(&["fetch", "--quiet", "origin", "change"]);
+    person(&["checkout", "--quiet", "-B", "change", "FETCH_HEAD"]);
+    person(&["merge", "--quiet", "--no-edit", "--no-ff", "main"]);
+    person(&["push", "--quiet", "origin", "change"]);
+    let update = person(&["rev-parse", "HEAD"]);
+    (main, Some(update))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge() {
+    if fixture::isolated(
+        "run_passes_gate::a_merge_of_the_default_branch_in_an_open_run_refuses_run_merge",
+    ) {
+        return;
+    }
+    for (name, open) in [
+        ("build", Run::build_open as fn() -> Run),
+        ("review", scoped_review_open),
+    ] {
+        let run = open();
+        person_update(&run, false);
+        git(&run.repo.0, &["fetch", "--quiet", "origin", "main"]);
+        git(
+            &run.repo.0,
+            &[
+                "merge",
+                "--quiet",
+                "--no-edit",
+                "--no-ff",
+                "--no-gpg-sign",
+                "FETCH_HEAD",
+            ],
+        );
+        let refused = run.call(&["done"]);
+        assert_eq!(refused["refusal"]["code"], "run-merge", "{name}: {refused}");
+        git(&run.repo.0, &["reset", "--quiet", "--keep", "HEAD^1"]);
+        let packet = run.call(&["done"]);
+        assert_eq!(packet["ok"], true, "{name}: {packet}");
+        assert!(
+            !packet.to_string().contains("default-only.md"),
+            "{name}: {packet}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate() {
+    if fixture::isolated(
+        "run_passes_gate::an_update_merge_on_origin_during_review_closes_on_a_merge_that_passes_gate",
+    ) {
+        return;
+    }
+    EXTRA_CONFIG.with(|extra| {
+        extra
+            .borrow_mut()
+            .insert("publication".into(), json!({"pushRunBranch": true}));
+    });
+    let mut run = scoped_review_open();
+    EXTRA_CONFIG.with(|extra| extra.borrow_mut().clear());
+    // The draft pull request's branch is on origin. A person updates it from the default
+    // branch while review is open.
+    assert_eq!(
+        git(&run.remote, &["rev-parse", "refs/heads/change"]),
+        git(&run.repo.0, &["rev-parse", "HEAD"])
+    );
+    let (main, update) = person_update(&run, true);
+    let update = update.unwrap();
+    let finish = |run: &Run| {
+        let mut packet = run.call(&["done"]);
+        let mut seen = Vec::new();
+        while let Some(step) = packet["step"].as_str() {
+            assert!(seen.len() < 8, "{seen:?} {packet}");
+            assert_eq!(packet["ok"], true, "{packet}");
+            seen.push(step.to_owned());
+            packet = run.call(&["done"]);
+        }
+        assert_eq!(packet["ok"], true, "{seen:?} {packet}");
+        seen
+    };
+    finish(&run);
+    // Origin's branch: the core's merge of the certified commit and the person's update.
+    let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
+    let origin = git(&run.remote, &["rev-parse", "refs/heads/change"]);
+    assert_eq!(
+        git(&run.remote, &["rev-parse", "refs/heads/change^1"]),
+        certified
+    );
+    assert_eq!(
+        git(&run.remote, &["rev-parse", "refs/heads/change^2"]),
+        update
+    );
+    // The gate passes on origin's branch, against origin's default branch.
+    git(&run.repo.0, &["merge", "--quiet", "--ff-only", &origin]);
+    let output = run.verify_at(&main);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    // A feedback round on the updated pull request adopts the update merges. Its review
+    // checks only the round's own change.
+    std::fs::write(
+        run.dir().join("pull-request.json"),
+        json!({"schema":"adlc.pull-request/1","number":7,"url":"https://github.com/example/project/pull/7","headRef":"change","headSha":origin}).to_string(),
+    )
+    .unwrap();
+    let reply = reopen(&run, &origin, &["review-comment-61"], true).unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    let record = run.evidence(adlc_evidence::FEEDBACK_ROUND_STEP, "feedback-round");
+    assert_eq!(record["head"], origin.as_str(), "{record}");
+    assert_eq!(record["defaultTip"], main.as_str(), "{record}");
+    let replay = record["replay"].as_str().unwrap().to_owned();
+    run.repo.commit(
+        "src/lib.rs",
+        "const EXPECTED: u32 = 42;\npub fn answer() -> u32 { EXPECTED }\n",
+    );
+    run.models = Stub::start((0..8).map(|_| review_reply(json!([]))).collect());
+    let seen = finish(&run);
+    assert!(seen.iter().any(|step| step == "review"), "{seen:?}");
+    let review: Value =
+        serde_json::from_slice(&std::fs::read(run.dir().join("review.json")).unwrap()).unwrap();
+    assert_eq!(review["from"], replay.as_str(), "{review}");
+    let diff = git(
+        &run.repo.0,
+        &[
+            "diff",
+            "--name-only",
+            &replay,
+            review["to"].as_str().unwrap(),
+        ],
+    );
+    assert!(diff.lines().any(|path| path == "src/lib.rs"), "{diff}");
+    assert!(!diff.contains("default-only.md"), "{diff}");
+    // The round's certificate reaches origin fast-forward, and the gate passes there.
+    assert_eq!(
+        git(&run.remote, &["rev-parse", "refs/heads/change"]),
+        git(&run.repo.0, &["rev-parse", "HEAD"])
+    );
+    let output = run.verify_at(&main);
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

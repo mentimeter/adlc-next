@@ -35,6 +35,7 @@ mod signer;
 mod statement;
 mod time;
 mod unproven;
+mod update_merge;
 pub mod visual;
 mod waiver;
 pub use atomic::{sync_dir, write_atomic};
@@ -60,9 +61,9 @@ pub use close::{
     close_run_with_usage,
 };
 pub use evidence::{
-    Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, UsageCheck, UsageError, check_usage,
-    check_usage_entries, fetch_branch_tip, in_branch_mirror, kept_probe_ref, local_refs,
-    mirror_name, origin_head_branch, probe_publication, probe_publication_cache,
+    Namespace, PUBLICATION_PROBE_LIMIT, PublicationProbe, RunBranchPush, UsageCheck, UsageError,
+    check_usage, check_usage_entries, fetch_branch_tip, in_branch_mirror, kept_probe_ref,
+    local_refs, mirror_name, origin_head_branch, probe_publication, probe_publication_cache,
     probe_publication_reading, probe_publication_with, publish, publish_plan_branch, publish_to,
     push, push_run_branch, put_evidence, remove_created_refs, set_reviewed, unreferenced_usage,
     usage_bytes_safe,
@@ -131,6 +132,7 @@ pub use signer::{
 };
 pub use statement::*;
 pub use unproven::{UNPROVEN_EVIDENCE, UNPROVEN_SCHEMA, UnprovenTests};
+pub use update_merge::{clean_merge_with_base, is_update_merge};
 /// The evidence of a `review` or `second-opinion` statement that carries the `fix-review`
 /// mark: `{"schema": FIX_REVIEW_SCHEMA, "paths": [...]}`, each repository path that a fix
 /// changed after the last reviewer round.

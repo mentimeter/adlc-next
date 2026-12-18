@@ -972,7 +972,11 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 }],
             });
         }
-        if pr.head_sha != certified {
+        // The core's close-time merge of an update from the default branch keeps the certified
+        // change (contract §9.3, "The run branch").
+        if pr.head_sha != certified
+            && !crate::run_merge::updates_certified(ctx.top, &pr.head_sha, certified)
+        {
             return Ok(not_ready(
                 "The pull request head differs from the certified commit.",
                 format!(

@@ -204,3 +204,40 @@ fn a_refused_done_still_pushes_the_commits() {
     assert_eq!(reply["branchPush"]["ok"], true, "{reply}");
     assert_eq!(remote_branch(&remote), Some(head(&repo)));
 }
+
+#[test]
+fn an_update_merge_on_origin_defers_the_push_without_a_failure() {
+    let (repo, remote) = setup(Some(json!({"pushRunBranch": true})));
+    let engine = engine(&repo, false);
+    call(&engine, "start");
+    repo.commit("work.txt", "one\n");
+    assert_eq!(call(&engine, "done")["branchPush"]["ok"], true);
+    // A person presses Update branch on the host: origin's run branch merges origin's
+    // default branch, which moved on.
+    git(&repo.0, &["checkout", "--quiet", "main"]);
+    repo.commit("main.txt", "main\n");
+    git(&repo.0, &["push", "--quiet", "origin", "main"]);
+    git(&repo.0, &["checkout", "--quiet", "--detach", BRANCH]);
+    git(
+        &repo.0,
+        &["merge", "--quiet", "--no-edit", "--no-ff", "main"],
+    );
+    let update = head(&repo);
+    git(
+        &repo.0,
+        &[
+            "push",
+            "--quiet",
+            "origin",
+            &format!("HEAD:refs/heads/{BRANCH}"),
+        ],
+    );
+    git(&repo.0, &["checkout", "--quiet", BRANCH]);
+    repo.commit("work.txt", "two\n");
+    let reply = call(&engine, "done");
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["branchPush"]["ok"], true, "{reply}");
+    assert_eq!(reply["branchPush"]["deferred"], "update-merge", "{reply}");
+    assert_eq!(reply["branchPush"]["head"], head(&repo), "{reply}");
+    assert_eq!(remote_branch(&remote), Some(update));
+}

@@ -95,6 +95,7 @@ pub mod review_step;
 pub mod routes;
 pub mod run_attention;
 mod run_documents;
+mod run_merge;
 pub mod run_record;
 mod run_signer;
 pub mod run_stats;
