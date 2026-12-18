@@ -268,6 +268,11 @@ fn lists_feedback_from_the_stub_host_and_changes_nothing() {
         "> This branch is never taken.\n\n"
     );
     assert_eq!(reply["next"], feedback::NEXT);
+    assert!(
+        feedback::NEXT.contains("Show the outside group apart")
+            && feedback::NEXT.contains("not requests from the maintainers"),
+        "next must tell the agent to show the outside group apart"
+    );
     // It only reads: every request is a GET, nothing is posted, and the run folder is unchanged.
     let requests = server.requests.lock().unwrap().clone();
     assert_eq!(requests.len(), 6, "{requests:?}");
