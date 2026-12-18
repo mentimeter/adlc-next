@@ -1,14 +1,16 @@
 //! A read-only diagnostic bundle for a tester report.
+//!
+//! The bundle is filed in a public repository. So it holds no branch name, title or request text, which can name
+//! private work in the repository where the run happened.
 
 use crate::{
     git,
     ids::is_ticket_id,
-    state::{self, RunState, RunStatus, WaitingFor},
+    state::{self, RunStatus, WaitingFor},
 };
 use serde_json::Value;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
-use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -63,12 +65,6 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
         std::env::consts::ARCH,
         harness(known)
     );
-    let branch = run
-        .as_ref()
-        .and_then(|run| run.branch.as_deref())
-        .or(branch)
-        .unwrap_or("none");
-    let branch = field(branch, FIELD_LIMIT);
     if let Some((repo, run)) = repo.as_ref().zip(run.as_ref()) {
         let dir = state::run_dir(&repo.common_dir, &run.run);
         let step = state::step_id(&dir, run.open).unwrap_or_else(|| {
@@ -90,7 +86,6 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
             WaitingFor::Engineer => "engineer",
         };
         let step = field(&step, FIELD_LIMIT);
-        let title = title(&repo.top, run, known);
         let (refusal, events) = read_log(&dir, known);
         let refusal = refusal.or_else(|| {
             let counted = run.counted_refusal.as_ref()?;
@@ -102,7 +97,7 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
         });
         writeln!(
             text,
-            "run: {}\nbranch: {branch}\nstep: {step}\nstatus: {status}\nwaiting for: {waiting}\ntitle: {title}",
+            "run: {}\nstep: {step}\nstatus: {status}\nwaiting for: {waiting}",
             run.run
         )
         .unwrap();
@@ -122,7 +117,7 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
     } else {
         writeln!(
             text,
-            "run: none\nbranch: {branch}\nstep: unknown\ntitle: none\nlast refusal: none\nlog (last {EVENT_LIMIT} events):"
+            "run: none\nstep: unknown\nlast refusal: none\nlog (last {EVENT_LIMIT} events):"
         )
         .unwrap();
     }
@@ -159,30 +154,6 @@ fn display_field(scrubbed: &str, limit: usize) -> String {
         }
     }
     text
-}
-
-fn title(top: &Path, run: &RunState, known: &[&str]) -> String {
-    let ticket = top
-        .join(".adlc/changes")
-        .join(run.folder())
-        .join("ticket.json");
-    let ticket = fs::read(ticket)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if let Some(title) = ticket.as_ref().and_then(|ticket| ticket["title"].as_str())
-        && !title.trim().is_empty()
-    {
-        return field(title, FIELD_LIMIT, known);
-    }
-    let request = adlc_evidence::scrub(&run.request, known);
-    display_field(
-        request
-            .lines()
-            .next()
-            .filter(|line| !line.trim().is_empty())
-            .unwrap_or("none"),
-        120,
-    )
 }
 
 fn read_log(dir: &Path, known: &[&str]) -> (Option<[String; 3]>, VecDeque<String>) {

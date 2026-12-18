@@ -429,9 +429,6 @@ fn open(
     Ok(())
 }
 
-/// The author associations of a review that counts when the team review names no reviewers.
-const TEAM_ASSOCIATIONS: &[&str] = &["OWNER", "MEMBER", "COLLABORATOR"];
-
 fn approved_by(repo: &Repo, review: &Review) -> Result<Option<String>, Refusal> {
     let host = GitHubPullRequests::for_team_review(&repo.top)?;
     let (Some(number), Some(author), Some(commit), Some(repository)) = (
@@ -472,7 +469,7 @@ fn approved_by(repo: &Repo, review: &Review) -> Result<Option<String>, Refusal> 
                         .any(|name| name.eq_ignore_ascii_case(login)))
                 // Without named reviewers, only a person with a role in the repository counts,
                 // never any GitHub user who can comment on a public pull request.
-                || (review.reviewers.is_empty() && !TEAM_ASSOCIATIONS.contains(&entry["association"].as_str().unwrap_or_default()))
+                || (review.reviewers.is_empty() && !crate::named_issue::inside_association(entry["association"].as_str()))
             {
                 continue;
             }
