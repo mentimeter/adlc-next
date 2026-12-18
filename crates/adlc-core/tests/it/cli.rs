@@ -455,7 +455,7 @@ fn run_selector_resolves_handle_code_folder_and_refuses_ambiguous() {
     assert_eq!(started["handle"], "ABC-12", "{started}");
     assert_eq!(first_folder, format!("ABC-12-{first_code}"));
 
-    // Writing ticket.json under the readable folder lets report show its title.
+    // A ticket.json title under the readable folder stays out of the public report.
     let folder = repo.join(".adlc/changes").join(&first_folder);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -481,7 +481,7 @@ fn run_selector_resolves_handle_code_folder_and_refuses_ambiguous() {
         assert!(out.status.success(), "{selector}: {stderr}");
         assert!(stdout.contains(&first_id), "{selector}: {stdout}");
         assert!(
-            stdout.contains("Readable folder title"),
+            !stdout.contains("Readable folder title"),
             "{selector}: {stdout}"
         );
     }
