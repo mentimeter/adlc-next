@@ -3237,7 +3237,8 @@ fn mutation_check(
             "testCommand":command,"testCommandFallback":fallback,"relatedBaselines":related_baselines,
             "recheckBaselines":recheck_baselines,"coverage":coverage,"switched":switched_record,
             "packAssets":assets,"carry":carry,"ms":previous_ms,"mutants":generated.mutants,
-            "skipped":generated.skipped,"unmatched":generated.unmatched,"noMutants":no_mutants,
+            "skipped":generated.skipped,"unmatched":generated.unmatched,
+            "noMutantLines":no_mutants.as_ref().map(|_| &generated.code_lines),"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
             "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first,
             "syntaxPassed":syntax_passed,"syntaxFromStaticChecks":syntax_from_static,"baselineFromBuild":classic_from_build
@@ -3643,16 +3644,26 @@ fn mutation_check(
         .map(|(id, _)| id)
         .collect::<Vec<_>>();
     let used_tests = crate::test_imports::not_run_reason(&result);
+    let no_mutants = result["noMutants"]
+        .as_str()
+        .filter(|_| mutants.is_empty() && used_tests.is_none());
+    // A passing test proof already showed that the tests catch the change, so changed code
+    // that no rule can mutate passes with a notice (contract §6, "Mutation: changed code
+    // without mutants").
+    let nothing_to_mutate = no_mutants
+        .filter(|_| test_proven(ctx))
+        .and_then(|_| nothing_to_mutate_notice(&result["noMutantLines"]));
     let not_run = used_tests.clone().or_else(|| {
-        result["noMutants"]
-            .as_str()
-            .filter(|_| mutants.is_empty())
+        no_mutants
+            .filter(|_| nothing_to_mutate.is_none())
             .map(str::to_owned)
     });
     let verdict = if used_tests.is_some() {
         "Mutation not run: code uses a changed test file."
     } else if not_run.is_some() {
         "Mutation not run: no mutants on changed lines."
+    } else if nothing_to_mutate.is_some() {
+        "Mutation passed: nothing to mutate on changed lines."
     } else {
         "Mutation passed:"
     };
@@ -3693,6 +3704,9 @@ fn mutation_check(
     let mut totals = checked_totals(totals, ctx);
     if let Some(reason) = not_run {
         totals["notRun"] = json!(reason);
+    }
+    if let Some(notice) = nothing_to_mutate {
+        totals["nothingToMutate"] = json!(notice);
     }
     if !explained.is_empty() {
         totals["explained"] = json!(explained);
@@ -3775,6 +3789,104 @@ fn checks_of_spec(spec: &str, command: &str) -> Vec<String> {
         }
     }
     checks
+}
+
+/// Whether the run's last passing `test-first` or `base-proof` showed that its tests fail
+/// without the change. `base-proof` always writes `base-proof.json`, and a failing-test
+/// proof has kind `test-report` or `no-test-report`. `test-first` clears that file and
+/// `no-test-proof.json` when it starts. On a pass it writes `no-test-proof.json` when no
+/// failing test was needed, and `base-proof.json` when it proved the tests on a base. With
+/// neither file, it proved that the tests fail at HEAD, unless the run needs no tests.
+fn test_proven(ctx: &Ctx) -> bool {
+    if ctx.frozen_at.is_none() || ctx.run_dir.join("no-test-proof.json").exists() {
+        return false;
+    }
+    match fs::read(ctx.run_dir.join("base-proof.json")) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).is_ok_and(|proof| {
+            proof["schema"] == "adlc.base-proof/1"
+                && matches!(
+                    proof["kind"].as_str(),
+                    Some("test-report" | "no-test-report")
+                )
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            ctx.tests_required
+                || adlc_ticket::ticket::load(
+                    &crate::steps::change_dir(ctx).join("ticket.json"),
+                    ctx.run,
+                )
+                .is_ok_and(|ticket| ticket["tests"]["required"] != false)
+        }
+        Err(_) => false,
+    }
+}
+
+/// The most files that the nothing-to-mutate notice names one by one.
+const NOTHING_TO_MUTATE_FILES_SHOWN: usize = 5;
+
+/// The notice for a person when changed code produced no mutant and a test proof passed: one
+/// sentence, then each file by name with its changed lines as ranges. A file keeps its path
+/// only when another listed file has the same name. `None` when `lines` names no line, such
+/// as in a result saved before this record existed.
+pub fn nothing_to_mutate_notice(lines: &Value) -> Option<String> {
+    let files: Vec<(&str, Vec<usize>)> = lines
+        .as_object()?
+        .iter()
+        .filter_map(|(file, lines)| {
+            let mut numbers: Vec<usize> = lines
+                .as_array()?
+                .iter()
+                .filter_map(|n| usize::try_from(n.as_u64()?).ok())
+                .collect();
+            numbers.sort_unstable();
+            numbers.dedup();
+            (!numbers.is_empty()).then_some((file.as_str(), numbers))
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let name = |file: &str| file.rsplit('/').next().unwrap_or(file).to_owned();
+    let mut text =
+        String::from("Mutation testing had nothing to test in these changes, so the run goes on:");
+    for (file, numbers) in files.iter().take(NOTHING_TO_MUTATE_FILES_SHOWN) {
+        let shared = files
+            .iter()
+            .filter(|(other, _)| name(other) == name(file))
+            .count()
+            > 1;
+        let mut ranges: Vec<(usize, usize)> = Vec::new();
+        for &n in numbers {
+            match ranges.last_mut() {
+                Some((_, end)) if *end + 1 == n => *end = n,
+                _ => ranges.push((n, n)),
+            }
+        }
+        let shown = ranges
+            .iter()
+            .map(|&(start, end)| {
+                if start == end {
+                    start.to_string()
+                } else {
+                    format!("{start}\u{2013}{end}")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let word = if numbers.len() == 1 { "line" } else { "lines" };
+        let shown_name = if shared {
+            (*file).to_owned()
+        } else {
+            name(file)
+        };
+        text.push_str(&format!("\n- {shown_name}: {word} {shown}"));
+    }
+    if files.len() > NOTHING_TO_MUTATE_FILES_SHOWN {
+        let more = files.len() - NOTHING_TO_MUTATE_FILES_SHOWN;
+        let word = if more == 1 { "file" } else { "files" };
+        text.push_str(&format!("\n- and {more} more {word}"));
+    }
+    Some(text)
 }
 
 /// The not-run reason when changed executable code produced no mutant at all.

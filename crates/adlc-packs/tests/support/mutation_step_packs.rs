@@ -203,6 +203,32 @@ impl Scenario {
         self.check_totals(mixed).err().unwrap_or(Verdict::Pass)
     }
     fn check_totals(&self, mixed: bool) -> Result<Value, Verdict> {
+        self.check_totals_in(mixed, self.ctx())
+    }
+    /// [`Self::check_totals`] after a passing `test-first` or `base-proof` at HEAD that left
+    /// `record` in the run folder. Without `tests`, only the sealed ticket requires tests.
+    fn check_totals_proven(
+        &self,
+        mixed: bool,
+        record: Option<(&str, Value)>,
+        tests: bool,
+    ) -> Result<Value, Verdict> {
+        if let Some((name, value)) = record {
+            fs::write(self.state.join(name), value.to_string()).unwrap();
+        }
+        let head = adlc_conformance::test_env::git()
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&self.scratch.path)
+            .output()
+            .unwrap();
+        assert!(head.status.success());
+        let head = String::from_utf8(head.stdout).unwrap().trim().to_owned();
+        let mut ctx = self.ctx();
+        ctx.frozen_at = Some(head);
+        ctx.tests_required = tests;
+        self.check_totals_in(mixed, ctx)
+    }
+    fn check_totals_in(&self, mixed: bool, ctx: Ctx<'_>) -> Result<Value, Verdict> {
         let mut packs = vec![manifest::parse("plain", PLAIN).unwrap()];
         if mixed {
             packs.push(
@@ -214,7 +240,7 @@ impl Scenario {
                     .clone(),
             );
         }
-        check_totals_with_packs(&self.ctx(), &packs, |pack, name| {
+        check_totals_with_packs(&ctx, &packs, |pack, name| {
             if pack.id != "plain" {
                 return Ok(manifest::builtin_file(&pack.id, name)
                     .expect("embedded fixture asset")
@@ -2303,6 +2329,7 @@ fn mutation_with_changed_code_but_no_mutant_reports_not_run() {
         "{reason}"
     );
     assert_eq!(totals["selected"], 0, "{totals}");
+    assert!(totals.get("nothingToMutate").is_none(), "{totals}");
     assert_eq!(scenario.report()["noMutants"], reason);
     let summary: Value =
         serde_json::from_slice(&fs::read(scenario.state.join("mutation/summary.json")).unwrap())
@@ -2316,6 +2343,105 @@ fn mutation_with_changed_code_but_no_mutant_reports_not_run() {
     );
     // A cached complete result keeps the not-run reason.
     assert_eq!(scenario.check_totals(true).unwrap()["notRun"], reason);
+}
+
+/// A test proof that showed failing tests lets changed code without mutants pass with a
+/// notice. A proof without a failing test keeps the not-run reason.
+#[test]
+fn mutation_without_mutants_passes_only_after_a_failing_test_proof() {
+    let added = format!("{SIGNATURE}    let _trusted = trusted;\n");
+    let proof = |kind: &str| {
+        Some((
+            "base-proof.json",
+            json!({"schema":"adlc.base-proof/1","kind":kind}),
+        ))
+    };
+    let no_test = Some((
+        "no-test-proof.json",
+        json!({"schema":"adlc.no-test-proof/1"}),
+    ));
+    for (kind, record, tests, passes) in [
+        ("test-report", proof("test-report"), true, true),
+        ("no-test-report", proof("no-test-report"), true, true),
+        (
+            "config-only-no-test",
+            proof("config-only-no-test"),
+            true,
+            false,
+        ),
+        ("no-tests-required", proof("no-tests-required"), true, false),
+        // An ordinary `test-first` proves the tests fail at HEAD and writes neither file.
+        ("test-first at HEAD", None, true, true),
+        (
+            "test-first at HEAD, tests from the ticket",
+            None,
+            false,
+            true,
+        ),
+        ("test-first without a failing test", no_test, true, false),
+    ] {
+        let scenario =
+            Scenario::with_lib_change(true, None, None, None, Some((SIGNATURE, added.as_str())));
+        let totals = scenario.check_totals_proven(true, record, tests).unwrap();
+        if !passes {
+            assert!(totals["notRun"].is_string(), "{kind}: {totals}");
+            assert!(totals.get("nothingToMutate").is_none(), "{kind}: {totals}");
+            continue;
+        }
+        assert!(totals.get("notRun").is_none(), "{kind}: {totals}");
+        assert_eq!(
+            totals["nothingToMutate"],
+            "Mutation testing had nothing to test in these changes, so the run goes on:\n- lib.rs: line 23",
+            "{kind}"
+        );
+        let summary: Value = serde_json::from_slice(
+            &fs::read(scenario.state.join("mutation/summary.json")).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            summary["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Mutation passed: nothing to mutate on changed lines."),
+            "{kind}: {summary}"
+        );
+    }
+}
+
+#[test]
+fn nothing_to_mutate_notice_lists_file_names_with_line_ranges() {
+    let head = "Mutation testing had nothing to test in these changes, so the run goes on:";
+    for (lines, expected) in [
+        (
+            json!({
+                "app/src/controls/Indicator.tsx": [75, 80, 85, 138, 139, 140, 141],
+                "packages/pane/src/Section.tsx": [119, 105, 113],
+            }),
+            Some(format!(
+                "{head}\n- Indicator.tsx: lines 75, 80, 85, 138\u{2013}141\n- Section.tsx: lines 105, 113, 119"
+            )),
+        ),
+        (
+            json!({"a/View.tsx": [3], "b/View.tsx": [4, 5], "c/Other.tsx": [9]}),
+            Some(format!(
+                "{head}\n- a/View.tsx: line 3\n- b/View.tsx: lines 4\u{2013}5\n- Other.tsx: line 9"
+            )),
+        ),
+        (
+            json!({"f1.ts":[1],"f2.ts":[1],"f3.ts":[1],"f4.ts":[1],"f5.ts":[1],"f6.ts":[1],"f7.ts":[1]}),
+            Some(format!(
+                "{head}\n- f1.ts: line 1\n- f2.ts: line 1\n- f3.ts: line 1\n- f4.ts: line 1\n- f5.ts: line 1\n- and 2 more files"
+            )),
+        ),
+        (json!({"a.ts": []}), None),
+        (Value::Null, None),
+    ] {
+        assert_eq!(
+            crate::mutation::nothing_to_mutate_notice(&lines),
+            expected,
+            "{lines}"
+        );
+    }
 }
 
 #[test]

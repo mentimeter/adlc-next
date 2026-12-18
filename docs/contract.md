@@ -5086,8 +5086,23 @@ and other grammar extras never count. The Rust and TypeScript packs capture stat
 function bodies. The Ruby pack captures statements inside method and block bodies. So changes only to comments, blank
 lines, attributes, imports, declarations or signatures hold no code.
 
-When changed code lines in mutated files give no mutant at all, mutation does not pass. It finishes its other work and
-reports `not-run`:
+When changed code lines in mutated files give no mutant at all, the outcome depends on the run's failing-test proof. A
+**failing-test proof** is the last passing `test-first` or `base-proof` when it showed that the run's tests fail without
+the change. These passes give no such proof: a pass with `no-test-proof.json`, a `base-proof` of kind
+`no-tests-required` or `config-only-no-test`, and a run that needs no tests.
+
+With a failing-test proof, mutation passes:
+
+- `result.json` saves the reason under `noMutants` and the changed code lines under `noMutantLines`, by file.
+- `totals.json` saves a notice under `nothingToMutate`. The summary starts with `Mutation passed: nothing to mutate on
+  changed lines.`
+- The core records a passing mutation statement and returns the notice as the packet's `notice`. It asks no question
+  and needs no waiver.
+- The notice starts with `Mutation testing had nothing to test in these changes, so the run goes on:`. One line follows
+  for each file, at most 5, then the count of the rest. Each line names the file and its lines, such as
+  `- View.tsx: lines 12, 40–42`. It names the full path only when two files have the same name.
+
+Without a failing-test proof, mutation does not pass. It finishes its other work and reports `not-run`:
 
 - `result.json` saves the reason under `noMutants`. The reason names each such line as `file:line`, at most 20, then
   the count of the rest.
@@ -5096,20 +5111,24 @@ reports `not-run`:
   asks the owner `not-run-mutation`, with options `continue` and `stop`.
 - `continue` ends the step without a second statement. The gate reports mutation as not run until the owner waives it
   with `adlc-next approve --waive mutation`, or until the eval `notRun` policy writes its waiver (§7.5).
-- Test files, generated files and files that no grammar matches give no reason (see [files that are not
-  mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there.
+
+In both cases, test files, generated files and files that no grammar matches give no reason (see [files that are not
+mutated](#mutation-files-that-are-not-mutated)). A test file that code uses gives its own reason there, and a failing-test
+proof does not change it.
 
 The pinning tests are:
 
 - `code_lines_name_changed_code_but_not_comments_or_blank_lines` and
   `code_lines_leave_out_attributes_declarations_and_signatures` in
   [`statements.rs`](../crates/adlc-mutator/tests/it/statements.rs),
-- `mutation_with_changed_code_but_no_mutant_reports_not_run` and
+- `mutation_with_changed_code_but_no_mutant_reports_not_run`,
+  `mutation_without_mutants_passes_only_after_a_failing_test_proof`,
+  `nothing_to_mutate_notice_lists_file_names_with_line_ranges` and
   `mutation_with_only_a_changed_comment_passes_without_not_run` in
   [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs),
 - `changed_code_without_mutants_asks_before_mutation_continues_as_not_run` in
   [`mutation_step.rs`](../crates/adlc-core/tests/it/mutation_step.rs),
-- `mutation_without_mutants_records_a_not_run_statement_before_it_asks` in
+- `mutation_without_mutants_passes_with_a_notice_after_a_failing_test` in
   [`run_passes_gate.rs`](../crates/adlc-core/tests/it/run_passes_gate.rs).
 
 The Rust pack also deletes a changed expression statement that ends in `;`, so a changed assignment or call has a
