@@ -166,7 +166,7 @@ struct Refused {
     problems: Vec<Problem>,
     ticket: Option<Value>,
     spec: Option<Spec>,
-    existing_work: bool,
+    retroactive: bool,
 }
 
 /// Collects the ticket, structure and spec problems together, so that one refusal shows all of them.
@@ -183,14 +183,14 @@ fn draft(
         .map_err(|p| problems.extend(p))
         .ok();
     // The run kind only selects an exemption. A broken ticket still tells it.
-    let existing_work = ticket.as_ref().map_or_else(
+    let retroactive = ticket.as_ref().map_or_else(
         || {
             std::fs::read(&ticket_path)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|value| value.get("existingWork").is_some())
+                .is_some_and(|value| value.get("retroactive").is_some())
         },
-        |ticket| ticket.get("existingWork").is_some(),
+        |ticket| ticket.get("retroactive").is_some(),
     );
     let spec = match std::fs::read_to_string(change_dir.join("spec.md")) {
         Ok(text) => {
@@ -199,7 +199,7 @@ fn draft(
             // Other spec checks on a broken structure only repeat its problems.
             if errors.is_empty() {
                 problems.extend(spec.check(lookup));
-                problems.extend(spec.check_existing_work(existing_work));
+                problems.extend(spec.check_retroactive(retroactive));
                 problems.extend(spec.check_absence_only());
                 problems.extend(spec.check_repeated());
                 problems.extend(spec.check_changed_files());
@@ -231,7 +231,7 @@ fn draft(
             problems,
             ticket,
             spec,
-            existing_work,
+            retroactive,
         })),
     }
 }
@@ -424,7 +424,7 @@ pub fn check_decisions(plan: &Plan, state_dir: &Path, answers: &[(&str, &str)]) 
                 problems.push(problem(
                     "ticket.json",
                     format!("Decision {id}: specSection `{name}` is not a section above the --- line."),
-                    format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, or Known gaps for existing work. Name that section in specSection, then call done again."),
+                    format!("Write {id}'s answer into Intent, Done when, Behavior choices, Out of scope, Changed tests, Outside states, or Known gaps for a retroactive run. Name that section in specSection, then call done again."),
                 ));
             }
         } else if !decision.no_change {
@@ -915,7 +915,7 @@ pub fn check_step_with_coverage(
             if !approved && let Some(spec) = &refused.spec {
                 refused
                     .problems
-                    .extend(spec.check_readability(refused.existing_work));
+                    .extend(spec.check_readability(refused.retroactive));
             }
             return Err(refused.problems.into());
         }
@@ -924,7 +924,7 @@ pub fn check_step_with_coverage(
     if !approved {
         let problems = plan
             .spec
-            .check_readability(plan.ticket.get("existingWork").is_some());
+            .check_readability(plan.ticket.get("retroactive").is_some());
         if !problems.is_empty() {
             return Err(problems.into());
         }
@@ -944,7 +944,7 @@ pub fn check_step_with_coverage(
         {
             let problems = plan
                 .spec
-                .check_readability(plan.ticket.get("existingWork").is_some());
+                .check_readability(plan.ticket.get("retroactive").is_some());
             if !problems.is_empty() {
                 return Err(problems.into());
             }

@@ -96,10 +96,10 @@ pub fn set_run_fields(
     ticket["signals"] = signals.clone();
     ticket["steps"] = serde_json::json!(steps);
     ticket["size"] = serde_json::json!(size);
-    if let Some(existing_work) = baseline.get("existingWork") {
-        ticket["existingWork"] = existing_work.clone();
+    if let Some(retroactive) = baseline.get("retroactive") {
+        ticket["retroactive"] = retroactive.clone();
     } else {
-        ticket.as_object_mut().unwrap().remove("existingWork");
+        ticket.as_object_mut().unwrap().remove("retroactive");
         if let Some(issue) = baseline.get("namedIssue") {
             let invalid =
                 || std::io::Error::other("Fix /request and /links to be objects in ticket.json.");
@@ -135,8 +135,8 @@ pub fn set_run_fields(
         serde_json::json!({"required":false,"skipReason":"No behavior-change signal"})
     };
     let mut fields = serde_json::json!({"signals":ticket["signals"],"steps":ticket["steps"],"tests":{"required":behavior}});
-    if let Some(existing_work) = ticket.get("existingWork") {
-        fields["existingWork"] = existing_work.clone();
+    if let Some(retroactive) = ticket.get("retroactive") {
+        fields["retroactive"] = retroactive.clone();
     }
     if ticket == draft {
         return Ok(Some(

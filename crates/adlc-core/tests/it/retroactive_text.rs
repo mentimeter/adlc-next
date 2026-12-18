@@ -85,7 +85,7 @@ impl Fixture {
         let reply = self.ask("start", fields);
         if reply["questions"][0]["id"]
             .as_str()
-            .is_some_and(|id| id.starts_with("existing-work-choice-"))
+            .is_some_and(|id| id.starts_with("retroactive-choice-"))
         {
             self.ask(
                 "answer",
@@ -105,7 +105,7 @@ impl Fixture {
         let reply = self.ask("start", json!({"request":"Change the documentation"}));
         assert_eq!(reply["ok"], true, "{reply}");
         let run = reply["run"].as_str().unwrap();
-        assert!(self.state(run)["existingWork"].is_null());
+        assert!(self.state(run)["retroactive"].is_null());
         assert_eq!(
             std::fs::read_to_string(self.dir(run).join("base"))
                 .unwrap()
@@ -129,7 +129,8 @@ impl Fixture {
             .repo
             .join(format!(".adlc/changes/{run_folder}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        ticket["request"] = json!({"text":self.state(&run)["request"],"source":{"kind":"existing-work","ref":null}});
+        ticket["request"] =
+            json!({"text":self.state(&run)["request"],"source":{"kind":"retroactive","ref":null}});
         std::fs::write(path, ticket.to_string()).unwrap();
         support::planning::commit(&self.repo, &format!(".adlc/changes/{run_folder}"));
         for expected in ["questions", "plan-approval"] {
@@ -147,7 +148,7 @@ impl Fixture {
 }
 
 #[test]
-fn existing_work_plan_names_changed_tests_before_approval() {
+fn retroactive_plan_names_changed_tests_before_approval() {
     let mut f = Fixture::with_existing_test("existing-test-in-plan", true);
     let started = f.start_existing(json!({"request":"Expect two results"}));
     let run = started["run"].as_str().unwrap().to_owned();
@@ -158,7 +159,7 @@ fn existing_work_plan_names_changed_tests_before_approval() {
     let ticket = f.repo.join(&folder).join("ticket.json");
     let mut value: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
     value["request"] =
-        json!({"text":"Expect two results","source":{"kind":"existing-work","ref":null}});
+        json!({"text":"Expect two results","source":{"kind":"retroactive","ref":null}});
     std::fs::write(ticket, value.to_string()).unwrap();
     let spec = f.repo.join(&folder).join("spec.md");
     let gaps = support::planning::SPEC.replace("\n---", "\n## Known gaps\nNone.\n\n---");
@@ -196,7 +197,7 @@ fn existing_work_plan_names_changed_tests_before_approval() {
 }
 
 #[test]
-fn start_with_text_on_unchecked_commits_is_existing_work_with_request_intent() {
+fn start_with_text_on_unchecked_commits_is_retroactive_with_request_intent() {
     let mut f = Fixture::new("existing-request");
     let request = "  Check this\nunchanged text  ";
     let reply = f.start_existing(json!({"request":request}));
@@ -205,9 +206,9 @@ fn start_with_text_on_unchecked_commits_is_existing_work_with_request_intent() {
     let run = reply["run"].as_str().unwrap();
     let state = f.state(run);
     assert_eq!(state["request"], request);
-    assert_eq!(state["existingWork"]["base"], f.base);
-    assert_eq!(state["existingWork"]["head"], f.head);
-    assert_eq!(state["existingWork"]["intent"]["source"], "request");
+    assert_eq!(state["retroactive"]["base"], f.base);
+    assert_eq!(state["retroactive"]["head"], f.head);
+    assert_eq!(state["retroactive"]["intent"]["source"], "request");
     assert_eq!(
         std::fs::read_to_string(f.dir(run).join("base"))
             .unwrap()
@@ -278,10 +279,10 @@ fn request_intent_asks_no_question() {
     assert!(intent.contains("Remove a synthetic check"));
     assert!(intent.lines().all(|line| line.starts_with("> ")));
     assert_eq!(
-        f.state(&run)["existingWork"]["owner"]["kind"],
+        f.state(&run)["retroactive"]["owner"]["kind"],
         "pr-approvers"
     );
-    assert_eq!(f.state(&run)["existingWork"]["intent"]["source"], "request");
+    assert_eq!(f.state(&run)["retroactive"]["intent"]["source"], "request");
     f.ask("done", json!({}));
     assert_eq!(server.requests.lock().unwrap().len(), 2);
 }
@@ -379,7 +380,7 @@ fn start_without_request_on_default_branch_is_refused_with_switch_command() {
     let reply = f.ask("start", json!({}));
     assert_eq!(
         reply["refusal"],
-        json!({"code":"existing-work-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c plan-files`, then call start again.","audience":"agent"})
+        json!({"code":"retroactive-on-default-branch","message":"These commits are on `main`, origin's default branch, so a run cannot publish them.","next":"Move them to a branch with `git switch -c plan-files`, then call start again.","audience":"agent"})
     );
     assert!(!f.repo.join(".git/adlc-next/runs").exists());
     let reply = f.ask("next", json!({}));
@@ -407,8 +408,8 @@ fn intent_source_request_is_bound_by_approval() {
     let spec = adlc_ticket::spec::parse(support::planning::SPEC).unwrap();
     let approved = adlc_ticket::approval::covered_ticket(&spec, &ticket).hash();
     let mut changed = ticket;
-    assert_eq!(changed["existingWork"]["intent"]["source"], "request");
-    changed["existingWork"]["intent"]["source"] = json!("commits");
+    assert_eq!(changed["retroactive"]["intent"]["source"], "request");
+    changed["retroactive"]["intent"]["source"] = json!("commits");
     assert_ne!(
         approved,
         adlc_ticket::approval::covered_ticket(&spec, &changed).hash()
@@ -418,7 +419,7 @@ fn intent_source_request_is_bound_by_approval() {
 #[test]
 fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     if fixture::isolated(
-        "existing_work_text::extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them",
+        "retroactive_text::extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them",
     ) {
         return;
     }
@@ -462,7 +463,7 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
     let log = std::fs::read_to_string(run.dir().join("output/base-proof/run-c2.log")).unwrap();
     assert!(log.contains("test extra ... FAILED"), "{log}");
     assert_eq!(
-        run.evidence("base-proof", "existing-work")["intent"]["source"],
+        run.evidence("base-proof", "retroactive")["intent"]["source"],
         "request"
     );
     assert_eq!(run.call(&["done"])["refusal"]["code"], "not-ready");
@@ -486,14 +487,14 @@ fn extra_work_tests_that_fail_at_head_are_accepted_and_build_passes_them() {
 }
 
 #[test]
-fn unborn_head_is_no_existing_work_with_normal_text_start() {
+fn unborn_head_is_no_retroactive_with_normal_text_start() {
     for request in [None, Some("Add a synthetic documentation page")] {
         let mut f = Fixture::new("unborn-start");
         git(&f.repo, &["switch", "--orphan", "fresh"]);
         let reply = f.ask("start", json!({"request":request}));
         if request.is_some() {
             assert_eq!(reply["ok"], true, "{reply}");
-            assert!(f.state(reply["run"].as_str().unwrap())["existingWork"].is_null());
+            assert!(f.state(reply["run"].as_str().unwrap())["retroactive"].is_null());
             let mut normal = Fixture::new("unborn-normal-start");
             git(&normal.repo, &["switch", "--orphan", "fresh"]);
             git(
@@ -505,7 +506,7 @@ fn unborn_head_is_no_existing_work_with_normal_text_start() {
             assert_eq!(reply["step"], baseline["step"], "{reply}");
             assert_eq!(reply["position"], baseline["position"]);
         } else {
-            assert_eq!(reply["refusal"]["code"], "no-existing-work", "{reply}");
+            assert_eq!(reply["refusal"]["code"], "no-retroactive", "{reply}");
         }
     }
 }

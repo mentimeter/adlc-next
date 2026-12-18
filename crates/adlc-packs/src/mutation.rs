@@ -1726,7 +1726,7 @@ pub fn survivors(top: &Path, run: &str, folder: &str, state: &Path) -> Option<(S
         frozen_at: None,
         frozen_base: None,
         built_tree: None,
-        existing_work: None,
+        retroactive: None,
     };
     let survivors = unexplained(&ctx, &result).ok()?;
     if survivors.is_empty() {

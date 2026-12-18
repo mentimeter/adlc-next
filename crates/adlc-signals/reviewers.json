@@ -1,6 +1,6 @@
 [
   { "id": "contract", "signals": [], "prompt": "contract.md", "when": { "paths": ["**/migrations/**", "**/migrate/**", "**/openapi.*", "**/swagger.*", "**/*.proto", "**/*.graphql", "**/*.graphqls", "**/*.avsc"], "repoPaths": true } },
-  { "id": "spec-diff", "signals": ["existing-work", "wide-change"], "prompt": "spec-diff.md", "when": { "files": 20, "modules": 3 } },
+  { "id": "spec-diff", "signals": ["retroactive", "wide-change"], "prompt": "spec-diff.md", "when": { "files": 20, "modules": 3 } },
   { "id": "accessibility", "signals": [], "prompt": "accessibility.md", "rulePack": "accessibility", "when": { "paths": ["**/*.tsx", "**/*.jsx", "**/*.css", "**/*.scss", "**/*.less", "**/*.vue", "**/*.svelte", "**/*.html"], "repoPaths": true } },
   { "id": "correctness", "signals": ["behavior-change", "lint-ignore"], "prompt": "correctness.md" },
   { "id": "security", "signals": ["sensitive-code", "lint-ignore"], "prompt": "security.md" },

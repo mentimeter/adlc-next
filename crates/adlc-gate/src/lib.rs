@@ -8,13 +8,13 @@ mod checks;
 pub mod cli;
 pub mod comment;
 mod exempt;
-mod existing_work;
 mod flaky;
 pub mod git;
 pub mod github_approval;
 mod mode;
 pub mod policy;
 mod report;
+mod retroactive;
 mod review_eval;
 pub mod stack;
 mod ticket;
@@ -24,7 +24,7 @@ pub use broad_tests::{CiCheck, CiState};
 pub use comment::{Comment, Comments, GitHubComments};
 pub use git::{GitRead, SafeGit};
 pub use mode::Mode;
-pub use report::{ExistingCommit, ExistingWork, Report, Verdict};
+pub use report::{ExistingCommit, Report, Retroactive, Verdict};
 pub struct Input<'a> {
     pub base: &'a str,
     pub head: &'a str,
@@ -84,7 +84,7 @@ fn verify_scoped(
     let refusal = |e: adlc_evidence::Error| Report {
         verdict: Verdict::Refused,
         text: input.secret.scrub(&e.to_string()),
-        existing_work: None,
+        retroactive: None,
     };
     let view = match git::View::new(git.repo(), input.base, input.head) {
         Ok(v) => v,
@@ -98,7 +98,7 @@ fn verify_scoped(
         return Report {
             verdict: Verdict::Off,
             text: "adlc-next verify: off".into(),
-            existing_work: None,
+            retroactive: None,
         };
     }
     if allow_eval && !policy.allow_eval {
@@ -196,7 +196,7 @@ fn verify_scoped(
         .is_err_and(|e| e.message == "Eval evidence is not a person's certificate.");
     let checks::Checked {
         findings,
-        existing_work: summary,
+        retroactive: summary,
         express_approved,
         config_only_no_test,
         changed_tests,
@@ -218,7 +218,7 @@ fn verify_scoped(
         ..checks::Checked::default()
     });
     // Never render the recorded claim as a success summary alongside findings.
-    let existing_work = (findings.is_empty() && violations.is_empty() && !eval_seen)
+    let retroactive = (findings.is_empty() && violations.is_empty() && !eval_seen)
         .then_some(summary)
         .flatten();
     let verdict = if refused_eval {
@@ -330,7 +330,7 @@ fn verify_scoped(
             .any(|decision| decision.approver == adlc_evidence::Approver::Github.as_str())
         {
             text.push_str(
-                "GitHub reviewers approved the code of this existing work. No person approved the spec.\n",
+                "GitHub reviewers approved the code of this retroactive run. No person approved the spec.\n",
             );
         }
     }
@@ -397,7 +397,7 @@ fn verify_scoped(
         text.push_str(line);
         text.push('\n');
     }
-    if let Some(summary) = &existing_work {
+    if let Some(summary) = &retroactive {
         text.push_str(&summary.text(config_only_no_test));
     }
     text.push_str("Statement removal protection (9.5): not-checked.\n");
@@ -415,6 +415,6 @@ fn verify_scoped(
     Report {
         verdict,
         text,
-        existing_work,
+        retroactive,
     }
 }

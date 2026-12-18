@@ -202,7 +202,7 @@ fn over(
 }
 
 impl Spec {
-    pub(crate) fn check_readability(&self, existing_work: bool) -> Vec<Problem> {
+    pub(crate) fn check_readability(&self, retroactive: bool) -> Vec<Problem> {
         let mut problems = Vec::new();
         let mut approved_words = 0;
         for section in [
@@ -235,7 +235,7 @@ impl Spec {
                     && (trimmed.len() == marks
                         || trimmed[marks..].starts_with(char::is_whitespace));
                 let table = trimmed.starts_with('|');
-                let quote = existing_work && section == Section::Intent && line.starts_with('>');
+                let quote = retroactive && section == Section::Intent && line.starts_with('>');
                 let skip = in_fence || blank || heading || table || quote;
                 let marker = !skip && list_marker(trimmed);
                 let indent = line.len() - trimmed.len();

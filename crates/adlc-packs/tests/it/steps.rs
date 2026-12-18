@@ -188,7 +188,7 @@ impl Scenario {
             frozen_at: None,
             frozen_base: None,
             built_tree: None,
-            existing_work: None,
+            retroactive: None,
         }
     }
     fn spec(&self, one: &str, two: &str) {
@@ -1168,14 +1168,14 @@ fn test_first_refuses_tests_that_timed_out_without_a_record() {
     for (name, script, refusal) in [
         (
             "unrelated-timeout-fast-run-test",
-            "echo 'test existing_work::carries_evidence has been running for over 60 seconds'\necho 'test new::waits_for_serve ... FAILED'\necho 'test existing_work::carries_evidence ... FAILED'\nexit 101",
+            "echo 'test retroactive::carries_evidence has been running for over 60 seconds'\necho 'test new::waits_for_serve ... FAILED'\necho 'test retroactive::carries_evidence ... FAILED'\nexit 101",
             None,
         ),
         (
             "unrelated-timeout-only",
-            "echo 'test new::waits_for_serve ... ok'\necho 'test existing_work::carries_evidence has been running for over 60 seconds'\necho 'test existing_work::carries_evidence ... FAILED'\nexit 101",
+            "echo 'test new::waits_for_serve ... ok'\necho 'test retroactive::carries_evidence has been running for over 60 seconds'\necho 'test retroactive::carries_evidence ... FAILED'\nexit 101",
             Some(
-                "`existing_work::carries_evidence`. The environment, such as a loaded machine, is the likely cause.",
+                "`retroactive::carries_evidence`. The environment, such as a loaded machine, is the likely cause.",
             ),
         ),
     ] {

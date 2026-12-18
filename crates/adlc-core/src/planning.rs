@@ -65,7 +65,7 @@ pub(crate) use request_check_plan;
 
 macro_rules! spec_order {
     () => {
-        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (existing work), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
+        "Order (##): Intent, Done when, Behavior choices?, Out of scope, Known gaps (retroactive run), Changed tests?, Outside states?, blank line, ---, Appendix (### Links/Changes/Implementation choices/Test plan?, then ### Checks)."
     };
 }
 pub(crate) use spec_order;
@@ -219,7 +219,7 @@ Return the files without committing or calling done; the coordinator commits the
 );
 
 const EXISTING_CHANGE_BRIEF: &str = concat!(
-    r#"Revise existing-work plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
+    r#"Revise retroactive plan {run}. Read the owner's change verbatim in `{requestFile}` and the original request.txt beside it; this brief copies neither.
 Update .adlc/changes/{folder}/ticket.json and spec.md. Preserve every decision answer exactly. If frozen, edit only spec.md. Require ## Known gaps after ## Out of scope and before ---: intent the commits lack and nobody will build in this run, or None. Gaps: not Done-when; never add work to close them. Explicitly requested work belongs in ## Done when, not gaps.
 "#,
     request_check_plan!(),
@@ -471,7 +471,7 @@ pub fn table() -> StepTable {
     ]).expect("planning steps have unique ids and short instructions")
 }
 fn planner(ctx: &CheckCtx) -> Option<Dispatch> {
-    if let Some(dispatch) = crate::existing_work::planner::dispatch(ctx) {
+    if let Some(dispatch) = crate::retroactive::planner::dispatch(ctx) {
         return dispatch;
     }
     Some(Dispatch {
@@ -527,7 +527,7 @@ fn approval_planner(ctx: &CheckCtx) -> Option<Dispatch> {
         role: "planner".into(),
         model: None,
         effort: None,
-        brief: if crate::existing_work::planner::dispatch(ctx).is_some() {
+        brief: if crate::retroactive::planner::dispatch(ctx).is_some() {
             EXISTING_CHANGE_BRIEF
         } else {
             CHANGE_BRIEF
@@ -587,14 +587,14 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
             None => {}
         }
     }
-    if let Err(error) = crate::existing_work::ticket::check_reserved_questions(ctx) {
+    if let Err(error) = crate::retroactive::ticket::check_reserved_questions(ctx) {
         return Outcome::NotReady {
             message: error.message,
             next: error.next,
         };
     }
     let editable = ticket_is_editable(ctx, step);
-    if editable && let Err(error) = crate::existing_work::ticket::prepare(ctx) {
+    if editable && let Err(error) = crate::retroactive::ticket::prepare(ctx) {
         return Outcome::NotReady {
             message: error.message,
             next: error.next,
@@ -1320,8 +1320,8 @@ pub(crate) fn approved_signals(
     covered: &adlc_ticket::approval::Covered,
 ) -> Vec<String> {
     let mut signals = run_signal_ids(top, run);
-    if covered.existing_work.is_some() && !signals.iter().any(|id| id == "existing-work") {
-        signals.push("existing-work".into());
+    if covered.retroactive.is_some() && !signals.iter().any(|id| id == "retroactive") {
+        signals.push("retroactive".into());
         signals.sort();
     }
     signals
@@ -1667,8 +1667,8 @@ pub(crate) mod tests {
             BRIEF,
             CHANGE_BRIEF,
             EXISTING_CHANGE_BRIEF,
-            crate::existing_work::planner::BRIEF,
-            crate::existing_work::planner::REQUEST_BRIEF,
+            crate::retroactive::planner::BRIEF,
+            crate::retroactive::planner::REQUEST_BRIEF,
         ] {
             // The brief holds the placeholder, and the core fills it from the constants
             // that the spec checks use, so the two cannot differ.
@@ -1703,7 +1703,7 @@ pub(crate) mod tests {
                 "Done when",
                 "Behavior choices?",
                 "Out of scope",
-                "Known gaps (existing work)",
+                "Known gaps (retroactive run)",
                 "Changed tests?",
                 "Outside states?",
                 "blank line",
@@ -1771,7 +1771,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_planner_brief_fits_and_names_the_person_s_words() {
-        use crate::existing_work::planner;
+        use crate::retroactive::planner;
         let state_dir = std::path::Path::new(
             "/repo one two three/.git/adlc-next/runs/T-00000000000000000000000000",
         );
@@ -1791,7 +1791,7 @@ pub(crate) mod tests {
             let cases = [
                 ("plan", BRIEF, None, state_dir.join("request.txt")),
                 (
-                    "existing-work request",
+                    "retroactive request",
                     planner::REQUEST_BRIEF,
                     input("request", request, state_dir.join("request.txt")),
                     state_dir.join("request.txt"),
@@ -1803,16 +1803,16 @@ pub(crate) mod tests {
                     change_file.clone(),
                 ),
                 (
-                    "existing-work owner change",
+                    "retroactive owner change",
                     EXISTING_CHANGE_BRIEF,
                     input("change", request, change_file.clone()),
                     change_file.clone(),
                 ),
                 (
-                    "existing-work commits",
+                    "retroactive commits",
                     planner::BRIEF,
                     input(
-                        "existing work",
+                        "retroactive mode",
                         "Read the committed diff b..h.",
                         state_dir.join("intent.txt"),
                     ),
@@ -1883,7 +1883,7 @@ pub(crate) mod tests {
 
     #[test]
     fn planner_briefs_with_links_fit_and_name_the_list() {
-        use crate::existing_work::planner;
+        use crate::retroactive::planner;
         // A real run folder, so a row with a start context can hold context.md.
         let root = crate::testutil::Scratch::temp("planner-brief-context");
         let state_dir = &root
@@ -1908,15 +1908,15 @@ pub(crate) mod tests {
             for (name, brief, input) in [
                 ("plan", BRIEF, None),
                 (
-                    "existing-work request",
+                    "retroactive request",
                     planner::REQUEST_BRIEF,
                     input("request", "", "request.txt"),
                 ),
                 (
-                    "existing-work commits",
+                    "retroactive commits",
                     planner::BRIEF,
                     input(
-                        "existing work",
+                        "retroactive mode",
                         "Read the committed diff b..h.",
                         "intent.txt",
                     ),
@@ -2051,7 +2051,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn existing_work_revision_brief_checks_request_concerns() {
+    fn retroactive_revision_brief_checks_request_concerns() {
         assert_request_concern_brief(EXISTING_CHANGE_BRIEF, 10);
     }
 

@@ -318,7 +318,7 @@ pub(crate) fn repairing(repo: &Repo, st: &RunState) -> bool {
 
 pub(crate) fn require_clean_for_approval(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     if answered(st) {
-        crate::existing_work::local::check_moved(repo, st)?;
+        crate::retroactive::local::check_moved(repo, st)?;
         clean_head(repo, "plan-approval")?;
     }
     Ok(())
@@ -406,7 +406,7 @@ pub(crate) fn verify_repair(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     ))
 }
 
-/// Permit only valid test-setting changes in an existing-work branch's
+/// Permit only valid test-setting changes in an retroactive branch's
 /// otherwise plan-only history. Inspect every commit, not just the final diff.
 pub(crate) fn planning_config_history(repo: &Repo, st: &RunState, head: &str) -> bool {
     if !pending(st) && !answered(st) {

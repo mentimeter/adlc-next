@@ -4,8 +4,8 @@ use super::{
     Adoption, Engine, HANDOVER_PREFIX, HOST_REPLY_LIMIT, OPS, ReplyBudget, SIGNED_APPROVAL_CLOSED,
     adapter, announce_publication, bad_request, check_pending_ancestor, check_start_git_deadline,
     holds_explicit_run, lock_start, log_refused_before_save, log_refused_reply, log_relay_approval,
-    no_approve_action, notifier, now_millis, pending_existing_work_conflict, record_dispatch,
-    serve_native_refusal, stale_existing_work_choice, state_io, unrelated_existing_work,
+    no_approve_action, notifier, now_millis, pending_retroactive_conflict, record_dispatch,
+    serve_native_refusal, stale_retroactive_choice, state_io, unrelated_retroactive,
 };
 use crate::git;
 use crate::refusal::Refusal;
@@ -414,7 +414,7 @@ impl Engine {
                 .and_then(Value::as_str)
                 .is_some_and(|id| {
                     id.starts_with(crate::worktree::choice::PREFIX)
-                        || id.starts_with("existing-work-choice-")
+                        || id.starts_with("retroactive-choice-")
                 })
         {
             return Err(crate::proxy_answer::not_allowed(
@@ -500,7 +500,7 @@ impl Engine {
             && !obj
                 .get("question")
                 .and_then(Value::as_str)
-                .is_some_and(|id| id.starts_with("existing-work-choice-"))
+                .is_some_and(|id| id.starts_with("retroactive-choice-"))
             && holds_explicit_run(&repo, &session, obj);
         if !explicit_holder
             && matches!(
@@ -521,7 +521,7 @@ impl Engine {
                 && obj
                     .get("question")
                     .and_then(Value::as_str)
-                    .is_some_and(|id| id.starts_with("existing-work-choice-")))
+                    .is_some_and(|id| id.starts_with("retroactive-choice-")))
         {
             lock_start(&repo, announce, phased)?
         } else {
@@ -597,21 +597,21 @@ impl Engine {
             )
             && if matches!(op, "status" | "next") {
                 state::with_nonblocking_run_locks(|| {
-                    crate::existing_work::pending::exists(&repo, &session)
+                    crate::retroactive::pending::exists(&repo, &session)
                 })?
             } else {
-                crate::existing_work::pending::exists(&repo, &session)?
+                crate::retroactive::pending::exists(&repo, &session)?
             }
         {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
             }) {
-                return Err(pending_existing_work_conflict());
+                return Err(pending_retroactive_conflict());
             }
             if op == "next"
                 && let Some(reply) = state::with_nonblocking_run_locks(|| {
-                    crate::existing_work::pending::peek(&repo, &session)
+                    crate::retroactive::pending::peek(&repo, &session)
                 })?
             {
                 return Ok(reply);
@@ -620,10 +620,10 @@ impl Engine {
                 || !obj
                     .get("question")
                     .and_then(Value::as_str)
-                    .is_some_and(|id| id.starts_with("existing-work-choice-"))
+                    .is_some_and(|id| id.starts_with("retroactive-choice-"))
             {
                 return Err(Refusal::new(
-                    "existing-work-choice-pending",
+                    "retroactive-choice-pending",
                     "This session has a pending question about unchecked commits.",
                     "Call next and answer that question before resuming a run.",
                 ));
@@ -633,26 +633,26 @@ impl Engine {
             && obj
                 .get("question")
                 .and_then(Value::as_str)
-                .is_some_and(|id| id.starts_with("existing-work-choice-"))
+                .is_some_and(|id| id.starts_with("retroactive-choice-"))
         {
             if repo.branch.as_deref().is_some_and(|branch| {
                 state::find_run(&repo.common_dir, branch)
                     .is_some_and(|run| run.status == RunStatus::Open)
             }) {
-                return Err(pending_existing_work_conflict());
+                return Err(pending_retroactive_conflict());
             }
             if self.table.signal_driven() {
                 crate::statements::require_clean_with_baseline(
                     &repo,
                     "start",
                     (
-                        crate::existing_work::entry::DIRTY_NEXT,
-                        crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                        crate::retroactive::entry::DIRTY_NEXT,
+                        crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
                     ),
                 )?;
             }
-            use crate::existing_work::pending::PendingAnswer;
-            if let Some(answer) = crate::existing_work::pending::take(&repo, &session, obj)? {
+            use crate::retroactive::pending::PendingAnswer;
+            if let Some(answer) = crate::retroactive::pending::take(&repo, &session, obj)? {
                 let question_id = obj["question"].as_str().unwrap();
                 return match answer {
                     PendingAnswer::Existing {
@@ -661,7 +661,7 @@ impl Engine {
                         branch,
                     } => {
                         if repo.branch.as_deref() != Some(&branch) {
-                            return Err(stale_existing_work_choice());
+                            return Err(stale_retroactive_choice());
                         }
                         let result =
                             if !phased && obj.get("replyBudget") == Some(&Value::Bool(true)) {
@@ -681,10 +681,10 @@ impl Engine {
                             };
                         if let Ok(reply) = &result
                             && let Err(error) =
-                                crate::existing_work::pending::finish(&repo, &session, question_id)
+                                crate::retroactive::pending::finish(&repo, &session, question_id)
                         {
                             return Err(Refusal::new(
-                                "existing-work-pending-io",
+                                "retroactive-pending-io",
                                 format!(
                                     "Run {} started, but the pending question could not be cleared: {}",
                                     reply["run"], error.message
@@ -696,13 +696,12 @@ impl Engine {
                     }
                     PendingAnswer::NewWork { work, branch, .. } => {
                         if repo.branch.as_deref() != Some(&branch)
-                            || crate::existing_work::local::gather(&repo).ok().as_ref()
-                                != Some(&work)
+                            || crate::retroactive::local::gather(&repo).ok().as_ref() != Some(&work)
                         {
-                            return Err(stale_existing_work_choice());
+                            return Err(stale_retroactive_choice());
                         }
-                        crate::existing_work::pending::finish(&repo, &session, question_id)?;
-                        Err(unrelated_existing_work())
+                        crate::retroactive::pending::finish(&repo, &session, question_id)?;
+                        Err(unrelated_retroactive())
                     }
                 };
             }
@@ -1055,7 +1054,7 @@ impl Engine {
         }
         self.table.check_binding(&dir).map_err(logged)?;
         crate::signals::ids(&dir, &self.table).map_err(logged)?;
-        crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
+        crate::signals::check_retroactive(&repo.top, &dir, &st).map_err(logged)?;
         // A moved run continues only in its new worktree, and a rebase by hand refuses with
         // its recovery (contract 7.1, "Move an approved run onto a newer base").
         if matches!(op, "next" | "done" | "answer" | "rebase") {
@@ -1076,7 +1075,7 @@ impl Engine {
             .map_err(logged);
         }
         if matches!(op, "done" | "answer") {
-            crate::existing_work::local::check_moved(&repo, &st).map_err(logged)?;
+            crate::retroactive::local::check_moved(&repo, &st).map_err(logged)?;
         }
         let settings = Self::open_personal_settings(&st);
         let notify = settings
@@ -1409,9 +1408,9 @@ impl Engine {
             let saved = state::load(&repo.common_dir, &st.run)?;
             st.signals_sha256 = saved.signals_sha256;
             st.previous_signals_sha256 = saved.previous_signals_sha256;
-            st.existing_work = saved.existing_work;
+            st.retroactive = saved.retroactive;
             if st
-                .existing_work
+                .retroactive
                 .as_ref()
                 .is_some_and(|w| w["intent"]["source"] == "none")
             {

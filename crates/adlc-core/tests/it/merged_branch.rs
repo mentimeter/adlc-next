@@ -153,7 +153,7 @@ impl Fixture {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_no_questions(reply);
         self.assert_no_run(reply);
-        assert!(reply["existingWork"].is_null(), "{reply}");
+        assert!(reply["retroactive"].is_null(), "{reply}");
         assert!(reply["worktree"]["branch"].is_null(), "{reply}");
         assert_eq!(reply["worktree"]["base"], tip, "{reply}");
         assert!(
@@ -214,7 +214,7 @@ fn a_merged_branch_request_hands_off_as_new_work() {
     assert_eq!(git(&f.main, &["branch", "--show-current"]), "topic");
     let status = f.ask(&f.main, "reuse", &[], json!({"op":"status"}));
     assert_ne!(
-        status["refusal"]["code"], "existing-work-choice-pending",
+        status["refusal"]["code"], "retroactive-choice-pending",
         "{status}"
     );
 
@@ -278,7 +278,7 @@ fn a_merged_branch_without_a_request_hands_off_and_asks_for_one() {
 }
 
 #[test]
-fn a_merged_branch_with_later_commits_keeps_existing_work() {
+fn a_merged_branch_with_later_commits_keeps_retroactive() {
     if !git_available() {
         return;
     }
@@ -320,7 +320,7 @@ fn a_merged_branch_with_later_commits_keeps_existing_work() {
             "{case}: {reply}"
         );
         assert_eq!(
-            reply["existingWork"]["head"],
+            reply["retroactive"]["head"],
             git(&f.main, &["rev-parse", "HEAD"]),
             "{case}: {reply}"
         );
@@ -436,7 +436,7 @@ fn a_merged_branch_without_a_worktree_runs_here_as_new_work() {
         assert_eq!(state["request"], REQUEST, "{state}");
         assert_eq!(state["branch"], "topic", "{state}");
         assert_eq!(state["eval"].as_bool().unwrap_or(false), eval, "{state}");
-        assert!(state["existingWork"].is_null(), "{state}");
+        assert!(state["retroactive"].is_null(), "{state}");
     }
 }
 

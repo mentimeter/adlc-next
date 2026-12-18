@@ -5,7 +5,6 @@ mod batch;
 mod chain;
 mod close;
 mod evidence;
-mod existing_work;
 mod feedback_round;
 mod flagged;
 mod flaky;
@@ -25,6 +24,7 @@ mod private_group;
 mod program;
 mod refs;
 mod remote;
+mod retroactive;
 pub mod run_data;
 pub mod run_folder;
 mod scrub;
@@ -67,7 +67,7 @@ pub use evidence::{
     push, push_run_branch, put_evidence, remove_created_refs, set_reviewed, unreferenced_usage,
     usage_bytes_safe,
 };
-pub use existing_work::{existing_work_bytes, existing_work_digest};
+pub use retroactive::{retroactive_bytes, retroactive_digest};
 /// The evidence name of a statement whose broad tests CI runs (contract §9, "Broad tests
 /// evidence").
 pub const BROAD_TESTS_EVIDENCE: &str = "broad-tests";

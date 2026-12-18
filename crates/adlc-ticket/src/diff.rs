@@ -84,11 +84,11 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
             &after.retractions_text(),
         );
     }
-    if before.existing_work.is_some() || after.existing_work.is_some() {
+    if before.retroactive.is_some() || after.retroactive.is_some() {
         field(
-            "## Existing work".into(),
-            &before.existing_work_text(),
-            &after.existing_work_text(),
+            "## Retroactive mode".into(),
+            &before.retroactive_text(),
+            &after.retroactive_text(),
         );
     }
     if !unchanged.is_empty() {

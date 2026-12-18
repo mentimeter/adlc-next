@@ -41,30 +41,30 @@ pub(crate) fn structured_evidence(
     Ok(entry)
 }
 
-pub(crate) fn existing_work_evidence(
+pub(crate) fn retroactive_evidence(
     repo: &Repo,
     st: &RunState,
 ) -> Result<Vec<adlc_evidence::EvidenceRef>, Refusal> {
-    let Some(work) = st.existing_work.as_ref() else {
+    let Some(work) = st.retroactive.as_ref() else {
         return Ok(vec![]);
     };
-    crate::signals::check_existing_work_ticket(
+    crate::signals::check_retroactive_ticket(
         &repo.top,
         &state::run_dir(&repo.common_dir, &st.run),
         st,
     )?;
-    let work = crate::existing_work::ticket::for_ticket(work);
-    let bytes = adlc_evidence::existing_work_bytes(&work).map_err(|error| {
+    let work = crate::retroactive::ticket::for_ticket(work);
+    let bytes = adlc_evidence::retroactive_bytes(&work).map_err(|error| {
         Refusal::new(
             "evidence",
-            format!("Cannot encode existing-work evidence: {error}."),
+            format!("Cannot encode retroactive evidence: {error}."),
             "Restore run state, then call done again.",
         )
     })?;
     Ok(vec![structured_evidence(
         &repo.top,
         &st.run,
-        "existing-work",
+        "retroactive",
         &bytes,
     )?])
 }
@@ -1499,7 +1499,7 @@ pub(crate) fn record(
         )?);
     }
     if step == "base-proof" {
-        evidence.extend(existing_work_evidence(repo, st)?);
+        evidence.extend(retroactive_evidence(repo, st)?);
     }
     if matches!(step, "build" | "static-checks" | "certificate") {
         record_broad_tests(repo, st, step, &mut evidence, &mut notices)?;
@@ -2239,8 +2239,8 @@ mod tests {
             &repo,
             "start",
             (
-                crate::existing_work::entry::DIRTY_NEXT,
-                crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                crate::retroactive::entry::DIRTY_NEXT,
+                crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
             ),
         )
         .unwrap_err();

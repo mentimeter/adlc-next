@@ -5,7 +5,7 @@
 //! off without notice.
 
 use serde_json::{Map, Value};
-mod existing_work;
+mod retroactive;
 
 /// The type a field must have.
 #[derive(Debug, Clone, Copy)]
@@ -371,7 +371,7 @@ pub const SPECS: &[Spec] = &[
                 "target",
                 Ty::OneOf(&["Out of scope", "Behavior choices", "Done when"]),
             ),
-            req("existingWork", Ty::Bool),
+            req("retroactive", Ty::Bool),
             opt("checks", Ty::Count),
             opt("message", Ty::Str),
             // The body of a `## Changed tests` section before `---`.
@@ -550,8 +550,8 @@ pub const SPECS: &[Spec] = &[
             opt("spend", Ty::List),
             // The time of the finish, in Unix milliseconds. An open step runs to it.
             req("now", Ty::Count),
-            // The `existingWork` of run state, for a run for existing work.
-            opt("existingWork", Ty::Obj),
+            // The `retroactive` of run state, for a retroactive run.
+            opt("retroactive", Ty::Obj),
             // The saved review states, by step id: `review` or `second-opinion`.
             opt("reviewStates", Ty::Obj),
             // The `stats` section, or `{}` when the log holds no step of P1 to P5.
@@ -1231,7 +1231,7 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
-        file: "existing-work/entry.jsonl",
+        file: "retroactive/entry.jsonl",
         id_prefix: "entry.",
         fields: &[
             req("facts", Ty::Obj),
@@ -1239,10 +1239,10 @@ pub const SPECS: &[Spec] = &[
             opt("message", Ty::NonEmptyStr),
             opt("next", Ty::NonEmptyStr),
         ],
-        check: existing_work::entry,
+        check: retroactive::entry,
     },
     Spec {
-        file: "existing-work/owner.jsonl",
+        file: "retroactive/owner.jsonl",
         id_prefix: "owner.",
         fields: &[
             req("host", Ty::Obj),
@@ -1250,7 +1250,7 @@ pub const SPECS: &[Spec] = &[
             req("branch", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
-        check: existing_work::owner,
+        check: retroactive::owner,
     },
     Spec {
         file: "feedback/items.jsonl",
@@ -1390,7 +1390,7 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
-        file: "existing-work/intent.jsonl",
+        file: "retroactive/intent.jsonl",
         id_prefix: "intent.",
         fields: &[
             req("title", Ty::Str),
@@ -1398,20 +1398,20 @@ pub const SPECS: &[Spec] = &[
             req("commits", Ty::List),
             req("expect", Ty::Obj),
         ],
-        check: existing_work::intent,
+        check: retroactive::intent,
     },
     Spec {
-        file: "existing-work/config-only.jsonl",
+        file: "retroactive/config-only.jsonl",
         id_prefix: "config-only.",
         fields: &[
             req("run", Ty::Str),
             req("files", Ty::List),
             req("expect", Ty::Bool),
         ],
-        check: existing_work::config_only,
+        check: retroactive::config_only,
     },
     Spec {
-        file: "existing-work/base-proof.jsonl",
+        file: "retroactive/base-proof.jsonl",
         id_prefix: "proof.",
         fields: &[
             req("runA", Ty::Obj),
@@ -1421,7 +1421,7 @@ pub const SPECS: &[Spec] = &[
             req("testFileCount", Ty::Count),
             req("expect", Ty::Obj),
         ],
-        check: existing_work::proof,
+        check: retroactive::proof,
     },
     Spec {
         file: "gate/stack.jsonl",
@@ -4001,7 +4001,7 @@ const SIGNAL_IDS: &[&str] = &[
     "trust-root-change",
     "ownership-change",
     "unclear-request",
-    "existing-work",
+    "retroactive",
     "existing-test-change",
     "outside-dependency",
     "dependency-change",

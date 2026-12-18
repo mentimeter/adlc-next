@@ -293,7 +293,7 @@ pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
     std::fs::write(run_dir.join("base"), bytes)
         .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))
 }
-/// Existing-work runs measure all checks from their checked merge-base.
+/// Retroactive runs measure all checks from their checked merge-base.
 pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), PackError> {
     let bytes = success(git(
         top,

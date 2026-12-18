@@ -1,4 +1,4 @@
-//! Setup-only commits ahead of the base are not existing work (#324).
+//! Setup-only commits ahead of the base are not retroactive (#324).
 use crate::support;
 use adlc_conformance::core::Serve;
 use serde_json::{Value, json};
@@ -97,15 +97,15 @@ impl Fixture {
     }
     fn assert_setup_only(&mut self) {
         let reply = self.ask("start", json!({}));
-        assert_eq!(reply["refusal"]["code"], "no-existing-work", "{reply}");
+        assert_eq!(reply["refusal"]["code"], "no-retroactive", "{reply}");
         assert_eq!(reply["refusal"]["message"], SETUP_ONLY, "{reply}");
     }
-    fn assert_existing_work(&mut self) -> Value {
+    fn assert_retroactive(&mut self) -> Value {
         let reply = self.ask("start", json!({}));
         assert_eq!(reply["ok"], true, "{reply}");
         let run = reply["run"].as_str().unwrap();
         let state = self.state(run);
-        assert_eq!(state["existingWork"]["base"], self.base, "{state}");
+        assert_eq!(state["retroactive"]["base"], self.base, "{state}");
         state
     }
 }
@@ -140,13 +140,13 @@ fn start_with_request_after_setup_commit_is_a_normal_run() {
     let reply = f.ask("start", json!({"request":"Change the documentation"}));
     assert_eq!(reply["ok"], true, "{reply}");
     let run = reply["run"].as_str().unwrap().to_owned();
-    assert!(f.state(&run)["existingWork"].is_null(), "{reply}");
+    assert!(f.state(&run)["retroactive"].is_null(), "{reply}");
     // A normal run measures from its starting HEAD, so the setup commit is not its change.
     assert_eq!(f.run_base(&run), setup);
 }
 
 #[test]
-fn next_without_run_on_a_setup_only_branch_does_not_offer_existing_work() {
+fn next_without_run_on_a_setup_only_branch_does_not_offer_retroactive() {
     let mut f = Fixture::new("setup-next");
     f.init_setup();
     let reply = f.ask("next", json!({}));
@@ -179,7 +179,7 @@ fn other_config_and_ignore_changes_are_not_setup() {
         let mut f = Fixture::new("setup-other-change");
         f.write(path, &text);
         f.commit(row);
-        f.assert_existing_work();
+        f.assert_retroactive();
     }
 }
 
@@ -204,7 +204,7 @@ fn an_executable_config_with_a_new_test_key_is_not_setup() {
             "Add a test command and make the config executable",
         ],
     );
-    f.assert_existing_work();
+    f.assert_retroactive();
 }
 
 #[cfg(unix)]
@@ -237,11 +237,11 @@ fn a_config_symlink_to_an_unchanged_file_is_not_setup() {
     std::fs::remove_file(f.repo.join(".adlc/config.json")).unwrap();
     std::os::unix::fs::symlink(CONFIG_WITH_TEST, f.repo.join(".adlc/config.json")).unwrap();
     f.commit("Replace the config with a link");
-    f.assert_existing_work();
+    f.assert_retroactive();
 }
 
 #[test]
-fn a_mixed_commit_stays_existing_work() {
+fn a_mixed_commit_stays_retroactive() {
     let mut f = Fixture::new("setup-mixed");
     f.write(
         ".gitignore",
@@ -249,18 +249,18 @@ fn a_mixed_commit_stays_existing_work() {
     );
     f.write("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
     f.commit("Set up and change code");
-    let state = f.assert_existing_work();
-    assert_eq!(state["existingWork"]["commitCount"], 1, "{state}");
+    let state = f.assert_retroactive();
+    assert_eq!(state["retroactive"]["commitCount"], 1, "{state}");
 }
 
 #[test]
-fn setup_then_code_commits_stay_existing_work() {
+fn setup_then_code_commits_stay_retroactive() {
     let mut f = Fixture::new("setup-then-code");
     let setup = f.init_setup();
     f.write("README.md", "Synthetic existing change\n");
     f.commit("Change the readme");
-    let state = f.assert_existing_work();
-    let work = &state["existingWork"];
+    let state = f.assert_retroactive();
+    let work = &state["retroactive"];
     assert_eq!(work["commitCount"], 2, "{state}");
     assert_eq!(work["commits"][0]["sha"], setup, "{state}");
 }

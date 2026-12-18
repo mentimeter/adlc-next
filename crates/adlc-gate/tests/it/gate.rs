@@ -2190,8 +2190,8 @@ fn a_sensitive_change_after_approval_fails_the_gate_contract() {
 
 #[test]
 fn an_older_approval_does_not_cover_a_trust_root_change_contract() {
-    // Older approvals record no signals, or only existing-work. They fail closed.
-    for approved in [&[][..], &["existing-work"][..]] {
+    // Older approvals record no signals, or only retroactive. They fail closed.
+    for approved in [&[][..], &["retroactive"][..]] {
         let r = late_signal_report(STANDARD, WORKFLOW, approved, BEFORE_CHECKS, |plan, _| {
             vec![entry("approved-plan", plan)]
         });

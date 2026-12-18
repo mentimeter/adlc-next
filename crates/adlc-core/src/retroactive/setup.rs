@@ -1,4 +1,4 @@
-//! Setup changes are what `init` writes; a branch with only those has no existing work.
+//! Setup changes are what `init` writes; a branch with only those has no unchecked commits.
 use super::local::output;
 use crate::refusal::Refusal;
 use serde_json::{Map, Value};

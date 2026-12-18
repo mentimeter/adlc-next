@@ -21,7 +21,7 @@ fn check_document(text: &str, existing: bool) -> Vec<adlc_ticket::Problem> {
         serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
     ticket["decisions"] = serde_json::json!([]);
     if existing {
-        ticket["existingWork"] = serde_json::json!({
+        ticket["retroactive"] = serde_json::json!({
             "base":"a".repeat(40), "baseRef":"refs/remotes/origin/HEAD",
             "head":"b".repeat(40), "patchId":"c".repeat(40), "commitCount":1,
             "commits":[], "owner":{"kind":"runner", "reason":"no-token",
@@ -132,7 +132,7 @@ fn parenthetical_list_requires_sublist() {
 }
 
 #[test]
-fn existing_work_quote_exemption_does_not_apply_to_normal_runs() {
+fn retroactive_quote_exemption_does_not_apply_to_normal_runs() {
     let quote = format!("> {}.", words(34));
     assert!(check(&quote, true).is_empty());
     assert!(!check(&quote, false).is_empty());
@@ -317,7 +317,7 @@ fn intent_is_refused_only_above_its_margin() {
         ),
         "{problems:?}"
     );
-    // The owner's quoted words in an existing-work Intent are not counted.
+    // The owner's quoted words in an retroactive Intent are not counted.
     let quoted = format!("> {}\n\n{}", words(200), prose(20));
     assert!(length_problems(&check(&quoted, true)).is_empty());
 }

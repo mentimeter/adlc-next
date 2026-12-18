@@ -14,7 +14,7 @@ The contract also describes designed behaviour that the binary does not have yet
 | Adapter | The small files that connect one agent harness to the core: a shim and the command text. |
 | Run | One change, from request to reviewed pull request. A run has one ticket and one spec. |
 | Eval run | A run with a process-owned simulated owner, not a person's approval (§7.5). Its evidence is always marked. It never certifies a real change. |
-| Existing work | Committed branch work that no run has checked. Its run starts with or without a request. It proves tests against the merge-base, not their order of writing. |
+| Retroactive mode | A run that checks committed branch work that no run has checked. It starts with or without a request. It proves tests against the merge-base, not their order of writing. |
 | Step | One unit of work that the core hands to the agent. The core checks it before the next step. |
 | Signal | A fact about a change that adds steps to its run. For example, the change touches sensitive code. |
 | Statement | A small signed record that one step ran on one change, with its result. |
@@ -111,7 +111,7 @@ published JSON Schema.
 - `id` is `T-` plus a ULID.
 - `signals` records each signal, where it came from and why. Every run keeps this record for later study.
   - `from` is `request`, `diff`, `repo-config`, `ci`, `chain` or `branch`.
-  - `branch` records the core's `existing-work` signal.
+  - `branch` records the core's `retroactive` signal.
 - `steps` lists the steps that the signals switched on.
 - `judge` is `unavailable` when `start` needed a judgment and no judge existed (§5). The core writes it once. A
   planner cannot set it or remove it.
@@ -172,7 +172,7 @@ published JSON Schema.
 - When the repository is known, the core sets `links.issue` to the issue URL.
 - The core keeps both fields even if the read of the issue fails.
 - A plain request uses `kind: "text"`.
-- A run for existing work also reads named issues, but keeps `kind: "existing-work"`.
+- A retroactive run also reads named issues, but keeps `kind: "retroactive"`.
 - A request that names no GitHub issue but a Linear issue records `ref` as the Linear key, such as `ABC-12`. The core
   sets `links.issue` to the issue's link when the request holds one (§7.2, "A named Linear issue").
 
@@ -187,11 +187,11 @@ A stacked run starts on a branch that already carries another run's committed ti
   exactly one such ticket, the parent is `null`.
 - The core writes the parent into `links.stack.parent` each time it rewrites the run fields. A planner's value is
   replaced.
-- A run for existing work keeps `links.stack.parent: null`.
+- A retroactive run keeps `links.stack.parent: null`.
 
-#### Existing work in the ticket
+#### Retroactive mode in the ticket
 
-A run for existing work uses `request.source.kind: "existing-work"`.
+A retroactive run uses `request.source.kind: "retroactive"`.
 
 - With `start <request>`, the core first checks whether the request is about the commits (§7.2). For related work,
   it keeps the owner's request and selects intent source `request`. It asks no later intent question.
@@ -199,7 +199,7 @@ A run for existing work uses `request.source.kind: "existing-work"`.
   checked."
 - `D1` is reserved for the intent answer, with `specSection: "Intent"`. Planner questions start at `D2`.
 
-The optional `existingWork` object in `adlc.ticket/1` belongs to the core. It holds:
+The optional `retroactive` object in `adlc.ticket/1` belongs to the core. It holds:
 
 | Field | Content |
 |---|---|
@@ -226,9 +226,9 @@ Rules for these fields:
 - Commit counts and review ids are positive integers. Review-list counts may be zero.
 - A login has at most 39 characters. `readAt` has at most 40 characters. The pull request URL has at most 2,048.
 - The published ticket schema defines the shape.
-- The planner cannot add, change or remove `existingWork`. The core restores its own value before it checks the draft.
+- The planner cannot add, change or remove `retroactive`. The core restores its own value before it checks the draft.
 
-The [ticket scenarios](../crates/adlc-ticket/tests/it/existing_work.rs) pin its shape and approval binding.
+The [ticket scenarios](../crates/adlc-ticket/tests/it/retroactive.rs) pin its shape and approval binding.
 
 #### The ticket seal
 
@@ -282,7 +282,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `## Done when` | Plain outcomes, one per item. An indented line continues the item above it | **Yes** |
 | `## Behavior choices` | Optional. One list item per choice that someone who uses the change can see | **Yes** |
 | `## Out of scope` | What someone might assume this change does, and it does not. One list item per exclusion. May be empty | **Yes** |
-| `## Known gaps` | Required only for existing work. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
+| `## Known gaps` | Required only for a retroactive run. What the intent asks for, the commits lack, and nobody builds in this run. `None.` is valid | **Yes** |
 | `## Changed tests` | Optional. One ``- `<test file>`: <why it changes>`` line per changed or removed existing test file, with optional indented list items | **Yes** |
 | `## Outside states` | Optional. One line per state of an outside dependency that the changed code can reach | **Yes** |
 | `---` | A line with only `---`, with a blank line above it | — |
@@ -495,7 +495,7 @@ The core counts this way:
   `vs.`.
 - Each heading, list item and blank line also ends a sentence.
 - Code fences, tables and headings are not counted.
-- In a run for existing work, quoted owner text in `## Intent` is exempt. Quoted text is lines that start with `>`.
+- In a retroactive run, quoted owner text in `## Intent` is exempt. Quoted text is lines that start with `>`.
 
 The refusal names the section and line, and quotes the first words. It names the target, not the word count. It
 names the fix: split the sentence, the paragraph or the list item, or move the items into a sub-list.
@@ -530,8 +530,8 @@ Each planner brief states the targets of this table and of "Length of the approv
 It also states the rules against a parenthetical of three or more items and against a nested list in
 `## Behavior choices` and `## Out of scope`. The core builds that brief text from the same values that the checks use.
 Each planner brief gives the spec section order and the Appendix part order shown in the table above. This includes
-briefs for questions and plan revisions. The briefs that write a new plan also carry the ticket shape. In a run for
-existing work, the ticket shape sets `request.source.kind` to `existing-work`.
+briefs for questions and plan revisions. The briefs that write a new plan also carry the ticket shape. In a retroactive
+run, the ticket shape sets `request.source.kind` to `retroactive`.
 
 #### Length of the approved text
 
@@ -603,7 +603,7 @@ work.
 
 An approval covers:
 
-- the text of every section above the line, including `Known gaps` for existing work;
+- the text of every section above the line, including `Known gaps` for a retroactive run;
 - the answers in the ticket's `decisions`;
 - the ticket's `tests.required` and `tests.skipReason`;
 - the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal").
@@ -620,7 +620,7 @@ Rules for the approval:
 - The approval digest does not cover the checks. The approval records them instead
   ([Appendix checks at build](#appendix-checks-at-build)).
 
-For existing work, the approval also covers:
+For a retroactive run, the approval also covers:
 
 - `base`, `head`, `patchId` and `commitCount`;
 - the owner kind and reason;
@@ -628,10 +628,10 @@ For existing work, the approval also covers:
 - the sorted approver logins;
 - the intent source.
 
-Only a present `existingWork` adds this part to the digest. Normal approval digests stay unchanged. Review ids,
+Only a present `retroactive` adds this part to the digest. Normal approval digests stay unchanged. Review ids,
 timestamps, review counts and subjects are not in this added part.
 
-The approval prompt for existing work also shows the base, head, commit count, owner and intent source.
+The approval prompt for a retroactive run also shows the base, head, commit count, owner and intent source.
 
 #### Tests in the approval
 
@@ -1056,9 +1056,9 @@ for each of them.
   its next action ends with a hint. The hint names each internal word in the spec above `---` and in
   `questions.json`, outside code, with its plain phrase.
 
-#### The spec of a run for existing work
+#### The spec of a retroactive run
 
-For existing work, the planner writes an as-built spec from `B..H`.
+For a retroactive run, the planner writes an as-built spec from `B..H`.
 
 - `Intent` comes from the selected intent source (§7.2).
 - `Done when` describes behavior that the diff shows.
@@ -1079,16 +1079,16 @@ more work to schedule.
 - Explicitly requested work belongs in `Done when`, not in gaps.
 - At planning, the section is required and must not be blank. `None.` is valid.
 - Planning refuses the section in a normal run.
-- The gate refuses the section without `existing-work`.
-- The gate requires the section for intent source `request`. Older existing-work chains with other intent sources need
+- The gate refuses the section without `retroactive`.
+- The gate requires the section for intent source `request`. Older retroactive chains with other intent sources need
   not have it.
 
 The planning refusals say:
 
-> The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent
+> The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent
 > asks for and the commits do not do, or `None.`
 
-> `## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`.
+> `## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`.
 
 Both name the next action: "Update spec.md, then call done."
 
@@ -1110,7 +1110,7 @@ The starting list of signals:
 | `unclear-request` | `questions`, `plan-approval` |
 | `dependency-change` | `advisory-check`. The run keeps the `minimal` path: no `plan`, `build` or `test-first` |
 | `outside-write` | Not built yet. `consent`, where the consent guard is on |
-| `existing-work` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
+| `retroactive` | `plan-approval`, `base-proof`, `review` with `spec-diff`. Drops `test-first` |
 | `existing-test-change` | `review` with reviewer `tests`. The run keeps the `minimal` path: `review` runs after `static-checks` |
 | `outside-dependency` | Reviewer `tests` when review runs. No steps |
 | `lint-ignore` | `review` with reviewers `correctness` and `security` |
@@ -1181,11 +1181,11 @@ General rules:
 #### The judge through the harness
 
 A harness judge answers a judgment when the adapter reports `judgeDispatch` (§8). It is the only judge for the signal
-judgments and for the existing-work relation (§7.1, "Existing work: selecting it"). It answers at two points:
+judgments and for the retroactive relation (§7.1, "Retroactive mode: selecting it"). It answers at two points:
 
 | Point | Judgments | The call that the agent repeats | Dispatch title |
 |---|---|---|---|
-| `start` | The existing-work relation, the request judgment, and the diff judgment of existing work | `start`, with the same request | `start · judge` |
+| `start` | The retroactive relation, the request judgment, and the diff judgment of a retroactive run | `start`, with the same request | `start · judge` |
 | `done` | The diff judgment after `build`, after `minimal` or at the last step. At `pull-request`, the architecture tour question (§6, "`pull-request`: architecture tour") | `done` | `<step> · judge` |
 
 1. The core writes the judge packet to `adlc-next/judge/<scope>/<id>.txt` under the Git common directory. The packet
@@ -1240,7 +1240,7 @@ Rules for the reply check:
 - `judgeReplies` that is not an object of text refuses `bad-request`.
 - A packet over 1 MiB adds its signals without a dispatch.
 
-The existing-work relation uses the same packet file, the same one try and the same `judgeReplies`. Its reply has its
+The retroactive relation uses the same packet file, the same one try and the same `judgeReplies`. Its reply has its
 own check:
 
 - The text, without surrounding whitespace, is one JSON object of at most 64 KiB.
@@ -1278,7 +1278,7 @@ writes a packet or a reply file. The reply reaches the core only through `start`
 
 Other rules:
 
-- An answer that resumes `start` from an existing-work question cannot carry replies. It adds the signals.
+- An answer that resumes `start` from an retroactive question cannot carry replies. It adds the signals.
 - A `judge-dispatch` refusal at `done` does not count toward the step's refusal limit and does not change run state.
   The repeated `done` runs the step's check again; the packet matches when the checked snapshot is the same.
 - In eval mode, a `judge-dispatch` refusal does not settle owner moments.
@@ -1390,9 +1390,9 @@ A retracted `behavior-change` moves the proof from the request text to the diff:
 `a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test` in
 [`signals.rs`](../crates/adlc-core/tests/it/signals.rs) pins this path.
 
-#### `existing-work`
+#### `retroactive`
 
-For existing work, the core computes diff signals at start from `B..H`. It adds `existing-work` from `branch`, with or
+For a retroactive run, the core computes diff signals at start from `B..H`. It adds `retroactive` from `branch`, with or
 without a request.
 
 - Request signals still apply.
@@ -1411,7 +1411,7 @@ work, it checks from `B`.
 - Appended lines count as a change when they contain a focus or skip marker. The marker comes from a pack whose
   `testFiles` match that path.
 - The rule still trusts other appended code, such as hoisted mocks or top-level hooks.
-- A normal run treats the starting tests as passing. For existing work, `base-proof` checks the base when required.
+- A normal run treats the starting tests as passing. For a retroactive run, `base-proof` checks the base when required.
 - The signal keeps the `minimal` path. A run whose signals add nothing else runs `minimal`, `static-checks`, `review`
   with the `tests` reviewer, and `pull-request`. Any other signal that adds `review`, such as `test-setup-change`, still
   plans.
@@ -1436,7 +1436,7 @@ The scope is the files that `start` can read for the change:
 - Each path that the request names and that exists in the worktree. A path holds a `.` or a `/`. It is relative,
   has no `..` part and is not under `.adlc/changes/`. It must resolve inside the worktree.
 - For a named folder, each file in it that git tracks or that git does not ignore.
-- For existing work, each changed file that is not binary, with its new text.
+- For a retroactive run, each changed file that is not binary, with its new text.
 
 The core checks each file in scope with the diff rule below, on every line. So a manifest or a lockfile that names a
 client such as `reqwest` or `redis` counts too.
@@ -2039,7 +2039,7 @@ gets a `not-run` statement with its reason, and the run asks a person.
 | `premortem` | Calls `done`; dispatches the premortem subagent when the core names one and commits its answer | A typed answer of at most 3 items, each an ambiguity or a failure cause; the core keeps the items for the `test-first` builder | `behavior-change`, `sensitive-code`, `wide-change` |
 | `design-loop` | Builds, shows a preview, takes tweaks, repeats | The owner says it looks right | Not built yet. `ui-change` |
 | `test-first` | Writes the failing test | The test command fails, no output line says a fixture did not run, format checks pass on changed tests, and opted-in static checks report no errors on them except those the pack allows; then the core locks the ticket | `behavior-change` |
-| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `existing-work`; replaces `test-first` |
+| `base-proof` | Calls `done`; repairs tests only if proof is refused | The base passes, then fails with the branch's changed tests, or the approved config-only exception applies; then the core locks the ticket | `retroactive`; replaces `test-first` |
 | `build` | Changes the code; records how it covered each premortem item | The premortem cover record is valid; the test command and every done-when check pass; the core checks that the tests of test-first ran (§11.1) | Any signal |
 | `static-checks` | Nothing | The language packs' static checks, the repository checks (§11.1), adlc-lint and the checks of the active `storybook` pack (§11.2); a marked shipped check that passed beside build's tests on the same files is reused (§11.1); after a pass, the active `visual-check` pack records its statement | Always |
 | `removal-check` | Deletes or rewrites new tests of removed behavior | No added test line uses a removed name or file, unless its test asserts the absence | `removal` |
@@ -2132,7 +2132,7 @@ The cover record says, for each premortem item, what the builder did with it. It
 least one item.
 
 - **File.** The builder commits `.adlc/changes/<run>/premortem-cover.json`, at most 16 KiB. The build brief names it.
-  A run for existing work has no `test-first`. When it has items, its build instruction and build brief name the
+  A retroactive run has no `test-first`. When it has items, its build instruction and build brief name the
   items file and the cover record. Without items, they do not change.
 - **Shape.** `{"schema": "adlc.premortem-cover/1", "items": [...]}` with exactly these two fields. The list has one
   entry for each accepted item, in the order of `premortem.json`.
@@ -2203,7 +2203,7 @@ take that command and do not commit again.
 To correct a valid answer before approval, edit and commit `.adlc/config.json` on the run branch. Then call `done` or
 `next`. The approval prompt shows the current committed command.
 
-On an existing-work run, a commit may touch the config before approval only when both hold:
+On a retroactive run, a commit may touch the config before approval only when both hold:
 
 - the commit changes test settings,
 - the core has already asked this question.
@@ -2213,8 +2213,8 @@ On an existing-work run, a commit may touch the config before approval only when
 Three settings change who settles `plan-approval`: team review, the express lane and the human gate policy. All are
 off by default. Eval runs ignore all three (§7.5).
 
-For existing work, the reviewers' approval of the head on GitHub can also settle `plan-approval`. This is on by
-default. See "`plan-approval`: GitHub approval of existing work" below.
+For a retroactive run, the reviewers' approval of the head on GitHub can also settle `plan-approval`. This is on by
+default. See "`plan-approval`: GitHub approval of a retroactive run" below.
 
 With both off, the approval request, the packet, the chat prompt, the statement and the gate are the same as without
 these settings. `off_keeps_the_approval_packet` in [`plan_review.rs`](../crates/adlc-core/tests/it/plan_review.rs) pins
@@ -2275,7 +2275,7 @@ With personal `approval.express` on and team review off, the core can approve th
 The core approves the plan itself only when all of these hold:
 
 - The ticket's `size` is `standard`.
-- The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`, `existing-work`,
+- The run has none of `sensitive-code`, `trust-root-change`, `ownership-change`, `unclear-request`, `retroactive`,
   `existing-test-change` and `gate-policy-change`.
 - The covered spec has no `## Changed tests` section and no `## Outside states` section.
 - The plan and decision checks that a person's approval runs all pass.
@@ -2301,7 +2301,7 @@ The rules approve the plan only when all of these hold:
 - For each such signal, the human gate `planApproval.<signal>` has the value `policy` in the run's effective table,
   or the value `grant` with a valid grant that names it (§12, "Run grants"). `gate-policy-change` maps to
   `policyChange`, which is always `person`. `ownership-change` maps to `ownershipChange`.
-- The run has no existing work, and team review is off and not open.
+- The run has no unchecked commits, and team review is off and not open.
 - The plan and decision checks that a person's approval runs all pass.
 
 At level `standard`, only `unclear-request` meets these rules. Otherwise the request opens for a person as usual.
@@ -2314,9 +2314,9 @@ The statement is the statement of a person's approval. The run's signer signs it
 `plan-approved` event (`source: "policy"`, with its `gates` and `approver`) and `status` record `by: policy`. So nobody
 reads it as a person's approval. When the grant opened a gate, the event also has `grant`.
 
-#### `plan-approval`: GitHub approval of existing work
+#### `plan-approval`: GitHub approval of a retroactive run
 
-The owner read of existing work (§10, "Existing work") can find people who approved the head on GitHub. Their
+The owner read of a retroactive run (§10, "Retroactive mode") can find people who approved the head on GitHub. Their
 approval then settles `plan-approval`, and no person approves the plan in the run. The core settles it after the
 request that opens the approval. The reply then says that GitHub reviewers approved the head, and the agent calls
 `done`.
@@ -2324,9 +2324,9 @@ request that opens the approval. The reply then says that GitHub reviewers appro
 The core settles the approval this way only when all of these hold:
 
 - The owner record has the kind `pr-approvers`, at least one approver and no `changesRequested` entry.
-- `planApproval.existing-work` is the only plan-approval gate of the run's signals. Any other signal that adds
+- `planApproval.retroactive` is the only plan-approval gate of the run's signals. Any other signal that adds
   `plan-approval`, such as `sensitive-code` or `unclear-request`, keeps a person's approval.
-- The base policy allows it for the paths that the run changes (§12, "GitHub approval of existing work").
+- The base policy allows it for the paths that the run changes (§12, "GitHub approval of a retroactive run").
 - Team review is off and not open, and the run is not an eval run.
 - The plan and decision checks that a person's approval runs all pass.
 
@@ -2339,7 +2339,7 @@ The statement is the statement of a person's approval. The run's signer signs it
 `Adlc-Approver: github` (§9.3). The answer records `by: policy`. The run log has `policy-decision` with
 `approver: "github"`, then `plan-approved` with `source: "github"`, `approver`, `gates`, `pullRequest` and
 `approvers`. The closing statement's `gate-record` lists the decision with the approver `github`. The gate checks the
-approvers on the host again (§10, "GitHub approval of existing work").
+approvers on the host again (§10, "GitHub approval of a retroactive run").
 
 #### Changes to existing tests
 
@@ -2350,7 +2350,7 @@ the step, and the guard does not deny the write.
 The `tests` reviewer checks each change to an existing test against the approved `## Changed tests`, when the plan has
 that section, and against the request (see the `tests` reviewer, below).
 
-For existing work, `plan` refuses before approval unless it names each affected test file in `B..H`. Revise the plan,
+For a retroactive run, `plan` refuses before approval unless it names each affected test file in `B..H`. Revise the plan,
 not the tests.
 
 #### One builder across steps
@@ -2374,12 +2374,12 @@ names the builder (§7.4, §13). Every check is the same as for two dispatches.
 A signal found in the diff at `build` only adds its steps and reviewers. It does not undo the join, also when it is a
 split signal. The builder still hands back before review.
 
-#### Existing work
+#### Retroactive mode
 
-In a run for existing work, the first `done` of `plan` reads owner and intent once (§7.2). It does this before it
+In a retroactive run, the first `done` of `plan` reads owner and intent once (§7.2). It does this before it
 dispatches the planner. The planner may change only this run's plan files. Plan approval is always required. A
 person approves the plan, or the reviewers' approval of the head on GitHub settles it (§6, "`plan-approval`: GitHub
-approval of existing work").
+approval of a retroactive run").
 
 When the request asks for extra work, the agent adds and commits its tests during `base-proof`, after approval. These
 tests join the changed tests that the core proves against the base. `build` then makes them pass.
@@ -2396,7 +2396,7 @@ include deleted and renamed-away paths.
 A behavior change needs at least one changed test that still exists at HEAD, except for the config-only case below. Both
 the core and the gate check this.
 
-A config-only existing-work run may proceed without a new test when the owner approves a nonblank reason in the
+A config-only retroactive run may proceed without a new test when the owner approves a nonblank reason in the
 `## Behavior choices` section, written as `- No new test: <reason>`. The committed change must contain only supported
 config paths and this run's own recognized data files. The supported config paths are `.adlc/config.json`, `.gitignore`,
 `.prettierignore`, `biome.json` and `biome.jsonc` at the repository root. Each changed file must be a regular,
@@ -2522,7 +2522,7 @@ Then the core locks the ticket ([the ticket seal](#the-ticket-seal)).
 A, B, C1 and C2 never write the checkout. The core attempts to remove the temporary tree on every return. Raw command
 logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured evidence.
 
-[Base-proof vectors](../conformance/vectors/existing-work/base-proof.jsonl) and
+[Base-proof vectors](../conformance/vectors/retroactive/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
 
 #### `base-proof`: no recognized test run
@@ -2620,12 +2620,12 @@ Before `build`, nothing changes: a `test-first` with nothing built yet still nee
 #### No new test
 
 A change can keep every behavior, as a refactor does. A failing test cannot exist for it, so the owner can approve
-that it needs none. The plan says so in `## Behavior choices`, as config-only existing work does:
+that it needs none. The plan says so in `## Behavior choices`, as a config-only retroactive run does:
 `- No new test: <reason>`.
 
 `test-first` then passes without a failing test when all of these hold:
 
-- the run is not existing work, which has its own config-only rule (§6, "Existing work");
+- the run is not retroactive, which has its own config-only rule (§6, "Retroactive mode");
 - the spec holds one nonblank `- No new test:` line;
 - the latest plan approval covers the current plan, and a person signed it.
 
@@ -5964,7 +5964,7 @@ HEAD and the run branch must also still name the certified commit.
 
 #### `pull-request`: an earlier description
 
-A run for existing work can find an open pull request at the owner read (§7.2). Its authors may have written its
+A retroactive run can find an open pull request at the owner read (§7.2). Its authors may have written its
 description with care. So the run decides once whether it keeps that description.
 
 1. The personal `pullRequest.description` (§12) decides, when it is `keep` or `update`. The core asks nothing.
@@ -6197,7 +6197,7 @@ The phase table covers the steps up to the first finish of the run. …
   phase with no entry shows `–`.
 - Under the table and the settings line, the block shows the other parts of the section, each only when the section
   holds it:
-  - `existingWork`: the line "Run for existing work: N commits, intent from `<source>`.";
+  - `retroactive`: the line "Retroactive run: N commits, intent from `<source>`.";
   - `scope`: the line "Changed files: N, outside the planned scope: N.";
   - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
     `Dismissed`, `Not fixed` and `Follow-ups`;
@@ -6402,7 +6402,7 @@ The core publishes each artifact with `PUT /repos/<repo>/pulls/<number>/artifact
   once. A feedback round has a new head, so it updates the artifacts.
 - At `plan-approval`, when team review opens or comments on its pull request: the run report, tied to the plan commit.
 - Right after the visual check, when a pull request is already open on the run's branch: the visual diff. That pull
-  request is the one that team review opened or commented on, or the one of existing work. The commit may not be on
+  request is the one that team review opened or commented on, or the one of a retroactive run. The commit may not be on
   the host yet, so this version is tied to no commit.
 
 Publishing is best effort, and a refused call never blocks a step:
@@ -8493,8 +8493,8 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
 
 | What the owner types | Effect |
 |---|---|
-| `/adlc-next <request>` | Starts a run. The request can move to its own worktree first, or the core asks one question. See "New work in a worktree" below and the existing-work rule below. |
-| `/adlc-next` | Resumes the run of this branch. See the existing-work rule below. |
+| `/adlc-next <request>` | Starts a run. The request can move to its own worktree first, or the core asks one question. See "New work in a worktree" below and the retroactive rule below. |
+| `/adlc-next` | Resumes the run of this branch. See the retroactive rule below. |
 | `/adlc-next settings` | Replies with one line that names the `adlc-next-user-config` skill. Starts no flow. |
 | `/adlc-next bug-report` | Tells the agent to load and follow the `adlc-next-report-issue` skill. Starts no run. |
 | `/adlc-next-update [<target>]` | Opens the core's update page for the target (§7.2, "Core installs"). Starts no run. |
@@ -8517,10 +8517,10 @@ One command, `/adlc-next`, drives the core from the chat. Not built yet: after t
   release or a branch in its shell (§7.1, "Update the core"). For a pull request or a local clone, it tells the owner
   to use the command in an OpenCode chat of the repository.
 
-Existing work is a qualifying branch with commits that no run has checked. On such a branch:
+Unchecked commits are commits on a qualifying branch that no run has checked. On such a branch:
 
-- `/adlc-next <request>` checks whether the request is about the existing work before it starts a run (§7.2).
-- `/adlc-next` with no text starts a run for the existing work. When the branch has no run, the `command` reply tells
+- `/adlc-next <request>` checks whether the request is about the unchecked commits before it starts a run (§7.2).
+- `/adlc-next` with no text starts a retroactive run. When the branch has no run, the `command` reply tells
   the agent to call `start` with no request, then follow each packet.
 
 There is no separate `/adlc-next-settings` command.
@@ -8559,12 +8559,12 @@ request rules first, in every `worktree.mode`. The link can have a final `/`, `/
 ignores case.
 
 Outside eval mode, the core reads the pull request's state and head from GitHub before it sorts the request as new
-work or creates a run. The existing-work entry checks still apply (§7.2, "Existing work: entry refusals").
+work or creates a run. The retroactive entry checks still apply (§7.2, "Retroactive mode: entry refusals").
 
 | Pull request or checkout | Result | Next action |
 |---|---|---|
 | Open, with a head branch in origin | Select that branch, not new work. Check its branch and commit against the pull request before starting a run. | Continue on the selected branch. |
-| Open, and the session is already on that branch at the checked head | Select existing work on this branch. | Call `start` here, subject to the entry checks. |
+| Open, and the session is already on that branch at the checked head | Select retroactive mode on this branch. | Call `start` here, subject to the entry checks. |
 | The selected branch or head no longer matches | Do not start a run. | Check the branch and pull it to the pull request head, then retry. |
 | From a fork | Refuse. Do not select a branch from origin in its place. | Bring the branch into origin and open a pull request from it, then retry. |
 | Merged | Refuse. Create no run, commit or changes folder. The refusal names the merge timestamp. | Ask for a new request. |
@@ -8594,7 +8594,7 @@ request does not count. The [direction vectors](../conformance/vectors/adapter/w
 near misses. `this branch`, `continue`,
 `continue this branch`, `continue on this branch`, `finish this`, `finish this branch`, `keep working on this branch`,
 `these commits` and `check these commits` are for this branch. `new work` and the new-work directions of §7.2
-("Existing work: selecting it") are for new work. The core makes no paid call to sort a request.
+("Retroactive mode: selecting it") are for new work. The core makes no paid call to sort a request.
 
 A dirty working tree does not stop a hand-off. New work never changes the session's checkout.
 
@@ -8885,7 +8885,7 @@ log's `plan-approved` event uses the same name.
 | `express` | Express approval, which the owner's settings turn on |
 | `policy` | The rules of the human gate policy (§12) |
 | `grant` | The model approver, for a gate that the owner's grant opens (§12) |
-| `github` | The reviewers' approval of the head of existing work on GitHub (§6) |
+| `github` | The reviewers' approval of the head of a retroactive run on GitHub (§6) |
 | `eval` | The simulated owner of an eval run (§7.5) |
 
 The agent may not see the reply of the approval. For example, a page tool call can come back `aborted` after the
@@ -9643,7 +9643,7 @@ The core checks every input before it asks the owner and before its first write.
 |---|---|
 | `run-closed` | The run is not open. |
 | `move-eval` | The run is an eval run (§7.5). |
-| `rebase-existing-work` | The run is an existing-work run. |
+| `rebase-retroactive` | The run is a retroactive run. |
 | `move-step` | The open step is not `build`. |
 | `move-pending` | The last move of the run still holds its build work (see step 7 below). |
 | `move-branch` | The checkout is not on the run's branch. |
@@ -9954,7 +9954,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 
 | Verb | Meaning |
 |---|---|
-| `start <request>` | Begin a run. See the existing-work rules below for how the core picks the kind of run. |
+| `start <request>` | Begin a run. See the retroactive rules below for how the core picks the kind of run. |
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start --artifacts <level> <request>` | Begin a run with its own pull request artifacts level: `off`, `complex`, `most` or `every` (§6, "`pull-request`: artifacts"). Over the adapter, the `artifacts` field names it. |
 | `start --context-file <path> <request>` | Begin a run with the agent's context of the chat, read from the file at `<path>` (see "The start context"). Over the adapter, the `context` field holds the text. |
@@ -9967,7 +9967,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
 When qualifying unchecked commits exist, `start <request>` checks whether the request is about those commits. A
-related request selects existing work with intent source `request`. An unrelated request is refused. When the relation
+related request selects retroactive mode with intent source `request`. An unrelated request is refused. When the relation
 is unclear, the core asks the owner. Otherwise `start <request>` begins a normal run.
 
 Two more verbs read state:
@@ -10293,7 +10293,7 @@ cap.
 `step_budget_leaves_a_margin_under_the_adapter_done_limit` in [`engine.rs`](../crates/adlc-core/src/engine.rs) pins
 this margin.
 
-`start` and `done` use a longer reply limit from the core (§7.3). An answer to an existing-work choice can resume
+`start` and `done` use a longer reply limit from the core (§7.3). An answer to an retroactive choice can resume
 `start` and gets a combined limit. Other operations keep their 10 s limit.
 
 For `start`:
@@ -10310,7 +10310,7 @@ For `done`:
 - The model approver and the eval owner add no time. Their subagents run between two `done` calls, and the core
   reads their replies without a call (§5, "The judge through the harness").
 
-The pull-request step and the first existing-work host read get 600 s.
+The pull-request step and the first retroactive host read get 600 s.
 
 #### Phased `start`
 
@@ -10480,13 +10480,13 @@ The record of a move:
 - The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
 - The run record gets a `rebase` entry for each move (see "The run record").
 
-An existing-work run:
+A retroactive run:
 
-An existing-work run has commits past its recorded merge-base `B` (§7.2, "Existing work: base and moved work"). So
+A retroactive run has commits past its recorded merge-base `B` (§7.2, "Retroactive mode: base and moved work"). So
 `rebase` replays them instead of a reset. The same refusals apply up to `rebase-branch` and `rebase-approved`. Then the
 core runs these steps:
 
-1. It checks that the work did not move, as before `done` (`existing-work-moved`).
+1. It checks that the work did not move, as before `done` (`retroactive-moved`).
 2. It fetches as in step 1 above. When the branch already holds the new tip, nothing moves, and the reply has
    `"moved":false`. The new tip must contain `B`. Otherwise the core refuses `rebase-not-forward`.
 3. A merge commit in `B..HEAD` refuses `rebase-merge-commits`.
@@ -10501,7 +10501,7 @@ core runs these steps:
 8. The patch id of the new tip up to the replay of `H` must equal the recorded patch id. Otherwise the core refuses
    `rebase-changed-work`.
 9. It runs `git reset --keep` to the replayed branch tip.
-10. It records the new tip as `B` and the replay of `H` as `H`: in the ticket's `existingWork` `base`, `head` and
+10. It records the new tip as `B` and the replay of `H` as `H`: in the ticket's `retroactive` `base`, `head` and
     `commits`, in `<run dir>/base`, in the run state's `signal_base` and in `signals.json`. The patch id and the
     commit count stay the same.
 11. When the owner read already ran, the core reads the owner again for the new `H`. Approvals of the old `H` count
@@ -10511,7 +10511,7 @@ Each refusal before step 9 leaves the branch and the run state as they were. The
 have `head`, the new `H`. The record of a move is as above.
 
 After a signed approval, `rebase` still refuses (`rebase-approved`). The gate matches a clean rebase after the
-certificate by patch id (§10, "Existing work").
+certificate by patch id (§10, "Retroactive mode").
 
 The reply is
 `{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
@@ -11134,8 +11134,8 @@ a newer base") on the core's page.
 #### Stopped-run folders from chat
 
 A stopped-run removal from chat (kind `remove-stopped-run`) lets the owner remove the folder of a stopped run from the
-branch on the core's page. `start` refuses `existing-work-stopped-run` while that folder is in the branch's diff
-([existing work: entry refusals](#existing-work-entry-refusals)). The click replaces the commit that the owner would
+branch on the core's page. `start` refuses `retroactive-stopped-run` while that folder is in the branch's diff
+([retroactive mode: entry refusals](#retroactive-mode-entry-refusals)). The click replaces the commit that the owner would
 otherwise write by hand.
 
 - `params` holds only `run`, a run id. Any other field refuses `bad-request`, so the agent cannot name a path.
@@ -11740,7 +11740,7 @@ each step on one line.
   ],
   "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}],
   "slowSettings": [{"key": "planReview.diagram", "level": "most"}],
-  "existingWork": {"commits": 3, "intent": "pull-request", "owner": "pr-approvers"},
+  "retroactive": {"commits": 3, "intent": "pull-request", "owner": "pr-approvers"},
   "scope": {"changed": 5, "unplanned": 1, "unplannedPaths": ["Cargo.toml"]},
   "findings": [
     {"step":"review","rounds":2,"revertedFixes":1,"reviewers":[{"id":"correctness","raised":2,"confirmed":1,"dismissed":1,"disputed":1}]}
@@ -11757,7 +11757,7 @@ each step on one line.
 | `usageStatus` | It is `recorded` |
 | `reapprovals` | It is empty |
 | `slowSettings` | No setting that can add time is on for the run |
-| `existingWork` | The run is not a run for existing work |
+| `retroactive` | The run is not a retroactive run |
 | `scope` | No file changed, or the core cannot read the run base or the ticket |
 | `unplanned` and `unplannedPaths` of `scope` | Every changed file is planned |
 | `findings` | The run has no saved state of `review` or `second-opinion` |
@@ -11820,8 +11820,8 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   artifacts"), each when its level is not `off`. Before it takes the section, the finishing `done` logs one
   `slow-settings` line with the levels of the run. The section reads the last such line. The description block names
   them under the table, with the meter of each level.
-- `existingWork` marks a run for existing work (§7.2, "Existing work"). Teams also call it a retroactive move. It
-  holds `commits`, the ticket's `existingWork.commitCount`, `intent`, the intent source, and `owner`, the owner kind.
+- `retroactive` marks a retroactive run (§7.2, "Retroactive mode"). It
+  holds `commits`, the ticket's `retroactive.commitCount`, `intent`, the intent source, and `owner`, the owner kind.
   A field that run state does not hold yet is left out.
 - `scope` compares the changed files with the planned scope at the first finish. `changed` counts the files that
   changed from the run base to `HEAD`. A file is unplanned when it is outside the ticket's `scope` and outside the run's
@@ -11843,7 +11843,7 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   - `steps` lists the round's steps of P1 to P5, from the log lines after the round's line up to the next round's line.
     Each step has the fields of a step of `steps` without `usage`. The usage of a round is not split from the run's
     usage.
-- The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `existingWork`, `findings` and
+- The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `retroactive`, `findings` and
   `feedbackRounds`. `feedback_round_reopens_a_certified_run_and_passes_gate` in
   [run_passes_gate.rs](../crates/adlc-core/tests/it/run_passes_gate.rs) pins a round's entry and the kept first section.
 
@@ -12007,7 +12007,7 @@ The core never commits for the owner. The agent never moves, deletes or reverts 
 The `minimal` path:
 
 - A normal `minimal` run needs a new committed change after its starting HEAD.
-- A run for existing work measures from the merge-base. It never takes the `minimal` path.
+- A retroactive run measures from the merge-base. It never takes the `minimal` path.
 - In `minimal`, `next` names uncommitted changes. It tells the agent to commit them from the repository root with
   `git add <paths>` and `git commit -m "<message>"`, or to remove them. Then the agent calls `done`.
 
@@ -12199,7 +12199,7 @@ chat before the run. The request stays the owner's own words; the context never 
   scrub (§9.4). Then a context over 16 KiB refuses `bad-request`, and no run starts.
 - The core writes the context to `context.md` beside `request.txt`. A first line marks the file as written by the
   agent, not by the owner. The file is not in the working tree.
-- An existing-work question that `start` asks keeps the context, so the resumed `start` uses it.
+- An retroactive question that `start` asks keeps the context, so the resumed `start` uses it.
 
 Who reads it:
 
@@ -12226,11 +12226,11 @@ holds the chat that agreed the plan, so the core never asks the owner what to bu
 - The refusal tells the agent to call `start` again with the same request and a context written from the chat. The
   agent does not ask the owner again.
 - Only when the chat agreed nothing does the agent ask the owner what to change, and pass their words as the request.
-- Eval runs and runs that select existing work do not refuse.
+- Eval runs and runs that select retroactive mode do not refuse.
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
-#### Existing work: selecting it
+#### Retroactive mode: selecting it
 
 After a successful entry decision, `start` checks whether merging the branch into origin's latest default tip
 changes any file (§9.3, "A stale default branch at `start`"). If the merge succeeds and changes no file, the branch
@@ -12240,18 +12240,18 @@ when the request is a pull request link selected there.
 A whole-request pull request link for origin follows the pull request table in §7.1 ("New work in a worktree")
 before the relation check. In eval mode, every matching link refuses before the cases below.
 
-| Pull request and branch | Existing-work selection |
+| Pull request and branch | Retroactive selection |
 |---|---|
-| Open; on its origin branch at the checked head | Select existing work. The link is about these commits; do not ask the relation question. |
+| Open; on its origin branch at the checked head | Select retroactive mode. The link is about these commits; do not ask the relation question. |
 | Open; on another branch | Select the pull request's branch, not this branch or new work. Check its head before starting. |
 | Selected branch or head changed | Do not start. Check the branch and pull request head, then retry. |
 | Fork or merged | Refuse. The merged refusal names the merge timestamp and asks for a new request. |
 | Closed without a merge, or unreadable | Ask the owner for a decision before starting. In eval mode, refuse instead. |
 
-On other branches, an absent, null, empty or whitespace-only `request` selects existing work. For other non-blank text
+On other branches, an absent, null, empty or whitespace-only `request` selects retroactive mode. For other non-blank text
 and a successful entry decision, the core checks whether the request is about those commits.
 
-- **Related:** Select existing work. The owner's words are the intent. The five-word rule (see intent below) does not
+- **Related:** Select retroactive mode. The owner's words are the intent. The five-word rule (see intent below) does not
   apply, and there is no later intent question. The owner read still happens on the first `done` of `plan`. The planner
   may plan extra work that the request asks for (§4).
 - **Unrelated:** Refuse without creating a run. Tell the agent to move to a new worktree from origin's default branch
@@ -12289,11 +12289,11 @@ still applies. Calls admitted before the question or parent link was saved are n
 A selected pull request link does not fall back to a normal run. For other requests, `start <request>` falls back to
 a normal run for any of these entry results:
 
-- An unborn HEAD, no commits ahead, no patch outside exempt run data, or only setup changes (`no-existing-work`).
-- A ticket already in the diff without a matching stopped run (`existing-work-has-ticket`).
-- No local origin HEAD, or no merge-base (`existing-work-no-base`).
-- Several merge-bases (`existing-work-many-bases`).
-- Origin's default branch (`existing-work-on-default-branch`) when `start` stays in place, for example with
+- An unborn HEAD, no commits ahead, no patch outside exempt run data, or only setup changes (`no-retroactive`).
+- A ticket already in the diff without a matching stopped run (`retroactive-has-ticket`).
+- No local origin HEAD, or no merge-base (`retroactive-no-base`).
+- Several merge-bases (`retroactive-many-bases`).
+- Origin's default branch (`retroactive-on-default-branch`) when `start` stays in place, for example with
   `worktree.mode` set to `off` or `ask`, or after a failed move.
 
 These do not fall back:
@@ -12309,7 +12309,7 @@ Setup changes are what `init` writes (§7.1):
   value;
 - run-document lines in the root `.gitignore`.
 
-When the net diff from the merge-base holds only setup changes, the branch has no existing work. Any other change keeps
+When the net diff from the merge-base holds only setup changes, the branch has no unchecked commits. Any other change keeps
 every commit ahead in the run, setup commits included. A normal run measures from its starting HEAD, so it does not
 review earlier setup commits.
 
@@ -12328,7 +12328,7 @@ The entry decision reads local Git only. Outside eval mode, the core reads a mat
 before that decision (§7.1, "New work in a worktree"). The request-to-commit check can use the judge. Normal signal
 judgments and ref publication still apply.
 
-#### Existing work: entry refusals
+#### Retroactive mode: entry refusals
 
 Before it creates a run folder, the core checks these entry refusals, in this order:
 
@@ -12338,47 +12338,47 @@ Before it creates a run folder, the core checks these entry refusals, in this or
 | `run-open` | This branch has an open run | Call `next`, unless a different request from outside the run requires owner confirmation (§8) |
 | `run-documents-ignored` | Git ignores `.adlc/changes/`, and the root ignore file cannot safely fix it | See below |
 | `uncommitted-changes` | Dirty tree | Ask the owner how to handle each change as above |
-| `no-existing-work` | Unborn HEAD: this branch has no commits | See below |
-| `existing-work-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
-| `existing-work-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
-| `existing-work-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
-| `no-existing-work` | No commits ahead, or no patch id outside exempt run data | See below |
-| `no-existing-work` | The commits ahead hold only setup changes | See below |
-| `existing-work-on-default-branch` | Commits with a patch are ahead on origin's default branch | See below |
-| `existing-work-stopped-run` | The diff adds or modifies a ticket whose local run is stopped | See below |
-| `existing-work-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | See below |
+| `no-retroactive` | Unborn HEAD: this branch has no commits | See below |
+| `retroactive-no-base` | No local `refs/remotes/origin/HEAD` | Run `git remote set-head origin --auto` |
+| `retroactive-no-base` | No merge-base with origin's default branch | Run `git fetch --unshallow origin` |
+| `retroactive-many-bases` | More than one merge-base | Merge or rebase onto the default branch |
+| `no-retroactive` | No commits ahead, or no patch id outside exempt run data | See below |
+| `no-retroactive` | The commits ahead hold only setup changes | See below |
+| `retroactive-on-default-branch` | Commits with a patch are ahead on origin's default branch | See below |
+| `retroactive-stopped-run` | The diff adds or modifies a ticket whose local run is stopped | See below |
+| `retroactive-has-ticket` | The diff holds `.adlc/changes/…/ticket.json` already | See below |
 
 The next actions marked "See below" are:
 
 - `run-documents-ignored`: repair the named ignore rule, commit it if it is in the repository, then call `start`.
-- `no-existing-work`, in all three cases: commit a change, or start with a request for new work.
-- `existing-work-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
+- `no-retroactive`, in all three cases: commit a change, or start with a request for new work.
+- `retroactive-on-default-branch`: "Move them to a branch with `git switch -c <name>`, then call start again."
   `<name>` is the [worktree name](#new-work-in-a-worktree) of the newest commit's subject, such as `abc-12-export-rows`.
   It stays `<name>` when the subject gives none. The core never creates the branch.
-- `existing-work-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
+- `retroactive-stopped-run`: ask the owner to remove that run folder. The next action names `confirm` kind
   `remove-stopped-run` with the run id ([stopped-run folders from chat](#stopped-run-folders-from-chat)). Without
   the page, it names the commit by hand:
   `git rm -r -- <folder>`, then `git commit -m "chore: remove stopped run <run>" -- <folder>`. Then call `start`
   again to check every commit since the merge-base.
-- `existing-work-has-ticket`: resume that run, or remove its folder in a commit.
+- `retroactive-has-ticket`: resume that run, or remove its folder in a commit.
 
-The `existing-work-stopped-run` refusal applies with or without a request. The stopped run may have no certificate or
+The `retroactive-stopped-run` refusal applies with or without a request. The stopped run may have no certificate or
 minimal closing statement. Its next action then also explains that a check that requires a certificate fails until a
 run on the branch is certified.
 
-The `existing-work-on-default-branch` refusal says: "These commits are on `<branch>`, origin's default branch, so a
+The `retroactive-on-default-branch` refusal says: "These commits are on `<branch>`, origin's default branch, so a
 run cannot publish them."
 
 - The local symbolic `refs/remotes/origin/HEAD` identifies that branch.
 - The certificate does not push the default branch (§9.3).
 
-Local read failures refuse `existing-work-read`. The next action names fetching missing history or repairing objects.
+Local read failures refuse `retroactive-read`. The next action names fetching missing history or repairing objects.
 Trusted program lookup failures keep `trusted-git`.
 
-The [entry vectors](../conformance/vectors/existing-work/entry.jsonl) pin the decision.
-The [core scenarios](../crates/adlc-core/tests/it/existing_work.rs) pin its lifecycle.
+The [entry vectors](../conformance/vectors/retroactive/entry.jsonl) pin the decision.
+The [core scenarios](../crates/adlc-core/tests/it/retroactive.rs) pin its lifecycle.
 
-#### Existing work: ignore rule repair
+#### Retroactive mode: ignore rule repair
 
 The run-document check applies to every step table. It uses the owner's ignore rules, unlike §9.2's clean-tree
 exemption.
@@ -12408,7 +12408,7 @@ Other repair rules:
 - After an incomplete repair, a retry requires a clean tree before it clears the worktree-local repair marker. This
   holds for fixed step tables too.
 
-#### Existing work: base and moved work
+#### Retroactive mode: base and moved work
 
 The core records `B`, `H` and the patch id `P` as defined in §3. It saves `B` in `<run dir>/base`.
 
@@ -12420,7 +12420,7 @@ Before `done` and `answer`, the core requires:
 Before plan approval, every intermediate commit after `H` may touch only this run's `ticket.json`, `spec.md` and
 `questions.json`. The exception is the config changes of the test-command question (§6).
 
-A code edit followed by a revert still refuses `existing-work-moved`. After rewriting history or changing the base,
+A code edit followed by a revert still refuses `retroactive-moved`. After rewriting history or changing the base,
 stop the run and start again. Before approval, `rebase` moves the run onto a newer default branch (§7.2, "Move a
 run onto a newer base").
 
@@ -12523,7 +12523,7 @@ commit with the same patch id.
 - It is "recorded by the run, not checked" (§9.3).
 - It never replaces plan approval.
 
-The [owner vectors](../conformance/vectors/existing-work/owner.jsonl) pin these choices.
+The [owner vectors](../conformance/vectors/retroactive/owner.jsonl) pin these choices.
 
 #### Intent
 
@@ -12578,7 +12578,7 @@ Planner briefs follow these rules:
 - The brief stays at most 450 words.
 - The planner may write only plan files.
 
-The [intent vectors](../conformance/vectors/existing-work/intent.jsonl) pin the heuristic.
+The [intent vectors](../conformance/vectors/retroactive/intent.jsonl) pin the heuristic.
 
 #### Intent question
 
@@ -13069,7 +13069,7 @@ prompt. It is Markdown, in this order:
 
 1. The ticket title, as a heading.
 2. The sections above the spec's `---` line, in spec order: `Intent`, `Done when`, `Behavior choices`,
-   `Out of scope`, and `Known gaps` for existing work. Then `Decisions`, with the answers and without their ids. Each
+   `Out of scope`, and `Known gaps` for a retroactive run. Then `Decisions`, with the answers and without their ids. Each
    section appears only when it holds anything. After a change, only the change shows.
 3. `Not shown here: Appendix, Tests.`
 4. `Test command: \`…\`` when the core asked and the run has a committed answer. The line is outside the approval
@@ -13388,11 +13388,11 @@ Two failures also refuse the owner's answer, because answering is not safe:
 
 - A step-table binding failure (`table-mismatch`). Answering under another step table is not safe. A run that the
   core moves to the binary's step table (§13) has no binding failure.
-- An existing-work failure (`check_existing_work`). Answering under a disagreeing existing-work claim is not safe.
+- An retroactive failure (`check_retroactive`). Answering under a disagreeing retroactive claim is not safe.
 
 Each refusal names one repair step that the owner can take.
 
-- An existing-work failure asks the owner to stop the run with `confirm` `stop`, archive its folder and start a new
+- An retroactive failure asks the owner to stop the run with `confirm` `stop`, archive its folder and start a new
   run.
 - A `table-mismatch` may name a saved table that this binary cannot select. The selectable tables are `builtin`,
   `planning`, `signals-fixture`, `stubs` and `build-steps`.
@@ -13402,7 +13402,7 @@ Each refusal names one repair step that the owner can take.
   that table and the original binary.
 - Not built yet: a stop, archive and restart step for a saved table with a selectable name but different steps.
 
-The owner's `stop` confirmation does not run the binding or existing-work checks. It needs away answers off. Its
+The owner's `stop` confirmation does not run the binding or retroactive checks. It needs away answers off. Its
 `confirmation-away` refusal says so.
 
 #### Rules for `done`: a running planner or builder
@@ -13720,7 +13720,7 @@ Who commits:
 - The core commits the test command, when it asked the owner for it.
 - The core commits a safe start ignore repair.
 
-The approval digest covers the spec's covered sections, the decision answers, the `tests` field and the `existingWork`
+The approval digest covers the spec's covered sections, the decision answers, the `tests` field and the `retroactive`
 binding in §4. It does not cover HEAD or ordinary run fields. So the planning commit does not void approval.
 
 #### Rules for `done`: dirty working tree
@@ -14186,7 +14186,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
 | `tour` | Not dispatched. The main agent writes the tour at `pull-request` | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
-| `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, existing-work relation, and chat approval |
+| `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, retroactive relation, and chat approval |
 | `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
 | `advisor` | Not built yet. Direct call | frontier | A provider, or the harness | Advice to the main agent; see below |
 
@@ -14282,7 +14282,7 @@ The core records each switch in `log.jsonl` as a scrubbed `model-fallback` event
 
 #### The judge
 
-The judge for signals at `start` and `done`, for the existing-work relation, and for chat approval runs only as a
+The judge for signals at `start` and `done`, for the retroactive relation, and for chat approval runs only as a
 harness subagent (§5, "The judge through the harness", and §7.1, "Other typed answers go to the judge"). It reads only
 its packet and returns its typed answer, which the core checks. It uses no provider route or System One endpoint.
 
@@ -14550,7 +14550,7 @@ The core never records raw credentials.
 - Each simulated answer uses the shared owner-answer path with `by: eval`. Approval uses the engine-only approval
   path. The ticket keeps that provenance.
 - No eval reply leaves a question waiting for the owner.
-- This includes a scripted answer to the existing-work intent question. Its decision stays `by: eval`. A scripted
+- This includes a scripted answer to the retroactive intent question. Its decision stays `by: eval`. A scripted
   `stop` records an eval stop, not an owner's stop.
 
 #### Replies after settlement
@@ -14698,7 +14698,7 @@ may describe the operation that just ended.
   is the text of `/adlc-next-update` ("The chat command"). It has no `request`, and it leaves the session's saved
   text as it is. Any other `name` refuses `bad-request`.
 - With empty or whitespace-only arguments, the text depends on the branch. When the branch has no run and qualifies
-  as existing work (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
+  for retroactive mode (§7.1), the text tells the agent to call `start` with no request. Otherwise it tells the agent to
   call `next` to resume.
 - A `command` reply includes `request` only when its arguments start a run here, or when it asks the owner where the
   request runs (§7.1, "The question"). It leaves `request` out for empty or
@@ -18995,12 +18995,12 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 - The statement records a selected `test-scope` entry and notice by the same rule as `test-first`, except for
   `config-only-no-test`, where no test command ran.
 
-`base-proof` and `certificate` statements also carry matching `existing-work` evidence. It is the ticket's
-`existingWork` object plus `schema: "adlc.existing-work/1"`, scrubbed through the evidence writer. In a run for
-existing work, every checked statement carries the `existing-work` signal.
+`base-proof` and `certificate` statements also carry matching `retroactive` evidence. It is the ticket's
+`retroactive` object plus `schema: "adlc.retroactive/1"`, scrubbed through the evidence writer. In a retroactive
+run, every checked statement carries the `retroactive` signal.
 
 The [statement vectors](../conformance/vectors/evidence/statements.jsonl) pin `statements.base-proof` and
-`statements.existing-work-certificate`.
+`statements.retroactive-certificate`.
 
 `test-first` can prove the tests against the run's starting HEAD after `minimal`. Then its passing statement carries
 the same `base-proof` evidence:
@@ -19107,7 +19107,7 @@ the same rules as the statement check below.
 - The core takes no snapshot.
 - `minimal` requires a new committed change after the starting HEAD. So committing pre-start work before retrying
   `start` cannot satisfy `minimal`.
-- A run for existing work measures from the merge-base and never takes the `minimal` path.
+- A retroactive run measures from the merge-base and never takes the `minimal` path.
 - Work brought back after start still counts as the run's change, for example by a stash pop or cherry-pick. The core
   cannot tell it apart.
 - Run files left untracked by a stopped run count as changes, for example under `.adlc/changes/<run>/`. Commit or
@@ -19439,8 +19439,8 @@ records.
   `approval-schema` existed has `approved-plan` and `approved-checks`. Both older shapes stay valid. Any other evidence
   shape is not a plan approval of the current text.
 - The approval's `signals` field records the run's signals at approval. These are the signals that the approval
-  covers. An existing-work approval always records `existing-work`.
-- An older approval records only `existing-work`, or no signal. So it covers no `trust-root-change` or
+  covers. An retroactive approval always records `retroactive`.
+- An older approval records only `retroactive`, or no signal. So it covers no `trust-root-change` or
   `sensitive-code` signal (§10, "Signals after approval").
 
 A `not-run-waiver` carries `Adlc-Actor: person` and `Adlc-Approval-Source: terminal`. The owner's signer signs it, as
@@ -19467,14 +19467,14 @@ A policy approval (§6) carries `Adlc-Actor: policy`, then `Adlc-Approver: rules
 `Adlc-Signer`. It has no approval source. The run's signer signs it.
 
 - `rules`: the rules settled every gate. `model`: the model approver approved after the rules, because the run's
-  grant opened a gate (§7.2, "The model approver"). `github`: the reviewers' approval of the head of existing work on
-  GitHub settled `planApproval.existing-work` (§6, "`plan-approval`: GitHub approval of existing work").
+  grant opened a gate (§7.2, "The model approver"). `github`: the reviewers' approval of the head of a retroactive run on
+  GitHub settled `planApproval.retroactive` (§6, "`plan-approval`: GitHub approval of a retroactive run").
 - A missing, unknown or repeated `Adlc-Approver` names no approver.
 - The core writes `policy` only for a decision of the human gate policy. It never writes `person` for one.
 - A policy approval is evidence only (`approval-by-policy`), unless the verifier allows it. The gate allows it only
   when the base policy lets the rules settle every plan-approval gate of the change, or the run's valid grant opens
   it (§10, "Human gate decisions"). The gate allows a `github` approval only when the host confirms it (§10, "GitHub
-  approval of existing work").
+  approval of a retroactive run").
   `verify --chain` and the core's own summary apply the same rule to the run's base config and its policy file.
 
 An express approval (§6) carries `Adlc-Actor: express` and no approval source. The run's signer signs it.
@@ -19485,7 +19485,7 @@ An express approval (§6) carries `Adlc-Actor: express` and no approval source. 
 - `verify --chain` and the core's own summary read that key from the config at the run's base commit. They never read
   it from the working tree.
 
-An existing-work owner record is a snapshot that the run recorded. It is not host verification of approvers.
+An retroactive owner record is a snapshot that the run recorded. It is not host verification of approvers.
 
 - It claims a GitHub read of approving reviews of `H` at `readAt`. It does not claim authorship, code reading or
   current approval.
@@ -19609,7 +19609,7 @@ publication probe's pins. It skips the remote read for an SSH fetch or push URL.
 
 If the clone does not hold that commit, the check fetches it with `--no-write-fetch-head` and an empty `--refmap=`.
 The read and fetch share a 20 s limit and move no refs. When origin cannot supply the commit, the check uses the
-local tip without adding a notice. If the clone has a custom merge driver, the core keeps the existing-work path.
+local tip without adding a notice. If the clone has a custom merge driver, the core keeps the retroactive path.
 
 - The probe's `ls-remote` also reads origin's branch for that local ref, for example `refs/heads/main`. `start` makes
   no other network read for the stale-base check.
@@ -20215,7 +20215,7 @@ The gate checks each decision of the human gate policy (§12) against the effect
   `by: policy`. The record must list the approval and each such decision.
 - Each decision in the record must have the approver `rules`, `model` or `github`. A `rules` decision needs a gate
   whose value is `policy`. A decision of a `grant` gate must name the run's valid grant, and the grant must name the
-  gate. A `github` decision must be `approve` on `planApproval.existing-work` for an `approval-` question, and the
+  gate. A `github` decision must be `approve` on `planApproval.retroactive` for an `approval-` question, and the
   host must confirm the GitHub approval.
 - The approver `model` counts only for a `grant` gate that the run's valid grant opens. It never counts for a gate
   that the rules settle alone.
@@ -20252,18 +20252,18 @@ the grant: ``Decided by the human gate policy (`model`, grant `<id>`): …``. A 
 ``. Reason: `<reason>` `` to its line. When the policy decided after the plan in a change with
 `trust-root-change`, the comment adds: "This change touches a trust root. The base's `trustRoot` human gate and the
 run's grant let the policy decide after the plan." With a `github` decision, the comment adds: "GitHub reviewers
-approved the code of this existing work. No person approved the spec."
+approved the code of this retroactive run. No person approved the spec."
 
-#### GitHub approval of existing work
+#### GitHub approval of a retroactive run
 
-A plan approval with `Adlc-Approver: github` (§6, "`plan-approval`: GitHub approval of existing work") counts only
+A plan approval with `Adlc-Approver: github` (§6, "`plan-approval`: GitHub approval of a retroactive run") counts only
 when all of these hold:
 
 - The run is not an eval run.
-- `planApproval.existing-work` is the only plan-approval gate of the gate's signals.
+- `planApproval.retroactive` is the only plan-approval gate of the gate's signals.
 - The effective table of the trusted base allows the GitHub approval for the changed paths (§12, "GitHub approval of
-  existing work").
-- The ticket's `existingWork.owner` has the kind `pr-approvers`, and its `pullRequest.number` is the pull request
+  a retroactive run").
+- The ticket's `retroactive.owner` has the kind `pr-approvers`, and its `pullRequest.number` is the pull request
   that the gate checks.
 - The host reports the pull request's reviews. The gate reads each person's latest `APPROVED`,
   `CHANGES_REQUESTED` or `DISMISSED` review. It skips bots and the pull request's author.
@@ -20274,11 +20274,11 @@ when all of these hold:
 Any doubt fails closed. The finding names the reason and ends with "a person must approve the plan in a new run":
 
 ```text
-GitHub reviewers approved the plan of existing work, but the host did not report the reviews (<message>); a person must approve the plan in a new run.
+GitHub reviewers approved the plan of a retroactive run, but the host did not report the reviews (<message>); a person must approve the plan in a new run.
 ```
 
 The check is in [`github_approval.rs`](../crates/adlc-gate/src/github_approval.rs). The
-[existing-work gate tests](../crates/adlc-gate/tests/it/existing_work.rs) cover a confirmed approval, a host without
+[retroactive gate tests](../crates/adlc-gate/tests/it/retroactive.rs) cover a confirmed approval, a host without
 reviews, a later request for changes, a dismissed approval, an approval of another patch and a base that keeps the
 gate with a person.
 
@@ -20726,7 +20726,7 @@ The pinning tests are `a_test_edit_after_test_first_passes_and_the_comment_names
 
 A `base-move` statement (§9.2, "Kinds of statement") is a boundary in the chain. Every check reads only the statements
 after the last one: the latest statement of each step, the required steps, the waivers and the tests of test-first. A
-statement before the boundary is no evidence for the moved change. An existing-work run with a `base-move` statement
+statement before the boundary is no evidence for the moved change. A retroactive run with a `base-move` statement
 is a finding.
 
 The gate also checks the move record that the statement's `base-move` evidence entry holds. It reads the bytes from the
@@ -20769,17 +20769,17 @@ are in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) and
 - `test_after_build_fails_verify_when_build_follows_mutation`
 - `mutation_added_tests_finish_without_rebuilding_and_pass_verify`
 
-#### Existing work
+#### Retroactive mode
 
-A pull request written outside the tool starts a run for existing work with `/adlc-next` on its branch. That run gets a
+A pull request written outside the tool starts a retroactive run with `/adlc-next` on its branch. That run gets a
 plan, owner approval, base proof and the normal checks its signals require. It does not get only the steps missing
 from an earlier process.
 
 The gate re-derives the merge-base, diff, signals and patch id from its trusted view. Either of these requires
 `base-proof`, a plan approval by the owner or by GitHub reviewers (§6), and `review` with `spec-diff`:
 
-- a ticket `existingWork` object.
-- `existing-work` in the ticket or in any statement.
+- a ticket `retroactive` object.
+- `retroactive` in the ticket or in any statement.
 
 Any `test-first` statement in that chain is a finding.
 
@@ -20798,12 +20798,12 @@ Rebase rules:
 
 `Known gaps` rules, at plan-approval verification:
 
-- A `Known gaps` section without `existing-work` is a finding.
-- A ticket with `existingWork.intent.source: "request"` requires a nonblank section. `None.` is valid.
-- Other existing-work chains may omit it, for compatibility with older runs.
-- Planning requires it for every new existing-work run (§4).
+- A `Known gaps` section without `retroactive` is a finding.
+- A ticket with `retroactive.intent.source: "request"` requires a nonblank section. `None.` is valid.
+- Other retroactive chains may omit it, for compatibility with older runs.
+- Planning requires it for every new retroactive run (§4).
 
-Only a successful check includes the existing-work summary, in text and in JSON `existingWork`.
+Only a successful check includes the retroactive summary, in text and in JSON `retroactive`.
 
 - The gate derives the commit list and count from history, not from the ticket's display list.
 - It shows up to 20 commits, then `+N more`.
@@ -20812,7 +20812,7 @@ Only a successful check includes the existing-work summary, in text and in JSON 
 The status comment includes:
 
 ```text
-Existing work: <N> commits on base <12-character base>, up to <12-character head>.
+Retroactive run: <N> commits on base <12-character base>, up to <12-character head>.
 - <7-character sha> `<subject>`
 Owner: approved on GitHub by `<login>` at <recorded head>, pull request #<N> (recorded by the run, not checked).
 Intent: from the pull request description.
@@ -20825,7 +20825,7 @@ Tests were not written first. The core proved them against the base (base-proof)
 - For `config-only-no-test`, the tests line says the owner approved no new test and no base test proof was made.
 - For other proofs, the tests line is fixed, even for a `no-tests-required` proof. That evidence makes no test claim.
 
-[Gate scenarios](../crates/adlc-gate/tests/it/existing_work.rs) pin the derived report and rebase checks.
+[Gate scenarios](../crates/adlc-gate/tests/it/retroactive.rs) pin the derived report and rebase checks.
 #### Broad tests in CI at the gate
 
 A run whose broad tests CI runs records `broad-tests` evidence (§9, "Broad tests evidence"). The gate then requires
@@ -23598,7 +23598,7 @@ The human gates, in the order of the table, with the value of each level preset:
 | `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
 | `handover` | A handover to a person | `person` | `policy` | `policy` |
 | `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
-| `planApproval.existing-work` | Plan approval for `existing-work` | `person` | `person` | `grant` |
+| `planApproval.retroactive` | Plan approval for `retroactive` | `person` | `person` | `grant` |
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
 | `waiverNotBuilt` | A waiver of a step that this version lacks | `person` | `person` | `grant` |
 | `planApproval.trust-root-change` | Plan approval for `trust-root-change` | `person` | `person` | `person` |
@@ -23651,18 +23651,18 @@ effective table of the run's base only: `.adlc/config.json` and the policy file 
 decisions. The organisation policy's own `floorPaths` keep decisions after the plan with a person (§7.2). Not built
 yet: they do not raise `gate-policy-change`. `doctor` and `settings` show the table (§7.1).
 
-#### GitHub approval of existing work
+#### GitHub approval of a retroactive run
 
-The reviewers' approval of the head of existing work on GitHub can settle `planApproval.existing-work` (§6,
-"`plan-approval`: GitHub approval of existing work"). This needs no `humanGates` section, and no value of the gate
+The reviewers' approval of the head of a retroactive run on GitHub can settle `planApproval.retroactive` (§6,
+"`plan-approval`: GitHub approval of a retroactive run"). This needs no `humanGates` section, and no value of the gate
 opens it. It is on unless one of these holds in the effective table of the run's base:
 
-- A file names `planApproval.existing-work` with the value `person`.
+- A file names `planApproval.retroactive` with the value `person`.
 - `max` keeps the gate at `person`: `strict` or `standard` in either file.
 - A `paths` entry with the gate `person` matches a changed path.
 
 A level preset that leaves the gate at `person` does not turn it off. So a repository turns it off with
-`{"humanGates": {"gates": {"planApproval.existing-work": "person"}}}`. The rule is `github_approval` in
+`{"humanGates": {"gates": {"planApproval.retroactive": "person"}}}`. The rule is `github_approval` in
 [`gates.rs`](../crates/adlc-signals/src/gates.rs). The `gates.github-approval-*` vectors in
 [`gates.jsonl`](../conformance/vectors/signals/gates.jsonl) pin each case.
 
@@ -24542,20 +24542,20 @@ The log records these answer events:
 - `owner-model` answers also record `cause`. `cause` is null on success.
 - A fallback stop names the cause in `stopped.reason`.
 
-#### Existing work
+#### Retroactive mode
 
-For an existing-work run, `state.json` stores `existingWork`.
+For a retroactive run, `state.json` stores `retroactive`.
 
-- Before the first `done` of `plan`, `existingWork` holds only the local binding and the commit list. That `done`
+- Before the first `done` of `plan`, `retroactive` holds only the local binding and the commit list. That `done`
   adds the owner and the intent.
-- State also keeps the starting `tree`. The core does not copy `tree` to the ticket or to existing-work evidence.
+- State also keeps the starting `tree`. The core does not copy `tree` to the ticket or to retroactive evidence.
 - `intent.txt` holds the capped, quoted source text (§7.2).
 - `base-proof.json` holds structured proof evidence, not output.
 
 Before it returns a packet, the core refuses with `signals-state` when:
 
-- `state.json` and the saved signals disagree on existing work.
-- The checked chain claims existing work, but state does not.
+- `state.json` and the saved signals disagree on retroactive mode.
+- The checked chain claims retroactive mode, but state does not.
 
 A new run does not need statements yet. Full `done` checks also verify the signal digests and the base.
 
@@ -24916,7 +24916,7 @@ The core only writes these records. Grouping and reporting happen outside the co
 |---|---|
 | Signals, path rules, secret scrub, statement checks | Rule vectors |
 | Steps, refusals, `done` rules, resume | Lifecycle scenarios with a scripted stand-in for the model |
-| Existing work | `existing-work/` rule vectors, plus core, pack and gate scenarios |
+| Retroactive mode | `retroactive/` rule vectors, plus core, pack and gate scenarios |
 | Packs | Language-pack test repositories |
 | Lint rules | Rule vectors |
 | Adapter | Adapter conformance, with one scripted run per harness |

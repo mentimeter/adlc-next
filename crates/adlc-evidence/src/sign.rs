@@ -90,15 +90,15 @@ impl ApprovalSource {
 }
 
 /// Who decided for a `policy` actor (contract §9.3): the rules, the model approver after
-/// them, or the reviewers who approved existing work on GitHub.
+/// them, or the reviewers who approved the head of a retroactive run on GitHub.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Approver {
     /// The rules of the human gate policy.
     Rules,
     /// The model approver, after the rules, for a gate that a person's grant opens.
     Model,
-    /// The reviewers' approval of the head of existing work on GitHub. It settles only
-    /// the plan approval of existing work, and the gate checks it against the host.
+    /// The reviewers' approval of the head of a retroactive run on GitHub. It settles only
+    /// the plan approval of a retroactive run, and the gate checks it against the host.
     Github,
 }
 

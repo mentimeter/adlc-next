@@ -117,7 +117,7 @@ macro_rules! existing_request_build {
         " Read .adlc/changes/{folder}/spec.md and write the code for the Done-when lines the commits do not do yet, until the test command and every Check N pass. Commit only the files you changed, with `git add -- <paths>` and then `git commit -m \"<message>\" -- <paths>`, each run alone from the repository root. Commit the change, then call done."
     };
 }
-/// An existing-work run has no `test-first`, so its build brief names the premortem cover
+/// A retroactive run has no `test-first`, so its build brief names the premortem cover
 /// record when the run has items (contract 6, "The premortem cover record").
 macro_rules! existing_cover {
     () => {
@@ -134,7 +134,7 @@ const EXISTING_REQUEST_COVER_BUILD_BRIEF: &str = concat!(
     existing_request_build!()
 );
 
-/// The build brief of an existing-work run. `request` is true when the intent came from the
+/// The build brief of a retroactive run. `request` is true when the intent came from the
 /// request; `cover` is true when the run accepted premortem items.
 pub(crate) fn existing_build_brief(request: bool, cover: bool) -> &'static str {
     match (request, cover) {
@@ -209,7 +209,7 @@ pub(crate) fn builder_packet(
     step: &str,
     joined: bool,
     builder_step: Option<&str>,
-    existing_work: bool,
+    retroactive: bool,
     test_at_start: bool,
     request: &str,
 ) -> String {
@@ -219,7 +219,7 @@ pub(crate) fn builder_packet(
     let brief = match step {
         "test-first" => test_first_brief(joined, test_at_start),
         "build" => {
-            if existing_work {
+            if retroactive {
                 existing_build_brief(false, crate::premortem_step::has_items(ctx.state_dir))
             } else {
                 build_brief(ctx)
@@ -408,13 +408,13 @@ pub const NO_TEST_APPROVED_INSTRUCTION: &str = "The approved plan says that no n
 
 /// The reason of a `- No new test:` line in the approved `## Behavior choices`, when a person
 /// signed the latest plan approval and it covers the current plan (contract §6, "No new test").
-/// Existing work has its own config-only rule.
+/// A retroactive run has its own config-only rule.
 pub(crate) fn approved_no_test(ctx: &CheckCtx) -> Option<String> {
     if ctx.eval.is_some() {
         return None;
     }
     let state = crate::state::load_from_dir(ctx.state_dir, ctx.run).ok()?;
-    if state.eval || state.existing_work.is_some() {
+    if state.eval || state.retroactive.is_some() {
         return None;
     }
     let plan = crate::planning::checked_plan(ctx.top, ctx.run).ok()?;
@@ -486,9 +486,9 @@ fn save_base_proof(
 pub(crate) fn base_proof_step() -> Step {
     Step {
         id: "base-proof",
-        instruction: "The core checks the committed existing work. When test proof is needed, it runs the base commit alone and with the branch's tests. Call done.",
+        instruction: "The core checks the unchecked commits. When test proof is needed, it runs the base commit alone and with the branch's tests. Call done.",
         may_write: steps::may_write_test_first(),
-        why: "Existing work is checked against its merge-base, without claiming tests were written first.",
+        why: "Retroactive mode is checked against its merge-base, without claiming tests were written first.",
         check: base_proof,
         dispatch: None,
     }
@@ -839,7 +839,7 @@ fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) 
                 };
             }
         };
-        pack.existing_work = ticket.get("existingWork").map(|work| steps::ExistingWork {
+        pack.retroactive = ticket.get("retroactive").map(|work| steps::Retroactive {
             head: work["head"].as_str().unwrap_or_default().into(),
             intent_source: work["intent"]["source"].as_str().unwrap_or_default().into(),
         });
@@ -913,7 +913,7 @@ pub(crate) fn pack_context<'a>(ctx: &CheckCtx<'a>) -> Ctx<'a> {
         frozen_at: None,
         frozen_base: None,
         built_tree: None,
-        existing_work: None,
+        retroactive: None,
     }
 }
 /// Static checks rerun build's tests only when the build tree has moved.
@@ -956,10 +956,10 @@ fn frozen_config_proof(ctx: &CheckCtx, pack: &Ctx) -> Result<bool, Outcome> {
             .find(|e| e.name == "base-proof")
         else {
             // Fixed lifecycle fixtures do not record structured evidence. An
-            // existing-work run must independently verify its frozen proof.
+            // retroactive run must independently verify its frozen proof.
             let state =
                 crate::state::load_from_dir(ctx.state_dir, ctx.run).map_err(|_| failure())?;
-            return if state.existing_work.is_some() {
+            return if state.retroactive.is_some() {
                 legacy_frozen_proof(ctx, pack).map(|()| false)
             } else {
                 Ok(false)
@@ -1013,7 +1013,7 @@ fn legacy_frozen_proof(ctx: &CheckCtx, pack: &Ctx) -> Result<(), Outcome> {
         next: "Restore the original evidence ref and run state, then call done.".into(),
     };
     let state = crate::state::load_from_dir(ctx.state_dir, ctx.run).map_err(|_| failure())?;
-    if state.existing_work.is_none() || state.signal_base.is_none() {
+    if state.retroactive.is_none() || state.signal_base.is_none() {
         return Err(failure());
     }
     let required =
@@ -1053,7 +1053,7 @@ fn read_git(top: &std::path::Path, args: &[&str]) -> Option<Vec<u8>> {
 fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome> {
     let mut failed = None;
     let work = {
-        let mut checked = || -> Option<steps::ExistingWork> {
+        let mut checked = || -> Option<steps::Retroactive> {
             if ctx.eval.is_some() || !pack.tests_required {
                 return None;
             }
@@ -1078,9 +1078,9 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
             if state.eval {
                 return None;
             }
-            crate::signals::check_existing_work_ticket(ctx.top, ctx.state_dir, &state).ok()?;
+            crate::signals::check_retroactive_ticket(ctx.top, ctx.state_dir, &state).ok()?;
             adlc_packs::test_record::verify_ticket(ctx.top, ctx.folder, ctx.state_dir).ok()?;
-            let work = state.existing_work.as_ref()?;
+            let work = state.retroactive.as_ref()?;
             let base = crate::signals::frozen_base(ctx.top, ctx.run, ctx.state_dir).ok()??;
             if work["base"].as_str()? != base {
                 return None;
@@ -1190,7 +1190,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
             {
                 return None;
             }
-            Some(steps::ExistingWork {
+            Some(steps::Retroactive {
                 head: head.into(),
                 intent_source: work["intent"]["source"].as_str()?.into(),
             })
@@ -1201,7 +1201,7 @@ fn config_only_eligible(ctx: &CheckCtx, pack: &mut Ctx) -> Result<bool, Outcome>
         return Err(error);
     }
     if let Some(work) = work {
-        pack.existing_work = Some(work);
+        pack.retroactive = Some(work);
         Ok(true)
     } else {
         Ok(false)
@@ -1586,7 +1586,7 @@ mod tests {
             (SignalId::TrustRootChange, false),
             (SignalId::OwnershipChange, false),
             (SignalId::UnclearRequest, true),
-            (SignalId::ExistingWork, true),
+            (SignalId::Retroactive, true),
             (SignalId::ExistingTestChange, true),
             (SignalId::OutsideDependency, true),
             (SignalId::DependencyChange, true),

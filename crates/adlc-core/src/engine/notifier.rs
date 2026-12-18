@@ -43,7 +43,7 @@ impl Moment {
                 Self::Approval
             }
         } else if st
-            .existing_work
+            .retroactive
             .as_ref()
             .is_some_and(|work| work["intent"]["source"] == "none")
             && st.questions.iter().any(|q| q.id == "D1")

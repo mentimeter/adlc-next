@@ -76,7 +76,7 @@ impl Scenario {
             frozen_at: None,
             frozen_base: Some(self.base.clone()),
             built_tree: None,
-            existing_work: None,
+            retroactive: None,
         }
     }
     fn change(&self) {
@@ -228,7 +228,7 @@ fn verified_config_only_proof_passes_without_claiming_a_test() {
     let head = support::git(&s.top, &["rev-parse", "HEAD"]);
     let mut ctx = s.ctx();
     ctx.tests_required = true;
-    ctx.existing_work = Some(steps::ExistingWork {
+    ctx.retroactive = Some(steps::Retroactive {
         head: head.clone(),
         intent_source: "commits".into(),
     });
@@ -263,7 +263,7 @@ fn stale_config_flag_cannot_exempt_new_or_mixed_work() {
         let mut ctx = s.ctx();
         ctx.tests_required = true;
         ctx.config_only_no_test = true;
-        ctx.existing_work = Some(steps::ExistingWork {
+        ctx.retroactive = Some(steps::Retroactive {
             head,
             intent_source: "request".into(),
         });
@@ -294,7 +294,7 @@ fn config_only_proof_refuses_new_work_even_after_it_is_reverted() {
         let mut ctx = s.ctx();
         ctx.tests_required = true;
         ctx.config_only_no_test = true;
-        ctx.existing_work = Some(steps::ExistingWork {
+        ctx.retroactive = Some(steps::Retroactive {
             head,
             intent_source: "request".into(),
         });
@@ -339,7 +339,7 @@ fn config_only_proof_checks_reverted_work_on_merged_side_branches() {
     let mut ctx = s.ctx();
     ctx.tests_required = true;
     ctx.config_only_no_test = true;
-    ctx.existing_work = Some(steps::ExistingWork {
+    ctx.retroactive = Some(steps::Retroactive {
         head,
         intent_source: "request".into(),
     });
@@ -402,7 +402,7 @@ fn pre_head_side_branch_allows_metadata_but_not_reverted_source() {
         let mut ctx = s.ctx();
         ctx.tests_required = true;
         ctx.config_only_no_test = true;
-        ctx.existing_work = Some(steps::ExistingWork {
+        ctx.retroactive = Some(steps::Retroactive {
             head,
             intent_source: "commits".into(),
         });
@@ -425,7 +425,7 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
     let mut ctx = s.ctx();
     ctx.tests_required = true;
     ctx.config_only_no_test = true;
-    ctx.existing_work = Some(steps::ExistingWork {
+    ctx.retroactive = Some(steps::Retroactive {
         head,
         intent_source: "commits".into(),
     });
@@ -445,8 +445,7 @@ fn verified_config_only_proof_refuses_symlinked_metadata() {
 
 #[test]
 fn base_proof_vectors_run_in_process() {
-    for line in
-        include_str!("../../../../conformance/vectors/existing-work/base-proof.jsonl").lines()
+    for line in include_str!("../../../../conformance/vectors/retroactive/base-proof.jsonl").lines()
     {
         let v: Value = serde_json::from_str(line).unwrap();
         let run = |v: &Value| RunResult {
@@ -1139,7 +1138,7 @@ fn base_tree_folder_is_private() {
 #[cfg(unix)]
 fn head_context<'a>(s: &'a Scenario, head: &str, source: &str) -> Ctx<'a> {
     let mut ctx = s.ctx();
-    ctx.existing_work = Some(steps::ExistingWork {
+    ctx.retroactive = Some(steps::Retroactive {
         head: head.into(),
         intent_source: source.into(),
     });

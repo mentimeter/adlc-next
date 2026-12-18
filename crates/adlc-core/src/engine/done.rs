@@ -557,7 +557,7 @@ impl Engine {
             st.close = None;
         }
         if open.id == "plan"
-            && crate::existing_work::planning_read::first_done(repo, st, || {
+            && crate::retroactive::planning_read::first_done(repo, st, || {
                 announce(ReplyBudget::Work(HOST_REPLY_LIMIT))
             })?
         {
@@ -1248,7 +1248,7 @@ impl Engine {
                     crate::run_record::refuse_replace_refs(&repo.top)?;
                     // The certified commit carries the run record (contract 7.2).
                     let record_commit = Self::write_run_record(st, repo, &dir)?;
-                    let mut evidence = crate::statements::existing_work_evidence(repo, st)?;
+                    let mut evidence = crate::statements::retroactive_evidence(repo, st)?;
                     evidence.extend(crate::statements::eval_record_evidence(
                         repo,
                         st,

@@ -1076,7 +1076,7 @@ export function undoReports(ctx, ask, titles, events = new Map()) {
     return job;
   };
   const resumes = (action, args) => action === "answer" && typeof args.question === "string" &&
-    args.question.startsWith("existing-work-choice-");
+    args.question.startsWith("retroactive-choice-");
   return { capture, starting, judging, started, before, event, resumes, pending: () => events.size > 0,
     current: sessionID => known.get(sessionID) };
 }

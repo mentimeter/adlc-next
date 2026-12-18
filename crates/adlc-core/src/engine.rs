@@ -149,9 +149,9 @@ pub(crate) enum ReplyBudget {
     Publication(Duration),
 }
 
-fn unrelated_existing_work() -> Refusal {
+fn unrelated_retroactive() -> Refusal {
     Refusal::new(
-        "existing-work-unrelated-request",
+        "retroactive-unrelated-request",
         "The request is for different work from the unchecked commits on this branch.",
         "Move to a new worktree from origin's default branch, then call start with the request there. Leave these commits untouched.",
     )
@@ -173,7 +173,7 @@ fn pending_ancestor(repo: &Repo, session: &str) -> Result<Option<String>, Refusa
         .into_iter()
         .skip(1)
     {
-        if crate::existing_work::pending::exists(repo, &ancestor)? {
+        if crate::retroactive::pending::exists(repo, &ancestor)? {
             return Ok(Some(ancestor));
         }
     }
@@ -184,7 +184,7 @@ fn check_pending_ancestor(repo: &Repo, session: &str, starting: bool) -> Result<
     match pending_ancestor(repo, session) {
         Ok(None) => Ok(()),
         Ok(Some(_)) => Err(Refusal::new(
-            "existing-work-choice-ancestor",
+            "retroactive-choice-ancestor",
             "An ancestor session has a pending question about unchecked commits.",
             "Return to that session and relay the question. Do not resume another run for this request.",
         )),
@@ -204,17 +204,17 @@ fn check_pending_ancestor(repo: &Repo, session: &str, starting: bool) -> Result<
     }
 }
 
-fn pending_existing_work_conflict() -> Refusal {
+fn pending_retroactive_conflict() -> Refusal {
     Refusal::new(
-        "existing-work-choice-run-open",
+        "retroactive-choice-run-open",
         "Another run opened on this branch while the request question was pending.",
         "Do not resume that run for this request. Move to a new worktree from origin's default branch and start there, or ask the owner how to proceed.",
     )
 }
 
-fn stale_existing_work_choice() -> Refusal {
+fn stale_retroactive_choice() -> Refusal {
     Refusal::new(
-        "existing-work-choice-stale",
+        "retroactive-choice-stale",
         "The branch or its unchecked commits changed during the start decision.",
         "Call start again to check the request against the current commits.",
     )
@@ -788,7 +788,7 @@ impl Engine {
             return Err(refusal);
         }
         found.ok_or_else(|| {
-            if let Ok(work) = crate::existing_work::local::gather(repo) {
+            if let Ok(work) = crate::retroactive::local::gather(repo) {
                 let message = format!(
                     "This branch already has {} commits that no run has checked.",
                     work["commitCount"]
@@ -797,8 +797,8 @@ impl Engine {
                     repo,
                     "start",
                     (
-                        crate::existing_work::entry::DIRTY_NEXT,
-                        crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+                        crate::retroactive::entry::DIRTY_NEXT,
+                        crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
                     ),
                 );
                 return match clean {
@@ -1512,7 +1512,7 @@ impl Engine {
             st.test_command_recovery = true;
         }
         st.questions.remove(index);
-        crate::existing_work::planning_read::answer(repo, st, id, text)?;
+        crate::retroactive::planning_read::answer(repo, st, id, text)?;
         st.counted_refusal = None;
         // An owner answer starts a new wait budget.
         st.waits.clear();
@@ -1661,7 +1661,7 @@ impl Engine {
     /// Checks on open and after an answer may ask, but never pass or flail.
     fn probe(&self, st: &mut RunState, repo: &Repo) {
         if st
-            .existing_work
+            .retroactive
             .as_ref()
             .is_some_and(|work| work.get("owner").is_none())
         {
@@ -1742,7 +1742,7 @@ impl Engine {
                         "unknown-step",
                         format!("`{id}` is not a step."),
                         format!(
-                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, existing-work, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore, test-setup-change.",
+                            "Ask about one of: {}, base-proof, behavior-change, sensitive-code, trust-root-change, unclear-request, retroactive, existing-test-change, outside-dependency, dependency-change, wide-change, lint-ignore, test-setup-change.",
                             self.table.ids().join(", ")
                         ),
                     ));
@@ -1936,9 +1936,9 @@ const POLICY_ANSWERED: &str = "The human gate policy answered the planner questi
 /// The `plan-approval` instruction after the human gate policy approved the plan.
 const POLICY_APPROVED: &str = "The human gate policy approved the plan by rules; no person approved it. Do not ask a person and do not dispatch the planner. Call done.";
 
-/// The `plan-approval` instruction after reviewers' approval of existing work on GitHub
+/// The `plan-approval` instruction after reviewers' approval of a retroactive run on GitHub
 /// settled the plan approval.
-const GITHUB_APPROVED: &str = "Reviewers approved the head of this existing work on GitHub, and their approval settled the plan approval; no person approved the spec. Do not ask a person and do not dispatch the planner. Call done.";
+const GITHUB_APPROVED: &str = "Reviewers approved the head of this retroactive run on GitHub, and their approval settled the plan approval; no person approved the spec. Do not ask a person and do not dispatch the planner. Call done.";
 
 /// Whether open planner questions may go to a harness surface that the adapter
 /// reported as `capability` (contract 7.2). Approval and handover questions never

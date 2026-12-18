@@ -136,7 +136,7 @@ fn oid(value: &Value) -> Option<&str> {
 
 fn read_failure() -> Refusal {
     Refusal::new(
-        "existing-work-read",
+        "retroactive-read",
         "Cannot read the changed paths of the committed work.",
         "Check the local Git objects and fetch missing history, then retry.",
     )
@@ -361,7 +361,7 @@ pub(crate) fn classify(
     Ok(
         match harness.reply(
             &packet,
-            "existing-work relation",
+            "retroactive relation",
             "treats the relation as unclear",
         )? {
             JudgeAnswer::Reply(reply) => checked(&reply).unwrap_or(Relation::Unclear),
@@ -476,10 +476,7 @@ mod tests {
             let refusal = classify(&repo, request, &work, Some(&judge(scope, BTreeMap::new())))
                 .expect_err("the first start asks for a dispatch");
             assert_eq!(refusal.code, "judge-dispatch", "{scope}");
-            assert!(
-                refusal.message.contains("existing-work relation"),
-                "{scope}"
-            );
+            assert!(refusal.message.contains("retroactive relation"), "{scope}");
             let brief = refusal.dispatch.as_ref().unwrap()["brief"]
                 .as_str()
                 .unwrap()

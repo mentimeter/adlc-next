@@ -587,7 +587,7 @@ pub fn planner_signals(entries: &serde_json::Value, current: &SignalSet) -> Vec<
             let id = SignalId::parse(entry.get("id")?.as_str()?)?;
             if matches!(
                 id,
-                SignalId::ExistingWork | SignalId::ExistingTestChange | SignalId::GatePolicyChange
+                SignalId::Retroactive | SignalId::ExistingTestChange | SignalId::GatePolicyChange
             ) {
                 return None;
             }

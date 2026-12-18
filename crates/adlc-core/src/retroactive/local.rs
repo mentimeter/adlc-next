@@ -12,7 +12,7 @@ pub fn output(top: &Path, args: &[&str]) -> Result<Output, Refusal> {
 }
 fn error(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
-        "existing-work-read",
+        "retroactive-read",
         format!("Cannot read the committed work: {error}."),
         "Check the local git objects and fetch missing history, then retry.",
     )
@@ -117,7 +117,7 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
         &head,
         Some(adlc_evidence::Change {
             base,
-            run: "existing-work",
+            run: "retroactive",
         }),
     )
     .map_err(|e| error(e.message))?;
@@ -147,7 +147,7 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
             .map(|id| crate::state::folder_of(&repo.common_dir, id));
     }
     if let Err(mut refusal) = entry::decide(&facts) {
-        if refusal.code == "existing-work-stopped-run"
+        if refusal.code == "retroactive-stopped-run"
             && let Some(id) = &facts.stopped_run
         {
             restart::add_certificate_notice(repo, id, &mut refusal.next);
@@ -194,12 +194,12 @@ fn strip_commit_prefix(subject: &str) -> &str {
 }
 
 pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
-    let Some(work) = &st.existing_work else {
+    let Some(work) = &st.retroactive else {
         return Ok(());
     };
     let refused = |why| {
         Refusal::new(
-            "existing-work-moved",
+            "retroactive-moved",
             format!("The branch moved since the run started: {why}."),
             "Stop this run and start again on the new commits",
         )

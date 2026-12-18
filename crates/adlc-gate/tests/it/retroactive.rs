@@ -105,10 +105,10 @@ impl Fixture {
             .unwrap()
             .patch_id
             .unwrap();
-        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Check existing behavior","source":{"kind":"existing-work","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"existing-work","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"existingWork":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":999,"commits":[{"sha":recorded,"subject":"Forged subject must not appear"}],"owner":{"kind":"runner","reason":"no-open-pull-request"},"intent":{"source":"commits"}}});
+        let ticket = json!({"schema":"adlc.ticket/1","id":ID,"title":"Synthetic change","request":{"text":"Check existing behavior","source":{"kind":"retroactive","ref":null}},"scope":[],"signals":[{"id":"behavior-change","from":"request","reason":"Synthetic behavior"},{"id":"retroactive","from":"diff","reason":"Existing commits"}],"steps":STEPS,"size":"standard","decisions":[],"tests":{"required":true,"skipReason":null},"links":{"issue":null,"stack":{"parent":null}},"retroactive":{"base":base,"baseRef":"refs/remotes/origin/HEAD","head":recorded,"patchId":patch,"commitCount":999,"commits":[{"sha":recorded,"subject":"Forged subject must not appear"}],"owner":{"kind":"runner","reason":"no-open-pull-request"},"intent":{"source":"commits"}}});
         let mut ticket = ticket;
-        ticket["existingWork"]["owner"]["head"] = json!(recorded);
-        ticket["existingWork"]["owner"]["readAt"] = json!("2026-11-12T00:00:00Z");
+        ticket["retroactive"]["owner"]["head"] = json!(recorded);
+        ticket["retroactive"]["owner"]["readAt"] = json!("2026-11-12T00:00:00Z");
         adlc_ticket::ticket::from_bytes(&serde_json::to_vec(&ticket).unwrap(), ID).unwrap();
         repo.commit(&format!(".adlc/changes/{ID}/spec.md"), SPEC);
         let proof = repo.commit(
@@ -154,7 +154,7 @@ impl Fixture {
                     ticket: ID.into(),
                     step: (*step).into(),
                     result: StepResult::Pass,
-                    signals: vec!["behavior-change".into(), "existing-work".into()],
+                    signals: vec!["behavior-change".into(), "retroactive".into()],
                     reviewers: if *step == "review" {
                         vec![Reviewer {
                             id: "spec-diff".into(),
@@ -185,10 +185,10 @@ impl Fixture {
                 },
             };
             if matches!(*step, "base-proof" | "certificate")
-                && self.ticket.get("existingWork").is_some()
+                && self.ticket.get("retroactive").is_some()
             {
-                let mut work = self.ticket["existingWork"].clone();
-                work["schema"] = json!("adlc.existing-work/1");
+                let mut work = self.ticket["retroactive"].clone();
+                work["schema"] = json!("adlc.retroactive/1");
                 let mut evidence = put_evidence(
                     &self.repo.0,
                     ID,
@@ -196,7 +196,7 @@ impl Fixture {
                     &serde_json::to_vec(&work).unwrap(),
                 )
                 .unwrap();
-                evidence.name = "existing-work".into();
+                evidence.name = "retroactive".into();
                 st.predicate.evidence.push(evidence);
             }
             edit(&mut st);
@@ -245,7 +245,7 @@ impl Fixture {
 }
 
 #[test]
-fn usage_entry_does_not_change_existing_work_gate() {
+fn usage_entry_does_not_change_retroactive_gate() {
     let f = Fixture::new();
     let mut usage = put_evidence(
         &f.repo.0,
@@ -266,7 +266,7 @@ fn usage_entry_does_not_change_existing_work_gate() {
 }
 
 #[test]
-fn existing_work_chain_passes() {
+fn retroactive_chain_passes() {
     let f = Fixture::new();
     f.chain(STEPS, |_| {});
     let r = f.report();
@@ -295,14 +295,14 @@ fn spec_without_gaps(f: &mut Fixture) {
 #[test]
 fn request_intent_chain_requires_known_gaps() {
     let mut f = Fixture::new();
-    f.ticket["existingWork"]["intent"]["source"] = json!("request");
+    f.ticket["retroactive"]["intent"]["source"] = json!("request");
     f.save();
     spec_without_gaps(&mut f);
     f.fails("needs a `## Known gaps` section");
 }
 
 #[test]
-fn older_existing_work_chain_without_known_gaps_still_passes() {
+fn older_retroactive_chain_without_known_gaps_still_passes() {
     let mut f = Fixture::new();
     spec_without_gaps(&mut f);
     let report = f.report();
@@ -310,13 +310,13 @@ fn older_existing_work_chain_without_known_gaps_still_passes() {
 }
 
 #[test]
-fn chain_without_existing_work_signal_refuses_known_gaps() {
+fn chain_without_retroactive_signal_refuses_known_gaps() {
     let mut f = Fixture::new();
-    f.ticket.as_object_mut().unwrap().remove("existingWork");
+    f.ticket.as_object_mut().unwrap().remove("retroactive");
     f.ticket["signals"]
         .as_array_mut()
         .unwrap()
-        .retain(|s| s["id"] != "existing-work");
+        .retain(|s| s["id"] != "retroactive");
     f.ticket["request"]["source"]["kind"] = json!("chat");
     let steps: Vec<_> = STEPS
         .iter()
@@ -325,13 +325,13 @@ fn chain_without_existing_work_signal_refuses_known_gaps() {
     f.ticket["steps"] = json!(steps);
     f.save();
     f.chain(&steps, |st| {
-        st.predicate.signals.retain(|s| s != "existing-work")
+        st.predicate.signals.retain(|s| s != "retroactive")
     });
-    f.fails("`## Known gaps` is only for a run for existing work");
+    f.fails("`## Known gaps` is only for a retroactive run");
 }
 
 #[test]
-fn existing_work_approval_digest_covers_known_gaps() {
+fn retroactive_approval_digest_covers_known_gaps() {
     let mut f = Fixture::new();
     let spec = SPEC.replace("None.", "Scheduled answers are not built in this run.");
     f.head = f.repo.commit(&format!(".adlc/changes/{ID}/spec.md"), &spec);
@@ -379,7 +379,7 @@ fn approved_spec_with_hidden_characters_fails() {
 #[test]
 fn status_comment_says_intent_from_the_request() {
     let mut f = Fixture::new();
-    f.ticket["existingWork"]["intent"]["source"] = json!("request");
+    f.ticket["retroactive"]["intent"]["source"] = json!("request");
     f.save();
     f.chain(STEPS, |_| {});
     let report = f.report();
@@ -392,7 +392,7 @@ fn status_comment_says_intent_from_the_request() {
 }
 
 #[test]
-fn existing_work_needs_base_proof_not_test_first() {
+fn retroactive_needs_base_proof_not_test_first() {
     for replacement in [false, true] {
         let mut f = Fixture::new();
         let mut steps: Vec<_> = STEPS
@@ -419,13 +419,13 @@ fn existing_work_needs_base_proof_not_test_first() {
 }
 
 #[test]
-fn existing_work_signal_dropped_from_ticket_still_requires_base_proof() {
+fn retroactive_signal_dropped_from_ticket_still_requires_base_proof() {
     let mut f = Fixture::new();
-    f.ticket.as_object_mut().unwrap().remove("existingWork");
+    f.ticket.as_object_mut().unwrap().remove("retroactive");
     f.ticket["signals"]
         .as_array_mut()
         .unwrap()
-        .retain(|s| s["id"] != "existing-work");
+        .retain(|s| s["id"] != "retroactive");
     let steps: Vec<_> = STEPS
         .iter()
         .copied()
@@ -440,10 +440,10 @@ fn existing_work_signal_dropped_from_ticket_still_requires_base_proof() {
 #[test]
 fn edited_ticket_base_is_refused() {
     let mut f = Fixture::new();
-    f.ticket["existingWork"]["base"] = json!(f.recorded);
+    f.ticket["retroactive"]["base"] = json!(f.recorded);
     f.save();
     f.chain(STEPS, |_| {});
-    f.fails("Existing-work base");
+    f.fails("The retroactive run's base");
 }
 
 #[test]
@@ -470,22 +470,22 @@ fn recorded_head_outside_pull_request_is_refused() {
         .patch_id
         .unwrap();
     git(&f.repo.0, &["checkout", "--quiet", "main"]);
-    f.ticket["existingWork"]["head"] = json!(outside);
-    f.ticket["existingWork"]["patchId"] = json!(patch);
+    f.ticket["retroactive"]["head"] = json!(outside);
+    f.ticket["retroactive"]["patchId"] = json!(patch);
     f.save();
     f.chain(STEPS, |_| {});
     f.fails("recorded head");
 }
 
 #[test]
-fn existing_work_requires_spec_diff_review() {
+fn retroactive_requires_spec_diff_review() {
     let f = Fixture::new();
     f.chain(STEPS, |st| st.predicate.reviewers.clear());
     f.fails("spec-diff");
 }
 
 #[test]
-fn rebased_existing_work_with_pruned_original_objects_passes() {
+fn rebased_retroactive_with_pruned_original_objects_passes() {
     let mut f = Fixture::new();
     f.chain(STEPS, |_| {});
     let old = f.base.clone();
@@ -508,15 +508,15 @@ fn rebased_existing_work_with_pruned_original_objects_passes() {
 }
 
 #[test]
-fn metadata_existing_work_does_not_need_a_frozen_test() {
+fn metadata_retroactive_does_not_need_a_frozen_test() {
     let mut f = Fixture::new();
     // The trusted base already has the tests and implementation. Only metadata
     // and this run's plan follow it.
     f.base = f.recorded.clone();
     f.recorded = f.repo.commit("guide.md", "Synthetic usage guide\n");
-    f.ticket["existingWork"]["base"] = json!(f.base);
-    f.ticket["existingWork"]["head"] = json!(f.recorded);
-    f.ticket["existingWork"]["patchId"] = json!(
+    f.ticket["retroactive"]["base"] = json!(f.base);
+    f.ticket["retroactive"]["head"] = json!(f.recorded);
+    f.ticket["retroactive"]["patchId"] = json!(
         subject(&f.repo.0, &f.recorded, Some(&f.base))
             .unwrap()
             .patch_id
@@ -538,7 +538,7 @@ fn metadata_existing_work_does_not_need_a_frozen_test() {
 }
 
 #[test]
-fn existing_work_comment_caps_and_escapes_derived_commits() {
+fn retroactive_comment_caps_and_escapes_derived_commits() {
     let mut f = Fixture::new();
     for n in 0..23 {
         f.repo
@@ -556,15 +556,15 @@ fn existing_work_comment_caps_and_escapes_derived_commits() {
         );
     }
     f.recorded = git(&f.repo.0, &["rev-parse", "HEAD"]);
-    f.ticket["existingWork"]["head"] = json!(f.recorded);
-    f.ticket["existingWork"]["patchId"] = json!(
+    f.ticket["retroactive"]["head"] = json!(f.recorded);
+    f.ticket["retroactive"]["patchId"] = json!(
         subject(&f.repo.0, &f.recorded, Some(&f.base))
             .unwrap()
             .patch_id
             .unwrap()
     );
-    f.ticket["existingWork"]["intent"]["source"] = json!("answer");
-    f.ticket["existingWork"]["intent"]["decision"] = json!("D1");
+    f.ticket["retroactive"]["intent"]["source"] = json!("answer");
+    f.ticket["retroactive"]["intent"]["decision"] = json!("D1");
     f.save();
     f.chain(STEPS, |_| {});
     let r = f.report();
@@ -598,7 +598,7 @@ fn existing_work_comment_caps_and_escapes_derived_commits() {
 }
 
 #[test]
-fn rebased_existing_work_passes_by_patch_id() {
+fn rebased_retroactive_passes_by_patch_id() {
     let mut f = Fixture::new();
     f.chain(STEPS, |_| {});
     let old = f.base.clone();
@@ -650,38 +650,38 @@ fn transient_test_edit_after_base_proof_shows_in_the_comment() {
 }
 
 #[test]
-fn existing_work_summary_is_in_the_json_report_only_after_success() {
+fn retroactive_summary_is_in_the_json_report_only_after_success() {
     let mut f = Fixture::new();
     f.chain(STEPS, |_| {});
     let report = serde_json::to_value(f.report()).unwrap();
-    assert_eq!(report["existingWork"]["base"], f.base);
-    assert_eq!(report["existingWork"]["head"], f.recorded);
-    assert_eq!(report["existingWork"]["commitCount"], 2);
+    assert_eq!(report["retroactive"]["base"], f.base);
+    assert_eq!(report["retroactive"]["head"], f.recorded);
+    assert_eq!(report["retroactive"]["commitCount"], 2);
     assert_eq!(
-        report["existingWork"]["commits"].as_array().unwrap().len(),
+        report["retroactive"]["commits"].as_array().unwrap().len(),
         2
     );
     assert!(
-        report["existingWork"]["owner"]
+        report["retroactive"]["owner"]
             .as_str()
             .unwrap()
             .contains("the person who ran it")
     );
-    assert_eq!(report["existingWork"]["intent"], "the commit messages");
+    assert_eq!(report["retroactive"]["intent"], "the commit messages");
     f.head = f
         .repo
         .commit("tests/behavior.rs", "#[test] fn answer() {}\n");
     let report = serde_json::to_value(f.report()).unwrap();
     assert_eq!(report["verdict"], "Fail");
-    assert!(report["existingWork"].is_null());
+    assert!(report["retroactive"].is_null());
 }
 
 #[test]
-fn existing_work_approval_covers_the_recorded_binding() {
+fn retroactive_approval_covers_the_recorded_binding() {
     let mut f = Fixture::new();
     let spec = adlc_ticket::spec::parse(SPEC).unwrap();
     let original = adlc_ticket::approval::covered_ticket(&spec, &f.ticket).hash();
-    f.ticket["existingWork"]["intent"]["source"] = json!("pull-request");
+    f.ticket["retroactive"]["intent"]["source"] = json!("pull-request");
     f.save();
     f.chain(STEPS, |st| {
         if st.predicate.step == "plan-approval" {
@@ -741,9 +741,9 @@ fn owner_kind_changes_no_required_step() {
     for approvers in [false, true] {
         let mut f = Fixture::new();
         if approvers {
-            f.ticket["existingWork"]["owner"] = approver_owner(&f.recorded);
+            f.ticket["retroactive"]["owner"] = approver_owner(&f.recorded);
         } else {
-            f.ticket["existingWork"]["owner"]["reason"] = json!("no-token");
+            f.ticket["retroactive"]["owner"]["reason"] = json!("no-token");
         }
         f.save();
         let steps: Vec<_> = STEPS
@@ -759,15 +759,15 @@ fn owner_kind_changes_no_required_step() {
 #[test]
 fn status_comment_names_base_commits_owner_and_no_test_first() {
     let mut f = Fixture::new();
-    f.ticket["existingWork"]["owner"] = approver_owner(&f.recorded);
-    f.ticket["existingWork"]["intent"]["source"] = json!("pull-request");
+    f.ticket["retroactive"]["owner"] = approver_owner(&f.recorded);
+    f.ticket["retroactive"]["intent"]["source"] = json!("pull-request");
     f.save();
     f.chain(STEPS, |_| {});
     let r = f.report();
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
     assert!(
         r.text.contains(&format!(
-            "Existing work: 2 commits on base {}, up to {}.",
+            "Retroactive run: 2 commits on base {}, up to {}.",
             &f.base[..12],
             &f.recorded[..12]
         )),
@@ -799,18 +799,18 @@ fn approver_owner(head: &str) -> Value {
 #[test]
 fn invalid_owner_login_is_refused() {
     let mut f = Fixture::new();
-    f.ticket["existingWork"]["owner"] = approver_owner(&f.recorded);
-    f.ticket["existingWork"]["owner"]["approvers"][0]["login"] = json!("@everyone`\nINJECT");
+    f.ticket["retroactive"]["owner"] = approver_owner(&f.recorded);
+    f.ticket["retroactive"]["owner"]["approvers"][0]["login"] = json!("@everyone`\nINJECT");
     f.save();
     f.chain(STEPS, |_| {});
     f.fails("Invalid ticket.json");
 }
 
 #[test]
-fn ticket_base_edited_after_certification_is_bound_to_existing_work_evidence() {
+fn ticket_base_edited_after_certification_is_bound_to_retroactive_evidence() {
     let mut f = Fixture::new();
-    let mut original = f.ticket["existingWork"].clone();
-    original["schema"] = json!("adlc.existing-work/1");
+    let mut original = f.ticket["retroactive"].clone();
+    original["schema"] = json!("adlc.retroactive/1");
     let digest = put_evidence(
         &f.repo.0,
         ID,
@@ -819,42 +819,42 @@ fn ticket_base_edited_after_certification_is_bound_to_existing_work_evidence() {
     )
     .unwrap()
     .digest;
-    f.ticket["existingWork"]["base"] = json!(f.recorded);
+    f.ticket["retroactive"]["base"] = json!(f.recorded);
     f.save();
     f.chain(STEPS, |st| {
         for evidence in &mut st.predicate.evidence {
-            if evidence.name == "existing-work" {
+            if evidence.name == "retroactive" {
                 evidence.digest = digest.clone();
             }
         }
     });
-    f.fails("existingWork");
+    f.fails("retroactive");
 }
 
 #[test]
-fn certificate_existing_work_evidence_must_match_the_ticket() {
+fn certificate_retroactive_evidence_must_match_the_ticket() {
     let f = Fixture::new();
     f.chain(STEPS, |st| {
         if st.predicate.step == "certificate" {
             st.predicate
                 .evidence
                 .iter_mut()
-                .find(|e| e.name == "existing-work")
+                .find(|e| e.name == "retroactive")
                 .unwrap()
                 .digest = format!("sha256:{}", "0".repeat(64));
         }
     });
-    f.fails("existingWork");
+    f.fails("retroactive");
 }
 
 #[test]
-fn rebased_existing_work_with_pruned_head_requires_base_branch_ancestry() {
+fn rebased_retroactive_with_pruned_head_requires_base_branch_ancestry() {
     let mut f = Fixture::new();
     let old = f.base.clone();
     git(&f.repo.0, &["checkout", "--quiet", "-b", "unrelated", &old]);
     let unrelated = f.repo.commit("unrelated.md", "Not on the base branch\n");
     git(&f.repo.0, &["checkout", "--quiet", "main"]);
-    f.ticket["existingWork"]["base"] = json!(unrelated);
+    f.ticket["retroactive"]["base"] = json!(unrelated);
     f.save();
     f.chain(STEPS, |_| {});
     git(&f.repo.0, &["checkout", "--quiet", "-b", "upstream", &old]);
@@ -871,12 +871,12 @@ fn rebased_existing_work_with_pruned_head_requires_base_branch_ancestry() {
             .status
             .success()
     );
-    f.fails("Existing-work base");
+    f.fails("The retroactive run's base");
 }
 
 #[test]
-fn a_github_approval_of_existing_work_counts_only_when_the_host_confirms_it() {
-    const KEPT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"gates":{"planApproval.existing-work":"person"}}}"#;
+fn a_github_approval_of_retroactive_counts_only_when_the_host_confirms_it() {
+    const KEPT: &str = r#"{"signing":{"mode":"git","emailDomain":"example.org"},"humanGates":{"gates":{"planApproval.retroactive":"person"}}}"#;
     // (config, the host's reviews of the recorded approver, the expected finding)
     type Row<'a> = (
         Option<&'a str>,
@@ -904,15 +904,15 @@ fn a_github_approval_of_existing_work_counts_only_when_the_host_confirms_it() {
         (
             Some(KEPT),
             Some(vec![("APPROVED", "head")]),
-            Some("the trusted base keeps planApproval.existing-work with a person"),
+            Some("the trusted base keeps planApproval.retroactive with a person"),
         ),
     ];
     for (config, reviews, finding) in rows {
         let mut f = config.map_or_else(Fixture::new, Fixture::with_config);
         f.approver = Some(Approver::Github);
-        f.ticket["existingWork"]["owner"] = json!({"kind":"pr-approvers","head":f.recorded,"readAt":"2026-11-12T00:00:00Z","pullRequest":{"number":7,"url":"https://github.com/example/project/pull/7","headSha":f.recorded,"draft":false},"approvers":[{"login":"reader","reviewId":1,"commit":f.recorded}],"approverCount":1,"staleApprovers":[],"staleApproverCount":0,"changesRequested":[],"changesRequestedCount":0});
+        f.ticket["retroactive"]["owner"] = json!({"kind":"pr-approvers","head":f.recorded,"readAt":"2026-11-12T00:00:00Z","pullRequest":{"number":7,"url":"https://github.com/example/project/pull/7","headSha":f.recorded,"draft":false},"approvers":[{"login":"reader","reviewId":1,"commit":f.recorded}],"approverCount":1,"staleApprovers":[],"staleApproverCount":0,"changesRequested":[],"changesRequestedCount":0});
         f.save();
-        let record = json!({"schema":"adlc.gate-record/1","counts":{"person":0,"policy":1},"decisions":[{"gate":"planApproval.existing-work","question":"approval-0123456789ab","answer":"approve","approver":"github"}]});
+        let record = json!({"schema":"adlc.gate-record/1","counts":{"person":0,"policy":1},"decisions":[{"gate":"planApproval.retroactive","question":"approval-0123456789ab","answer":"approve","approver":"github"}]});
         let mut entry = put_evidence(
             &f.repo.0,
             ID,

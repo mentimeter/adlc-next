@@ -20,7 +20,7 @@
       }
     },
     "scope": {"type": "array", "items": {"type": "string"}},
-    "existingWork": {"$ref": "#/$defs/existingWork"},
+    "retroactive": {"$ref": "#/$defs/retroactive"},
     "signals": {
       "type": "array", "items": {
         "type": "object", "additionalProperties": false, "required": ["id", "from", "reason"],
@@ -55,7 +55,7 @@
       "properties":{"login":{"type":"string","minLength":1,"maxLength":39,"pattern":"^[a-zA-Z0-9][-a-zA-Z0-9]*$","oneOf":[{"maxLength":1},{"minLength":2,"pattern":"[a-zA-Z0-9]$"}],"not":{"pattern":"--"}},"reviewId":{"type":"integer","minimum":1},"commit":{"$ref":"#/$defs/sha"}}
     },
     "reviews": {"type":"array","maxItems":20,"items":{"$ref":"#/$defs/review"}},
-    "existingWork": {
+    "retroactive": {
       "type":"object","additionalProperties":false,"required":["base","baseRef","head","patchId","commitCount","commits","owner","intent"],
       "properties":{
         "base":{"$ref":"#/$defs/sha"},"baseRef":{"const":"refs/remotes/origin/HEAD"},"head":{"$ref":"#/$defs/sha"},"patchId":{"$ref":"#/$defs/sha"},

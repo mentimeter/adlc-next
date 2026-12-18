@@ -1,10 +1,10 @@
 //! Detect and explain stopped-run folders. The confirm kind `remove-stopped-run`
 //! ([`crate::stopped_run_page`]) removes one.
 use crate::{
-    existing_work::local,
     git::Repo,
     ids,
     refusal::Refusal,
+    retroactive::local,
     state::{self, RunStatus},
 };
 
@@ -50,7 +50,7 @@ pub(crate) fn carried_runs(repo: &Repo, base: &str, head: &str) -> Result<Vec<St
 pub(crate) fn refusal(id: &str, folder: &str) -> Refusal {
     let folder = format!(".adlc/changes/{folder}");
     Refusal::new(
-        "existing-work-stopped-run",
+        "retroactive-stopped-run",
         format!(
             "This branch holds the folder of stopped run {id}, `{folder}/`. A stopped run cannot resume, and a new run cannot check the earlier commits while that folder is in the diff."
         ),
