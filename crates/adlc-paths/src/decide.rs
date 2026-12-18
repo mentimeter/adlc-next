@@ -1668,6 +1668,7 @@ fn scoped_commit_step(step: &str) -> bool {
             | "plan-approval"
             | "premortem"
             | "test-first"
+            | "base-proof"
             | "build"
             | "static-checks"
             | "mutation"

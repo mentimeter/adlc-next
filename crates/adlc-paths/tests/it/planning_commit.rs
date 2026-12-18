@@ -59,10 +59,16 @@ fn scoped_commits_require_may_write_to_cover_folders() {
 
 #[test]
 fn build_steps_accept_only_literal_scoped_forms() {
-    for step in ["test-first", "build", "static-checks", "mutation"] {
+    for step in [
+        "test-first",
+        "base-proof",
+        "build",
+        "static-checks",
+        "mutation",
+    ] {
         let ctx = build_context(step, "/work/repo");
         let own = match step {
-            "test-first" => "tests/double.rs",
+            "test-first" | "base-proof" => "tests/double.rs",
             "mutation" => ".adlc/changes/T-x/mutation.json",
             _ => "src/lib.rs README.md",
         };
@@ -139,7 +145,7 @@ fn build_steps_accept_only_literal_scoped_forms() {
             ),
             Decision::Deny { .. }
         ));
-        if matches!(step, "test-first" | "mutation") {
+        if matches!(step, "test-first" | "base-proof" | "mutation") {
             assert!(matches!(
                 decide(
                     &ctx,
@@ -154,7 +160,13 @@ fn build_steps_accept_only_literal_scoped_forms() {
 
 #[test]
 fn windows_build_commits_deny_unquoted_backslashes() {
-    for step in ["test-first", "build", "static-checks", "mutation"] {
+    for step in [
+        "test-first",
+        "base-proof",
+        "build",
+        "static-checks",
+        "mutation",
+    ] {
         let ctx = build_context(step, "C:/work/repo");
         for command in [
             r"git add -- tests\new.rs",
