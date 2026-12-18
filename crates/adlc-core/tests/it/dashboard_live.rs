@@ -1560,6 +1560,21 @@ fn session_column_shows_the_session_name_and_search_matches_it() {
     let line = screen.lines().find(|l| l.contains("topic/3")).unwrap();
     assert!(line.contains("Dashboard rows"), "{screen:?}");
     assert!(!line.contains("Request 3"), "{screen:?}");
+    // Session comes after Phase, Started at and In step, and before Cost, in header and row.
+    let header = screen.lines().find(|l| l.contains("Branch")).unwrap();
+    let at = |text: &str, part: &str| {
+        text.find(part)
+            .unwrap_or_else(|| panic!("{part}: {text:?}"))
+    };
+    for part in ["Phase", "Started at", "In step"] {
+        assert!(at(header, part) < at(header, "Session"), "{header:?}");
+    }
+    assert!(at(header, "Session") < at(header, "Cost"), "{header:?}");
+    assert_eq!(
+        at(line, "Dashboard rows"),
+        at(header, "Session"),
+        "{screen:?}"
+    );
     // Without a name, the row shows the start of its request.
     let line = screen.lines().find(|l| l.contains("topic/4 ")).unwrap();
     assert!(line.contains("Request 4"), "{screen:?}");

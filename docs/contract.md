@@ -9386,8 +9386,8 @@ capitalised. They are styled only on a capable terminal: bold in table output, d
 
 The Repo header reads `Repository` when the column has ten cells, else `Repo`.
 
-In the live view, the expand mark and a space come before the state symbol, and Session replaces Request. Session
-shows the OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is
+In the live view, the expand mark and a space, or the row's mark, come before the state symbol. Session replaces
+Request and comes after In step, before Cost. Session shows the OpenCode session name. Without a known name, it shows the start of the request. It takes one line and is
 cut at the end with the shortening mark. The width rules for Request apply to Session.
 
 **Width.**
