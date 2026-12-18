@@ -98,17 +98,7 @@ impl InFlight {
     }
 
     pub(crate) fn waiting_packet(&self, packet: &mut Value) {
-        packet["dispatch"] = Value::Null;
-        packet["waitingFor"] = json!("subagent");
-        // Nothing changed since the dispatch, so the agent tells the owner nothing (contract
-        // §7.2, "Packet field: `quiet`").
-        packet["quiet"] = json!(true);
-        packet["instruction"] = json!(format!(
-            "A {} is already running for {}. Do not dispatch it again. {} Wait for it to return, then call next.",
-            self.role,
-            self.step,
-            crate::next_step::QUIET
-        ));
+        waiting_packet(&self.role, &self.step, packet);
     }
 
     pub(crate) fn stale_prefix(&self) -> String {
@@ -117,6 +107,19 @@ impl InFlight {
             self.role
         )
     }
+}
+
+/// Turns `packet` into a wait for the `role` that already runs for `step`.
+pub(crate) fn waiting_packet(role: &str, step: &str, packet: &mut Value) {
+    packet["dispatch"] = Value::Null;
+    packet["waitingFor"] = json!("subagent");
+    // Nothing changed since the dispatch, so the agent tells the owner nothing (contract
+    // §7.2, "Packet field: `quiet`").
+    packet["quiet"] = json!(true);
+    packet["instruction"] = json!(format!(
+        "A {role} is already running for {step}. Do not dispatch it again. {} Wait for it to return, then call next.",
+        crate::next_step::QUIET
+    ));
 }
 
 fn read(dir: &Path) -> Option<InFlight> {

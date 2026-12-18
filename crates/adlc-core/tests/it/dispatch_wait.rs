@@ -37,6 +37,16 @@ fn planner(_: &CheckCtx) -> Option<Dispatch> {
     })
 }
 
+fn fixer(_: &CheckCtx) -> Option<Dispatch> {
+    Some(Dispatch {
+        role: "fixer".into(),
+        model: None,
+        effort: None,
+        brief: "Fix the confirmed findings.",
+        input: None,
+    })
+}
+
 fn check(ctx: &CheckCtx) -> Outcome {
     if ctx.top.join(output(ctx.run)).exists() {
         Outcome::Pass
@@ -64,10 +74,10 @@ impl Fixture {
     fn with(step: &'static str) -> Self {
         let scratch = support::scratch_repo("dispatch-wait");
         let path = scratch.path.clone();
-        let (role, dispatch): (_, fn(&CheckCtx) -> Option<Dispatch>) = if step == "premortem" {
-            ("premortem", premortem)
-        } else {
-            ("planner", planner)
+        let (role, dispatch): (_, fn(&CheckCtx) -> Option<Dispatch>) = match step {
+            "premortem" => ("premortem", premortem),
+            "fix" => ("fixer", fixer),
+            _ => ("planner", planner),
         };
         let table = StepTable::new(vec![
             Step {
@@ -354,4 +364,61 @@ fn a_claude_code_stop_while_the_subagent_works_says_to_wait_not_to_commit() {
     let nudge = after["nudge"].as_str().unwrap_or_default().to_string();
     assert!(nudge.contains("`premortem`"), "{after}");
     assert!(!nudge.contains(HOLD), "{after}");
+}
+
+/// A second fixer waits while the first one's dispatch is outstanding, for every session.
+/// Each row brings the record to a state, then asks `next` from the holder and from a
+/// resumed session. `true` means the packet still offers the fixer.
+#[test]
+fn a_second_fixer_waits_while_the_first_is_outstanding() {
+    type Setup = fn(&Fixture);
+    let rows: &[(&str, Setup, bool)] = &[
+        ("offer without a dispatch call", |_| {}, true),
+        ("dispatch call", |f| f.dispatch_call(), false),
+        (
+            "child turn end",
+            |f| {
+                f.dispatch_call();
+                f.ask("child", "turn-ended", json!({"parentSession":"holder"}));
+            },
+            true,
+        ),
+        (
+            "wait limit passed",
+            |f| {
+                f.dispatch_call();
+                f.age(LIMIT_MS);
+            },
+            true,
+        ),
+        (
+            "record missing",
+            |f| {
+                f.dispatch_call();
+                fs::remove_file(f.dir.join("dispatch-wait.json")).unwrap();
+            },
+            true,
+        ),
+    ];
+    for (case, setup, offered) in rows {
+        let f = Fixture::with("fix");
+        setup(&f);
+        for session in ["holder", "resumed"] {
+            let reply = f.ask(session, "next", json!({}));
+            assert_eq!(reply["ok"], true, "{case}, {session}: {reply}");
+            if *offered {
+                assert_eq!(
+                    reply["dispatch"]["role"], "fixer",
+                    "{case}, {session}: {reply}"
+                );
+            } else {
+                assert!(reply["dispatch"].is_null(), "{case}, {session}: {reply}");
+                assert_eq!(
+                    reply["waitingFor"], "subagent",
+                    "{case}, {session}: {reply}"
+                );
+                assert_eq!(reply["quiet"], true, "{case}, {session}: {reply}");
+            }
+        }
+    }
 }

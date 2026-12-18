@@ -568,7 +568,25 @@ impl Engine {
                     .filter(&matches_dispatch)
             })
             .flatten();
-        let dispatch = if in_flight.is_some() { None } else { dispatch };
+        // A fixer edits the working tree, so a second fixer for the same step waits for the
+        // first one's return (contract §7.2, "Running fixers").
+        let fixer_running = in_flight.is_none()
+            && dispatch.as_ref().is_some_and(|d| d.role == "fixer")
+            && step.as_str().is_some_and(|step| {
+                crate::dispatch_wait::outstanding(
+                    &state_dir,
+                    &repo.top,
+                    st.open,
+                    step,
+                    "fixer",
+                    now_millis(),
+                )
+            });
+        let dispatch = if in_flight.is_some() || fixer_running {
+            None
+        } else {
+            dispatch
+        };
         let builder_step = st.builder_step.as_deref();
         if dispatch.as_ref().is_some_and(|d| d.role == "builder")
             && st.builder.as_deref().is_some_and(|b| b != st.session)
@@ -902,6 +920,8 @@ impl Engine {
         }
         if let Some(flight) = &in_flight {
             flight.waiting_packet(&mut packet);
+        } else if fixer_running && let Some(step) = step.as_str() {
+            crate::dispatch_state::waiting_packet("fixer", step, &mut packet);
         }
         if let Some(round) = &feedback_round {
             packet["feedback"] = crate::reopen::packet_field(round);

@@ -12864,6 +12864,26 @@ At any other step, with open questions, or while the run waits for the owner, th
 `dispatch: null`. It tells the builder to return to the agent. A refusal of the builder's `done` that opens a handover
 or finds the run waiting for the owner, CI, or an engineer also tells the builder to return to the main agent.
 
+#### Running fixers
+
+A fixer edits the working tree, so two fixers for one step would edit the same files. The core uses the wait record of
+"Rules for `done`: a dispatched subagent of any role" (below) to prevent a second fixer.
+
+While the fixer dispatch for the open step is outstanding, a packet that would dispatch a `fixer` has `dispatch: null`,
+`waitingFor: subagent` and `quiet: true`. This applies to every session, also a session that resumes the run.
+
+The fixer dispatch is outstanding when all of these hold:
+
+- the record's role is `fixer`, and its step is the open step;
+- the holder made its subagent call;
+- no session that the holder started reported a turn end since that call;
+- less than 30 minutes passed since that call.
+
+A missing or unreadable record, or a call time later than now, does not hold the dispatch. The packet then offers the
+fixer as before. Only the packet changes: the fixer's tries, nudges and turn-end rules stay as below. The pinning test
+is `a_second_fixer_waits_while_the_first_is_outstanding` in
+[`dispatch_wait.rs`](../crates/adlc-core/tests/it/dispatch_wait.rs).
+
 #### Packet field: `quiet`
 
 `quiet: true` marks a packet that reports no change in the run's state. Such a packet asks for no owner text.

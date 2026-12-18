@@ -221,6 +221,34 @@ fn started_by(common_dir: &Path, session: &str, parent: Option<&str>, holder: &s
         })
 }
 
+/// Whether a dispatch of `role` for the open step is outstanding, whoever holds it: issued,
+/// not returned, its output not there, and less than the wait limit since the call. A packet
+/// then offers that role to no session. A missing or unreadable record, or a call time after
+/// `now`, is not outstanding, so the packet offers the dispatch as before.
+pub(crate) fn outstanding(
+    dir: &Path,
+    top: &Path,
+    open: usize,
+    step: &str,
+    role: &str,
+    now: u64,
+) -> bool {
+    read(dir).is_some_and(|wait| {
+        wait.role == role
+            && wait.open == open
+            && wait.step == step
+            && !wait.returned
+            && wait
+                .issued_at
+                .and_then(|issued| now.checked_sub(issued))
+                .is_some_and(|elapsed| elapsed < WAIT_LIMIT_MS)
+            && !wait
+                .output
+                .as_deref()
+                .is_some_and(|path| top.join(path).exists())
+    })
+}
+
 /// Classifies the record for a turn end of `session` at the open step.
 pub(crate) fn state(
     dir: &Path,
