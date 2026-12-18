@@ -67,29 +67,23 @@ fn link(file: &FileChange) -> bool {
     file.symlink_changed || file.old_link || file.new_link
 }
 
-/// Ignore files of formatters and linters: each line is a path that the tool skips.
-const IGNORE_FILES: &[&str] = &[
-    ".prettierignore",
-    ".eslintignore",
-    ".stylelintignore",
-    ".markdownlintignore",
-    ".oxlintignore",
-];
-/// Formatter and linter configs whose top-level `ignorePatterns` list names skipped paths.
-const IGNORE_PATTERN_CONFIGS: &[&str] = &[".oxfmtrc.json", ".oxlintrc.json", ".eslintrc.json"];
-
-/// Whether a modified file only changes which paths a formatter or a linter skips: an ignore file,
-/// or the `ignorePatterns` list of a JSON config (contract §5, "Paths that change no behavior").
-/// The match is by the exact file name. Any other change to the config still counts.
+/// Whether a modified file only changes which paths a formatter or a linter skips: a file that the
+/// `ignoreLists` globs of a built-in pack match, or the `ignorePatterns` list of a JSON config that
+/// its `ignorePatternConfigs` globs match (contract §5, "Paths that change no behavior"). Any other
+/// change to the config still counts.
 pub(crate) fn ignore_list_only(file: &FileChange) -> bool {
-    let name = file.path.rsplit('/').next().unwrap_or(&file.path);
+    let matches = |globs: &[&str]| {
+        globs
+            .iter()
+            .any(|glob| adlc_paths::glob::matches(glob, &file.path))
+    };
     if file.status != crate::Status::Modified || file.binary || link(file) {
         return false;
     }
-    if IGNORE_FILES.contains(&name) {
+    if matches(IGNORE_LISTS) {
         return true;
     }
-    if !IGNORE_PATTERN_CONFIGS.contains(&name) {
+    if !matches(IGNORE_PATTERN_CONFIGS) {
         return false;
     }
     let without = |text: Option<&str>| {

@@ -4928,19 +4928,20 @@ fn a_retracted_behavior_change_comes_back_from_the_diff_without_a_vacuous_test()
     ) {
         return;
     }
-    // `late`: production code committed after the test-only build, before test-first.
+    // `late`: production code committed after the test-only build, before test-first. A plain
+    // new test raises no behavior-change, so the test-only builds ignore a test, which does.
     for (label, path, body, production, late) in [
         (
             "signals-retract-behavior-test-only",
             "tests/export.rs",
-            "#[test]\nfn rows_export() {}\n",
+            "#[test]\n#[ignore]\nfn rows_export() {}\n",
             false,
             false,
         ),
         (
             "signals-retract-behavior-late-code",
             "tests/export.rs",
-            "#[test]\nfn rows_export() {}\n",
+            "#[test]\n#[ignore]\nfn rows_export() {}\n",
             false,
             true,
         ),

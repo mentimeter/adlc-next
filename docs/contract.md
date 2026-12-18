@@ -1800,10 +1800,11 @@ Test files:
 
 Ignore lists:
 
-- An ignore list is a modified file named `.prettierignore`, `.eslintignore`, `.stylelintignore`,
-  `.markdownlintignore` or `.oxlintignore`.
-- A modified `.oxfmtrc.json`, `.oxlintrc.json` or `.eslintrc.json` is an ignore list when both sides parse as JSON
-  objects, and they are equal without their top-level `ignorePatterns` lists. Any other change raises the signal.
+- An ignore list is a modified file that the `ignoreLists` globs of a built-in pack match (§11.1). The TypeScript pack
+  sets `.prettierignore`, `.eslintignore`, `.stylelintignore`, `.markdownlintignore` and `.oxlintignore`, in any folder.
+- A modified file that the `ignorePatternConfigs` globs match is an ignore list when both sides parse as JSON objects,
+  and they are equal without their top-level `ignorePatterns` lists. The TypeScript pack sets `.oxfmtrc.json`,
+  `.oxlintrc.json` and `.eslintrc.json`. Any other change raises the signal.
 
 The judge:
 
@@ -20808,6 +20809,8 @@ The manifest:
   "files": ["**/*.ts", "**/*.tsx"],
   "testFiles": ["**/*.test.ts", "**/*.spec.ts", "**/*.test.js", "**/*.spec.js", "**/*.test.mjs", "**/*.spec.mjs", "**/*.test.cjs", "**/*.spec.cjs", "**/__tests__/**"],
   "testSupport": ["**/__mocks__/**", "**/__fixtures__/**", "**/setupTests.*"],
+  "ignoreLists": ["**/.prettierignore", "**/.eslintignore", "**/.stylelintignore", "**/.markdownlintignore", "**/.oxlintignore"],
+  "ignorePatternConfigs": ["**/.oxfmtrc.json", "**/.oxlintrc.json", "**/.eslintrc.json"],
   "testFocusSkipMarkers": [".only", ".skip", ".fixme", ".skipIf", ".runIf", "xit", "fit", "xtest", "xdescribe", "fdescribe"],
   "test": { "command": null, "results": null, "runners": { "prefixes": […], "forms": […] } },
   "staticChecks": [
@@ -20836,6 +20839,9 @@ The manifest:
   text appended to existing test files for these markers.
 - `testSupport` is an optional list of globs for code that only tests run, such as mocks. The signal rules and
   mutation read the lists of the built-in packs (§5, "Paths that change no behavior").
+- `ignoreLists` and `ignorePatternConfigs` are optional lists of globs. `ignoreLists` names formatter and linter ignore
+  files. `ignorePatternConfigs` names JSON configs whose top-level `ignorePatterns` list names skipped paths. The
+  signal rules read the lists of the built-in packs (§5, "Paths that change no behavior").
 - When a marker starts or ends with a letter, number, `_` or `$`, the text character next to that edge cannot be
   one of these. So `.skip` does not match `.skipped`, and `xit` does not match `exit`.
 - The match ignores whitespace before and after `.`. So `it . only(` and `it. only(` match `.only`.
