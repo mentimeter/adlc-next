@@ -1306,6 +1306,12 @@ pub(crate) fn record(
     }
     let reviewed_pass = review.is_some() && result == StepResult::Pass;
     let mut notices = Vec::new();
+    // Changed code without mutants passed on the test proof; tell the person which lines.
+    if step == "mutation"
+        && let Some(notice) = mutation.and_then(|totals| totals["nothingToMutate"].as_str())
+    {
+        notices.push(notice.to_owned());
+    }
     if let Some(review) = &review {
         // require_clean has already refused uncommitted files. This is the
         // separate case of a different commit made after the review snapshot.

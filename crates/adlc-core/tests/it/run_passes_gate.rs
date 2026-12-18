@@ -5242,9 +5242,9 @@ fn retry_after_base_changes_appends_new_full_digest() {
 
 #[cfg(unix)]
 #[test]
-fn mutation_without_mutants_records_a_not_run_statement_before_it_asks() {
+fn mutation_without_mutants_passes_with_a_notice_after_a_failing_test() {
     if fixture::isolated(
-        "run_passes_gate::mutation_without_mutants_records_a_not_run_statement_before_it_asks",
+        "run_passes_gate::mutation_without_mutants_passes_with_a_notice_after_a_failing_test",
     ) {
         return;
     }
@@ -5254,6 +5254,7 @@ fn mutation_without_mutants_records_a_not_run_statement_before_it_asks() {
         Run::default_static_checks(),
         |_| {},
     );
+    // The test fails before the change, so test-first proves it.
     run.repo.commit(
         "tests/expected.rs",
         "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), u32::MAX); }\n",
@@ -5266,29 +5267,21 @@ fn mutation_without_mutants_records_a_not_run_statement_before_it_asks() {
         let packet = run.call(&["done"]);
         assert_eq!(packet["step"], next, "{packet}");
     }
-    let asked = run.call(&["done"]);
-    assert_eq!(asked["questions"][0]["id"], "not-run-mutation", "{asked}");
-    let not_run = |run: &Run| {
-        run.chain()
-            .iter()
-            .filter(|(_, st)| st.predicate.step == "mutation")
-            .map(|(_, st)| st.predicate.result.clone())
-            .collect::<Vec<_>>()
-    };
-    let recorded = not_run(&run);
-    let [StepResult::NotRun { reason }] = recorded.as_slice() else {
-        panic!("expected one not-run mutation statement: {recorded:?}");
-    };
-    assert!(
-        reason.starts_with("No mutants on changed lines:") && reason.contains("at src/lib.rs:2."),
-        "{reason}"
-    );
-    let answered = run.call(&["answer", "not-run-mutation", "continue"]);
-    assert_eq!(answered["ok"], true, "{answered}");
     let packet = run.call(&["done"]);
     assert_eq!(packet["step"], "review", "{packet}");
-    // Continuing writes no second statement and no pass.
-    assert_eq!(not_run(&run), recorded);
+    assert!(packet["questions"].is_null(), "{packet}");
+    assert_eq!(
+        packet["notice"],
+        "Mutation testing had nothing to test in these changes, so the run goes on:\n- lib.rs: line 2",
+        "{packet}"
+    );
+    let recorded: Vec<_> = run
+        .chain()
+        .iter()
+        .filter(|(_, st)| st.predicate.step == "mutation")
+        .map(|(_, st)| st.predicate.result.clone())
+        .collect();
+    assert_eq!(recorded, [StepResult::Pass], "{recorded:?}");
 }
 
 /// Sign the open plan approval as a core before approval schema 3 did, and open
