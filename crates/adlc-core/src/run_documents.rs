@@ -301,7 +301,7 @@ pub(crate) fn repair_for_start(
             )));
         }
     }
-    // A repair commit must never absorb pre-existing work, even for stub tables.
+    // A repair commit must never absorb earlier uncommitted changes, even for stub tables.
     crate::statements::require_clean_for_start_repair(repo, clean_next)?;
     if !crate::retroactive::local::output(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?
         .status
