@@ -554,6 +554,9 @@ pub const SPECS: &[Spec] = &[
             opt("retroactive", Ty::Obj),
             // The saved review states, by step id: `review` or `second-opinion`.
             opt("reviewStates", Ty::Obj),
+            // The `stats` section that the run record holds from an earlier finish. With it,
+            // the case checks a later finish: only `feedbackRounds` follows the log.
+            opt("record", Ty::Obj),
             // The `stats` section, or `{}` when the log holds no step of P1 to P5.
             req("expect", Ty::Obj),
         ],
@@ -579,6 +582,19 @@ pub const SPECS: &[Spec] = &[
             req("stats", Ty::Obj),
             // The folded block for the description, or the empty text when the section has no step.
             req("expect", Ty::Str),
+        ],
+        check: |_| Ok(()),
+    },
+    Spec {
+        file: "run-state/record-totals.jsonl",
+        id_prefix: "record-totals.",
+        fields: &[
+            // The `stats` sections of the runs, as the records hold them.
+            req("stats", Ty::List),
+            // The `totals` of the `stats --records` reply.
+            req("expect", Ty::Obj),
+            // The lines of the totals in the text form.
+            req("text", Ty::Str),
         ],
         check: |_| Ok(()),
     },

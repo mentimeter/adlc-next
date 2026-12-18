@@ -75,7 +75,7 @@ pub mod proxy_answer;
 mod publication;
 pub mod pull_request_step;
 mod rebase;
-mod record_stats;
+pub mod record_stats;
 pub mod refusal;
 pub mod remote_decision;
 pub mod remote_page;

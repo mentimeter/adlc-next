@@ -1,7 +1,7 @@
 //! The run stats section and its description block, checked against the conformance vectors.
 
 use adlc_conformance::{fixture::Scratch, schema, vectors};
-use adlc_core::{run_stats, run_usage, state::RunState};
+use adlc_core::{record_stats, run_stats, run_usage, state::RunState};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -42,7 +42,14 @@ fn run_stats_vectors_pass() {
         let mut st = state();
         st.retroactive = case.value.get("retroactive").cloned();
         let log = case.value["log"].as_array().unwrap();
-        let got = run_stats::build(&dir, log, &st, case.value["now"].as_u64().unwrap());
+        let now = case.value["now"].as_u64().unwrap();
+        // A `record` is the section that the run record holds from an earlier finish.
+        let got = match &case.value["record"] {
+            Value::Object(section) => {
+                Some(run_stats::after_round(section.clone(), &dir, log, &st, now))
+            }
+            _ => run_stats::build(&dir, log, &st, now),
+        };
         // An empty `expect` stands for a run with no step of P1 to P5.
         let want = Some(case.value["expect"].clone()).filter(|want| want != &json!({}));
         assert_eq!(got, want, "{}", case.at());
@@ -59,6 +66,24 @@ fn run_stats_block_vectors_pass() {
         assert_eq!(
             run_stats::block(&case.value["stats"]),
             case.value["expect"].as_str().unwrap(),
+            "{}",
+            case.at()
+        );
+    }
+}
+
+#[test]
+fn record_totals_vectors_pass() {
+    let file = "run-state/record-totals.jsonl";
+    let cases = vectors::load(file).unwrap();
+    assert!(!cases.is_empty(), "add vectors to {file}");
+    for case in &cases {
+        schema::check_vector(file, &case.value).unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let totals = record_stats::totals(case.value["stats"].as_array().unwrap());
+        assert_eq!(totals, case.value["expect"], "{}", case.at());
+        assert_eq!(
+            record_stats::render_totals(&totals).0,
+            case.value["text"].as_str().unwrap(),
             "{}",
             case.at()
         );

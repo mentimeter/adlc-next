@@ -5921,7 +5921,8 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     let committed = committed_record(&run);
     // The round's finish keeps the stats of the first finish: they cover the steps up to it.
-    // Only `feedbackRounds` is new: the round, its items by kind, its adopted commit and steps.
+    // Only `feedbackRounds` is new: the round, its items by kind, its adopted commit, steps and
+    // usage.
     assert!(first_stats.get("feedbackRounds").is_none(), "{first_stats}");
     let mut stats = committed["stats"].clone();
     let rounds = stats.as_object_mut().unwrap().remove("feedbackRounds");
@@ -5936,6 +5937,9 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     );
     assert_eq!(round["adopted"], 1, "{round}");
     assert_eq!(round["steps"][0]["step"], "build", "{round}");
+    // The round's finish takes its usage once: each step's entries and the round's cost.
+    assert!(round["steps"][0]["usage"].is_array(), "{round}");
+    assert!(round.get("costUsd").is_some(), "{round}");
     let kept: Vec<_> = committed["followUps"]
         .as_array()
         .unwrap()

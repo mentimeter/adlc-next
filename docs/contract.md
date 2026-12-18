@@ -6202,7 +6202,8 @@ The phase table covers the steps up to the first finish of the run. …
   - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
     `Dismissed`, `Not fixed` and `Follow-ups`;
   - `feedbackRounds`: a table with one row for each round, with its source, its item counts by kind, its adopted
-    commits and the sums of its steps' wall, owner wait and core times.
+    commits, the sums of its steps' wall, owner wait and core times, and its cost. `≥` marks a partial cost and `–`
+    a round without `costUsd`.
 - The note at the end says that the phase table covers the steps up to the first finish, without the pull-request
   step, and that each later feedback round has its own row.
 - A block is a closed `<details>` block, so the description check does not count it against a length rule.
@@ -8480,10 +8481,25 @@ Each row has these fields:
 | `tokensComplete` | False when an entry has an unknown count |
 | `costUsd`, `costComplete` | The sum of the known costs, and whether every cost is known |
 
-- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`) and `rows`.
+- The reply is `ok`, `by`, `records` (the runs that have a record), `runs` (the runs with `stats`), `rows` and
+  `totals`.
 - The text form is a table with the columns `runs`, `rounds`, `wall`, `owner_wait`, `core`, `refused`, `tokens_in`,
   `tokens_out` and `cost_usd`. A `+` marks a sum that has an unknown part. The last line gives `runs` and `records`.
   Without a record that holds `stats`, it prints `no record has stats`.
+
+`totals` sums the parts of the sections beside `steps` (§7.2, "Run stats") over the same runs. `--by` does not change
+it. A part that no section holds has `runs: 0`.
+
+| Part | Fields |
+|---|---|
+| `retroactive` | `runs`: the retroactive runs. `commits`: the sum of their `commits`. `commitsComplete`: false when a run has no `commits` |
+| `scope` | `runs`: the runs with `scope`. `unplannedRuns`: those with an unplanned file. `changed` and `unplanned`: the sums |
+| `feedbackRounds` | `runs`: the runs with a round. `rounds`, `items` by kind and `adopted`: the sums. `wallMs` and `timeComplete`: the sum of the rounds' step times, and false when one is unknown. `costUsd` and `costComplete`: the sum of the known round costs, and false when a round's cost is partial or left out |
+| `findings` | One row for each step and reviewer id, in the order of the step table and then by id. `runs`: the runs with the reviewer. `raised`, `confirmed`, `dismissed`, `notFixed`, `disputed` and `followUps`: the sums |
+
+- The text form gives one line under the table for each part with runs, and a table of `findings` with the columns
+  `review_step`, `reviewer`, `runs`, `raised`, `confirmed`, `dismissed`, `not_fixed`, `disputed` and `follow_ups`.
+- The [record totals vectors](../conformance/vectors/run-state/record-totals.jsonl) pin `totals` and its text.
 - A bad flag exits 2. A clone that git cannot read refuses with its git refusal and exits 1.
 
 #### The chat command
@@ -11746,7 +11762,7 @@ each step on one line.
     {"step":"review","rounds":2,"revertedFixes":1,"reviewers":[{"id":"correctness","raised":2,"confirmed":1,"dismissed":1,"disputed":1}]}
   ],
   "feedbackRounds": [
-    {"round":1,"source":"chat","items":{"finding":1,"review-comment":1},"adopted":1,"steps":[{"step":"build","phase":4,"startedAt":1797353639529,"wallMs":4900,"coreMs":53,"refusals":{"test-failed":1}}]}
+    {"round":1,"source":"chat","items":{"finding":1,"review-comment":1},"adopted":1,"costUsd":0.32,"steps":[{"step":"build","phase":4,"startedAt":1797353639529,"wallMs":4900,"coreMs":53,"refusals":{"test-failed":1},"usage":[{"role":"builder","model":"team/mid","costUsd":0.32,"tokens":{"input":30,"output":410}}]}]}
   ]
 }
 ```
@@ -11765,6 +11781,7 @@ each step on one line.
 | A count of a reviewer in `findings` | It is 0 |
 | `feedbackRounds` | The run took no feedback round |
 | `adopted` of a feedback round | The round adopted no commit |
+| `costUsd` of a feedback round, and `usage` of its steps | The core did not take the round's usage, such as for a round that a stop ended |
 | `ownerWaitMs` of a step | It is 0 |
 | `refusals` of a step | It is empty |
 | `rounds` of a step | The step has one round. The step then has `startedAt` |
@@ -11836,23 +11853,33 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   - `notFixed`, `disputed` and `followUps`: the findings in each group of "Review: findings the run does not fix". A
     merged finding counts for each of its reviewers.
 - `feedbackRounds` has one entry for each `feedback-round` line of the log, in order (§6, "`pull-request`: a feedback
-  round"). An entry has `round`, `source`, `items`, `adopted` and `steps`:
+  round"). An entry has `round`, `source`, `items`, `adopted`, `costUsd` and `steps`:
   - `items` counts the picked items by kind. An id such as `R3` or `S1` is a `finding`. Any other id is its kind and a
     number, such as `review-comment-61`. Another id counts as `unknown`;
   - `adopted` is the count of commits that the round adopted, from the log line, at most 50;
   - `steps` lists the round's steps of P1 to P5, from the log lines after the round's line up to the next round's line.
-    Each step has the fields of a step of `steps` without `usage`. The usage of a round is not split from the run's
-    usage.
+    Each step has the fields of a step of `steps`, with `usage` read as below;
+  - `costUsd` is the sum of the costs of the round's usage entries, in the form of a usage entry's `costUsd`. It is
+    `{value, complete: false}` when an entry's cost is partial, when the harness usage is not recorded, and when the
+    usage files cannot be read.
+- The core takes a round's usage once, in the `done` that finishes the round. A round that holds its `costUsd` in the
+  record keeps it at each later finish.
+  - A harness message counts for a round's step when it falls in a round of that step after the round's
+    `feedback-round` line. Messages of the first section and of earlier rounds do not count.
+  - Spend lines have no time. So a core call counts for a round's step by its step, role and model: the round takes
+    the tokens and cost beyond those that the record already holds for the same step, role and model.
 - The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `retroactive`, `findings` and
-  `feedbackRounds`. `feedback_round_reopens_a_certified_run_and_passes_gate` in
+  `feedbackRounds`, with a round's usage. A vector with `record` checks a later finish.
+  `feedback_round_reopens_a_certified_run_and_passes_gate` in
   [run_passes_gate.rs](../crates/adlc-core/tests/it/run_passes_gate.rs) pins a round's entry and the kept first section.
 
 How the core takes the section:
 
 - The core takes `stats` once, in the `done` that finishes the run, before it writes the record. After a feedback round
   finishes the run again, the record keeps the first section: it covers the steps up to the first finish. Only
-  `feedbackRounds` changes: each finish reads it again from the log. When the core takes a record commit back (see
-  "When the core writes the record"), the next finish takes the section again.
+  `feedbackRounds` changes: each finish reads it again from the log, and keeps each round that has its usage. When
+  the core takes a record commit back (see "When the core writes the record"), the next finish takes the section
+  again.
 - A stop does not take `stats`. A stopped run that finished earlier keeps its section.
 - An eval run writes no record, so it has no section. A run with no step of P1 to P5 in its log has no section.
 - The section is part of the record's bytes, so `runRecord.sha256` covers it, and so does the certificate's
