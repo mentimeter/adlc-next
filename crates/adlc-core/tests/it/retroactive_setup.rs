@@ -151,8 +151,11 @@ fn next_without_run_on_a_setup_only_branch_does_not_offer_retroactive() {
     f.init_setup();
     let reply = f.ask("next", json!({}));
     assert_eq!(reply["refusal"]["code"], "no-run", "{reply}");
-    assert_ne!(
-        reply["refusal"]["next"], "Call start with no request.",
+    assert!(
+        !reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Call start with no request."),
         "{reply}"
     );
 }

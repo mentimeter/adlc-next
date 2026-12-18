@@ -8,11 +8,90 @@ use crate::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub fn question(count: &Value) -> String {
-    format!(
-        "This branch already has {count} commits that no run has checked.\nTheir messages and the pull request do not say what the work was for.\nWhat was it for? Reply `stop` to leave these commits alone."
-    )
+/// The most commit subjects that `D1` shows, and the longest subject in characters.
+const SHOWN_SUBJECTS: usize = 10;
+const SUBJECT_CHARS: usize = 120;
+/// The longest first paragraph of the start context that `D1` shows, in characters.
+const PARAGRAPH_CHARS: usize = 600;
+
+/// The run field that holds the asked `D1` text. It stays out of the ticket and the evidence.
+pub(crate) const QUESTION_FIELD: &str = "intentQuestion";
+
+/// The intent question `D1`. `subjects` are the first lines of the commits that the core read,
+/// oldest first. `context` is the start context, when the run has one.
+pub fn question(count: &Value, subjects: &[String], context: Option<&str>) -> String {
+    let list = subject_list(subjects);
+    match context {
+        Some(context) => format!(
+            "This branch has {count} commits that no run has checked:{list}\n\nThe agent reports that the chat agreed this:\n> {}\n\nReply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.",
+            code(&first_paragraph(context))
+        ),
+        None => format!(
+            "This branch already has {count} commits that no run has checked.{list}\nTheir messages and the pull request do not say what the work was for.\nWhat was it for? Reply `stop` to leave these commits alone."
+        ),
+    }
 }
+
+/// Author text made safe to show: secrets scrubbed, control and hidden characters removed,
+/// spaces collapsed, and cut at `limit` characters with the cut marker.
+fn shown(text: &str, limit: usize) -> String {
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<&str> = known.iter().map(String::as_str).collect();
+    let text = super::relation::clean(&text.replace(['\n', '\r', '\t'], " "), &known);
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() > limit {
+        format!(
+            "{}{}",
+            text.chars().take(limit).collect::<String>(),
+            intent::CUT
+        )
+    } else {
+        text
+    }
+}
+
+/// A code span that holds `text` as it is, so that Markdown in it does not render.
+fn code(text: &str) -> String {
+    if text.is_empty() {
+        return "(empty)".into();
+    }
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+fn subject_list(subjects: &[String]) -> String {
+    let mut list: String = subjects
+        .iter()
+        .take(SHOWN_SUBJECTS)
+        .map(|subject| {
+            format!(
+                "\n- {}",
+                code(&shown(intent::strip_prefix(subject), SUBJECT_CHARS))
+            )
+        })
+        .collect();
+    if subjects.len() > SHOWN_SUBJECTS {
+        list.push_str(&format!("\n- and {} more", subjects.len() - SHOWN_SUBJECTS));
+    }
+    list
+}
+
+/// The start context up to its first blank line, on one line.
+fn first_paragraph(context: &str) -> String {
+    let paragraph: Vec<&str> = context
+        .trim()
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .collect();
+    shown(&paragraph.join(" "), PARAGRAPH_CHARS)
+}
+
 fn io_error(error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
         "state-io",
@@ -197,24 +276,53 @@ pub(crate) fn first_done(
             message: fields.next().unwrap_or_default().into(),
         });
     }
-    let source = if work["intent"]["source"] == "request" {
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let has_request = work["intent"]["source"] == "request";
+    // On a start with no request, a start context always asks the owner to confirm it.
+    let context = (!has_request)
+        .then(|| crate::start_context::read(&dir))
+        .flatten();
+    let source = if has_request {
         "request"
+    } else if context.is_some() {
+        "none"
     } else {
         intent::decide(&title, &body, &commits).source
     };
-    let dir = state::run_dir(&repo.common_dir, &st.run);
     std::fs::write(
         dir.join("intent.txt"),
         intent::file(&title, &body, &commits),
     )
     .map_err(io_error)?;
+    let text = if source == "none" {
+        let subjects = local::read(
+            &repo.top,
+            &[
+                "log",
+                "--reverse",
+                "--no-merges",
+                "--format=%s",
+                &format!("{base}..{head}"),
+            ],
+        )?;
+        let subjects: Vec<String> = subjects.lines().map(str::to_owned).collect();
+        Some(question(
+            &work["commitCount"],
+            &subjects,
+            context.as_deref(),
+        ))
+    } else {
+        None
+    };
     let work = st.retroactive.as_mut().unwrap();
     work["owner"] = owner;
     work["intent"] = json!({"source":source});
-    if source == "none" {
+    if let Some(text) = text {
+        // The ticket's `Intent` decision holds the text that the owner saw.
+        work[QUESTION_FIELD] = json!(text);
         st.questions.push(Question {
             id: "D1".into(),
-            text: question(&work["commitCount"]),
+            text,
             options: vec![],
             recommended: None,
             reason: None,

@@ -97,7 +97,7 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
         && let Some(newest) = commits.last()
     {
         let subject = read(&repo.top, &["show", "-s", "--format=%s", newest])?;
-        let cleaned = strip_commit_prefix(&subject);
+        let cleaned = super::intent::strip_prefix(&subject);
         facts.branch_name = crate::worktree::worktree_name(cleaned).filter(|name| {
             facts.default_branch.as_deref() != Some(name.as_str())
                 && read(
@@ -171,28 +171,6 @@ pub fn gather(repo: &Repo) -> Result<Value, Refusal> {
 
 /// Drops a leading conventional-commit prefix such as `feat(core): ` or `fix!: ` from a commit
 /// subject so the suggested branch name leads with the issue or summary words.
-fn strip_commit_prefix(subject: &str) -> &str {
-    let trimmed = subject.trim_start();
-    let Some((head, rest)) = trimmed.split_once(": ") else {
-        return trimmed;
-    };
-    let head = head.strip_suffix('!').unwrap_or(head);
-    let kind = match head.split_once('(') {
-        Some((kind, scope)) if scope.ends_with(')') && scope.len() > 1 => kind,
-        Some(_) => return trimmed,
-        None => head,
-    };
-    const TYPES: &[&str] = &[
-        "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore", "style",
-        "revert",
-    ];
-    if TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)) {
-        rest.trim_start()
-    } else {
-        trimmed
-    }
-}
-
 pub fn check_moved(repo: &Repo, st: &RunState) -> Result<(), Refusal> {
     let Some(work) = &st.retroactive else {
         return Ok(());

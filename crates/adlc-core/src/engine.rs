@@ -826,7 +826,14 @@ impl Engine {
                             });
                         Refusal::new("no-run", format!("{message} {}", dirty.message), next)
                     }
-                    _ => Refusal::new("no-run", message, "Call start with no request."),
+                    _ => Refusal::new(
+                        "no-run",
+                        message,
+                        concat!(
+                            "Call start with no request. ",
+                            crate::start_context::retroactive_hint!()
+                        ),
+                    ),
                 };
             }
             Refusal::new(

@@ -247,7 +247,7 @@ fn changed_paths(repo: &Repo, base: &str, head: &str) -> Result<Option<Vec<Strin
     Ok(Some(paths))
 }
 
-fn clean(text: &str, known: &[&str]) -> String {
+pub(crate) fn clean(text: &str, known: &[&str]) -> String {
     let text = adlc_evidence::scrub_wrapped(text, known);
     let text: String = text
         .chars()

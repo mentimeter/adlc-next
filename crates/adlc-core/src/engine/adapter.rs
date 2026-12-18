@@ -30,9 +30,16 @@ pub const CAPABILITIES: [&str; 13] = [
     "nativeQuestion",
 ];
 
+/// The hint on every start with no request. The OpenCode adapter's `context` field holds it too.
+pub const RETROACTIVE_HINT: &str = crate::start_context::retroactive_hint!();
+
 /// The command text for `/adlc-next` with no argument when the branch has
 /// unchecked commits and no run.
-pub const START_RETROACTIVE: &str = "Call adlc_next with action start and no request, to check the commits on this branch. Then follow each packet and relay questions word for word.";
+pub const START_RETROACTIVE: &str = concat!(
+    "Call adlc_next with action start and no request, to check the commits on this branch. ",
+    crate::start_context::retroactive_hint!(),
+    " Then follow each packet and relay questions word for word."
+);
 
 pub fn command_text(arguments: &str) -> String {
     match arguments.trim() {
