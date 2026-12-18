@@ -6,10 +6,6 @@ title: "Tester report: "
 
 <!-- This repository is public. Do not paste secrets, private code or customer data. -->
 
-### What you asked for
-
-The request you typed after `/adlc-next`.
-
 ### What happened
 
 What you saw, and what you expected instead.
