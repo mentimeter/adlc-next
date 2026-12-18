@@ -739,12 +739,25 @@ impl Engine {
                         .as_ref()
                         .is_some_and(|refusal| refusal.step == step.id)
                 {
+                    let role = step.dispatch.and_then(|hook| {
+                        let ctx = CheckCtx {
+                            eval: self.eval.as_ref(),
+                            top: &repo.top,
+                            run: &run.run,
+                            folder: run.folder(),
+                            state_dir: &dir,
+                            answers: &run.answers,
+                            on_done: false,
+                        };
+                        hook(&ctx).map(|dispatch| dispatch.role)
+                    });
                     let _ = crate::dispatch_wait::record_refusal_fix(
                         &dir,
                         &run.run,
                         step.id,
                         run.open,
                         session,
+                        role.as_deref(),
                         now_millis(),
                     );
                 }

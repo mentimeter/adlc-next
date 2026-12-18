@@ -98,8 +98,7 @@ fn within_window(issued: u64, now: u64) -> bool {
 }
 
 /// Records a packet's dispatch offer. The same offer keeps its record, so one
-/// offer has one wait window. For a `fixer`, a returned, expired, or future-dated
-/// record is replaced by the new offer so a replacement fixer is also guarded.
+/// offer has one wait window.
 pub(crate) fn record_offer(
     dir: &Path,
     run: &str,
@@ -108,37 +107,9 @@ pub(crate) fn record_offer(
     role: &str,
     holder: &str,
 ) -> io::Result<()> {
-    record_offer_at(
-        dir,
-        run,
-        step,
-        open,
-        role,
-        holder,
-        crate::engine::now_millis(),
-    )
-}
-
-fn record_offer_at(
-    dir: &Path,
-    run: &str,
-    step: &str,
-    open: usize,
-    role: &str,
-    holder: &str,
-    now: u64,
-) -> io::Result<()> {
     let _guard = guard(dir)?;
     if read(dir).is_some_and(|old| {
-        old.open == open
-            && old.step == step
-            && old.role == role
-            && old.holder == holder
-            && (role != "fixer"
-                || (!old.returned
-                    && old
-                        .issued_at
-                        .is_none_or(|issued| within_window(issued, now))))
+        old.open == open && old.step == step && old.role == role && old.holder == holder
     }) {
         return Ok(());
     }
@@ -226,6 +197,7 @@ pub(crate) fn record_refusal_fix(
     step: &str,
     open: usize,
     holder: &str,
+    role: Option<&str>,
     now: u64,
 ) -> io::Result<()> {
     let _guard = guard(dir)?;
@@ -241,7 +213,10 @@ pub(crate) fn record_refusal_fix(
         &Wait {
             step: step.into(),
             open,
-            role: same.map_or_else(|| "subagent".into(), |old| old.role.clone()),
+            role: same
+                .map(|old| old.role.clone())
+                .or_else(|| role.map(str::to_string))
+                .unwrap_or_else(|| "subagent".into()),
             holder: holder.into(),
             output: output_for(dir, step, run),
             issued_at: Some(now),
