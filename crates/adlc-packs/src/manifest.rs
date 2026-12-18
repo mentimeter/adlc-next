@@ -415,6 +415,12 @@ pub fn parse(source: &str, text: &str) -> Result<Pack, PackError> {
     if let Some(support) = value.get("testSupport") {
         globs("testSupport", support)?;
     }
+    // The signal rules read the ignore lists too (contract §5, "Paths that change no behavior").
+    for field in ["ignoreLists", "ignorePatternConfigs"] {
+        if let Some(list) = value.get(field) {
+            globs(field, list)?;
+        }
+    }
     let word_list = |field: &str, v: &Value| -> Result<Vec<String>, PackError> {
         let words = strings(v);
         if words.iter().any(|word| word.contains(['\0', '\r', '\n'])) {
