@@ -24588,8 +24588,21 @@ The cases are in [`pack-policy.jsonl`](../conformance/vectors/packs/pack-policy.
 
 Signing defaults to `git`. It uses the owner's normal GPG or SSH git signing configuration, without overriding it.
 
-When git cannot sign a statement, the core refuses `evidence`. The next action tells the agent not to change git config
-or `.adlc/config.json`, and to ask the owner to choose one fix:
+When git cannot sign a statement, the core writes it unsigned, and the run goes on. Nobody is asked.
+
+- The statement carries `Adlc-Signer: unsigned` and the trailer `Adlc-Signing-Fallback: git`. It has no signature, so
+  the gate reports it as `unsigned`, never `certified`.
+- Every later statement of the run is unsigned too, with the same trailer. The core does not try git again.
+- This holds for every statement of the chain, plan approvals included. Local checks that need a git-signed approval
+  accept an approval with the trailer.
+- The reply of the request that fell back carries a notice. It tells the agent not to change git config or
+  `.adlc/config.json`, and to tell the owner that the run will not be certified.
+- The finished instruction tells the owner that the run is not certified, because git could not sign it.
+- To get a certified run, the owner fixes git signing (`adlc-next doctor` checks it) and starts a new run.
+
+Writes that are not statements keep the refusal: a grant, for example. When git cannot sign one, the core refuses
+`evidence`. The next action tells the agent not to change git config or `.adlc/config.json`, and to ask the owner to
+choose one fix:
 
 | Fix | What it affects |
 |---|---|

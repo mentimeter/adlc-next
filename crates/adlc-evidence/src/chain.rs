@@ -686,7 +686,7 @@ fn append_person_with(
             && sign::actor(repo, commit)? == "person"
             && same_person(repo, commit)?
             && (!matches!(signer, Signer::Git | Signer::RunKey { .. })
-                || sign::signature_shaped(repo, commit)?)
+                || sign::signed_or_fell_back(repo, commit)?)
         {
             if publish {
                 crate::publish(repo, ticket)?;
@@ -812,7 +812,18 @@ fn append_statement(
         repo,
         format!("100644 blob {blob}\tstatement.json\0").as_bytes(),
     )?;
-    let commit = sign::commit(
+    // Once git could not sign a statement of this chain, the rest of the run is unsigned
+    // too: it is not certified either way, and a broken signer would fail every write.
+    let mut fell_back = false;
+    if matches!(signer, Signer::Git) {
+        for (commit, _) in &entries {
+            if sign::signing_fell_back(repo, commit)? {
+                fell_back = true;
+                break;
+            }
+        }
+    }
+    let commit = sign::commit_or_unsigned(
         repo,
         &tree,
         parent,
@@ -821,10 +832,11 @@ fn append_statement(
         actor,
         source,
         approver,
+        fell_back,
     )?;
     if matches!(actor, "person" | "express" | "policy")
         && matches!(signer, Signer::Git | Signer::RunKey { .. })
-        && !sign::signature_shaped(repo, &commit)?
+        && !sign::signed_or_fell_back(repo, &commit)?
     {
         let (who, retry) = match actor {
             "person" => ("person", "approve again"),

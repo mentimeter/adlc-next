@@ -3552,11 +3552,13 @@ fn not_run_and_closing_statements_use_the_default_git_signer() {
 }
 
 #[test]
-fn failed_not_run_signing_never_falls_back_to_unsigned() {
-    if signing_fixture::isolated("signals::failed_not_run_signing_never_falls_back_to_unsigned") {
+fn failed_not_run_signing_falls_back_to_unsigned_with_a_notice() {
+    if signing_fixture::isolated(
+        "signals::failed_not_run_signing_falls_back_to_unsigned_with_a_notice",
+    ) {
         return;
     }
-    let r = Run::new("signals-no-signing-fallback");
+    let r = Run::new("signals-signing-fallback");
     let output = adlc_conformance::test_env::git()
         .args(["config", "user.signingkey"])
         .arg(r.repo.join("missing-signing-key"))
@@ -3564,22 +3566,31 @@ fn failed_not_run_signing_never_falls_back_to_unsigned() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    let config = std::fs::read(r.repo.join(".git/config")).unwrap();
     let reply = r.call(&["start", "Edit .github/workflows/ci.yml"]);
-    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(reply["ok"], true, "{reply}");
     assert!(
-        reply["refusal"]["next"]
+        reply["notice"]
             .as_str()
-            .unwrap()
-            .contains("user.signingkey"),
+            .is_some_and(|notice| notice.contains("Git could not sign")),
         "{reply}"
     );
     let refs = adlc_conformance::test_env::git()
-        .args(["for-each-ref", "refs/adlc/cert/"])
+        .args(["for-each-ref", "--format=%(objectname)", "refs/adlc/cert/"])
         .current_dir(&r.repo)
         .output()
         .unwrap();
     assert!(refs.status.success());
-    assert!(refs.stdout.is_empty());
+    let tip = String::from_utf8(refs.stdout).unwrap();
+    let tip = tip.trim();
+    assert!(!tip.is_empty(), "the statement is written");
+    assert!(adlc_evidence::signing_fell_back(&r.repo, tip).unwrap());
+    assert!(!adlc_evidence::has_signature(&r.repo, tip).unwrap());
+    assert_eq!(
+        std::fs::read(r.repo.join(".git/config")).unwrap(),
+        config,
+        "the core changes no git config"
+    );
 }
 #[test]
 fn behavior_change_cannot_skip_test_first_by_editing_the_ticket() {
