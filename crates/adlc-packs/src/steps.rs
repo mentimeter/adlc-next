@@ -3153,23 +3153,34 @@ fn record_check_output(top: &Path, run_dir: &Path, path: &str) -> Result<(), Pac
 }
 
 /// Run `f`, then remove the declared check outputs that it created in the checkout.
-/// Other changes stay for the caller's own checks. Without a readable snapshot, nothing
-/// is removed, and the clean-tree check still sees every file.
+/// Other changes stay for the caller's own checks. Without a readable list of changed
+/// paths, nothing is removed, and the clean-tree check still sees every file.
+///
+/// A created output is a path that only the later list holds. So this reads the lists of
+/// changed paths and no file contents: `f` may stop at its deadline, and this work follows.
 pub(crate) fn removing_check_outputs<T>(
     ctx: &Ctx,
     f: impl FnOnce() -> Result<T, PackError>,
 ) -> Result<T, PackError> {
-    let before = changes::snapshot(ctx.top, ctx.run_dir).ok();
+    let changed_paths = || {
+        changes::base(ctx.run_dir)
+            .and_then(|base| changes::changed_files_in(ctx.top, ctx.run_dir, &base))
+    };
+    let before = changed_paths().ok();
     let result = f();
     if let Some(before) = before
-        && let Ok(after) = changes::snapshot(ctx.top, ctx.run_dir)
+        && let Ok(after) = changed_paths()
     {
-        without_check_outputs(
-            ctx.top,
-            ctx.run_dir,
-            &before,
-            changes::differ(&before, &after),
-        )?;
+        let listed = before.iter().collect::<BTreeSet<_>>();
+        let created = after
+            .iter()
+            .filter(|path| !listed.contains(path))
+            .cloned()
+            .collect();
+        let before = serde_json::json!({
+            "files": before.iter().map(|path| serde_json::json!({"path": path})).collect::<Vec<_>>()
+        });
+        without_check_outputs(ctx.top, ctx.run_dir, &before, created)?;
     }
     result
 }

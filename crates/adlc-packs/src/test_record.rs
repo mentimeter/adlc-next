@@ -261,6 +261,18 @@ impl Record {
         base: &str,
         changed: Option<&[String]>,
     ) -> Result<Self, PackError> {
+        Ok(Self {
+            frozen: freeze(top, &Self::worktree_paths(top, run_dir, base, changed)?)?,
+        })
+    }
+
+    /// The paths that [`Self::in_worktree`] freezes, sorted.
+    fn worktree_paths(
+        top: &Path,
+        run_dir: &Path,
+        base: &str,
+        changed: Option<&[String]>,
+    ) -> Result<Vec<String>, PackError> {
         let globs = crate::steps::may_write_test_first();
         let data = crate::test_data::TestData::at_base(top, base)?;
         let at_base = committed(top, base);
@@ -291,9 +303,7 @@ impl Record {
             }
         }
         paths.sort();
-        Ok(Self {
-            frozen: freeze(top, &paths)?,
-        })
+        Ok(paths)
     }
 
     /// The paths of the tests that exist now.
@@ -323,14 +333,43 @@ impl Record {
         let Some(commit) = ctx.frozen_at.as_deref() else {
             return Self::in_worktree(top, ctx.run_dir, &base, changed);
         };
+        Ok(Self {
+            frozen: Frozen {
+                files: Self::at_commit(ctx, &base, commit, true)?,
+            },
+        })
+    }
+
+    /// The paths of the files that [`Self::at`] freezes, sorted, after the same checks. It
+    /// reads no digests, so a caller that freezes the files itself hashes them only once.
+    pub(crate) fn paths_at(ctx: &crate::steps::Ctx) -> Result<Vec<String>, PackError> {
+        let base = crate::changes::base(ctx.run_dir)?;
+        let Some(commit) = ctx.frozen_at.as_deref() else {
+            return Self::worktree_paths(ctx.top, ctx.run_dir, &base, None);
+        };
+        Ok(Self::at_commit(ctx, &base, commit, false)?
+            .into_iter()
+            .map(|file| file.path)
+            .collect())
+    }
+
+    /// The entries of [`Self::at_with`] for a statement commit, sorted. Without `digests`,
+    /// each entry holds only its path.
+    fn at_commit(
+        ctx: &crate::steps::Ctx,
+        base: &str,
+        commit: &str,
+        digests: bool,
+    ) -> Result<Vec<FrozenFile>, PackError> {
+        let top = ctx.top;
         if ctx.config_only_no_test {
-            config_only_holds(ctx, &base, commit)?;
+            config_only_holds(ctx, base, commit)?;
         }
-        let diff = adlc_signals::diff_between(top, &base, commit)
+        let diff = adlc_signals::diff_between(top, base, commit)
             .map_err(|e| io_error(format!("Cannot read the tests of test-first: {e}.")))?;
         let globs = crate::steps::may_write_test_first();
-        let data = crate::test_data::TestData::at_base(top, &base)?;
-        let at_base = committed(top, &base);
+        let data = crate::test_data::TestData::at_base(top, base)?;
+        let at_base = committed(top, base);
         let at_commit = committed(top, commit);
         let mut files = Vec::new();
         for file in diff
@@ -359,17 +398,23 @@ impl Record {
             let Some(bytes) = read(&at_commit)? else {
                 continue;
             };
-            files.push(FrozenFile {
-                path: path.to_owned(),
-                sha256: adlc_evidence::lower_hex(&Sha256::digest(&bytes)),
-                modules: crate::test_modules::find_in(path, &bytes, &at_commit)
-                    .and_then(|modules| modules.digest(&bytes)),
+            files.push(if digests {
+                FrozenFile {
+                    path: path.to_owned(),
+                    sha256: adlc_evidence::lower_hex(&Sha256::digest(&bytes)),
+                    modules: crate::test_modules::find_in(path, &bytes, &at_commit)
+                        .and_then(|modules| modules.digest(&bytes)),
+                }
+            } else {
+                FrozenFile {
+                    path: path.to_owned(),
+                    sha256: String::new(),
+                    modules: None,
+                }
             });
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Self {
-            frozen: Frozen { files },
-        })
+        Ok(files)
     }
 }
 
