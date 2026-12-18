@@ -459,6 +459,18 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
             false,
         ),
         (
+            "direct replacement dispatch after refused done and holder turn end",
+            |f| {
+                f.dispatch_call();
+                let done = f.ask("holder", "done", json!({}));
+                assert_eq!(done["ok"], false, "{done}");
+                f.stop(false);
+                assert!(!f.dir.join("dispatch-wait.json").exists());
+                f.dispatch_call();
+            },
+            false,
+        ),
+        (
             "replacement dispatch after wait limit",
             |f| {
                 f.dispatch_call();
@@ -513,7 +525,25 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
             }
         }
     }
-    // Non-fixer dispatches keep their existing packet and turn-end return behaviour.
+    // A fixer re-offer on `next` keeps the pending turn-end reminder reset.
+    let fix = Fixture::with("fix");
+    fix.stop(false);
+    assert_eq!(fix.state().nudges.get("fix").copied().unwrap_or(0), 1);
+    fix.dispatch_call();
+    fix.ask("child", "turn-ended", json!({"parentSession":"holder"}));
+    let reoffer = fix.ask("holder", "next", json!({}));
+    assert_eq!(reoffer["dispatch"]["role"], "fixer", "{reoffer}");
+    let stop = fix.stop(false);
+    assert!(
+        stop["nudge"]
+            .as_str()
+            .unwrap()
+            .starts_with("The open step is `fix`."),
+        "{stop}"
+    );
+    assert_eq!(fix.state().nudges.get("fix").copied().unwrap_or(0), 1);
+    // Non-fixer dispatches keep their existing packet and turn-end return behaviour,
+    // including a second dispatch call after return without re-arming.
     let other = Fixture::new();
     other.stop(false);
     assert_eq!(other.nudges(), 1);
@@ -526,6 +556,7 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
         after_return["dispatch"]["role"], "premortem",
         "{after_return}"
     );
+    other.dispatch_call();
     let stop = other.stop(false);
     assert!(
         stop["nudge"]
