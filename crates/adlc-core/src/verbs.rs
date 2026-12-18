@@ -181,7 +181,7 @@ pub const VERBS: &[Verb] = &[
         args: &[Values::Questions, Values::QuestionOptions],
         help: "  answer <qid> [--reply WORDS] [<text…>]
                           submit the owner's answer; --reply takes the owner's exact words only
-  answer --remote --run ID --generation G --answers N QID retry|stop [--key PATH]
+  answer --remote --run ID --generation G --answers N QID retry|accept|stop [--key PATH]
                           sign an answer to a handover on another machine, in a person's terminal",
     },
     Verb {

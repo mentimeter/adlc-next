@@ -187,8 +187,8 @@ fn answers_for(st: &RunState, question: &str) -> usize {
         .count()
 }
 
-/// The open questions that a remote answer can answer: handovers that offer `retry` or
-/// `stop`, with no away answer for their id. An away answer would make the `answer`
+/// The open questions that a remote answer can answer: handovers that offer `retry`,
+/// `accept` or `stop`, with no away answer for their id. An away answer would make the `answer`
 /// path replace it instead of answering the open question.
 fn answerable(st: &RunState) -> Vec<&state::Question> {
     st.questions
@@ -1673,7 +1673,7 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
             "Run: {run}\nRepository: {repository}\nAction: archive the stopped or finished run.\nThe agent's core moves the run folder to its archive at its next call for it. It deletes no files and does not change the branch."
         ),
         Action::Answer => {
-            let next = "Copy the command from the agent's packet: adlc-next answer --remote --run <id> --generation <12 hex> --answers <count> <handover id> retry|stop.";
+            let next = "Copy the command from the agent's packet: adlc-next answer --remote --run <id> --generation <12 hex> --answers <count> <handover id> retry|accept|stop.";
             let question = request
                 .question
                 .filter(|question| remote::handover_question(question))
@@ -1697,11 +1697,17 @@ pub(crate) fn prepare(cwd: &Path, request: &Request<'_>) -> Result<Prepared, Ref
             let answer = request
                 .answer
                 .filter(|answer| remote::ANSWERS.contains(answer))
-                .ok_or_else(|| usage("A remote answer is retry or stop.", next))?;
-            let effect = if answer == "retry" {
-                "The step starts again with a new count of tries. Fix what the handover names first."
-            } else {
-                "The run stops. Its commits and run folder stay. A stop does not end an agent that is already running."
+                .ok_or_else(|| usage("A remote answer is retry, accept or stop.", next))?;
+            let effect = match answer {
+                "retry" => {
+                    "The step starts again with a new count of tries. Fix what the handover names first."
+                }
+                "accept" => {
+                    "The core keeps the ignore files that the question names out of this run's changes, only while each of them and each file that they hide has the bytes that the question saved. A new or changed file that they hide still counts. The step starts again with a new count of tries."
+                }
+                _ => {
+                    "The run stops. Its commits and run folder stay. A stop does not end an agent that is already running."
+                }
             };
             let shown = format!(
                 "Run: {run}\nRepository: {repository}\nQuestion: {question}\nGeneration: {generation}\nEarlier answers to this question: {answers}\nAnswer: {answer}\n\nThe agent's core records this answer at its next call for the run, only while this question is open at this generation and offers {answer}. It refuses the decision otherwise.\n{effect}\nThis command does not read the question's text. Read it in the agent's packet or chat before you sign."

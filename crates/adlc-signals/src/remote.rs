@@ -289,8 +289,9 @@ pub fn proxy_address(entry: &str) -> bool {
         && !rest.contains(['@', '/', '?', '#', '\\'])
 }
 
-/// The answers that a remote answer decision may give.
-pub const ANSWERS: [&str; 2] = ["retry", "stop"];
+/// The answers that a remote answer decision may give. The agent's core takes one only
+/// when the open question offers it: `accept` only at an ignore-file question.
+pub const ANSWERS: [&str; 3] = ["retry", "accept", "stop"];
 
 /// The highest answer count that an answer decision may name.
 pub const MAX_ANSWERS: u64 = 1000;
@@ -725,7 +726,7 @@ impl Decision {
             Some(text) => Some(
                 text.as_str()
                     .filter(|text| ANSWERS.contains(text))
-                    .ok_or_else(|| invalid("answer is not retry or stop"))?
+                    .ok_or_else(|| invalid("answer is not retry, accept or stop"))?
                     .to_string(),
             ),
         };
@@ -1638,7 +1639,7 @@ mod tests {
             ("answers", json!("0")),
             ("answer", json!("approve")),
             ("answer", json!("Retry")),
-            ("answer", json!("accept")),
+            ("answer", json!("Accept")),
             ("question", json!("handover-")),
             ("question", json!("approval-aaaaaaaaaaaa")),
             ("question", json!("D1")),

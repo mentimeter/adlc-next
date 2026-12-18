@@ -1349,7 +1349,7 @@ fn remote_decision(
         "stop" => "Use stop --remote --run ID [--key PATH].",
         "reopen" => "Use reopen --remote --run ID [--head COMMIT] ITEM... [--key PATH].",
         "answer" => {
-            "Use answer --remote --run ID --generation G --answers N QUESTION retry|stop [--key PATH]."
+            "Use answer --remote --run ID --generation G --answers N QUESTION retry|accept|stop [--key PATH]."
         }
         "update" => {
             "Use update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]."

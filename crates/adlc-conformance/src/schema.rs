@@ -1206,6 +1206,12 @@ pub const SPECS: &[Spec] = &[
             // opens, and a file that the accepted ignore file hides, written after the answer.
             opt("answer", Ty::OneOf(&["accept"])),
             opt("later", Ty::NonEmptyStr),
+            // `ignore-file-new`: `remote` sends the answer as the owner's signed remote
+            // decision (§7.2, "Remote decisions"), not as a local `answer`.
+            opt("answerBy", Ty::OneOf(&["remote"])),
+            // `ignore-file-new` with an answer: a file that the ignore file hides, rewritten
+            // after the question and before the answer.
+            opt("changed", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: |v| match v["kind"].as_str() {
@@ -1223,9 +1229,28 @@ pub const SPECS: &[Spec] = &[
             Some("ignore-file-new") if v["after"].is_null() => {
                 Err("ignore-file-new vectors need after".into())
             }
-            Some("ignore-file-new") if v["answer"].is_null() != v["later"].is_null() => {
-                Err("ignore-file-new vectors need answer and later together".into())
+            Some("ignore-file-new")
+                if v["answer"].is_null()
+                    && !(v["answerBy"].is_null() && v["changed"].is_null()) =>
+            {
+                Err("ignore-file-new vectors name answerBy or changed only with answer".into())
             }
+            Some("ignore-file-new")
+                if !v["answer"].is_null() && v["later"].is_null() == v["changed"].is_null() =>
+            {
+                Err("ignore-file-new vectors with answer need later or changed, not both".into())
+            }
+            Some("ignore-file-new") if !v["changed"].is_null() => check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    req("messageIncludes", Ty::NonEmptyStr),
+                    req("nextIncludes", Ty::NonEmptyStr),
+                    // The outcome of the remote decision, when answerBy is remote.
+                    opt("remoteOutcome", Ty::NonEmptyStr),
+                ],
+                "expect",
+            ),
             Some("ignore-file-new") if !v["answer"].is_null() => check_fields(
                 &v["expect"],
                 &[
@@ -1233,6 +1258,7 @@ pub const SPECS: &[Spec] = &[
                     req("messageIncludes", Ty::NonEmptyStr),
                     req("nextIncludes", Ty::NonEmptyStr),
                     req("laterMessageIncludes", Ty::NonEmptyStr),
+                    opt("remoteOutcome", Ty::NonEmptyStr),
                 ],
                 "expect",
             ),

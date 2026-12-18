@@ -9861,7 +9861,7 @@ reads it, and the run never acts on it (§10, "Owner countersignature").
 | `adlc-next stop --remote --run ID [--key PATH]` | A stop of the run |
 | `adlc-next archive --remote --run ID [--key PATH]` | An archive of the stopped or finished run |
 | `adlc-next reopen --remote --run ID [--head COMMIT] ITEM... [--key PATH]` | A reopen of the finished run for a feedback round on the items `ITEM...`. `--head` names the pull request's head after the certified commit, whose commits the round adopts (§6, "Commits made after the certificate") |
-| `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
+| `adlc-next answer --remote --run ID --generation G --answers N QUESTION ANSWER [--key PATH]` | The answer `ANSWER`, `retry`, `accept` or `stop`, to the handover question `QUESTION` at generation `G` and answer count `N` |
 | `adlc-next update --remote --run ID --target TARGET TAG [--downgrade] [--key PATH]` | The install of the release `TAG` for the Rust target `TARGET`, named by the SHA-256 of its executable. `--downgrade` allows a release older than the agent's core |
 | `adlc-next delegate --remote --run ID [--key PATH]` | A delegation of the run's signer key, for a run whose plan the express lane or the human gate policy approves (§9.3, "Delegated run signers") |
 | `adlc-next countersign --remote --run ID [--key PATH]` | A countersignature of the run's closing statement on origin, for the gate (§10, "Owner countersignature") |
@@ -9914,14 +9914,18 @@ the agent's machine.
 
 `answer --remote` answers one open handover question (§7.2, "Rules for `done`: tries and handover"):
 
-1. `QUESTION` is a handover question id, `handover-` and the step id. `ANSWER` is `retry` or `stop`. `G` is the
-   question's **generation**: 12 lowercase hex digits that the agent's core draws when it shows the open question. `N`
-   is the number of answers that the run held for that question id when the core showed it, from 0 to 1000. The
-   agent's packet gives the exact command in `answerElsewhere` (§7.2). Any other form is a usage error, and nothing is
-   written.
+1. `QUESTION` is a handover question id, `handover-` and the step id. `ANSWER` is `retry`, `accept` or `stop`. `G`
+   is the question's **generation**: 12 lowercase hex digits that the agent's core draws when it shows the open
+   question. `N` is the number of answers that the run held for that question id when the core showed it, from 0 to
+   1000. The agent's packet gives the exact command in `answerElsewhere` (§7.2). Any other form is a usage error, and
+   nothing is written.
 2. It shows the run, the repository, the question id, the generation, the answer count, the answer and its effect. It says that the
    command does not read the question's text, so the owner reads it in the agent's packet or chat first.
-3. It asks the owner to type the answer itself: `retry` or `stop`.
+3. It asks the owner to type the answer itself: `retry`, `accept` or `stop`.
+
+The agent's core takes an answer only when the open question offers it. Only the ignore-file question offers `accept`
+(§9.2, "Ignore files written after start"). There a signed `accept` is the owner's answer and does what the owner's
+`accept` does: the same hash check, baseline update and reset of tries.
 
 The plan approval question has its own command, `approve --remote`. Other owner questions take no remote answer.
 
@@ -11280,7 +11284,7 @@ another machine"). An owner key signs it. The agent's core checks it against the
 | `items` | For `reopen` only, required: 1 to 20 distinct feedback item ids (§6), such as `review-comment-61` |
 | `generation` | For `answer` only, required: the generation of the question, 12 lowercase hex digits |
 | `answers` | For `answer` only, required: the number of answers that the run held for the question id when the core showed the question, a whole number from 0 to 1000 |
-| `answer` | For `answer` only, required: `retry` or `stop` |
+| `answer` | For `answer` only, required: `retry`, `accept` or `stop` |
 | `tag` | For `update-core` only, required: the release tag, `v`, a digit and at most 63 more letters, digits, `.`, `-` or `+` |
 | `target` | For `update-core` only, required: the Rust target of the machine that installs, one of the four targets of §7.1 |
 | `binary` | For `update-core` only, required: the SHA-256 of the release's executable for `target`, `sha256:` and 64 lowercase hex digits |
@@ -11347,9 +11351,9 @@ decision were there, and the next call tries again.
     `remote-question`. A `repin` names no plan, checks, signals, signer, commit, round, items, generation, answers or
     answer. Another action never names `routes`.
 
-**Question generations.** The core records the generation of each open handover question that offers `retry` or
-`stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status` reply for the
-run.
+**Question generations.** The core records the generation of each open handover question that offers `retry`,
+`accept` or `stop` in `remote-questions.json` in the run folder. It does so when it builds a packet or a `status`
+reply for the run.
 
 - An entry names the question id, the number of answers that the run holds for that id, and the generation.
 - The core draws a new generation, 12 random hex digits, for an instance that has no entry.
@@ -13291,14 +13295,14 @@ there (§9.3, "Delegated run signers"). The clone has origin.
 
 #### Packet field: `answerElsewhere`
 
-`answerElsewhere` is present in a real open run that has an open handover question offering `retry` or `stop`, when
-the harness reported neither `approvalPage` nor `approvalPrompt` and the clone has origin. It is absent when the core
-cannot record the question's generation.
+`answerElsewhere` is present in a real open run that has an open handover question offering `retry`, `accept` or
+`stop`, when the harness reported neither `approvalPage` nor `approvalPrompt` and the clone has origin. It is absent
+when the core cannot record the question's generation.
 
 - `questions` lists each such question with `question`, `generation`, `answers` (§7.2, "Remote decisions") and
-  `commands`. `commands` maps each answer that the question offers, `retry` or `stop`, to the exact `answer --remote`
-  command of §7.1 for this run, question, generation and answer count. `confirm` maps each such answer to the
-  `confirm` request of kind `remote-decision` that signs the same answer on the core's page.
+  `commands`. `commands` maps each answer that the question offers, `retry`, `accept` or `stop`, to the exact
+  `answer --remote` command of §7.1 for this run, question, generation and answer count. `confirm` maps each such
+  answer to the `confirm` request of kind `remote-decision` that signs the same answer on the core's page.
 - `text` names the page first, then asks the agent to give the owner the command for their answer word for word, for
   the owner's own clone. It
   says that a command holds only for this question at this generation, and asks the agent to call `next` after the
@@ -19373,7 +19377,7 @@ Then `done` refuses `uncommitted-changes`, adds no try, and opens a handover wit
 | Question | Names the ignore files and the files they hide, at most five of each. |
 | Saved files | The core saves a hash of each ignore file and each hidden file in the run folder as `ignore-accept.json`. |
 | `accept` | The core hashes the files again. When every hash matches, it adds the files to `ignore-baseline.json` and resets the step's tries. Otherwise it refuses `uncommitted-changes`, and the next `done` asks again. |
-| Who answers | The owner, through a relayed answer, the native prompt or the owner's terminal. An away or proxy answer cannot accept. |
+| Who answers | The owner, through a relayed answer, the native prompt, the owner's terminal or a signed remote answer (§7.2, "Remote decisions"). An away or proxy answer cannot accept. |
 | `stop` | Stops the run, as in any handover. |
 
 After `accept`, the accepted files follow the baseline rules above: a changed accepted file, or a new or changed file

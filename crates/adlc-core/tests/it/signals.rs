@@ -120,6 +120,7 @@ impl Run {
             .env("ADLC_NEXT_STEP_TABLE", self.table)
             .env("ADLC_AI_GATEWAY_URL", self.stub.url())
             .env("AI_GATEWAY_API_KEY", &self.key)
+            .envs(self.env.iter().map(|(name, value)| (*name, value.as_str())))
             .output()
             .unwrap();
         let reply = serde_json::from_slice(&out.stdout)
@@ -545,13 +546,20 @@ fn signal_start_local_exclude_vectors() {
     }
     let file = "planning/start-ignore.jsonl";
     let cases = adlc_conformance::vectors::load(file).unwrap();
-    let mut ran = 0;
+    let (mut ran, mut skipped) = (0, 0);
     for case in cases.iter().filter(|case| {
         case.str("kind").starts_with("local-") || case.str("kind") == "ignore-file-new"
     }) {
         adlc_conformance::schema::check_vector(file, &case.value)
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
         if case.str("kind") == "ignore-file-new" {
+            // The owner's remote answer runs in a terminal from `script`.
+            if case.value.get("answerBy").is_some()
+                && adlc_conformance::test_env::skip_without_script(&case.at())
+            {
+                skipped += 1;
+                continue;
+            }
             ran += 1;
             new_ignore_file_case(case);
             continue;
@@ -672,7 +680,7 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 12 } else { 11 });
+    assert_eq!(ran + skipped, if cfg!(unix) { 14 } else { 13 });
 }
 
 /// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
@@ -680,9 +688,11 @@ fn signal_start_local_exclude_vectors() {
 /// the owner accepts the files and a later file that they hide still counts. Without one, a
 /// committed ignore rule for the folder clears the refusal.
 fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
-    let r = Run::new("signals-new-ignore-file");
+    let mut r = Run::new("signals-new-ignore-file");
     std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
     r.commit_all();
+    let remote = case.value.get("answerBy").and_then(Value::as_str) == Some("remote");
+    let origin = remote.then(|| Origin::add(&mut r));
     std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
     let started = r.call(&["start", "Edit README.md"]);
     assert_eq!(started["ok"], true, "{}: {started}", case.at());
@@ -723,8 +733,42 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
             .nth(1)
             .and_then(|rest| rest.split_whitespace().next())
             .unwrap_or_else(|| panic!("{}: no question id: {done}", case.at()));
-        let answered = r.call(&["answer", id, answer]);
-        assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+        if let Some(changed) = case.value.get("changed").and_then(Value::as_str) {
+            std::fs::write(r.repo.join(changed), "changed after the question\n").unwrap();
+        }
+        if let Some(origin) = &origin {
+            let outcome = origin.answer(&r, id, answer);
+            assert_eq!(
+                outcome,
+                expect["remoteOutcome"].as_str().unwrap(),
+                "{}",
+                case.at()
+            );
+        } else {
+            let answered = r.call(&["answer", id, answer]);
+            assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+        }
+        if case.value.get("changed").is_some() {
+            // The changed file is not the one that the owner was asked about, so nothing
+            // is accepted: the question stays open for the owner.
+            let status = r.call(&["status"]);
+            assert_eq!(status["waitingFor"], "owner", "{}: {status}", case.at());
+            assert!(
+                status["answerElsewhere"]["questions"]
+                    .as_array()
+                    .is_some_and(|open| open.iter().any(|question| question["question"] == id)),
+                "{}: {status}",
+                case.at()
+            );
+            let again = r.call(&["done"]);
+            assert_eq!(
+                again["refusal"]["code"],
+                "waiting-for-owner",
+                "{}: {again}",
+                case.at()
+            );
+            return;
+        }
         let later = r.repo.join(case.str("later"));
         std::fs::write(&later, "late hook\n").unwrap();
         let refused = r.call(&["done"]);
@@ -772,6 +816,172 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
         "{}: {done}",
         case.at()
     );
+}
+
+/// The origin of the remote vectors. The run binds to `acme/app`.
+const ORIGIN: &str = "ssh://git@github.com/acme/app.git";
+
+/// A synthetic origin [`ORIGIN`], served from a local bare
+/// repository, and an owner key that the run base lists, so the owner can answer from
+/// another machine (contract §7.2, "Remote decisions").
+struct Origin {
+    owner_key: PathBuf,
+    bare: PathBuf,
+    ssh: PathBuf,
+    _dir: adlc_conformance::fixture::Scratch,
+}
+
+impl Origin {
+    /// Gives `r` the origin and lists the owner key in its base, before `start`. The run's
+    /// branch is `feature`.
+    fn add(r: &mut Run) -> Self {
+        let dir = adlc_conformance::target_scratch!("signals-remote-origin");
+        let owner_key = dir.path.join("owner");
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f"])
+            .arg(&owner_key)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let public = std::fs::read_to_string(owner_key.with_extension("pub")).unwrap();
+        let bare = dir.path.join("origin.git");
+        signing_fixture::git(
+            &dir.path,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                "--initial-branch=master",
+                "origin.git",
+            ],
+        );
+        let ssh = dir.path.join("ssh");
+        std::fs::write(
+            &ssh,
+            format!(
+                "#!/bin/sh\nfor last; do :; done\ncase \"$last\" in\n  git-upload-pack*) exec git-upload-pack '{0}' ;;\n  git-receive-pack*) exec git-receive-pack '{0}' ;;\nesac\nexit 1\n",
+                bare.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        r.env
+            .push(("GIT_SSH_COMMAND", ssh.to_str().unwrap().to_string()));
+        // The person, not the policy, answers handovers.
+        let config = json!({"humanGates":{"level":"standard","gates":{"handover":"person"},
+            "grantKeys":[public.trim()]}});
+        std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+        std::fs::write(r.repo.join(".adlc/config.json"), config.to_string()).unwrap();
+        r.commit_all();
+        let branch = signing_fixture::git(&r.repo, &["branch", "--show-current"]);
+        let git = |args: &[&str]| {
+            let output = adlc_conformance::test_env::git()
+                .current_dir(&r.repo)
+                .env("GIT_SSH_COMMAND", &ssh)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "ssh://git@github.com/acme/app.git",
+        ]);
+        git(&["push", "-q", "origin", &format!("{}:master", branch.trim())]);
+        git(&["fetch", "-q", "origin"]);
+        git(&["remote", "set-head", "origin", "master"]);
+        git(&["checkout", "-q", "-b", "feature"]);
+        Self {
+            owner_key,
+            bare,
+            ssh,
+            _dir: dir,
+        }
+    }
+
+    /// The owner runs the packet's `answer --remote` command for `answer` to the open
+    /// question `id` in their own clone, in a terminal, and types the answer. The command
+    /// signs with the owner key and pushes the decision to origin. Returns the outcome that
+    /// the core's next call reports for the decision.
+    fn answer(&self, r: &Run, id: &str, answer: &str) -> String {
+        let status = r.call(&["status"]);
+        let question = status["answerElsewhere"]["questions"]
+            .as_array()
+            .and_then(|questions| questions.iter().find(|q| q["question"] == id))
+            .unwrap_or_else(|| panic!("no answerElsewhere for {id}: {status}"))
+            .clone();
+        // The command for each offered answer, and none for an answer the question lacks.
+        let offered: Vec<&String> = question["commands"].as_object().unwrap().keys().collect();
+        assert_eq!(offered, ["accept", "stop"], "{status}");
+        let command = question["commands"][answer].as_str().unwrap();
+        let clone = self.bare.with_file_name("owner-clone");
+        if !clone.exists() {
+            signing_fixture::git(
+                self.bare.parent().unwrap(),
+                &["clone", "-q", self.bare.to_str().unwrap(), "owner-clone"],
+            );
+            signing_fixture::git(&clone, &["remote", "set-url", "origin", ORIGIN]);
+            signing_fixture::git(&clone, &["config", "user.name", "Synthetic Owner"]);
+            signing_fixture::git(&clone, &["config", "user.email", "owner@example.org"]);
+        }
+        let mut line = adlc_paths::quote::shell_quote(support::BIN);
+        for word in command.split_whitespace().skip(1) {
+            line.push(' ');
+            line.push_str(&adlc_paths::quote::shell_quote(word));
+        }
+        line.push_str(" --key ");
+        line.push_str(&adlc_paths::quote::shell_quote(
+            self.owner_key.to_str().unwrap(),
+        ));
+        use std::io::Write;
+        let mut child = adlc_conformance::core::clean_command("script")
+            .args(["-q", "-e", "-c", &line, "/dev/null"])
+            .current_dir(&clone)
+            .env("GIT_SSH_COMMAND", &self.ssh)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env_remove("ADLC_NEXT_EVAL")
+            .env_remove("ADLC_NEXT_GRANT")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{answer}\n").as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).replace('\r', "");
+        let start = text
+            .rfind("\n{\n")
+            .map(|at| at + 1)
+            .or_else(|| text.starts_with("{\n").then_some(0))
+            .unwrap_or_else(|| panic!("no JSON reply: {text}"));
+        let end = text.rfind('}').unwrap();
+        let signed: Value =
+            serde_json::from_str(&text[start..=end]).unwrap_or_else(|e| panic!("{e}: {text}"));
+        assert_eq!(signed["ok"], true, "{signed}");
+        assert_eq!(signed["action"], "answer", "{signed}");
+        let reply = r.call(&["status"]);
+        let decisions = reply["remoteDecisions"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no remoteDecisions: {reply}"));
+        assert_eq!(decisions.len(), 1, "{reply}");
+        decisions[0]["outcome"].as_str().unwrap().to_string()
+    }
 }
 
 #[test]
