@@ -1307,7 +1307,9 @@ fn parse_state(path: &Path, run: &str, text: &str) -> Result<RunState, Refusal> 
 /// sees the old state or the new one, never half of one.
 /// Saving a stopped run also ends the check command groups that a killed
 /// core left behind (§13).
-/// Each save records this core build as the run's `writer` (§13).
+/// Each save records this core build as the run's `writer` (§13). A save by a build newer
+/// than the saved `writer` logs the change (§7.2, "Run stats"). Builds that cannot be
+/// ordered, such as two builds without a commit, log nothing.
 pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     crate::forward::invalidate_closed(dir, state);
     if state.status == RunStatus::Stopped {
@@ -1315,6 +1317,10 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
     }
     let current = crate::writer::Writer::current();
     let saved = crate::writer::saved_state(&dir.join(STATE_FILE));
+    let previous = saved
+        .as_ref()
+        .and_then(|saved| crate::writer::Writer::from_json(saved.get(crate::writer::FIELD)?))
+        .filter(|previous| current.newer_than(previous));
     // Requests check the writer before they use a run. This keeps a path that
     // skips that check from replacing a newer core's state (§13).
     if let Some(saved) = &saved
@@ -1354,6 +1360,17 @@ pub fn save_atomic(dir: &Path, state: &RunState) -> io::Result<()> {
         object.insert(crate::writer::FIELD.into(), current.json());
     }
     save_json_atomic(dir, STATE_FILE, &value)?;
+    if let Some(previous) = previous {
+        let _ = append_log(
+            dir,
+            &serde_json::json!({
+                "ts": crate::engine::now_millis(),
+                "event": crate::writer::CHANGED_EVENT,
+                "from": previous.json(),
+                "to": current.json(),
+            }),
+        );
+    }
     // A question that closed loses its remote answer generation, so the next instance
     // gets a new one (contract §7.2, "Remote decisions").
     crate::remote_decision::prune(dir, state);

@@ -44,11 +44,18 @@ fn run_stats_vectors_pass() {
         let log = case.value["log"].as_array().unwrap();
         let now = case.value["now"].as_u64().unwrap();
         // A `record` is the section that the run record holds from an earlier finish.
+        // `core` is the build that takes the section.
+        let core = case.value.get("core");
         let got = match &case.value["record"] {
-            Value::Object(section) => {
-                Some(run_stats::after_round(section.clone(), &dir, log, &st, now))
-            }
-            _ => run_stats::build(&dir, log, &st, now),
+            Value::Object(section) => Some(run_stats::after_round(
+                section.clone(),
+                &dir,
+                log,
+                &st,
+                now,
+                core,
+            )),
+            _ => run_stats::build(&dir, log, &st, now, core),
         };
         // An empty `expect` stands for a run with no step of P1 to P5.
         let want = Some(case.value["expect"].clone()).filter(|want| want != &json!({}));

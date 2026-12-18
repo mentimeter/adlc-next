@@ -59,12 +59,22 @@ fn each_save_records_the_core_version_and_build_contract() {
         "{build}"
     );
 
-    // An older writer is replaced by this core at the next save.
-    set_writer(&dir, json!({"version": "0.0.1", "build": "0.0.1+commit.0"}));
+    // An older writer is replaced by this core at the next save, which logs the change once.
+    let old = json!({"version": "0.0.1", "build": "0.0.1+commit.0"});
+    set_writer(&dir, old.clone());
     note(&repo, &id, "stub-one");
     let (code, done) = run(&repo, &["done", "--step", "stub-one"]);
     assert_eq!(code, 0, "{done}");
-    assert_eq!(state(&dir)["writer"]["build"], build);
+    let current = state(&dir)["writer"].clone();
+    assert_eq!(current["build"], build);
+    let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
+    let changes: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["event"] == "core-changed")
+        .map(|entry| json!([entry["from"], entry["to"]]))
+        .collect();
+    assert_eq!(changes, [json!([old, current])], "{log}");
 }
 
 #[test]

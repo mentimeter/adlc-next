@@ -2,7 +2,7 @@
 //! (contract §7.1, "Run stats from the records").
 //!
 //! It reads each committed `.adlc/changes/<run>/run-record.json` with a `stats` section,
-//! sums the numbers by step, model or month, and writes nothing. A run counts once, from the
+//! sums the numbers by step, model, month or core version, and writes nothing. A run counts once, from the
 //! newest record that has a section. It does not read run folders.
 
 use crate::refusal::Refusal;
@@ -17,6 +17,7 @@ pub enum By {
     Step,
     Model,
     Month,
+    Version,
 }
 
 impl By {
@@ -26,6 +27,7 @@ impl By {
             "step" => Some(Self::Step),
             "model" => Some(Self::Model),
             "month" => Some(Self::Month),
+            "version" => Some(Self::Version),
             _ => None,
         }
     }
@@ -35,6 +37,7 @@ impl By {
             Self::Step => "step",
             Self::Model => "model",
             Self::Month => "month",
+            Self::Version => "version",
         }
     }
 }
@@ -267,7 +270,9 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
     let mut scope = [0u64; 4];
     let mut rounds = RoundTotals::default();
     let mut findings = BTreeMap::<(String, String), (BTreeSet<usize>, [u64; 6])>::new();
+    let mut changes = CoreChanges::default();
     for (index, stats) in sections.into_iter().enumerate() {
+        changes.add(&stats["cores"]);
         if let Some(part) = stats.get("retroactive").filter(|part| part.is_object()) {
             retroactive.0 += 1;
             retroactive.1.add(part["commits"].as_u64());
@@ -324,7 +329,50 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
         },
         "feedbackRounds": rounds.to_json(),
         "findings": findings,
+        "coreChanges": changes.to_json(),
     })
+}
+
+/// The core builds that took over a run after it started.
+#[derive(Default)]
+struct CoreChanges {
+    runs: u64,
+    changes: u64,
+    steps: BTreeMap<String, u64>,
+    after_refusal: BTreeMap<String, u64>,
+    after_stop: u64,
+}
+
+impl CoreChanges {
+    fn add(&mut self, cores: &Value) {
+        let later = cores
+            .as_array()
+            .map_or(&[][..], |cores| cores.get(1..).unwrap_or_default());
+        if later.is_empty() {
+            return;
+        }
+        self.runs += 1;
+        for core in later {
+            self.changes += 1;
+            let step = core["step"].as_str().unwrap_or("unknown");
+            *self.steps.entry(step.to_owned()).or_default() += 1;
+            if core["after"]["stopped"] == true {
+                self.after_stop += 1;
+            } else if let Some(code) = core["after"]["refusal"].as_str() {
+                *self.after_refusal.entry(code.to_owned()).or_default() += 1;
+            }
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "runs": self.runs,
+            "changes": self.changes,
+            "steps": self.steps,
+            "afterRefusal": self.after_refusal,
+            "afterStop": self.after_stop,
+        })
+    }
 }
 
 /// The sums of the feedback rounds of the runs.
@@ -382,6 +430,27 @@ impl RoundTotals {
     }
 }
 
+/// The version of the core build that took a section: the last of its `cores`, or `unknown`.
+fn finishing_version(stats: &Value) -> &str {
+    stats["cores"]
+        .as_array()
+        .and_then(|cores| cores.last())
+        .and_then(|core| core["version"].as_str())
+        .unwrap_or("unknown")
+}
+
+/// Versions in semantic order, oldest first. Text that is not a version, such as `unknown`,
+/// follows, by text.
+fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
+    match crate::writer::compare_versions(a, b) {
+        Some(order) => order,
+        None => {
+            let valid = |v: &str| crate::writer::compare_versions(v, v).is_some();
+            valid(b).cmp(&valid(a)).then_with(|| a.cmp(b))
+        }
+    }
+}
+
 /// The `stats --records` reply for the clone at `cwd`.
 pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
     let repo = crate::git::discover(cwd)?;
@@ -395,8 +464,12 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             match by {
-                By::Step | By::Month => {
-                    let key = if by == By::Step { name } else { &record.month };
+                By::Step | By::Month | By::Version => {
+                    let key = match by {
+                        By::Step => name,
+                        By::Month => &record.month,
+                        _ => finishing_version(&record.stats),
+                    };
                     let row = rows.entry(key.to_owned()).or_insert_with(|| Row::new(true));
                     row.add_times(&record.run, step);
                     for entry in usage {
@@ -421,7 +494,11 @@ pub fn records(cwd: &Path, by: By) -> Result<Value, Refusal> {
         }
     }
     let mut keys: Vec<&String> = rows.keys().collect();
-    keys.sort_by_key(|key| rank(key, by));
+    if by == By::Version {
+        keys.sort_by(|a, b| version_order(a, b));
+    } else {
+        keys.sort_by_key(|key| rank(key, by));
+    }
     Ok(json!({
         "ok": true,
         "by": by.name(),
@@ -591,6 +668,30 @@ pub fn render_totals(totals: &Value) -> (String, bool) {
             n(part, "adopted"),
             crate::run_stats::duration(n(part, "wallMs")),
             part["costUsd"].as_f64().unwrap_or(0.0),
+        ));
+    }
+    let part = &totals["coreChanges"];
+    if n(part, "runs") > 0 {
+        let counts = |key: &str| -> String {
+            let list: Vec<String> = part[key]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(name, count)| format!("{name} {}", count.as_u64().unwrap_or(0)))
+                .collect();
+            if list.is_empty() {
+                "none".to_owned()
+            } else {
+                list.join(", ")
+            }
+        };
+        out.push_str(&format!(
+            "\nadlc-next changed mid-run: {} times in {} runs, at steps: {}, after refusals: {}, after stops: {}\n",
+            n(part, "changes"),
+            n(part, "runs"),
+            counts("steps"),
+            counts("afterRefusal"),
+            n(part, "afterStop"),
         ));
     }
     let reviewers = totals["findings"].as_array().cloned().unwrap_or_default();

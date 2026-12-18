@@ -1594,7 +1594,7 @@ impl crate::approve::Confirm for TerminalConfirm {
     }
 }
 
-const STATS_FORM: &str = "Use adlc-next stats [--json], or adlc-next stats --records [--by step|model|month] [--json], without --session or --run.";
+const STATS_FORM: &str = "Use adlc-next stats [--json], or adlc-next stats --records [--by step|model|month|version] [--json], without --session or --run.";
 const LEARN_FORM: &str = "Use adlc-next learn report [--days N] [--runs N], adlc-next learn propose [--days N] [--runs N] [--open-pr] [--statement FILE], adlc-next learn propose --retire [--open-pr] [--statement FILE], adlc-next learn export, or adlc-next learn verify --statement FILE --head REV, without --session or --run.";
 
 /// The statement file and the pull request head of `learn verify`. Both flags once each.

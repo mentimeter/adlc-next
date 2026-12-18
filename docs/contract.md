@@ -6197,6 +6197,8 @@ The phase table covers the steps up to the first finish of the run. …
   phase with no entry shows `–`.
 - Under the table and the settings line, the block shows the other parts of the section, each only when the section
   holds it:
+  - `cores`: the line "adlc-next build: `<build>`.", or with more than one build, each build with the step, the
+    feedback round and the refusal or stop that came before it;
   - `retroactive`: the line "Retroactive run: N commits, intent from `<source>`.";
   - `scope`: the line "Changed files: N, outside the planned scope: N.";
   - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
@@ -8452,7 +8454,7 @@ A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.j
 
 ##### Run stats from the records
 
-`adlc-next stats --records [--by step|model|month] [--json]` shows the run stats that the committed run records
+`adlc-next stats --records [--by step|model|month|version] [--json]` shows the run stats that the committed run records
 hold (§7.2, "Run stats"). It reads the git history, not the run folders, so it counts runs from any machine. It writes
 nothing, calls no model and sends nothing off the machine. It takes the other flags of `stats`, but not `--session` or
 `--run`. `--by` without `--records` is a usage error.
@@ -8466,6 +8468,7 @@ a record that is not valid JSON and a record of more than 4 MiB count in no row.
 | `step` (default) | A step id, in the order of the built-in step table, then other ids by name | Runs with a round of the step | Sums over the step's rounds |
 | `month` | A month `YYYY-MM`, from the committer date of the record's commit, oldest first | Runs whose record is in the month | Sums over all steps of those runs |
 | `model` | A model alias, or `unknown`, sorted by name | Runs with a usage entry of the alias | `null`: a model has no time |
+| `version` | The version of the last build in `cores`, or `unknown`, in semantic version order, then other text by name | Runs that finished on the version | Sums over all steps of those runs |
 
 Each row has these fields:
 
@@ -8495,6 +8498,7 @@ it. A part that no section holds has `runs: 0`.
 | `retroactive` | `runs`: the retroactive runs. `commits`: the sum of their `commits`. `countComplete`: false when a run has no `commits` |
 | `scope` | `runs`: the runs with `scope`. `unplannedRuns`: those with an unplanned file. `changed` and `unplanned`: the sums |
 | `feedbackRounds` | `runs`: the runs with a round. `rounds`, `items` by kind and `adopted`: the sums. `wallMs` and `timeComplete`: the sum of the rounds' step times, and false when one is unknown. `costUsd` and `costComplete`: the sum of the known round costs, and false when a round's cost is partial or left out |
+| `coreChanges` | `runs`: the runs whose `cores` lists more than one build. `changes`: the builds that took over. `steps`: the changes by step. `afterRefusal`: the changes after a refusal, by code. `afterStop`: the changes after a stop |
 | `findings` | One row for each step and reviewer id, in the order of the step table and then by id. `runs`: the runs with the reviewer. `raised`, `confirmed`, `dismissed`, `notFixed`, `disputed` and `followUps`: the sums |
 
 - The text form gives one line under the table for each part with runs, and a table of `findings` with the columns
@@ -11754,6 +11758,10 @@ each step on one line.
   "steps": [
     {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
   ],
+  "cores": [
+    {"version":"0.3.0","build":"0.3.0+commit.<sha>"},
+    {"version":"0.3.1","build":"0.3.1+commit.<sha>","step":"build","after":{"refusal":"not-ready","cause":"test-failed"}}
+  ],
   "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}],
   "slowSettings": [{"key": "planReview.diagram", "level": "most"}],
   "retroactive": {"commits": 3, "intent": "pull-request", "owner": "pr-approvers"},
@@ -11772,6 +11780,7 @@ each step on one line.
 | `coveredUntil` | It is `finish`, its only value |
 | `usageStatus` | It is `recorded` |
 | `reapprovals` | It is empty |
+| `step`, `round` and `after` of a `cores` entry | The build ran the run from its start, the change was not in a feedback round, or the step had no refusal or stop before the change |
 | `slowSettings` | No setting that can add time is on for the run |
 | `retroactive` | The run is not a retroactive run |
 | `scope` | No file changed, or the core cannot read the run base or the ticket |
@@ -11828,6 +11837,15 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   the known costs. A missing price gives `complete: false`.
 - `usageStatus` is `not-recorded` (the run has no `usage.jsonl`, so the harness usage is unknown) or `unreadable` (the
   usage files cannot be read; each step has `usage: null`). The usage of every other section is recorded.
+- `cores` lists the core builds that ran the run, in order, each with `version` and `build` as in run state's
+  `writer` (§13, "The run's writer"). The core reads it from the `core-changed` lines of the log:
+  - Without such a line, the list holds only the build that takes the section. Else it starts with the `from` of
+    the first line, and each line adds its `to`.
+  - A build that took over in the run also has `step`, the step that was open, and `round`, the feedback round it
+    was in.
+  - `after` is the last refusal or stop of that step before the change: `{refusal, cause}` with the refusal code and
+    the log line's cause, or `{stopped: true}`. An accepted reply that opens another step clears it. So it shows
+    whether a person updated adlc-next after a refusal or a stop, and then retried.
 - `reapprovals` lists each repeat plan approval, in order. It has `cause`, a signal id such as `trust-root-change` or
   `gate-lapsed`, and `paths`, the changed paths that raised the signal. It holds at most 20 paths for each approval.
   The core logs one `approval-reopened` line for each cause when a signal that the last approval does not record
@@ -11877,7 +11895,8 @@ How the core takes the section:
 
 - The core takes `stats` once, in the `done` that finishes the run, before it writes the record. After a feedback round
   finishes the run again, the record keeps the first section: it covers the steps up to the first finish. Only
-  `feedbackRounds` changes: each finish reads it again from the log, and keeps each round that has its usage. When
+  `feedbackRounds` and `cores` change: each finish reads them again from the log, and keeps each round that has its
+  usage. When
   the core takes a record commit back (see "When the core writes the record"), the next finish takes the section
   again.
 - A stop does not take `stats`. A stopped run that finished earlier keeps its section.
@@ -24416,6 +24435,9 @@ Before the core uses a run for a request, it compares `writer` with its own buil
 - A save does not replace a `state.json` whose writer is newer. It fails with the same text.
 - A save that would change only `writer` leaves `state.json` as it is. So the rollback of a refused request changes no
   file, whichever build of the same version wrote the run last.
+- A save by a build that is newer than the saved writer, by the order of the table above, appends one `core-changed`
+  line to `log.jsonl`, with `ts`, `from` (the saved writer) and `to` (this build). Builds that cannot be ordered, such
+  as two builds without a commit, log nothing. The run stats read these lines (§7.2, "Run stats").
 - The conformance checks are `each_save_records_the_core_version_and_build_contract` and
   `a_core_older_than_the_run_writer_refuses_contract` in
   [`run_writer.rs`](../crates/adlc-core/tests/it/run_writer.rs).

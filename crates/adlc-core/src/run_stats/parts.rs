@@ -45,6 +45,59 @@ fn item_kind(id: &str) -> &str {
     }
 }
 
+/// The core builds that ran the run, in order, from the `core-changed` lines of the log.
+/// `current` is the build that takes the section. Each build has `version` and `build`. A
+/// build that took over in the run also has `step`, the step that was open, `round`, the
+/// feedback round it was in, and `after`, the last refusal or stop of that step before it.
+pub(super) fn cores(entries: &[Value], current: &Value) -> Vec<Value> {
+    let build = |writer: &Value| json!({"version": writer["version"], "build": writer["build"]});
+    let mut cores = Vec::new();
+    let mut step: Option<&str> = None;
+    let mut round = 0;
+    let mut after: Option<Value> = None;
+    for entry in entries {
+        let reply = &entry["reply"];
+        if entry["event"] == crate::writer::CHANGED_EVENT {
+            if cores.is_empty() {
+                cores.push(build(&entry["from"]));
+            }
+            let mut core = build(&entry["to"]);
+            if let Some(step) = step {
+                core["step"] = json!(step);
+            }
+            if round > 0 {
+                core["round"] = json!(round);
+            }
+            if let Some(after) = after.take() {
+                core["after"] = after;
+            }
+            cores.push(core);
+        } else if entry["event"] == FEEDBACK_ROUND_EVENT {
+            round += 1;
+            after = None;
+        } else if reply["ok"] == false {
+            let mut refusal =
+                json!({"refusal": reply["refusal"]["code"].as_str().unwrap_or("unknown")});
+            if let Some(cause) = entry["cause"].as_str() {
+                refusal["cause"] = json!(cause);
+            }
+            after = Some(refusal);
+        } else if entry["request"]["op"] == "stop" && reply["status"] == "stopped" {
+            after = Some(json!({"stopped": true}));
+        } else if let Some(name) = reply["step"].as_str()
+            && reply["ok"] == true
+            && step != Some(name)
+        {
+            step = Some(name);
+            after = None;
+        }
+    }
+    if cores.is_empty() {
+        cores.push(build(current));
+    }
+    cores
+}
+
 /// The index of each `feedback-round` line in the log, in order.
 pub(super) fn round_starts(entries: &[Value]) -> Vec<usize> {
     entries

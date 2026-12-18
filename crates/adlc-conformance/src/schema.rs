@@ -557,6 +557,9 @@ pub const SPECS: &[Spec] = &[
             // The `stats` section that the run record holds from an earlier finish. With it,
             // the case checks a later finish: only `feedbackRounds` follows the log.
             opt("record", Ty::Obj),
+            // The core build that takes the section, as run state's `writer` names it. With
+            // it, the section has `cores`.
+            opt("core", Ty::Obj),
             // The `stats` section, or `{}` when the log holds no step of P1 to P5.
             req("expect", Ty::Obj),
         ],

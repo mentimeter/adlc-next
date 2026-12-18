@@ -10,6 +10,8 @@ use std::cmp::Ordering;
 
 /// The `writer` field of `state.json`.
 pub const FIELD: &str = "writer";
+/// The log event of a save that replaces another build's `writer`.
+pub const CHANGED_EVENT: &str = "core-changed";
 
 /// A core build, as `state.json` records it.
 #[derive(Debug, Clone, PartialEq, Eq)]
