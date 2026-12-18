@@ -1396,10 +1396,10 @@ fn failed_at_build(run: &Run, frozen: &[&str], untouched: &[&str]) {
     .unwrap();
 }
 
-/// The run's decision record, as the core derives it from run state.
+/// The run's run record, as the core derives it from run state.
 fn decisions(run: &Run) -> Vec<Value> {
     let st: adlc_core::state::RunState = serde_json::from_value(run.state()).unwrap();
-    adlc_core::decision_record::build(&st)["decisions"]
+    adlc_core::run_record::build(&st)["decisions"]
         .as_array()
         .unwrap()
         .clone()
@@ -1634,7 +1634,7 @@ fn report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure() {
         "No answer skips a check",
         "fix it on the base branch in a separate pull request",
         "this machine or its setup",
-        "the decision record keeps your words",
+        "the run record keeps your words",
         "- `retry`: the builder goes on at build. Choose it only when the fix reaches this run",
         "- `stop`: end the run. Start a new run once the fix is on the base branch.",
     ] {
@@ -3129,9 +3129,9 @@ fn a_planned_trust_root_file_is_covered_by_the_first_approval() {
     );
 }
 
-/// Checks that HEAD is the core's decision record commit, which changes only the record, and
+/// Checks that HEAD is the core's run record commit, which changes only the record, and
 /// returns its parent: the head that the run's checks covered.
-/// The decision record that `HEAD` holds.
+/// The run record that `HEAD` holds.
 fn committed_record(run: &Run) -> Value {
     serde_json::from_str(&git(
         &run.repo.0,
@@ -3139,7 +3139,7 @@ fn committed_record(run: &Run) -> Value {
             "show",
             &format!(
                 "HEAD:{}",
-                adlc_core::decision_record::path(&adlc_evidence::run_folder::name(&run.id, None))
+                adlc_core::run_record::path(&adlc_evidence::run_folder::name(&run.id, None))
             ),
         ],
     ))
@@ -3168,11 +3168,11 @@ fn assert_same_change(run: &Run, commit: &str, head: &str, label: &str) {
 fn record_parent(run: &Run) -> String {
     assert_eq!(
         git(&run.repo.0, &["log", "-1", "--format=%s", "HEAD"]),
-        adlc_core::decision_record::COMMIT_MESSAGE
+        adlc_core::run_record::COMMIT_MESSAGE
     );
     // The record commit writes the record and deletes each folded run file, nothing else.
     let folder = adlc_evidence::run_folder::name(&run.id, None);
-    let record = adlc_core::decision_record::path(&folder);
+    let record = adlc_core::run_record::path(&folder);
     let changed = git(
         &run.repo.0,
         &["diff-tree", "--no-commit-id", "--name-status", "-r", "HEAD"],
@@ -3219,7 +3219,7 @@ fn real_run_passes_verify_in_enforce_mode() {
     }
     let run = Run::build_open();
     run.finish(false);
-    // The finish commits the decision record on top of the checked head.
+    // The finish commits the run record on top of the checked head.
     let checked = record_parent(&run);
     let chain = run.chain();
     assert_eq!(
@@ -4939,7 +4939,7 @@ fn review_fix_reruns_the_checks_on_the_final_head() {
     // The fix itself had no reviewer round, so the statement keeps the mark.
     assert!(state.unreviewed_fix);
     assert_eq!(state.from, reviewed);
-    // The finish commits the decision record on top of the reviewed head.
+    // The finish commits the run record on top of the reviewed head.
     let checked = record_parent(&run);
     assert_eq!(
         state.to,
@@ -5691,7 +5691,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    // The finish commits the decision record on top of the checked head. The certificate and
+    // The finish commits the run record on top of the checked head. The certificate and
     // the pull request hold that commit.
     assert_eq!(record_parent(&run), certified);
     let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);
@@ -5912,7 +5912,7 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     let chain = run.chain();
     let (_, tip) = chain.last().unwrap();
     assert_eq!(tip.predicate.step, "certificate");
-    // The round's finish commits the decision record again, with the findings that stay open and
+    // The round's finish commits the run record again, with the findings that stay open and
     // without the picked one. The certificate holds that commit, on top of the fixed head.
     assert_same_change(&run, &record_parent(&run), &fixed, "record parent");
     assert_eq!(
@@ -6218,7 +6218,7 @@ fn remote_reopen_binds_to_the_certificate_and_items_and_acts_once() {
     }
     let finished = run.call(&["done"]);
     assert!(finished["step"].is_null(), "{finished}");
-    // The finish commits the decision record on top of the checked head. The certificate and
+    // The finish commits the run record on top of the checked head. The certificate and
     // the pull request hold that commit.
     assert_eq!(record_parent(&run), certified);
     let certified = git(&run.repo.0, &["rev-parse", "HEAD"]);

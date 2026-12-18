@@ -1850,7 +1850,7 @@ fn refused_replies_stay_in_run_state_and_fold_into_the_answer() {
     assert_eq!(answer(&mut model, "D1", "2")["ok"], true);
     let state: adlc_core::state::RunState =
         serde_json::from_value(run_state(&model, &run)).unwrap();
-    let record = adlc_core::decision_record::build(&state);
+    let record = adlc_core::run_record::build(&state);
     let entry = &record["decisions"][0];
     assert_eq!(entry["answer"], "TSV", "{record}");
     assert_eq!(entry["source"], "owner");

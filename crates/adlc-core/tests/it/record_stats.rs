@@ -1,4 +1,4 @@
-//! `adlc-next stats --records`: the run stats of the committed decision records (contract §7.1).
+//! `adlc-next stats --records`: the run stats of the committed run records (contract §7.1).
 use crate::support::{git, scratch_repo};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -31,11 +31,11 @@ fn usage(slim: bool, alias: &str, input: u64, cost: Option<f64>) -> Value {
 fn commit_record(dir: &Path, run: &str, stats: Option<Value>, date: &str) {
     let folder = dir.join(".adlc/changes").join(run);
     std::fs::create_dir_all(&folder).unwrap();
-    let mut record = json!({"schema": "adlc.decision-record/2", "run": run, "decisions": []});
+    let mut record = json!({"schema": "adlc.run-record/1", "run": run, "decisions": []});
     if let Some(stats) = stats {
         record["stats"] = stats;
     }
-    std::fs::write(folder.join("decision-record.json"), record.to_string()).unwrap();
+    std::fs::write(folder.join("run-record.json"), record.to_string()).unwrap();
     git(dir, &["add", "-A"]);
     let committed = adlc_conformance::test_env::git()
         .args(["commit", "--quiet", "-m", "Record"])

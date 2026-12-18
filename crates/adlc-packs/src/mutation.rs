@@ -1576,7 +1576,7 @@ fn explanations(ctx: &Ctx) -> Result<Vec<(String, String)>, PackError> {
             ),
         )
     };
-    // After a finish, the explanations of earlier rounds live in the decision record (contract
+    // After a finish, the explanations of earlier rounds live in the run record (contract
     // §7.2, "Folded run files"). A later round keeps them, and a new mutation.json adds to them.
     let folded = notes_path(ctx)
         .parent()

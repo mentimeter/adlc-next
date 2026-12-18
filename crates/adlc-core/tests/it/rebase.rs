@@ -240,7 +240,7 @@ fn a_run_at_plan_moves_onto_the_newest_default_branch() {
         }),
         "{log}"
     );
-    let record = adlc_core::decision_record::build(&serde_json::from_value(state).unwrap());
+    let record = adlc_core::run_record::build(&serde_json::from_value(state).unwrap());
     assert_eq!(
         record["decisions"],
         json!([{"id": "rebase", "kind": "rebase", "source": "agent", "step": "plan",

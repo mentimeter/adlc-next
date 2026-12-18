@@ -111,7 +111,7 @@ fn view(step: &str, entry: &Unfixed) -> Value {
     value
 }
 
-/// The findings that the decision record keeps as `followUps`: one entry for each finding
+/// The findings that the run record keeps as `followUps`: one entry for each finding
 /// that the run does not fix, in group order, with its `group` key. With `leaving`, the
 /// findings of the run's pending feedback round are left out, as its certificate will do.
 pub(crate) fn record_entries(dir: &Path, leaving: bool) -> Vec<Value> {
@@ -173,10 +173,10 @@ pub(crate) fn groups(dir: &Path) -> Option<Value> {
 }
 
 /// Like [`groups`]. A run folder that holds no review records, such as one made again in another
-/// clone, falls back to the `followUps` of the decision record that `HEAD` holds.
+/// clone, falls back to the `followUps` of the run record that `HEAD` holds.
 pub(crate) fn groups_or_record(top: &Path, dir: &Path, run: &str) -> Option<Value> {
     if adlc_review::state::unfixed(dir).is_empty() {
-        return groups_from_record(&crate::decision_record::committed_follow_ups(
+        return groups_from_record(&crate::run_record::committed_follow_ups(
             top,
             &crate::state::folder_in_dir(dir, run),
         ));

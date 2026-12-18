@@ -2,9 +2,8 @@
 use crate::support;
 
 use adlc_core::{
-    decision_record,
     engine::Engine,
-    git,
+    git, run_record,
     state::{self, Question, RunStatus, WaitingFor},
     steps,
     stop::{self, Confirm},
@@ -135,25 +134,25 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         "reason":"The owner stopped this run."
     }));
     let saved = state::load(&repo.common_dir, &run).unwrap();
-    // The decision record takes the stop time and step from these fields.
+    // The run record takes the stop time and step from these fields.
     let stopped_at = saved.stopped_at.expect("the stop records its time");
     assert!(stopped_at >= stopping, "{stopped_at} < {stopping}");
     expected.stopped_at = Some(stopped_at);
     expected.stopped_step = Some("stub-one".into());
-    // After the stop, the core commits the decision record on the run branch.
+    // After the stop, the core commits the run record on the run branch.
     let written = saved
-        .decision_record
+        .run_record
         .clone()
         .expect("the stop writes the record");
     let head = git_out(&path, &["rev-parse", "HEAD"]);
     assert_eq!(written.commit, head.trim());
-    let record = decision_record::bytes(&saved);
+    let record = run_record::bytes(&saved);
     assert_eq!(written.sha256, adlc_evidence::sha256(&record));
     let committed = git_out(
         &path,
         &[
             "show",
-            &format!("HEAD:{}", decision_record::path(saved.folder())),
+            &format!("HEAD:{}", run_record::path(saved.folder())),
         ],
     );
     assert_eq!(committed.as_bytes(), record);
@@ -171,7 +170,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         "",
         "the tree stays clean"
     );
-    expected.decision_record = Some(written.clone());
+    expected.run_record = Some(written.clone());
     assert_eq!(saved, expected);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let lines: Vec<Value> = log
@@ -179,7 +178,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let written_event = &lines[lines.len() - 1];
-    assert_eq!(written_event["event"], "decision-record");
+    assert_eq!(written_event["event"], "run-record");
     assert_eq!(written_event["moment"], "stop");
     assert_eq!(written_event["outcome"], "written");
     assert_eq!(written_event["commit"], json!(written.commit));
@@ -202,10 +201,10 @@ fn a_failed_record_write_keeps_the_stop_and_logs_the_reason() {
     assert_eq!(reply["status"], "stopped", "{reply}");
     let saved = state::load(&repo.common_dir, &run).unwrap();
     assert_eq!(saved.status, RunStatus::Stopped);
-    assert_eq!(saved.decision_record, None);
+    assert_eq!(saved.run_record, None);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!(event["event"], "decision-record");
+    assert_eq!(event["event"], "run-record");
     assert_eq!(event["outcome"], "failed");
     assert!(
         event["reason"].as_str().unwrap().contains("has no commit"),
@@ -227,10 +226,10 @@ fn a_stop_adds_no_run_folder_to_a_branch_without_one() {
         "no record commit"
     );
     let saved = state::load(&repo.common_dir, &run).unwrap();
-    assert_eq!(saved.decision_record, None);
+    assert_eq!(saved.run_record, None);
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!(event["event"], "decision-record");
+    assert_eq!(event["event"], "run-record");
     assert_eq!(event["outcome"], "skipped");
 }
 
@@ -324,7 +323,7 @@ fn a_stop_right_after_reopen_keeps_the_branch_at_the_certified_commit() {
     );
     let saved = state::load(&repo.common_dir, &run).unwrap();
     assert_eq!(saved.status, RunStatus::Stopped);
-    assert_eq!(saved.decision_record, None);
+    assert_eq!(saved.run_record, None);
     let event = last_log_event(&dir);
     assert_eq!(event["outcome"], "skipped");
     assert!(
@@ -347,7 +346,7 @@ fn a_stop_in_a_feedback_round_with_new_commits_commits_the_record() {
     let dir = state::run_dir(&repo.common_dir, &run);
     stop::stop(&repo, None, &mut Choice(true)).unwrap();
     let saved = state::load(&repo.common_dir, &run).unwrap();
-    let written = saved.decision_record.expect("the stop writes the record");
+    let written = saved.run_record.expect("the stop writes the record");
     assert_eq!(
         written.commit,
         git_out(&path, &["rev-parse", "HEAD"]).trim()
@@ -378,16 +377,12 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     let folder = path.join(format!(".adlc/changes/{run_folder}"));
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("spec.md"), "# Spec\n").unwrap();
-    let certified_bytes = decision_record::bytes(&st);
-    std::fs::write(
-        path.join(decision_record::path(st.folder())),
-        &certified_bytes,
-    )
-    .unwrap();
+    let certified_bytes = run_record::bytes(&st);
+    std::fs::write(path.join(run_record::path(st.folder())), &certified_bytes).unwrap();
     git(&path, &["add", "-A"]);
     git(&path, &["commit", "-q", "-m", "Certified change"]);
     let certified = git_out(&path, &["rev-parse", "HEAD"]).trim().to_owned();
-    st.decision_record = Some(decision_record::Written {
+    st.run_record = Some(run_record::Written {
         commit: certified.clone(),
         sha256: adlc_evidence::sha256(&certified_bytes),
     });
@@ -429,10 +424,7 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     assert_eq!(
         git_out(
             &path,
-            &[
-                "show",
-                &format!("HEAD:{}", decision_record::path(st.folder()))
-            ]
+            &["show", &format!("HEAD:{}", run_record::path(st.folder()))]
         )
         .as_bytes(),
         certified_bytes,
@@ -441,8 +433,8 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     assert_eq!(git_out(&path, &["status", "--porcelain"]), "");
     // Run state keeps the answer given after certification and the stop.
     let saved = state::load(&repo.common_dir, &run).unwrap();
-    assert_eq!(saved.decision_record, st.decision_record);
-    let record = decision_record::build(&saved);
+    assert_eq!(saved.run_record, st.run_record);
+    let record = run_record::build(&saved);
     let decisions = record["decisions"].as_array().unwrap();
     let ids: Vec<&str> = decisions
         .iter()
@@ -453,7 +445,7 @@ fn a_stop_after_certification_keeps_the_branch_at_the_certified_commit() {
     assert_eq!(decisions[2]["step"], "stub-one");
     let log = std::fs::read_to_string(dir.join("log.jsonl")).unwrap();
     let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
-    assert_eq!(event["event"], "decision-record");
+    assert_eq!(event["event"], "run-record");
     assert_eq!(event["moment"], "stop");
     assert_eq!(event["outcome"], "skipped");
     assert!(

@@ -757,8 +757,8 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
-        file: "run-state/decision-record.jsonl",
-        id_prefix: "decision-record.",
+        file: "run-state/run-record.jsonl",
+        id_prefix: "run-record.",
         fields: &[
             // Planner questions by id, as run state keeps them.
             opt("planningQuestions", Ty::Obj),
@@ -776,8 +776,8 @@ pub const SPECS: &[Spec] = &[
             opt("stoppedStep", Ty::NonEmptyStr),
             // The run state's moves onto a newer base, in order (§7.2, "Move a run onto a newer base").
             opt("rebases", Ty::List),
-            // The run state's `decisionRecord`: the record that the core last wrote.
-            opt("decisionRecord", Ty::Obj),
+            // The run state's `runRecord`: the record that the core last wrote.
+            opt("runRecord", Ty::Obj),
             // The review findings that the run does not fix, as run state keeps them for the record.
             opt("followUps", Ty::List),
             // The run's `stats` section, as run state keeps it for the record. The record holds
@@ -790,7 +790,7 @@ pub const SPECS: &[Spec] = &[
             req("expect", Ty::List),
             // The record's `followUps` list. Absent when the record has no `followUps` key.
             opt("expectFollowUps", Ty::List),
-            // The `sha256:` digest of the record's exact bytes, as `decisionRecord` keeps it.
+            // The `sha256:` digest of the record's exact bytes, as `runRecord` keeps it.
             opt("sha256", Ty::NonEmptyStr),
             // The tip of the run branch when the run stops.
             opt("branchTip", Ty::NonEmptyStr),
@@ -809,22 +809,19 @@ pub const SPECS: &[Spec] = &[
                     "`branchTip`, `certifiedCommits` and `stopCommits` come together.".into(),
                 );
             }
-            if let Some(written) = v.get("decisionRecord") {
+            if let Some(written) = v.get("runRecord") {
                 check_fields(
                     written,
                     &[
                         req("commit", Ty::NonEmptyStr),
                         req("sha256", Ty::NonEmptyStr),
                     ],
-                    "decisionRecord",
+                    "runRecord",
                 )?;
             }
-            for digest in [
-                v.get("sha256"),
-                v.get("decisionRecord").map(|w| &w["sha256"]),
-            ]
-            .into_iter()
-            .flatten()
+            for digest in [v.get("sha256"), v.get("runRecord").map(|w| &w["sha256"])]
+                .into_iter()
+                .flatten()
             {
                 let hex = digest.as_str().and_then(|d| d.strip_prefix("sha256:"));
                 if !hex.is_some_and(|hex| {

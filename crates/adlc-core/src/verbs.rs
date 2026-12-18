@@ -418,7 +418,7 @@ pub const VERBS: &[Verb] = &[
         args: &[],
         help: "  stats [--json]          show cost and items per judgment check, and time and repeats per step, in this repository's runs (read-only)
   stats --records [--by step|model|month] [--json]
-                          show the run stats that the committed decision records hold, from the git history (read-only)",
+                          show the run stats that the committed run records hold, from the git history (read-only)",
     },
     Verb {
         name: "verify",

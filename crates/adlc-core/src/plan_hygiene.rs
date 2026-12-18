@@ -38,10 +38,9 @@ fn collect(top: &Path, root: &Path, dir: &Path, extras: &mut Vec<PathBuf>) -> Re
             .file_type()
             .map_err(|error| unreadable(&path, &error))?;
         let name = path.strip_prefix(root).expect("entry is under run folder");
-        // Only the core writes the decision record, so a planning-time copy is extra.
+        // Only the core writes the run record, so a planning-time copy is extra.
         let allowed = name.to_str().is_some_and(|name| {
-            adlc_evidence::run_data::listed(name)
-                && name != adlc_evidence::run_data::DECISION_RECORD
+            adlc_evidence::run_data::listed(name) && name != adlc_evidence::run_data::RUN_RECORD
         });
         if kind.is_dir() {
             if allowed {

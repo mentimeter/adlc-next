@@ -166,9 +166,9 @@ impl Engine {
             ));
         }
         result?;
-        // A stop leaves the same decision record as a local answer's stop.
+        // A stop leaves the same run record as a local answer's stop.
         if was_open && st.status == state::RunStatus::Stopped {
-            crate::decision_record::after_stop(repo, &mut st);
+            crate::run_record::after_stop(repo, &mut st);
         }
         let holder = st.session.clone();
         Ok(json!({

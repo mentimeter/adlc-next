@@ -885,7 +885,7 @@ impl PolicySettler<'_> {
         self.log_at(repo, st, at, gate, q, answer, grant, reason)
     }
 
-    /// Like [`Self::log`], at `at`: the time of the answer that the decision records.
+    /// Like [`Self::log`], at `at`: the time of the answer that the run records.
     #[allow(clippy::too_many_arguments)]
     fn log_at(
         &self,

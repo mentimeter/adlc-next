@@ -745,7 +745,7 @@ fn passed(ctx: &StepContext, state: &mut State) -> Result<Action> {
         state.restate = false;
         return Ok(Action::Pass);
     }
-    // A tree that differs only in run data, such as the decision record that the core committed
+    // A tree that differs only in run data, such as the run record that the core committed
     // at the first finish, is the reviewed change. A retried `done` must pass on it.
     if !adlc_evidence::run_data::trees_differ(ctx.top, ctx.run, &state.to, &tree)
         .map_err(|e| format!("{} {}", e.message, e.next))?

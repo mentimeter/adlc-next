@@ -122,7 +122,7 @@ impl AnswerBy {
     }
 }
 
-/// A typed reply that the core refused for an open question (contract 7.2, "The decision record").
+/// A typed reply that the core refused for an open question (contract 7.2, "The run record").
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefusedReply {
     pub question: String,
@@ -491,23 +491,19 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub stopped_step: Option<String>,
-    /// The decision record that the core last committed. Older runs and runs without a
-    /// written record have none (contract 7.2, "The decision record").
-    #[serde(
-        default,
-        rename = "decisionRecord",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub decision_record: Option<crate::decision_record::Written>,
-    /// The review findings that the run does not fix, as the decision record lists them in
+    /// The run record that the core last committed. Older runs and runs without a
+    /// written record have none (contract 7.2, "The run record").
+    #[serde(default, rename = "runRecord", skip_serializing_if = "Option::is_none")]
+    pub run_record: Option<crate::run_record::Written>,
+    /// The review findings that the run does not fix, as the run record lists them in
     /// `followUps`. The core refreshes them before it writes the record (contract 7.2).
     #[serde(default, rename = "followUps", skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<Value>,
-    /// The run's measurements up to its finish, as the decision record keeps them in `stats`.
+    /// The run's measurements up to its finish, as the run record keeps them in `stats`.
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stats: Option<Value>,
-    /// The run files that a finish folded into the decision record, by file name, as the
+    /// The run files that a finish folded into the run record, by file name, as the
     /// record keeps them in `runFiles` (contract 7.2, "Folded run files").
     #[serde(
         default,
@@ -634,13 +630,13 @@ impl RunState {
         adlc_evidence::run_folder::folder_handle(self.folder()).unwrap_or_else(|| self.run.clone())
     }
 
-    /// Records when and at which step the run stopped, for the decision record.
+    /// Records when and at which step the run stopped, for the run record.
     pub(crate) fn mark_stopped(&mut self, step: Option<String>) {
         self.stopped_at = Some(crate::engine::now_millis());
         self.stopped_step = step;
     }
 
-    /// Keeps a refused typed reply for the decision record. The oldest goes first when a
+    /// Keeps a refused typed reply for the run record. The oldest goes first when a
     /// question reaches [`REFUSED_REPLIES_PER_QUESTION`].
     pub(crate) fn refuse_reply(&mut self, question: &str, reply: &str, code: &str, at: u64) {
         let kept = self
@@ -1881,7 +1877,7 @@ mod tests {
             proxy_notes: BTreeMap::new(),
             stopped_at: None,
             stopped_step: None,
-            decision_record: None,
+            run_record: None,
             run_files: Default::default(),
             follow_ups: Vec::new(),
             stats: None,

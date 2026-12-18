@@ -926,9 +926,9 @@ fn a_pass_on_explanations_records_each_explained_survivor() {
     // Status totals keep their shape.
     assert!(adlc_packs::mutation::totals(&s.state).is_some());
 
-    // After a finish, the explanations live in the decision record. A later round keeps them,
+    // After a finish, the explanations live in the run record. A later round keeps them,
     // whether all of them are folded or a new mutation.json adds some.
-    let record = path.with_file_name("decision-record.json");
+    let record = path.with_file_name("run-record.json");
     let folded = |notes: &[Value]| {
         json!({"runFiles":{"mutation.json":{"schema":"adlc.mutation-notes/1","explanations":notes}}})
             .to_string()

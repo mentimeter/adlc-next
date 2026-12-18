@@ -1,12 +1,12 @@
-//! The decision record built from run-state answers, checked against the conformance vectors.
+//! The run record built from run-state answers, checked against the conformance vectors.
 
 use adlc_conformance::{schema, vectors};
-use adlc_core::{decision_record, state::RunState};
+use adlc_core::{run_record, state::RunState};
 use serde_json::{Value, json};
 
 #[test]
-fn decision_record_vectors_pass() {
-    let file = "run-state/decision-record.jsonl";
+fn run_record_vectors_pass() {
+    let file = "run-state/run-record.jsonl";
     let cases = vectors::load(file).unwrap();
     assert!(!cases.is_empty(), "add vectors to {file}");
     let mut failures = Vec::new();
@@ -22,7 +22,7 @@ fn decision_record_vectors_pass() {
             "stopped": stopped,
             "stoppedAt": case.value.get("stoppedAt"),
             "stoppedStep": case.value.get("stoppedStep"),
-            "decisionRecord": case.value.get("decisionRecord"),
+            "runRecord": case.value.get("runRecord"),
             "rebases": case.value.get("rebases").cloned().unwrap_or(json!([])),
             "refusedReplies": refused_replies(case.value.get("refusedReplies"), case.at()),
             "flail": {},
@@ -36,9 +36,9 @@ fn decision_record_vectors_pass() {
             "runFiles": case.value.get("runFiles").cloned().unwrap_or(json!({})),
         }))
         .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
-        let record = decision_record::build(&st);
+        let record = run_record::build(&st);
         if record["run"] != "T-1"
-            || record["schema"] != "adlc.decision-record/2"
+            || record["schema"] != "adlc.run-record/1"
             || record["decisions"] != case.value["expect"]
         {
             failures.push(format!("{}: got {}", case.at(), record["decisions"]));
@@ -63,18 +63,18 @@ fn decision_record_vectors_pass() {
                 record["runFiles"]
             ));
         }
-        if decision_record::has_entries(&st)
+        if run_record::has_entries(&st)
             != (case.value["expect"] != json!([])
                 || case.value.get("expectFollowUps").is_some()
                 || case.value.get("stats").is_some())
         {
             failures.push(format!("{}: has_entries differs", case.at()));
         }
-        let bytes: Value = serde_json::from_slice(&decision_record::bytes(&st)).unwrap();
+        let bytes: Value = serde_json::from_slice(&run_record::bytes(&st)).unwrap();
         if bytes != record {
             failures.push(format!("{}: bytes differ from the record", case.at()));
         }
-        let digest = adlc_evidence::sha256(&decision_record::bytes(&st));
+        let digest = adlc_evidence::sha256(&run_record::bytes(&st));
         if let Some(expected) = case.value.get("sha256")
             && expected != digest.as_str()
         {
@@ -88,16 +88,16 @@ fn decision_record_vectors_pass() {
                 .iter()
                 .map(|commit| commit.as_str().unwrap())
                 .collect();
-            if decision_record::stop_may_commit(tip, &certified) != expected.as_bool().unwrap() {
+            if run_record::stop_may_commit(tip, &certified) != expected.as_bool().unwrap() {
                 failures.push(format!("{}: stop commit rule differs", case.at()));
             }
         }
         // The core's own write record never enters the record.
-        if case.value.get("decisionRecord").is_some() {
+        if case.value.get("runRecord").is_some() {
             let mut fresh = st.clone();
-            fresh.decision_record = None;
-            if decision_record::bytes(&fresh) != decision_record::bytes(&st) {
-                failures.push(format!("{}: decisionRecord changed the bytes", case.at()));
+            fresh.run_record = None;
+            if run_record::bytes(&fresh) != run_record::bytes(&st) {
+                failures.push(format!("{}: runRecord changed the bytes", case.at()));
             }
         }
     }

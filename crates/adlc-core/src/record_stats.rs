@@ -1,7 +1,7 @@
-//! `adlc-next stats --records`: the run stats that decision records hold across git history
+//! `adlc-next stats --records`: the run stats that run records hold across git history
 //! (contract §7.1, "Run stats from the records").
 //!
-//! It reads each committed `.adlc/changes/<run>/decision-record.json` with a `stats` section,
+//! It reads each committed `.adlc/changes/<run>/run-record.json` with a `stats` section,
 //! sums the numbers by step, model or month, and writes nothing. A run counts once, from the
 //! newest record that has a section. It does not read run folders.
 
@@ -174,7 +174,7 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
             "--no-abbrev",
             "--format=%x01%cs",
             "--",
-            ":(glob).adlc/changes/*/decision-record.json",
+            ":(glob).adlc/changes/*/run-record.json",
         ],
     )?;
     let mut month = String::new();
@@ -192,7 +192,7 @@ fn read_records(top: &Path) -> Result<(Vec<Found>, usize), Refusal> {
         };
         let blob = fields.split(' ').nth(3).unwrap_or_default();
         let parts: Vec<&str> = path.split('/').collect();
-        let [".adlc", "changes", folder, "decision-record.json"] = parts.as_slice() else {
+        let [".adlc", "changes", folder, "run-record.json"] = parts.as_slice() else {
             continue;
         };
         if !adlc_evidence::object_id(blob) {

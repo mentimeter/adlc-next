@@ -106,7 +106,7 @@ Without them, the TypeScript mutation vectors print `skipped: … is missing in 
 | [`vectors/feedback/`](vectors/feedback) | Which pull request feedback is listed, its order, groups and reply drafts, and feedback round recovery | 6 |
 | [`vectors/gate/`](vectors/gate) | Stacked pull requests, the certificate ref, test growth, feedback round certificates and review evals | 10 |
 | [`vectors/planning/`](vectors/planning) | Run folder, spec readability, check lines, validation retries, ignore repair, stage hygiene, locked-ticket approval, owner waits, the settle question, eval stop replies, decision links | 3, 4, 7.1, 7.2, 7.5 |
-| [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding, spend lines, `stats` rows and the decision record | 7.1, 7.4, 13 |
+| [`vectors/run-state/`](vectors/run-state) | The run's `step-table.json` binding, spend lines, `stats` rows and the run record | 7.1, 7.4, 13 |
 | [`vectors/path-rules/`](vectors/path-rules) | Globs of `mayWrite` and protected paths, and `tool-before` decisions | 8 |
 | [`vectors/mutator/`](vectors/mutator) | The `substitute` rule format, and mutation runs on the test repositories | 6, 11.1 |
 | [`vectors/adapter/`](vectors/adapter) | `serve` exchanges, dispatch names and prompts, the shim with no binary, Claude Code hooks | 7.3, 8 |

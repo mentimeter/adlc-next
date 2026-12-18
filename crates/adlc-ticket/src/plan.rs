@@ -510,7 +510,7 @@ pub fn questions(plan: &Plan) -> Result<Vec<Question>, Vec<Problem>> {
     let path = plan.change_dir.join("questions.json");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        // After a finish, the questions live in the decision record.
+        // After a finish, the questions live in the run record.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             match adlc_evidence::run_data::folded(&plan.change_dir, "questions.json") {
                 Some(bytes) => {

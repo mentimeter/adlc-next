@@ -1058,7 +1058,7 @@ impl Engine {
                 proxy_notes: Default::default(),
                 stopped_at: None,
                 stopped_step: None,
-                decision_record: None,
+                run_record: None,
                 follow_ups: Vec::new(),
                 stats: None,
                 run_files: Default::default(),

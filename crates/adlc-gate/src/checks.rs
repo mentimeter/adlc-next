@@ -1635,25 +1635,25 @@ fn remote_reopens(
             ));
             continue;
         }
-        let decision_record = carried
+        let run_record = carried
             .and_then(|value| serde_json::from_value::<Record>(value.clone()).ok())
             .filter(|record| record.schema == RECORD_SCHEMA);
-        let Some(decision_record) = decision_record else {
-            violations.push(fail("its round evidence holds no remote decision record."));
+        let Some(run_record) = run_record else {
+            violations.push(fail("its round evidence holds no remote run record."));
             continue;
         };
-        if remote::id(decision_record.decision.as_bytes()) != decision_record.id {
+        if remote::id(run_record.decision.as_bytes()) != run_record.id {
             violations.push(fail("its id does not match the decision file."));
             continue;
         }
-        if used.contains(&decision_record.id) {
+        if used.contains(&run_record.id) {
             violations.push(fail(&format!(
                 "the decision {} reopened an earlier round of this chain.",
-                report_name(&decision_record.id)
+                report_name(&run_record.id)
             )));
             continue;
         }
-        used.push(decision_record.id.clone());
+        used.push(run_record.id.clone());
         let Some(table) = policy.human_gates.as_ref() else {
             violations.push(fail(
                 "the trusted base has no humanGates section, so no owner key is listed.",
@@ -1699,15 +1699,15 @@ fn remote_reopens(
         if let Err((_, reason)) = remote::check(
             top,
             &table.grant_key_values,
-            decision_record.decision.as_bytes(),
-            decision_record.signature.as_bytes(),
+            run_record.decision.as_bytes(),
+            run_record.signature.as_bytes(),
             &expected,
         ) {
             violations.push(fail(&reason));
             continue;
         }
         // The round holds exactly the items that the owner signed.
-        let parsed = Decision::parse(decision_record.decision.as_bytes()).ok();
+        let parsed = Decision::parse(run_record.decision.as_bytes()).ok();
         // Adopted commits need the head that the owner signed (contract §6, "Commits made
         // after the certificate").
         let signed_head = parsed.as_ref().and_then(|decision| decision.head.clone());
