@@ -37,16 +37,12 @@ const privilegedConditions = [
   "github.event_name != 'workflow_run' || ((github.event.workflow_run.event == 'push' ||" +
     " github.event.workflow_run.event == 'workflow_dispatch') &&\n" +
     " github.event.workflow_run.head_repository.full_name == github.repository)",
-  // review-eval.yml: only pull requests from this repository.
+  // A job that needs a secret: only pull requests from this repository.
   `${sameRepo} && github.actor != 'dependabot[bot]'`,
-  "env.HAS_MODEL_KEY != 'true'",
-  "env.HAS_MODEL_KEY == 'true'",
-  "env.HAS_MODEL_KEY == 'true' && always()",
 ];
 // The only checkout refs a privileged workflow may use. No ref is the base branch.
 const privilegedRefs = [
   "${{ github.event.pull_request.base.sha }}",
-  "${{ github.event.pull_request.head.sha }}",
 ];
 // The only checkout inputs a privileged workflow may use. repository: could check out a fork.
 const privilegedCheckoutInputs = ["ref", "path", "persist-credentials", "fetch-depth", "sparse-checkout"];
@@ -69,10 +65,6 @@ const appliesDiff = /\bpatch\b/;
 // a pull request downloaded as a .diff file or with a diff media type, is refused. A new form needs
 // the owner's review of this list.
 const allowedNetworkLines = [
-  // review-eval.yml: finds, edits or posts the report comment on the pull request.
-  `id="$(gh api "repos/$REPO/issues/$PR/comments?per_page=100" --jq '[.[] | select(.body | startswith("<!-- adlc-next:review-eval -->"))][0].id // empty')"`,
-  `gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" > /dev/null`,
-  `gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null`,
   // actions/rust-setup: downloads the pinned cargo-nextest release. The next lines check its sha256.
   `curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 --output "$archive" ` +
     `"https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-\${NEXTEST_VERSION}/\${archive}"`,
@@ -80,7 +72,7 @@ const allowedNetworkLines = [
 const namesNetworkTool = /\b(?:gh|curl)\b/;
 // A command word that the shell builds at run time can name any program, so it is refused.
 // These exact words are the only ones a privileged script may start with an expansion.
-const allowedCommandExpansions = ["$RUNNER_TEMP/adlc-next"];
+const allowedCommandExpansions: string[] = [];
 // These words may hold a glob or brace character: the test command and a brace group.
 const allowedCommandSymbols = ["[", "[[", "{", "}"];
 // Where a shell starts a command: the start of a line, after a separator, in $( or `, or after a word
@@ -668,15 +660,13 @@ test("self-test: a privileged script may not fetch or check out pull request cod
     "env curl -sL https://github.com/x/y/pull/1.diff -o p",
     'id="$(gh api "repos/$REPO/issues/$PR/comments" --jq \'.[0].id\')"',
     'gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body"',
-    'gh api -X POST "repos/$REPO/issues/$PR/comments" -f body="$body" > /dev/null; curl -o p https://x.invalid/p',
+    `${allowedNetworkLines[0]}; curl -o p https://x.invalid/p`,
   ]) {
     assert.throws(() => checkPrivilegedAllowlists(run(script)), /pull request code/, script);
   }
-  // The forms the privileged workflows use pass: the listed gh api and curl lines, and the base
-  // build of adlc-next.
+  // The forms the privileged workflows use pass: the listed lines.
   for (const line of allowedNetworkLines) checkPrivilegedAllowlists(run(`  ${line}\n`));
-  checkPrivilegedAllowlists(run(`${allowedNetworkLines[0]}\n"$RUNNER_TEMP/adlc-next" review-eval > out`));
-  checkPrivilegedAllowlists(run(`if [ -n "$id" ]; then\n  ${allowedNetworkLines[1]}\nfi`));
+  checkPrivilegedAllowlists(run(`if [ -n "$archive" ]; then\n  ${allowedNetworkLines[0]}\nfi`));
   checkPrivilegedAllowlists(
     run('curl --fail --silent --show-error --location --proto \'=https\' --tlsv1.2 \\\n  --output "$archive" \\\n' +
       '  "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/${archive}"'),
