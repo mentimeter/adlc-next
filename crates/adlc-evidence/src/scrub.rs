@@ -2,6 +2,8 @@
 //! Evidence and review packets share these rules. Only the marker text differs.
 use std::borrow::Cow;
 
+mod json;
+
 const MARKER: &str = "[redacted]";
 const KIND_MARKER: &str = "<redacted:";
 
@@ -112,9 +114,19 @@ fn scrub_inner(text: &str, known: &[(&str, &str)], style: Style) -> String {
             .then_with(|| a.0.cmp(b.0))
     });
     known.dedup_by(|a, b| a.1 == b.1);
+    let scrubbed = scrub_text(text, &known, style);
+    // The text rules do not know JSON strings: a header value runs to a real line break.
+    // When they break a JSON record, scrub the record by its structure instead.
+    if scrubbed == text || !json::is_container(text) || json::is_container(&scrubbed) {
+        return scrubbed;
+    }
+    json::scrub(text, &known, style)
+}
+
+fn scrub_text(text: &str, known: &[(&str, &str)], style: Style) -> String {
     let mut text = text.to_string();
     loop {
-        let next = patterns(&known_and_split_tokens(&text, &known, style), style);
+        let next = patterns(&known_and_split_tokens(&text, known, style), style);
         if next == text {
             return next;
         }
@@ -254,19 +266,43 @@ const KEYS: [&str; 10] = [
 ];
 
 fn private_key(text: &str) -> Option<usize> {
+    let (body, footer) = private_key_header(text)?;
+    Some(
+        text[body..]
+            .find(&footer)
+            .map_or(text.len(), |end| body + end + footer.len()),
+    )
+}
+
+/// The end of the private key header at the start of `text`, and the footer that ends the block.
+fn private_key_header(text: &str) -> Option<(usize, String)> {
     let rest = text.strip_prefix("-----BEGIN ")?;
     let header = rest.find("-----")?;
     let label = &rest[..header];
     if !label.contains("PRIVATE KEY") || label.contains(['\r', '\n']) {
         return None;
     }
-    let footer = format!("-----END {label}-----");
-    let body = "-----BEGIN ".len() + header + 5;
-    Some(
-        text[body..]
-            .find(&footer)
-            .map_or(text.len(), |end| body + end + footer.len()),
-    )
+    Some((
+        "-----BEGIN ".len() + header + 5,
+        format!("-----END {label}-----"),
+    ))
+}
+
+/// The footer of a private key block that starts in `text` but does not end in it.
+fn open_private_key(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(at) = rest.find("-----BEGIN ") {
+        rest = &rest[at..];
+        let Some((body, footer)) = private_key_header(rest) else {
+            rest = &rest["-----BEGIN ".len()..];
+            continue;
+        };
+        let Some(end) = rest[body..].find(&footer) else {
+            return Some(footer);
+        };
+        rest = &rest[body + end + footer.len()..];
+    }
+    None
 }
 
 fn boundary(text: &str, i: usize) -> bool {

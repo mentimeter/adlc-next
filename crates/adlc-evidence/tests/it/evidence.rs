@@ -164,6 +164,10 @@ fn scrub_vectors_match_the_pure_function() {
         if scrub(&first, &known) != first {
             failures.push(format!("{}: scrubbing is not idempotent", vector["id"]));
         }
+        let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).is_ok();
+        if input.trim_start().starts_with(['{', '[']) && json(&input) && !json(&first) {
+            failures.push(format!("{}: scrubbed JSON is not JSON", vector["id"]));
+        }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
@@ -365,4 +369,19 @@ fn kind_markers_use_the_same_rules_and_stay_opaque() {
     );
     assert_eq!(adlc_evidence::scrub(&kinds, &[]), kinds);
     assert_eq!(adlc_evidence::scrub_with_kinds(&plain, &[]), plain);
+    // A JSON record that the text rules would break keeps the kind of each marker.
+    let header = ["Author", "ization"].concat();
+    let json =
+        format!(r#"{{"password":"{known}","{header}":"Bearer y","log":"{header}: Basic y"}}"#);
+    let kinds = adlc_evidence::scrub_with_kinds(&json, &[("gateway-key", &known)]);
+    assert_eq!(
+        kinds,
+        format!(
+            r#"{{"password":"<redacted:gateway-key>","{header}":"<redacted:bearer>","log":"{header}: <redacted:authorization>"}}"#
+        )
+    );
+    assert_eq!(
+        adlc_evidence::scrub_with_kinds(&kinds, &[("gateway-key", &known)]),
+        kinds
+    );
 }
