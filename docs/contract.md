@@ -8492,7 +8492,7 @@ it. A part that no section holds has `runs: 0`.
 
 | Part | Fields |
 |---|---|
-| `retroactive` | `runs`: the retroactive runs. `commits`: the sum of their `commits`. `commitsComplete`: false when a run has no `commits` |
+| `retroactive` | `runs`: the retroactive runs. `commits`: the sum of their `commits`. `countComplete`: false when a run has no `commits` |
 | `scope` | `runs`: the runs with `scope`. `unplannedRuns`: those with an unplanned file. `changed` and `unplanned`: the sums |
 | `feedbackRounds` | `runs`: the runs with a round. `rounds`, `items` by kind and `adopted`: the sums. `wallMs` and `timeComplete`: the sum of the rounds' step times, and false when one is unknown. `costUsd` and `costComplete`: the sum of the known round costs, and false when a round's cost is partial or left out |
 | `findings` | One row for each step and reviewer id, in the order of the step table and then by id. `runs`: the runs with the reviewer. `raised`, `confirmed`, `dismissed`, `notFixed`, `disputed` and `followUps`: the sums |

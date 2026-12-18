@@ -314,7 +314,7 @@ pub fn totals<'a>(sections: impl IntoIterator<Item = &'a Value>) -> Value {
         "retroactive": {
             "runs": retroactive.0,
             "commits": retroactive.1.value,
-            "commitsComplete": retroactive.1.complete,
+            "countComplete": retroactive.1.complete,
         },
         "scope": {
             "runs": scope[0],
@@ -542,7 +542,7 @@ pub fn render_totals(totals: &Value) -> (String, bool) {
     let mut partial = false;
     let part = &totals["retroactive"];
     if n(part, "runs") > 0 {
-        let mark = if part["commitsComplete"] == false {
+        let mark = if part["countComplete"] == false {
             partial = true;
             "+"
         } else {
