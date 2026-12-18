@@ -18,7 +18,7 @@ fn failure(reason: impl std::fmt::Display) -> Error {
     )
 }
 
-fn utf8_output(repo: &Path) -> Result<bool, Error> {
+pub(crate) fn utf8_output(repo: &Path) -> Result<bool, Error> {
     // Git's log output override falls back to commitEncoding, then UTF-8.
     // A present empty value is not an unset key: let Git handle it too.
     // One git process reads both keys. Like `git config --get`, the last value of a
@@ -68,9 +68,6 @@ pub(crate) struct Batch {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     objects: Objects,
-    // The batch and this conversion-policy snapshot end before check commands
-    // can edit config. Unusual encodings still use Git's formatted-message read.
-    utf8_messages: Option<bool>,
     oid_width: usize,
 }
 
@@ -98,7 +95,6 @@ impl Batch {
             input,
             output,
             objects,
-            utf8_messages: None,
             oid_width,
         })
     }
@@ -117,6 +113,15 @@ impl Batch {
         }
         let (actual, bytes) = self.read_object(oid)?;
         Ok((actual == kind).then_some(bytes))
+    }
+
+    /// The type and bytes of the object with the full id `oid`, whatever its type. A name
+    /// of another width is not sent to git.
+    pub(crate) fn read_any(&mut self, oid: &str) -> Result<Option<(String, Vec<u8>)>, Error> {
+        if oid.len() != self.oid_width {
+            return Ok(None);
+        }
+        self.read_object(oid).map(Some)
     }
 
     fn read_object(&mut self, oid: &str) -> Result<(String, Vec<u8>), Error> {
@@ -140,7 +145,10 @@ impl Batch {
         Ok((kind, bytes))
     }
 
-    pub(crate) fn message(&mut self, repo: &Path, oid: &str) -> Result<Option<Vec<u8>>, Error> {
+    /// The message bytes of the commit `oid` when git prints them as they are stored, given
+    /// that its output encoding is UTF-8 ([`crate::memo::message`] checks that). `None`
+    /// sends the read to git's formatted-message read.
+    pub(crate) fn message(&mut self, oid: &str) -> Result<Option<Vec<u8>>, Error> {
         let Some(raw) = self.read_if_kind(oid, "commit")? else {
             return Ok(None);
         };
@@ -159,15 +167,7 @@ impl Batch {
         if message.contains(&0) || message.starts_with(&[0xef, 0xbb, 0xbf]) {
             return Ok(None);
         }
-        let utf8 = match self.utf8_messages {
-            Some(utf8) => utf8,
-            None => {
-                let utf8 = utf8_output(repo)?;
-                self.utf8_messages = Some(utf8);
-                utf8
-            }
-        };
-        Ok(utf8.then(|| message.to_vec()))
+        Ok(Some(message.to_vec()))
     }
 }
 

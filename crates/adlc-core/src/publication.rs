@@ -133,8 +133,13 @@ pub(crate) fn push_branch_after_done(
     if repo.branch.as_deref() != Some(branch.as_str()) || !has_origin(repo).unwrap_or(false) {
         return;
     }
-    let Ok(head) = git::git(&repo.top, &["rev-parse", "--verify", "HEAD"]) else {
-        return;
+    // The read phase's ref batch answers when it can; otherwise git runs.
+    let head = match adlc_evidence::batched_rev(&repo.top, "HEAD") {
+        Some(head) => head,
+        None => match git::git(&repo.top, &["rev-parse", "--verify", "HEAD"]) {
+            Ok(head) => head,
+            Err(_) => return,
+        },
     };
     let head = head.trim().to_string();
     if st.branch_pushed.as_deref() == Some(head.as_str()) {

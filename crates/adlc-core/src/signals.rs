@@ -650,13 +650,17 @@ pub(crate) fn minimal_test_base(
     Ok(Some((start.into(), st.minimal_head_advanced)))
 }
 
+/// Whether `before` is an ancestor of `after`. Inside a request, the answer for two commit
+/// ids that git already printed is kept ([`adlc_evidence::reuse_ancestry`]).
 pub(crate) fn is_ancestor(top: &Path, before: &str, after: &str) -> Result<bool, Refusal> {
-    Ok(reader(top)?
-        .args(["merge-base", "--is-ancestor", before, after])
-        .output()
-        .map_err(diff_failure)?
-        .status
-        .success())
+    adlc_evidence::reuse_ancestry(top, before, after, || {
+        Ok(reader(top)?
+            .args(["merge-base", "--is-ancestor", before, after])
+            .output()
+            .map_err(diff_failure)?
+            .status
+            .success())
+    })
 }
 
 fn has_non_test_change(

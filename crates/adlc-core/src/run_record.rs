@@ -406,22 +406,38 @@ pub(crate) fn check_unwritten(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(unreadable(&path, error)),
     }
-    let born = adlc_evidence::batched_rev(top, "HEAD^{tree}").is_some()
+    // Inside a request the read phase's ref batch names HEAD's tree. The reads below then
+    // name that tree by id, so the request's object batch answers them.
+    let tree = adlc_evidence::batched_rev(top, "HEAD^{tree}");
+    let born = tree.is_some()
         || read(top, &["rev-parse", "--verify", "-q", "HEAD^{tree}"])?
             .status
             .success();
     if !born {
         return Ok(());
     }
-    let listed = read_text(top, &["ls-tree", "-z", "HEAD", "--", &path])?;
+    let tree = tree.as_deref().unwrap_or("HEAD");
+    let listed = object_read(top, &["ls-tree", "-z", tree, "--", &path])?;
+    let listed = String::from_utf8_lossy(&listed);
     if listed.is_empty() {
         return Ok(());
     }
     if written.is_none() || !listed.starts_with("100644 blob ") {
         return Err(forged(folder, written));
     }
-    let committed = read(top, &["cat-file", "blob", &format!("HEAD:{path}")])?;
-    if !committed.status.success() || !matches(&committed.stdout) {
+    let committed = adlc_evidence::reuse_object_output(
+        top,
+        &["cat-file", "blob", &format!("{tree}:{path}")],
+        || {
+            let committed = read(top, &["cat-file", "blob", &format!("{tree}:{path}")])?;
+            if committed.status.success() {
+                Ok(committed.stdout)
+            } else {
+                Err(forged(folder, written))
+            }
+        },
+    )?;
+    if !matches(&committed) {
         return Err(forged(folder, written));
     }
     Ok(())
@@ -447,6 +463,12 @@ fn read(top: &Path, args: &[&str]) -> Result<std::process::Output, Refusal> {
 }
 
 /// Like [`read`], but refuses a failed read and returns the output as text.
+/// [`read_text`] of a read that names its objects by id: inside a request, the request's
+/// object reads answer it ([`adlc_evidence::reuse_object_output`]).
+fn object_read(top: &Path, args: &[&str]) -> Result<Vec<u8>, Refusal> {
+    adlc_evidence::reuse_object_output(top, args, || read_text(top, args).map(String::into_bytes))
+}
+
 fn read_text(top: &Path, args: &[&str]) -> Result<String, Refusal> {
     let output = read(top, args)?;
     if !output.status.success() {
