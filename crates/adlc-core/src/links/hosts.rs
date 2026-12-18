@@ -11,34 +11,34 @@ use std::path::Path;
 /// The prefix of the core question about links to unknown hosts.
 pub(crate) const PREFIX: &str = "host-";
 
-/// The hosts whose links the planner reads without an owner question. `true` also takes each
-/// subdomain of the host. The vendors or standards bodies write the pages on these hosts.
-/// Hosts where anyone can publish, such as package registries and question sites, are not here.
-pub(crate) const KNOWN_HOSTS: &[(&str, bool)] = &[
-    ("github.com", true),
-    ("slack.com", true),
-    ("linear.app", false),
-    ("notion.so", false),
-    ("www.notion.so", false),
-    ("figma.com", false),
-    ("www.figma.com", false),
-    ("developer.mozilla.org", false),
-    ("www.typescriptlang.org", false),
-    ("nodejs.org", false),
-    ("react.dev", false),
-    ("doc.rust-lang.org", false),
-    ("rust-lang.github.io", false),
-    ("www.rfc-editor.org", false),
-    ("datatracker.ietf.org", false),
-    ("www.w3.org", false),
-    ("html.spec.whatwg.org", false),
-    ("tc39.es", false),
-    ("docs.python.org", false),
-    ("go.dev", false),
-    ("golang.org", false),
-    ("vercel.com", false),
-    ("nextjs.org", false),
-];
+/// The hosts whose links the planner reads without an owner question, from
+/// `data/known-link-hosts.json`. `subdomains` also takes each subdomain of the host. The vendors
+/// or standards bodies write the pages on these hosts. Hosts where anyone can publish, such as
+/// package registries and question sites, are not there.
+const KNOWN_HOSTS_FILE: &str = include_str!("../../data/known-link-hosts.json");
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct KnownHosts {
+    known_hosts: Vec<KnownHost>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownHost {
+    host: String,
+    subdomains: bool,
+}
+
+/// The parsed known hosts. The file ships in the binary, so a parse failure is a build bug.
+fn known_hosts() -> &'static [KnownHost] {
+    static HOSTS: std::sync::OnceLock<Vec<KnownHost>> = std::sync::OnceLock::new();
+    HOSTS.get_or_init(|| {
+        serde_json::from_str::<KnownHosts>(KNOWN_HOSTS_FILE)
+            .expect("data/known-link-hosts.json is valid")
+            .known_hosts
+    })
+}
 
 /// The host of an `http` or `https` link, in lower case, without the user part and the port.
 /// `None` when the host is not a plain DNS name, such as an IP v6 literal, a percent-encoded
@@ -65,7 +65,7 @@ pub(crate) fn host(link: &str) -> Option<String> {
 }
 
 /// True when the planner may read `link` without asking the owner: a `linear:<KEY>` line, or
-/// a link whose host is in [`KNOWN_HOSTS`] or in `allowed`. A host in `allowed` matches
+/// a link whose host is in [`known_hosts`] or in `allowed`. A host in `allowed` matches
 /// exactly; it takes no subdomain.
 pub(crate) fn known(link: &str, allowed: &[String]) -> bool {
     if link.starts_with("linear:") {
@@ -74,16 +74,16 @@ pub(crate) fn known(link: &str, allowed: &[String]) -> bool {
     let Some(host) = host(link) else {
         return false;
     };
-    KNOWN_HOSTS.iter().any(|(known, subdomains)| {
-        host == *known
-            || *subdomains
+    known_hosts().iter().any(|known| {
+        host == known.host
+            || known.subdomains
                 && host
-                    .strip_suffix(known)
+                    .strip_suffix(known.host.as_str())
                     .is_some_and(|sub| sub.ends_with('.'))
     }) || allowed.contains(&host)
 }
 
-/// The hosts that the settings add to [`KNOWN_HOSTS`]: `links.allowedHosts` in the working
+/// The hosts that the settings add to [`known_hosts`]: `links.allowedHosts` in the working
 /// tree's `.adlc/config.json`, then the owner's personal `links.allowedHosts`.
 pub(crate) fn allowed(top: &Path) -> Result<Vec<String>, Refusal> {
     let invalid = |message: String| {

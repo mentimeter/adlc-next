@@ -1,0 +1,27 @@
+{
+  "knownHosts": [
+    {"host": "github.com", "subdomains": true},
+    {"host": "slack.com", "subdomains": true},
+    {"host": "linear.app", "subdomains": false},
+    {"host": "notion.so", "subdomains": false},
+    {"host": "www.notion.so", "subdomains": false},
+    {"host": "figma.com", "subdomains": false},
+    {"host": "www.figma.com", "subdomains": false},
+    {"host": "developer.mozilla.org", "subdomains": false},
+    {"host": "www.typescriptlang.org", "subdomains": false},
+    {"host": "nodejs.org", "subdomains": false},
+    {"host": "react.dev", "subdomains": false},
+    {"host": "doc.rust-lang.org", "subdomains": false},
+    {"host": "rust-lang.github.io", "subdomains": false},
+    {"host": "www.rfc-editor.org", "subdomains": false},
+    {"host": "datatracker.ietf.org", "subdomains": false},
+    {"host": "www.w3.org", "subdomains": false},
+    {"host": "html.spec.whatwg.org", "subdomains": false},
+    {"host": "tc39.es", "subdomains": false},
+    {"host": "docs.python.org", "subdomains": false},
+    {"host": "go.dev", "subdomains": false},
+    {"host": "golang.org", "subdomains": false},
+    {"host": "vercel.com", "subdomains": false},
+    {"host": "nextjs.org", "subdomains": false}
+  ]
+}

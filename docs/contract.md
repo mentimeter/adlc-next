@@ -12340,7 +12340,7 @@ the planner must not open. So such a link to an unknown host waits for the owner
 A link waits when its host is not known. The core reads the host from the link: it lower-cases it, and drops the
 user part before the last `@` and the port. A host with any character other than ASCII letters, digits, `-` and `.`
 is never known. So `https://github.com@evil.example/` has the host `evil.example`, and a punycode or IP host waits.
-The known hosts are `KNOWN_HOSTS` in [hosts.rs](../crates/adlc-core/src/links/hosts.rs), plus `links.allowedHosts`:
+The known hosts are in [known-link-hosts.json](../crates/adlc-core/data/known-link-hosts.json), plus `links.allowedHosts`:
 
 | Hosts | Match |
 |---|---|
