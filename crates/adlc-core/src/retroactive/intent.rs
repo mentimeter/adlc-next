@@ -5,6 +5,9 @@ const FILLER: &[&str] = &[
     "wip", "fix", "update", "changes", "tweak", "cleanup", "temp", "misc", "more", "again",
 ];
 
+/// The marker after author text that the intent question cuts.
+pub const CUT: &str = "…";
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
@@ -68,6 +71,35 @@ fn clean(text: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+/// The subject without a conventional prefix such as `chore: `, `fix!: ` or `feat(core): `.
+pub(crate) fn strip_prefix(subject: &str) -> &str {
+    let trimmed = subject.trim_start();
+    let Some((head, rest)) = trimmed.split_once(": ") else {
+        return trimmed;
+    };
+    let head = head.strip_suffix('!').unwrap_or(head);
+    let kind = match head.split_once('(') {
+        Some((kind, scope)) if scope.ends_with(')') && scope.len() > 1 => kind,
+        Some(_) => return trimmed,
+        None => head,
+    };
+    const TYPES: &[&str] = &[
+        "feat", "fix", "docs", "test", "refactor", "perf", "ci", "build", "chore", "style",
+        "revert",
+    ];
+    if TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind)) {
+        rest.trim_start()
+    } else {
+        trimmed
+    }
+}
+/// The text with a conventional prefix removed from its first line only.
+fn without_prefix(text: &str) -> String {
+    match text.split_once('\n') {
+        Some((first, rest)) => format!("{}\n{rest}", strip_prefix(first)),
+        None => strip_prefix(text).to_string(),
+    }
+}
 fn eligible(commit: &Commit) -> bool {
     !commit.merge
         && commit.author_type != "Bot"
@@ -86,7 +118,11 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 pub fn decide(title: &str, body: &str, commits: &[Commit]) -> Intent {
-    let pr = words(&format!("{}\n{}", cap(title, 200), cap(body, 4_000)));
+    let pr = words(&format!(
+        "{}\n{}",
+        without_prefix(&cap(title, 200)),
+        cap(body, 4_000)
+    ));
     if pr.len() >= 5 {
         return Intent {
             source: "pull-request",
@@ -97,7 +133,7 @@ pub fn decide(title: &str, body: &str, commits: &[Commit]) -> Intent {
         .iter()
         .take(50)
         .filter(|c| eligible(c))
-        .map(|c| cap(&c.message, 600))
+        .map(|c| without_prefix(&cap(&c.message, 600)))
         .collect::<Vec<_>>()
         .join("\n");
     let commits = words(&messages);

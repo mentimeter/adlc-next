@@ -417,6 +417,29 @@ fn command_without_arguments_starts_retroactive() {
         );
         assert!(reply.get("request").is_none(), "{reply}");
     }
+    // Every route to a start with no request carries the same hint to pass the start context.
+    let hint = adlc_core::engine::adapter::RETROACTIVE_HINT;
+    let command = f.ask("command", json!({}));
+    let next = f.ask("next", json!({}));
+    assert_eq!(next["refusal"]["code"], "no-run", "{next}");
+    let mut carriers = vec![
+        ("command", command["text"].clone()),
+        ("no-run", next["refusal"]["next"].clone()),
+    ];
+    if let Some(schema) = adlc_conformance::shim::run(
+        "command_without_arguments_starts_retroactive",
+        Path::new(support::BIN),
+        &f.repo,
+        &[json!({"kind":"tool-schema","id":0})],
+    ) {
+        carriers.push((
+            "opencode",
+            schema[0]["properties"]["context"]["description"].clone(),
+        ));
+    }
+    for (route, text) in carriers {
+        assert!(text.as_str().unwrap().contains(hint), "{route}: {text}");
+    }
     f.start();
     let reply = f.ask("command", json!({}));
     assert_eq!(
@@ -761,38 +784,225 @@ fn an_approval_of_an_earlier_commit_counts_only_with_the_same_patch() {
     );
 }
 
+struct IntentRow {
+    name: &'static str,
+    request: Option<&'static str>,
+    context: Option<String>,
+    /// Commit subjects, oldest first. The first is the fixture's commit.
+    commits: Vec<String>,
+    reply: Option<&'static str>,
+    /// Text that `D1` holds, or `None` when the run asks no `D1`.
+    shows: Option<Vec<String>>,
+    hides: Vec<&'static str>,
+}
+
 #[test]
 fn no_intent_asks_one_question_and_records_d1() {
-    let mut f = Fixture::new("existing-no-intent", "wip");
-    let run = f.start();
-    let reply = f.ask("done", json!({}));
-    assert_eq!(reply["questions"].as_array().unwrap().len(), 1, "{reply}");
-    assert_eq!(reply["questions"][0]["id"], "D1");
-    assert!(
-        reply["questions"][0]["text"]
+    let agreed =
+        "Collapse run files in pull request diffs.\nKeep the two rules.\n\nD1 Owner: two rules";
+    let paragraph = "`Collapse run files in pull request diffs. Keep the two rules.`";
+    let long = "Collapse run files. ".repeat(40);
+    let cut = format!(
+        "`{}{}`",
+        long.chars().take(600).collect::<String>(),
+        adlc_core::retroactive::intent::CUT
+    );
+    let wip = || vec!["wip".to_string()];
+    let s = |items: &[&str]| -> Option<Vec<String>> {
+        Some(items.iter().map(|item| item.to_string()).collect())
+    };
+    let rows = [
+        IntentRow {
+            name: "context with qualifying commits",
+            request: None,
+            context: Some(agreed.into()),
+            commits: vec!["chore: collapse run files in pull request diffs".into()],
+            reply: None,
+            shows: s(&[paragraph, "- `collapse run files in pull request diffs`"]),
+            hides: vec!["chore:", "D1 Owner"],
+        },
+        IntentRow {
+            name: "context confirmed",
+            request: None,
+            context: Some(agreed.into()),
+            commits: wip(),
+            reply: Some("yes"),
+            shows: s(&[paragraph, "- `wip`"]),
+            hides: vec![],
+        },
+        IntentRow {
+            name: "context corrected",
+            request: None,
+            context: Some(agreed.into()),
+            commits: wip(),
+            reply: Some("yes, but drop rule 2"),
+            shows: s(&[paragraph]),
+            hides: vec![],
+        },
+        IntentRow {
+            name: "context stopped",
+            request: None,
+            context: Some(agreed.into()),
+            commits: wip(),
+            reply: Some("stop"),
+            shows: s(&[paragraph]),
+            hides: vec![],
+        },
+        IntentRow {
+            name: "blank context",
+            request: None,
+            context: Some("  \n ".into()),
+            commits: wip(),
+            reply: None,
+            shows: s(&["What was it for? Reply `stop`", "- `wip`"]),
+            hides: vec!["The agent reports"],
+        },
+        IntentRow {
+            name: "no context",
+            request: None,
+            context: None,
+            commits: wip(),
+            reply: Some("  Help people export their invoices  "),
+            shows: s(&["What was it for? Reply `stop`", "- `wip`"]),
+            hides: vec!["The agent reports"],
+        },
+        IntentRow {
+            name: "no context, qualifying commits",
+            request: None,
+            context: None,
+            commits: vec!["Add CSV export for invoices".into()],
+            reply: None,
+            shows: None,
+            hides: vec![],
+        },
+        IntentRow {
+            name: "a request with context",
+            request: Some("Also export the invoice totals"),
+            context: Some(agreed.into()),
+            commits: wip(),
+            reply: None,
+            shows: None,
+            hides: vec![],
+        },
+        IntentRow {
+            name: "long first paragraph",
+            request: None,
+            context: Some(format!("{long}\n\nD1 Owner: yes")),
+            commits: wip(),
+            reply: None,
+            shows: Some(vec![cut.clone()]),
+            hides: vec!["D1 Owner"],
+        },
+        IntentRow {
+            name: "many commits",
+            request: None,
+            context: Some(agreed.into()),
+            commits: std::iter::once("wip `rm -rf` \u{7}bell\u{200b}".to_string())
+                .chain((2..=12).map(|n| format!("Step {n}")))
+                .collect(),
+            reply: None,
+            shows: s(&["- ``wip `rm -rf` bell``", "- `Step 10`", "- and 2 more"]),
+            hides: vec!["Step 11", "Step 12", "\u{7}", "\u{200b}"],
+        },
+    ];
+    for row in rows {
+        let name = row.name;
+        let mut f = Fixture::new("existing-no-intent", &row.commits[0]);
+        for subject in &row.commits[1..] {
+            git(&f.repo, &["commit", "--allow-empty", "-m", subject]);
+        }
+        let mut start = json!({});
+        if let Some(request) = row.request {
+            start["request"] = json!(request);
+        }
+        if let Some(context) = &row.context {
+            start["context"] = json!(context);
+        }
+        let mut reply = f.ask("start", start);
+        assert_eq!(reply["ok"], true, "{name}: {reply}");
+        if let Some(choice) = reply["questions"][0]["id"]
             .as_str()
-            .unwrap()
-            .contains("What was it for? Reply `stop`")
-    );
-    let answer = "  Help people export their invoices  ";
-    let reply = f.ask("answer", json!({"question":"D1","text":answer}));
-    assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
-    assert!(reply["dispatch"]["brief"].as_str().unwrap().contains("D2"));
-    assert_eq!(
-        f.state(&run)["retroactive"]["intent"],
-        json!({"source":"answer","decision":"D1"})
-    );
-    let decisions: Value =
-        serde_json::from_slice(&std::fs::read(f.dir(&run).join("decisions.json")).unwrap())
-            .unwrap();
-    assert!(
-        decisions["D1"]["Intent"]
-            .as_str()
-            .unwrap()
-            .starts_with("sha256:"),
-        "{decisions}"
-    );
-    assert_eq!(f.state(&run)["answers"][0]["text"], answer);
+            .filter(|id| id.starts_with("retroactive-choice-"))
+        {
+            reply = f.ask("answer", json!({"question":choice,"text":"These commits"}));
+        }
+        let run = reply["run"].as_str().unwrap().to_owned();
+        let reply = f.ask("done", json!({}));
+        let Some(shows) = row.shows else {
+            assert!(reply["questions"].is_null(), "{name}: {reply}");
+            assert_eq!(reply["dispatch"]["role"], "planner", "{name}: {reply}");
+            continue;
+        };
+        assert_eq!(
+            reply["questions"].as_array().unwrap().len(),
+            1,
+            "{name}: {reply}"
+        );
+        assert_eq!(reply["questions"][0]["id"], "D1", "{name}");
+        assert_eq!(reply["waitingFor"], "owner", "{name}: {reply}");
+        let asked = reply["questions"][0]["text"].as_str().unwrap().to_owned();
+        for text in &shows {
+            assert!(asked.contains(text.as_str()), "{name}: {text}: {asked}");
+        }
+        for text in &row.hides {
+            assert!(!asked.contains(text), "{name}: {text}: {asked}");
+        }
+        let Some(answer) = row.reply else {
+            continue;
+        };
+        let context = std::fs::read(f.dir(&run).join("context.md")).ok();
+        let reply = f.ask("answer", json!({"question":"D1","text":answer}));
+        if answer == "stop" {
+            assert!(reply["step"].is_null(), "{name}: {reply}");
+            assert_eq!(f.state(&run)["status"], "stopped", "{name}");
+            continue;
+        }
+        assert_eq!(reply["dispatch"]["role"], "planner", "{name}: {reply}");
+        assert!(reply["dispatch"]["brief"].as_str().unwrap().contains("D2"));
+        assert_eq!(
+            f.state(&run)["retroactive"]["intent"],
+            json!({"source":"answer","decision":"D1"}),
+            "{name}"
+        );
+        let decisions: Value =
+            serde_json::from_slice(&std::fs::read(f.dir(&run).join("decisions.json")).unwrap())
+                .unwrap();
+        assert!(
+            decisions["D1"]["Intent"]
+                .as_str()
+                .unwrap()
+                .starts_with("sha256:"),
+            "{name}: {decisions}"
+        );
+        assert_eq!(f.state(&run)["answers"][0]["text"], answer, "{name}");
+        // The reply adds to the start context; it does not replace it.
+        assert_eq!(
+            std::fs::read(f.dir(&run).join("context.md")).ok(),
+            context,
+            "{name}"
+        );
+        f.write_plan(&run);
+        let reply = f.done_plan();
+        assert_eq!(reply["step"], "questions", "{name}: {reply}");
+        let run_folder = adlc_evidence::run_folder::name(&run, None);
+        let ticket: Value = serde_json::from_slice(
+            &std::fs::read(
+                f.repo
+                    .join(format!(".adlc/changes/{run_folder}/ticket.json")),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let decision = &ticket["decisions"][0];
+        assert_eq!(decision["id"], "D1", "{name}");
+        assert_eq!(decision["question"], asked.as_str(), "{name}");
+        assert_eq!(decision["answer"], answer, "{name}");
+        assert_eq!(decision["specSection"], "Intent", "{name}");
+        assert!(
+            ticket["retroactive"].get("intentQuestion").is_none(),
+            "{name}"
+        );
+    }
 }
 
 #[cfg(unix)]

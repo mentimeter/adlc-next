@@ -645,8 +645,13 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         judgeReplies: { type: "object", additionalProperties: text() },
         kind: text(), reason: text(), artifacts: { ...text(), enum: ["off", "complex", "most", "every"] },
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
-        // The agent's own summary of the chat. The request stays the owner's words.
-        context: text(),
+        // The agent's own summary of the chat. The request stays the owner's words. The last sentences are the
+        // core's hint for a start with no request.
+        context: {
+          ...text(),
+          description: "Only for start: your own summary of what the chat agreed before this run, kept apart from the request. "
+            + "When the chat before this command agreed what the work is for, pass context. Write only what the chat agreed, never what the commits or the diff say. Its first paragraph says what the work is for, in at most two sentences; decisions, constraints and links follow.",
+        },
       },
       required: ["action"],
       additionalProperties: false,

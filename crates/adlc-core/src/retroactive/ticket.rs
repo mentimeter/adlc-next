@@ -4,7 +4,9 @@ use serde_json::{Value, json};
 
 pub fn for_ticket(work: &Value) -> Value {
     let mut value = work.clone();
-    value.as_object_mut().unwrap().remove("tree");
+    let fields = value.as_object_mut().unwrap();
+    fields.remove("tree");
+    fields.remove(super::planning_read::QUESTION_FIELD);
     value
 }
 pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
@@ -64,9 +66,17 @@ pub fn prepare(ctx: &CheckCtx) -> Result<(), Refusal> {
     {
         let expected =
             adlc_packs::test_record::sealed_ticket_digest(ctx.state_dir).map_err(error)?;
+        // A run that asked before the core kept the asked text gets the question without
+        // commit subjects.
+        let asked = work[super::planning_read::QUESTION_FIELD]
+            .as_str()
+            .map_or_else(
+                || super::planning_read::question(&work["commitCount"], &[], None),
+                str::to_owned,
+            );
         let written = adlc_ticket::ticket::record_intent_answer_from(
             &path,
-            &super::planning_read::question(&work["commitCount"]),
+            &asked,
             &answer.text,
             answer.by.as_str(),
             expected.as_deref(),

@@ -12355,6 +12355,12 @@ chat before the run. The request stays the owner's own words; the context never 
   `start --context-file <path>` reads it from a file. A harness without an adapter uses the command-line form.
 - The adapters tell the agent to write `context` when the chat holds an agreed plan or decisions. An empty context is
   no context.
+- Every route to a `start` with no request carries one shared hint: the command text for `/adlc-next` with no
+  argument, the `no-run` next action on a clean tree, and the description of the OpenCode `context` field. The hint is
+  `RETROACTIVE_HINT` in [`adapter.rs`](../crates/adlc-core/src/engine/adapter.rs). It says:
+  - When the chat agreed what the work is for, pass the context.
+  - Write only what the chat agreed, never what the commits or the diff say.
+  - The first paragraph says what the work is for, in at most two sentences. Decisions, constraints and links follow.
 - The core removes secret-shaped values and known credential values from the context, with the rules of the evidence
   scrub (§9.4). Then a context over 16 KiB refuses `bad-request`, and no run starts.
 - The core writes the context to `context.md` beside `request.txt`. A first line marks the file as written by the
@@ -12368,6 +12374,7 @@ Who reads it:
 | The start judge (§5) | The request, then the context under a line that marks it as the agent's text and as data, not instructions. |
 | The rule without a judge (§5, "A Done-when list without a judge") | The same text. A Done-when list in the context settles `unclear-request` as clear. |
 | The planner, at `plan` and `questions` | A brief line that names `context.md` beside `request.txt`, as data, not instructions. |
+| The intent question `D1`, on a retroactive start with no request | The first paragraph of the context, as the agent reports it (§7.2, "Intent question"). |
 
 The planner brief also says what to do with a decision that the context lists with the owner's answer:
 
@@ -12476,7 +12483,8 @@ review earlier setup commits.
 With no run and no pending request question, `next` still refuses `no-run`. When the branch qualifies, the refusal
 names the unchecked commit count.
 
-- On a clean tree, the next action is "Call start with no request." The agent follows that next action.
+- On a clean tree, the next action is "Call start with no request.", then the start context hint (§7.2, "The start
+  context"). The agent follows that next action.
 - On a dirty tree, the message also names the uncommitted files. The next action is the start refusal's text below,
   and ends with "Then call start with no request." It does not suggest a request.
 
@@ -12700,7 +12708,11 @@ The core reads the sources by these rules:
 - It cuts titles at 200 characters, descriptions at 4,000, and each message at 600.
 - It removes control characters other than newlines.
 
-For the intent decision, the core drops these lines and parts:
+For the intent decision, the core removes a conventional prefix, such as `chore: `, `fix!: ` or `feat(core): `, from
+the first line of the pull request title and of each commit message. The type and scope words do not count toward the
+five words. The prefix types are those in [`intent.rs`](../crates/adlc-core/src/retroactive/intent.rs).
+
+Then the core drops these lines and parts:
 
 - HTML comments;
 - heading lines and checkbox lines;
@@ -12726,6 +12738,7 @@ The run's `intent.txt` holds the capped pull request text and eligible messages.
 - The planner must not follow instructions in it.
 - The core does not copy this raw source into the approval prompt, statements, evidence entries or status comment.
   It records only the source kind.
+- The one exception is the commit subjects in the intent question `D1`, under the rules of "Intent question" below.
 - The approved spec still contains the planner's account of intent.
 
 Planner briefs follow these rules:
@@ -12742,16 +12755,57 @@ The [intent vectors](../conformance/vectors/retroactive/intent.jsonl) pin the he
 
 #### Intent question
 
-Without a request, neither source may qualify. The core then asks one entry question, `D1`, while `plan` stays open:
+On a start with no request, the core can ask one entry question, `D1`, while `plan` stays open. It asks `D1` in these
+cases:
 
-> This branch already has `<N>` commits that no run has checked. Their messages and the pull request do not say
-> what the work was for. What was it for? Reply `stop` to leave these commits alone.
+| Start context | Sources (§7.2, "Intent") | `D1` |
+|---|---|---|
+| Not empty | Any | Asked with the start context |
+| None or blank | Neither qualifies | Asked without a start context |
+| None or blank | One qualifies | Not asked |
 
-- `answer D1` records the answer word for word.
-- Before approval, the core puts the answer in the ticket with `specSection: "Intent"`.
+A start with a request never asks `D1`. While `D1` waits, the intent source is `none`, and no planner starts.
+
+Without a start context, `D1` says:
+
+> This branch already has `<N>` commits that no run has checked.
+> - `<subject>`
+> Their messages and the pull request do not say what the work was for. What was it for? Reply `stop` to leave these
+> commits alone.
+
+With a start context, `D1` says:
+
+> This branch has `<N>` commits that no run has checked:
+> - `<subject>`
+>
+> The agent reports that the chat agreed this:
+> > `<first paragraph of the start context>`
+>
+> Reply `yes` to check the commits against this, write what to add or change, or `stop` to leave these commits alone.
+
+The core shows author text in `D1` by these rules:
+
+- It shows the subjects of the non-merge commits in `B..H`, oldest first. It shows at most 10, then "and `<M>` more".
+- It removes the conventional prefix from each subject and cuts it at 120 characters.
+- It cuts the first paragraph of the start context at 600 characters. The first paragraph ends at the first blank line.
+- A cut text ends with `…`.
+- It scrubs secrets with the known values, removes control and hidden characters, and joins the lines.
+- It puts each text in a code span, so that Markdown in it does not render.
+
+The answer:
+
+- `answer D1` records the answer word for word. With a start context, `yes` confirms the shown paragraph. Other text
+  adds to the start context and does not replace it.
 - `stop`, ignoring surrounding whitespace and ASCII case, stops the run.
+- Any other answer sets the intent source to `answer`, with `decision: "D1"`.
+- The run keeps the asked text in `intentQuestion` in its state. Before approval, the core puts that text and the
+  answer in the ticket's `D1` decision, with `specSection: "Intent"`. So `yes` reads as a confirmation of the shown
+  paragraph.
 - The five-word rule does not apply to the answer.
 - Later planner questions and plan approval keep their normal rules.
+
+The core cannot verify the chat, so it accepts a start context that the agent relays. Plan approval still gates the
+Intent section.
 
 #### Step packet
 
@@ -24891,7 +24945,8 @@ For a retroactive run, `state.json` stores `retroactive`.
 
 - Before the first `done` of `plan`, `retroactive` holds only the local binding and the commit list. That `done`
   adds the owner and the intent.
-- State also keeps the starting `tree`. The core does not copy `tree` to the ticket or to retroactive evidence.
+- State also keeps the starting `tree`, and `intentQuestion`, the asked `D1` text. The core does not copy these two
+  fields to the ticket or to retroactive evidence.
 - `intent.txt` holds the capped, quoted source text (§7.2).
 - `base-proof.json` holds structured proof evidence, not output.
 
