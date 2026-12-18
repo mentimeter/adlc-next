@@ -1292,9 +1292,13 @@ impl Engine {
                 }
             }
             "done" if interrupted.is_some() => {
+                let _ = crate::dispatch_wait::mark_role_returned(&dir, st.open, "fixer");
                 self.done_retry(&mut st, &repo, obj, announce, true, &mut done_running)
             }
-            "done" => self.done(&mut st, &repo, obj, announce, true),
+            "done" => {
+                let _ = crate::dispatch_wait::mark_role_returned(&dir, st.open, "fixer");
+                self.done(&mut st, &repo, obj, announce, true)
+            }
             "answer"
                 if recovered
                     && obj.get("question").and_then(Value::as_str)

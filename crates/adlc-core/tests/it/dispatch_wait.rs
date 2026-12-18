@@ -57,6 +57,13 @@ fn check(ctx: &CheckCtx) -> Outcome {
     }
 }
 
+fn fix_check(_: &CheckCtx) -> Outcome {
+    Outcome::NotReady {
+        message: "The test rerun after the last fix failed.".into(),
+        next: "Call next to dispatch the fixer again.".into(),
+    }
+}
+
 struct Fixture {
     path: PathBuf,
     dir: PathBuf,
@@ -79,13 +86,14 @@ impl Fixture {
             "fix" => ("fixer", fixer),
             _ => ("planner", planner),
         };
+        let step_check: fn(&CheckCtx) -> Outcome = if step == "fix" { fix_check } else { check };
         let table = StepTable::new(vec![
             Step {
                 id: step,
                 instruction: "Dispatch the subagent, then call done.",
                 may_write: &["**"],
                 why: "Test a background subagent.",
-                check,
+                check: step_check,
                 dispatch: Some(dispatch),
             },
             Step {
@@ -384,6 +392,15 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
             true,
         ),
         (
+            "refused done without child turn end",
+            |f| {
+                f.dispatch_call();
+                let done = f.ask("holder", "done", json!({}));
+                assert_eq!(done["ok"], false, "{done}");
+            },
+            true,
+        ),
+        (
             "wait limit passed",
             |f| {
                 f.dispatch_call();
@@ -398,6 +415,40 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
                 fs::remove_file(f.dir.join("dispatch-wait.json")).unwrap();
             },
             true,
+        ),
+        (
+            "replacement dispatch after child turn end",
+            |f| {
+                f.dispatch_call();
+                f.ask("child", "turn-ended", json!({"parentSession":"holder"}));
+                let reoffer = f.ask("holder", "next", json!({}));
+                assert_eq!(reoffer["dispatch"]["role"], "fixer", "{reoffer}");
+                f.dispatch_call();
+            },
+            false,
+        ),
+        (
+            "replacement dispatch after refused done",
+            |f| {
+                f.dispatch_call();
+                let done = f.ask("holder", "done", json!({}));
+                assert_eq!(done["ok"], false, "{done}");
+                let reoffer = f.ask("holder", "next", json!({}));
+                assert_eq!(reoffer["dispatch"]["role"], "fixer", "{reoffer}");
+                f.dispatch_call();
+            },
+            false,
+        ),
+        (
+            "replacement dispatch after wait limit",
+            |f| {
+                f.dispatch_call();
+                f.age(LIMIT_MS);
+                let reoffer = f.ask("holder", "next", json!({}));
+                assert_eq!(reoffer["dispatch"]["role"], "fixer", "{reoffer}");
+                f.dispatch_call();
+            },
+            false,
         ),
     ];
     for (case, setup, offered) in rows {
@@ -418,7 +469,19 @@ fn a_second_fixer_waits_while_the_first_is_outstanding() {
                     "{case}, {session}: {reply}"
                 );
                 assert_eq!(reply["quiet"], true, "{case}, {session}: {reply}");
+                let instruction = reply["instruction"].as_str().unwrap_or_default();
+                assert!(
+                    instruction.contains(
+                        "If it already returned, failed to start, or stopped, commit any fix and call done."
+                    ),
+                    "{case}, {session}: {reply}"
+                );
             }
         }
     }
+    // Non-fixer dispatches keep their existing packet behaviour while outstanding.
+    let other = Fixture::new();
+    other.dispatch_call();
+    let reply = other.ask("holder", "next", json!({}));
+    assert_eq!(reply["dispatch"]["role"], "premortem", "{reply}");
 }
