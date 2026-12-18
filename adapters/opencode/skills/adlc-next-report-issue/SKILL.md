@@ -47,8 +47,12 @@ backticks, dollar signs, quotes and newlines.
 Write the body with the headings below, in order, without the drafting notes.
 
 This repository is public. Remove secrets, private code and customer data from the draft. Do not add the branch
-name, the run title or the request text. The bundle leaves them out, because they can name private work. Show the
-whole title and body, say that the repository is public, and ask with the question tool: `File it`,
+name, the run title or the request text; the bundle leaves them out, because they can name private work.
+
+The refusal text and the report text can still name a branch, a run folder or a file path. Replace each such name
+with `<private>`, also where this skill says to copy a block unchanged or word for word.
+
+Show the whole title and body, say that the repository is public, and ask with the question tool: `File it`,
 `Change something` or `Do not file`. File only on `File it`. On `Change something`, ask what to change, change it,
 and ask again. On `Do not file` or a dismissed question, stop and say that nothing was filed.
 

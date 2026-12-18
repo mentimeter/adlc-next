@@ -74,6 +74,12 @@ fn reports_no_run_in_or_outside_git() {
             ],
         );
         assert!(!text.contains("master"), "{text}");
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.starts_with("branch:") || line.starts_with("title:")),
+            "{text}"
+        );
     }
 }
 
@@ -143,10 +149,9 @@ fn reports_named_run_and_rejects_unknown_or_invalid_ids() {
     for args in [vec!["report", "--run", &run], vec!["--run", &run, "report"]] {
         let text = bundle(report(&root, &args));
         assert_lines(&text, &[&format!("run: {run}")]);
-        assert!(
-            !text.contains("master") && !text.contains("A named run"),
-            "{text}"
-        );
+        for hidden in ["master", "other", "A named run"] {
+            assert!(!text.contains(hidden), "{hidden}\n{text}");
+        }
     }
     for id in [ids::new_ticket_id(), "../invalid".into()] {
         let output = report(&root, &["report", "--run", &id]);
@@ -266,12 +271,19 @@ fn replaces_runs_of_three_or_more_backticks_in_report_fields() {
     state::append_log(
         &dir,
         &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{
-            "code":"synthetic-refusal","message":"````text\nExample\n````","next":"Retry."
+            "code":"synthetic-refusal","message":"````text\nExample\n````",
+            "next":"Keep `one` and ``two``, replace ```three```"
         }}}),
     )
     .unwrap();
     let text = bundle(report(&root, &["report"]));
-    assert_lines(&text, &["  message: ''''text Example ''''"]);
+    assert_lines(
+        &text,
+        &[
+            "  message: ''''text Example ''''",
+            "  next: Keep `one` and ``two``, replace '''three'''",
+        ],
+    );
     assert!(!text.contains("```"));
 }
 
@@ -304,16 +316,13 @@ fn reports_without_writing_repo_or_run_files() {
 
 #[test]
 fn reports_finished_and_falls_back_to_counted_refusal() {
-    let (root, dir, _) = setup(
-        "report-finished",
-        &format!("{}\nSecond line", "é".repeat(121)),
-    );
+    let (root, dir, _) = setup("report-finished", "Finished request\nSecond line");
     let path = dir.join("state.json");
     let mut saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     saved["open"] = json!(state::step_ids(&dir).unwrap().len());
     saved["status"] = json!("finished");
     saved["counted_refusal"] =
-        json!({"step":"stub-one","message":"Try again.","next":"Run the check."});
+        json!({"step":"stub-one","message":"é".repeat(2_001),"next":"Run the check."});
     fs::write(path, saved.to_string()).unwrap();
     let text = bundle(report(&root, &["report"]));
     assert_lines(
@@ -322,11 +331,11 @@ fn reports_finished_and_falls_back_to_counted_refusal() {
             "step: finished",
             "status: finished",
             "last refusal: unknown",
-            "  message: Try again.",
+            &format!("  message: {}", "é".repeat(2_000)),
             "  next: Run the check.",
         ],
     );
-    assert!(!text.contains('é'), "{text}");
+    assert!(!text.contains("Finished request"), "{text}");
 }
 
 #[cfg(unix)]

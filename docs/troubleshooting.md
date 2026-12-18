@@ -185,5 +185,7 @@ The skill asks what happened, shows you the full issue and files it only when yo
 
 You can also open an issue yourself. Run `adlc-next report` on the run's branch and paste its output.
 It lists the run id, the step, the refusal and the versions, with secrets removed.
-It leaves out the branch name and the run title, because these can name private work.
-Do not paste secrets or private code in a public issue.
+
+The output leaves out the branch name, the run title and the request text, because these can name private work.
+The refusal text can still name a branch or a file. Do not paste secrets, private code or private names in a public
+issue.

@@ -7837,8 +7837,12 @@ another commit than the run's base. `start` then says so.
 - up to five log events;
 - the OS, and the core and harness versions.
 
-The bundle goes into a public issue. So it does not show the branch name, the title or the request text. These can
-name private work in the repository of the run. The run id is a generated ticket id (§9.1), so it names no work.
+The bundle goes into a public issue. So it has no field for the branch name, the run title or the request text,
+because these can name private work in the repository of the run. The run id is a generated ticket id (§9.1), so it
+names no work.
+
+The refusal message and next action stay as recorded. They can name a branch, a run folder or a file path. The person
+who files the issue removes these.
 
 It scrubs the whole bundle like evidence. It writes nothing.
 

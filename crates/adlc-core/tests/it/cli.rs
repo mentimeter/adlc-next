@@ -455,7 +455,7 @@ fn run_selector_resolves_handle_code_folder_and_refuses_ambiguous() {
     assert_eq!(started["handle"], "ABC-12", "{started}");
     assert_eq!(first_folder, format!("ABC-12-{first_code}"));
 
-    // A ticket.json title under the readable folder stays out of the public report.
+    // A ticket.json title, the handle and the request stay out of the public report.
     let folder = repo.join(".adlc/changes").join(&first_folder);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(
@@ -480,10 +480,9 @@ fn run_selector_resolves_handle_code_folder_and_refuses_ambiguous() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(out.status.success(), "{selector}: {stderr}");
         assert!(stdout.contains(&first_id), "{selector}: {stdout}");
-        assert!(
-            !stdout.contains("Readable folder title"),
-            "{selector}: {stdout}"
-        );
+        for hidden in ["Readable folder title", "ABC-12", "Export rows"] {
+            assert!(!stdout.contains(hidden), "{selector}: {hidden}\n{stdout}");
+        }
     }
 
     // A second run with the same Linear handle on another branch makes --run ABC-12 ambiguous.
