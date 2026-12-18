@@ -2600,11 +2600,18 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
         return;
     }
     let run = Run::build_open();
-    let signing_key = |path: &std::path::Path| {
-        git(
-            &run.repo.0,
-            &["config", "user.signingkey", path.to_str().unwrap()],
-        );
+    // A clone-local signing program path is refused before git runs, so the statement
+    // cannot be written. A key that git cannot use falls back to unsigned instead.
+    let refused_signer = |on: bool| {
+        if on {
+            let program = run.repo.0.join("absent-signing-program");
+            git(
+                &run.repo.0,
+                &["config", "gpg.program", program.to_str().unwrap()],
+            );
+        } else {
+            git(&run.repo.0, &["config", "--unset", "gpg.program"]);
+        }
     };
 
     // HEAD on another branch than the run's.
@@ -2620,14 +2627,14 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
     assert_eq!(run.call(&["--run", &run.id, "next"])["step"], "build");
     git(&run.repo.0, &["checkout", "-q", "change"]);
 
-    // A signing key that does not exist: the step cannot finish without its statement.
-    signing_key(&run.repo.0.join("absent-key"));
+    // A signer that the core refuses: the step cannot finish without its statement.
+    refused_signer(true);
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
     assert_eq!(run.call(&["next"])["step"], "build");
     assert_eq!(run.chain().len(), 1);
     assert_eq!(run.chain()[0].1.predicate.step, "plan-approval");
-    signing_key(&run.repo.0.join(".git/synthetic-signing-key"));
+    refused_signer(false);
 
     // A push that fails: the retry publishes the same statement and writes no second one.
     let missing = run.repo.0.join("missing.git");
@@ -2659,13 +2666,13 @@ fn evidence_failures_keep_the_step_open_until_a_retry_records_it_once() {
     let tip =
         adlc_evidence::append_local(&run.repo.0, &run.id, checked, &adlc_evidence::Signer::Git)
             .unwrap();
-    signing_key(&run.repo.0.join("absent-key"));
+    refused_signer(true);
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "evidence", "{reply}");
     assert_eq!(run.call(&["next"])["step"], "static-checks");
     assert_eq!(run.call(&["status"])["finished"], false);
     assert_eq!(run.chain().last().unwrap().0, tip);
-    signing_key(&run.repo.0.join(".git/synthetic-signing-key"));
+    refused_signer(false);
     assert_eq!(run.call(&["done"])["ok"], true);
     assert_eq!(
         run.chain()
