@@ -12399,7 +12399,8 @@ holds the chat that agreed the plan, so the core never asks the owner what to bu
 - The refusal tells the agent to call `start` again with the same request and a context written from the chat. The
   agent does not ask the owner again.
 - Only when the chat agreed nothing does the agent ask the owner what to change, and pass their words as the request.
-- Eval runs and runs that select retroactive mode do not refuse.
+- Eval runs and runs that select retroactive mode do not refuse. On a branch with unchecked commits, a go-ahead
+  request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
 
@@ -12423,6 +12424,14 @@ before the relation check. In eval mode, every matching link refuses before the 
 
 On other branches, an absent, null, empty or whitespace-only `request` selects retroactive mode. For other non-blank text
 and a successful entry decision, the core checks whether the request is about those commits.
+
+A go-ahead request (§7.2, "The start context") names no work, so it acts as a start with no request:
+
+- Without a start context, it selects retroactive mode with no relation check.
+- With a start context, the judge packet also holds the context as `chatContext`, and the judge classifies the work
+  that the context says the chat agreed. The answer follows the rules below.
+- When it selects retroactive mode, the intent source is not `request`. The intent rules and `D1` apply as for a start
+  with no request.
 
 - **Related:** Select retroactive mode. The owner's words are the intent. The five-word rule (see intent below) does not
   apply, and there is no later intent question. The owner read still happens on the first `done` of `plan`. The planner
@@ -12770,7 +12779,7 @@ cases:
 | None or blank | Neither qualifies | Asked without a start context |
 | None or blank | One qualifies | Not asked |
 
-A start with a request never asks `D1`. While `D1` waits, the intent source is `none`, and no planner starts.
+A start with a request never asks `D1`, except a go-ahead request (§7.2, "Retroactive mode: selecting it"). While `D1` waits, the intent source is `none`, and no planner starts.
 
 Without a start context, `D1` says:
 
