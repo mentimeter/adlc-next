@@ -2316,10 +2316,10 @@ reads it as a person's approval. When the grant opened a gate, the event also ha
 
 #### `plan-approval`: GitHub approval of a retroactive run
 
-The owner read of a retroactive run (§10, "Retroactive mode") can find people who approved the head on GitHub. Their
-approval then settles `plan-approval`, and no person approves the plan in the run. The core settles it after the
-request that opens the approval. The reply then says that GitHub reviewers approved the head, and the agent calls
-`done`.
+The owner read of a retroactive run (§10, "Retroactive mode at the gate") can find people who approved the head on
+GitHub. Their approval then settles `plan-approval`, and no person approves the plan in the run. The core settles it
+after the request that opens the approval. The reply then says that GitHub reviewers approved the head, and the agent
+calls `done`.
 
 The core settles the approval this way only when all of these hold:
 
@@ -10531,7 +10531,7 @@ Each refusal before step 9 leaves the branch and the run state as they were. The
 have `head`, the new `H`. The record of a move is as above.
 
 After a signed approval, `rebase` still refuses (`rebase-approved`). The gate matches a clean rebase after the
-certificate by patch id (§10, "Retroactive mode").
+certificate by patch id (§10, "Retroactive mode at the gate").
 
 The reply is
 `{"ok":true,"run":"T-…","step":"plan","from":"<old base>","to":"<new base>","moved":true,"stepsChanged":false,"steps":[…],"signals":[…],"text":"…"}`.
@@ -20817,7 +20817,7 @@ are in [`gate.rs`](../crates/adlc-gate/tests/it/gate.rs) and
 - `test_after_build_fails_verify_when_build_follows_mutation`
 - `mutation_added_tests_finish_without_rebuilding_and_pass_verify`
 
-#### Retroactive mode
+#### Retroactive mode at the gate
 
 A pull request written outside the tool starts a retroactive run with `/adlc-next` on its branch. That run gets a
 plan, owner approval, base proof and the normal checks its signals require. It does not get only the steps missing
@@ -24593,7 +24593,7 @@ The log records these answer events:
 - `owner-model` answers also record `cause`. `cause` is null on success.
 - A fallback stop names the cause in `stopped.reason`.
 
-#### Retroactive mode
+#### Retroactive mode in the state
 
 For a retroactive run, `state.json` stores `retroactive`.
 
