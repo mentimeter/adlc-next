@@ -515,16 +515,18 @@ fn heading_is_bold_and_followed_by_a_blank_line() {
         plain_style(),
         Style::detect(true, false, true, Some("xterm"), Some("C")),
         Style::detect(true, true, true, Some("xterm"), Some("C")),
+        Style::detect(true, false, false, Some("xterm"), Some("en_US.UTF-8")),
     ] {
         let mut view = sample();
         let screen = view.draw(120, 30, style);
         let lines: Vec<_> = screen.split("\r\n").collect();
+        let title = if style.emoji { "🧭 ADLC" } else { "ADLC" };
         assert_eq!(
             lines[0],
             if style.bold {
-                "\x1b[1mADLC\x1b[0m"
+                format!("\x1b[1m{title}\x1b[0m")
             } else {
-                "ADLC"
+                title.to_owned()
             }
         );
         assert_eq!(lines[1], "");
@@ -538,7 +540,7 @@ fn heading_is_bold_and_followed_by_a_blank_line() {
         }
         let screen = view.draw(120, 12, style);
         let lines: Vec<_> = screen.split("\r\n").collect();
-        assert_eq!(visible(lines[0]).0, "ADLC", "{screen:?}");
+        assert_eq!(visible(lines[0]).0, title, "{screen:?}");
         assert_eq!(lines[1], "", "{screen:?}");
         assert!(screen.contains("topic/1 "), "{screen:?}");
         assert!(screen.contains("topic/2 "), "{screen:?}");
