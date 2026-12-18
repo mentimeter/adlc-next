@@ -434,6 +434,8 @@ Don’t show the [archive view](https://example.test/a) \\- please.
             url: None,
             read: !linear,
             linear,
+            outside: false,
+            inside_links: Vec::new(),
         }
     }
 

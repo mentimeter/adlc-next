@@ -1488,7 +1488,8 @@ impl Engine {
     }
 
     /// Puts back the state from before a failed answer. A committed test command stays:
-    /// its Git commit cannot roll back. The request file gets its earlier text again.
+    /// its Git commit cannot roll back. The request file gets its earlier text again, and the
+    /// link list leaves out again each link whose answer rolled back.
     fn restore_after_failed_answer(st: &mut RunState, repo: &Repo, before: RunState) {
         if crate::test_command::pending(&before)
             && crate::test_command::answered(st)
@@ -1497,11 +1498,19 @@ impl Engine {
             return;
         }
         let request_changed = st.request != before.request;
+        let links_changed = request_changed
+            || st.named_issue != before.named_issue
+            || before
+                .questions
+                .iter()
+                .any(|q| crate::links::hosts::is_question(&q.id));
         *st = before;
+        let dir = state::run_dir(&repo.common_dir, &st.run);
         if request_changed {
-            let dir = state::run_dir(&repo.common_dir, &st.run);
             let _ = std::fs::write(dir.join("request.txt"), st.request.as_bytes());
-            let _ = Self::save_links(st, &dir);
+        }
+        if links_changed {
+            let _ = Self::save_links(st, repo, &dir);
         }
     }
 
@@ -1530,6 +1539,9 @@ impl Engine {
                 text: text.to_string(),
                 reply: None,
             });
+        }
+        if crate::links::hosts::is_question(&question.id) {
+            return crate::links::hosts::resolve(question, text);
         }
         if crate::links::is_mcp_question(&question.id) {
             crate::links::validate_mcp_answer(text)?;
@@ -1636,11 +1648,25 @@ impl Engine {
         if crate::links::is_question(id) && crate::links::is_other_source(text) {
             Self::add_to_request(st, repo, text)?;
         }
+        if crate::links::hosts::is_question(id) && choice != "stop" {
+            let hosts = crate::links::hosts::always_allowed(text);
+            if !hosts.is_empty() {
+                crate::settings::add_personal_allowed_hosts(&hosts).map_err(|e| {
+                    crate::links::hosts::settings_refusal(
+                        &e,
+                        "Fix the personal settings file, then ask the owner again.",
+                    )
+                })?;
+            }
+            let dir = state::run_dir(&repo.common_dir, &st.run);
+            Self::save_links(st, repo, &dir)?;
+        }
         if (id.starts_with("not-run-")
             || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
             || id == crate::named_issue::QUESTION
-            || crate::links::is_mcp_question(id))
+            || crate::links::is_mcp_question(id)
+            || crate::links::hosts::is_question(id))
             && choice == "stop"
         {
             st.status = RunStatus::Stopped;
@@ -1710,7 +1736,7 @@ impl Engine {
         std::fs::write(&path, markdown).map_err(|e| state_io(&path, &e))?;
         let again = failure.map(|reason| crate::named_issue::question(&issue.reference, &reason));
         st.named_issue = Some(issue);
-        Self::save_links(st, &dir)?;
+        Self::save_links(st, repo, &dir)?;
         Ok(again)
     }
 
@@ -1720,15 +1746,37 @@ impl Engine {
         st.request = format!("{}\n\n{}", st.request.trim_end(), text.trim());
         let path = dir.join("request.txt");
         std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
-        Self::save_links(st, &dir)
+        Self::save_links(st, repo, &dir)
     }
 
     /// Rewrite the run's link list. Eval runs list no links.
-    fn save_links(st: &RunState, dir: &std::path::Path) -> Result<(), Refusal> {
+    /// Asks the owner about the links to unknown hosts in outside text that have no answer yet,
+    /// so no planner reads them first.
+    fn save_links(st: &mut RunState, repo: &Repo, dir: &std::path::Path) -> Result<(), Refusal> {
         if st.eval {
             return Ok(());
         }
-        crate::links::save(dir, &st.request, st.named_issue.as_ref()).map_err(|e| state_io(dir, &e))
+        let allowed = crate::links::hosts::allowed(repo, st)?;
+        let question = crate::links::save(
+            dir,
+            &st.request,
+            st.named_issue.as_ref(),
+            &allowed,
+            &st.answers,
+        )
+        .map_err(|e| state_io(dir, &e))?;
+        // One question names every waiting link. A question about another set of links is gone.
+        st.questions.retain(|q| {
+            !crate::links::hosts::is_question(&q.id)
+                || question.as_ref().is_some_and(|new| new.id == q.id)
+        });
+        if let Some(question) = question
+            && !st.questions.iter().any(|q| q.id == question.id)
+        {
+            st.questions.push(question);
+            st.waiting_for = WaitingFor::Owner;
+        }
+        Ok(())
     }
 
     /// Checks on open and after an answer may ask, but never pass or flail.

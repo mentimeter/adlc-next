@@ -255,6 +255,14 @@ pub struct NamedIssue {
     /// A Linear issue. The core never reads one: the planner reads it with the Linear MCP tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub linear: bool,
+    /// The issue body is from someone outside the repository. Links in it to a host that the
+    /// core does not know wait for the owner (contract 7.2, linked material).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside: bool,
+    /// The links in the issue's comments from inside the repository, kept only when the body is
+    /// from outside. They never wait, also when the outside body holds them too.
+    #[serde(rename = "insideLinks", default, skip_serializing_if = "Vec::is_empty")]
+    pub inside_links: Vec<String>,
 }
 
 impl NamedIssue {
