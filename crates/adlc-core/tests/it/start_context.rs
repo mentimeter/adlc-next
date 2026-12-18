@@ -1,0 +1,181 @@
+//! The start context vectors (contract §7.2, "The start context"): the agent's context of the
+//! chat reaches the planner and the start judge, a go-ahead request without context is refused
+//! to the agent, and secrets never reach the run file.
+
+use crate::support;
+use adlc_conformance::core::{HarnessJudge, Serve};
+use serde_json::{Value, json};
+use std::path::Path;
+use std::time::Duration;
+
+const FILE: &str = "planning/start-context.jsonl";
+const SESSION: &str = "start-context";
+const REPLY: Duration = Duration::from_secs(120);
+
+fn repo(label: &str) -> adlc_conformance::fixture::Scratch {
+    let repo = support::scratch_repo(label);
+    std::fs::create_dir_all(repo.join(".adlc")).unwrap();
+    std::fs::write(
+        repo.join(".adlc/config.json"),
+        r#"{"signing":{"mode":"unsigned"},"test":{"command":"git status --short"}}"#,
+    )
+    .unwrap();
+    support::git(&repo, &["add", "."]);
+    support::git(&repo, &["commit", "-m", "Synthetic base"]);
+    repo
+}
+
+/// A GitHub-token-shaped value, built here so no committed file holds one.
+fn secret() -> String {
+    let body: String = ('a'..='z').chain('0'..='9').take(36).collect();
+    ["ghp", &body].join("_")
+}
+
+fn texts(value: &Value, field: &str) -> Vec<String> {
+    value[field]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item[field_key(field)].as_str().or(item.as_str()))
+        .map(str::to_string)
+        .collect()
+}
+
+fn field_key(field: &str) -> &'static str {
+    if field == "questions" { "text" } else { "id" }
+}
+
+fn includes(text: &str, expect: &Value, field: &str, at: &str) {
+    for part in expect[field].as_array().into_iter().flatten() {
+        let part = part.as_str().unwrap();
+        assert!(text.contains(part), "{at}: {field} {part:?} in {text}");
+    }
+}
+
+fn check_packet(reply: &Value, expect: &Value, at: &str) {
+    if let Some(questions) = expect.get("questions") {
+        assert_eq!(
+            json!(texts(reply, "questions")),
+            *questions,
+            "{at}: {reply}"
+        );
+    }
+    match expect["dispatch"].as_str() {
+        Some("planner") => assert_eq!(reply["dispatch"]["role"], "planner", "{at}: {reply}"),
+        Some("none") => assert!(reply["dispatch"].is_null(), "{at}: {reply}"),
+        _ => {}
+    }
+    let brief = reply["dispatch"]["brief"].as_str().unwrap_or("");
+    includes(brief, expect, "briefIncludes", at);
+}
+
+#[test]
+fn start_context_vectors() {
+    let cases = adlc_conformance::vectors::load(FILE).unwrap();
+    assert!(!cases.is_empty());
+    for case in &cases {
+        adlc_conformance::schema::check_vector(FILE, &case.value)
+            .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        let at = case.at();
+        let expect = case.get("expect");
+        let repo = repo(&format!(
+            "start-context-{}",
+            case.str("id").replace('.', "-")
+        ));
+        let secret = secret();
+        let context = match case.value.get("contextBytes").and_then(Value::as_u64) {
+            Some(bytes) => Some("x".repeat(bytes as usize)),
+            None => case
+                .value
+                .get("context")
+                .and_then(Value::as_str)
+                .map(|text| text.replace("{secret}", &secret)),
+        };
+        let mut serve = Serve::start_with_env(
+            Path::new(support::BIN),
+            &repo,
+            &[("ADLC_NEXT_STEP_TABLE", "builtin")],
+        )
+        .unwrap();
+        let mut judge = HarnessJudge::answering([json!({"verdicts":[
+            {"signal":"behavior-change","verdict":"add","reason":"Synthetic change"},
+            {"signal":"unclear-request","verdict":"none","reason":"The context holds the plan"}
+        ]})]);
+        let started = if case.value.get("route").and_then(Value::as_str) == Some("cli") {
+            // Outside the working tree, so the clean-tree check at start does not see it.
+            let file = repo.join(".git/context.txt");
+            std::fs::write(&file, context.as_deref().unwrap_or("")).unwrap();
+            let out = support::command()
+                .args(["start", "--context-file"])
+                .arg(&file)
+                .arg(case.str("request"))
+                .current_dir(&repo)
+                .env("ADLC_NEXT_SESSION", SESSION)
+                .env("ADLC_NEXT_STEP_TABLE", "builtin")
+                .output()
+                .unwrap();
+            std::fs::remove_file(&file).unwrap();
+            serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|_| panic!("{at}: {}", String::from_utf8_lossy(&out.stderr)))
+        } else {
+            let mut request =
+                json!({"id":"start","op":"start","session":SESSION,"request":case.str("request")});
+            if let Some(context) = &context {
+                request["context"] = json!(context);
+            }
+            if case.value.get("judge") == Some(&json!(true)) {
+                judge.ask(&mut serve, request, REPLY)
+            } else {
+                serve.ask(&request.to_string(), REPLY).unwrap()
+            }
+        };
+        if let Some(code) = expect.get("code") {
+            assert_eq!(started["refusal"]["code"], *code, "{at}: {started}");
+            assert!(!repo.join(".git/adlc-next/runs").exists(), "{at}");
+            continue;
+        }
+        assert_eq!(started["ok"], true, "{at}: {started}");
+        let run = started["run"].as_str().unwrap();
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        // The request stays the owner's words; the context lives in its own file.
+        assert_eq!(
+            std::fs::read_to_string(dir.join("request.txt")).unwrap(),
+            case.str("request"),
+            "{at}"
+        );
+        // A `start` reply on the command line holds the packet; check it the same way.
+        let packet = if started["dispatch"].is_null() && started["questions"].is_null() {
+            serve
+                .ask(
+                    &json!({"id":"next","op":"next","session":SESSION}).to_string(),
+                    REPLY,
+                )
+                .unwrap()
+        } else {
+            started.clone()
+        };
+        check_packet(&packet, expect, &at);
+        let saved = std::fs::read_to_string(dir.join("context.md")).unwrap_or_default();
+        assert_eq!(saved.is_empty(), context.is_none(), "{at}: {saved}");
+        includes(&saved, expect, "contextIncludes", &at);
+        if expect.get("contextExcludesSecret") == Some(&json!(true)) {
+            assert!(!saved.contains(&secret), "{at}: {saved}");
+            assert!(!started.to_string().contains(&secret), "{at}: {started}");
+        }
+        let signals: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("signals.json")).unwrap())
+                .unwrap();
+        let ids = texts(&signals, "signals");
+        for id in expect["signalsExclude"].as_array().into_iter().flatten() {
+            assert!(!ids.iter().any(|s| s == id), "{at}: {signals}");
+        }
+        for part in expect["judgeIncludes"].as_array().into_iter().flatten() {
+            let part = part.as_str().unwrap();
+            assert!(
+                judge.packets.iter().any(|packet| packet.contains(part)),
+                "{at}: {:?}",
+                judge.packets
+            );
+        }
+    }
+}

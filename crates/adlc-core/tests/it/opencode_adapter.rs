@@ -264,10 +264,20 @@ fn opencode_plugin_usage_reporting() {
 
 #[test]
 fn opencode_command_preserves_request_over_a_paraphrase() {
-    command_request_is_saved(
-        "paraphrase",
-        json!({"action":"start","request":"A paraphrase"}),
-    );
+    for (name, args) in [
+        (
+            "paraphrase",
+            json!({"action":"start","request":"A paraphrase"}),
+        ),
+        // The agent's context of the chat stays beside the command's request (contract §7.2,
+        // "The start context").
+        (
+            "context",
+            json!({"action":"start","request":"A paraphrase","context":"Agreed: export every column.\nD1 Owner: keep the header row."}),
+        ),
+    ] {
+        command_request_is_saved(name, args);
+    }
 }
 
 fn command_request_is_saved(name: &str, args: Value) {
@@ -278,19 +288,33 @@ fn command_request_is_saved(name: &str, args: Value) {
         Path::new(BIN),
         &repo,
         &[
+            json!({"kind":"tool-schema"}),
             json!({"kind":"command","text":request}),
             json!({"args":args,"judge":"add"}),
         ],
     ) else {
         return;
     };
-    let reply = &replies[1]["result"];
-    assert_eq!(reply["ok"], true, "{replies:?}");
-    let path = repo
+    // The tool schema accepts the field, so OpenCode passes it on.
+    assert_eq!(
+        replies[0]["properties"]["context"]["type"], "string",
+        "{name}"
+    );
+    let reply = &replies[2]["result"];
+    assert_eq!(reply["ok"], true, "{name}: {replies:?}");
+    let dir = repo
         .join(".git/adlc-next/runs")
-        .join(reply["run"].as_str().unwrap())
-        .join("request.txt");
-    assert_eq!(std::fs::read(path).unwrap(), request.as_bytes());
+        .join(reply["run"].as_str().unwrap());
+    assert_eq!(
+        std::fs::read(dir.join("request.txt")).unwrap(),
+        request.as_bytes(),
+        "{name}"
+    );
+    let saved = std::fs::read_to_string(dir.join("context.md")).ok();
+    match args["context"].as_str() {
+        Some(context) => assert!(saved.unwrap().contains(context), "{name}"),
+        None => assert_eq!(saved, None, "{name}"),
+    }
 }
 
 #[test]

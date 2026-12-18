@@ -38,7 +38,8 @@ pub fn tool() -> Value {
             "session": text("The Claude Code session id of the caller."),
             "action": {"type": "string", "enum": mcp_actions()},
             "run": text("A run id, when more than one run could match."),
-            "request": text("The request text for start, word for word."),
+            "request": text("The request text for start: the owner's words, word for word."),
+            "context": text("Only for start: your own summary of what the chat agreed before this run, when the chat holds a plan or decisions. Write the agreed outcome, each decision with the owner's own answer, constraints, links and open questions. The core keeps it apart from the request, as your words, and removes secrets. At most 16 KiB."),
             "step": text("A step id, for done or why."),
             "question": text("The question id, for answer. For approve: the open approval question id of the plan the owner approved, the routes- re-pin question that a route-changed refusal names, or the reopen- question that adlc-next feedback names. For chat-stop: the id of the question that is open in the run while the owner said stop."),
             "items": text("Only for approve with a reopen- question: the feedback item ids that the owner asked to address, from adlc-next feedback, separated by spaces."),
@@ -668,6 +669,17 @@ mod tests {
             json!({"session":"s-1","action":"start","request":"Add a note","diagram":"most"}),
         );
         assert_eq!(sent[0]["diagram"], "most");
+        // The schema takes the agent's context of the chat, and start sends it beside the
+        // owner's request.
+        assert_eq!(
+            tool()[INPUT_SCHEMA]["properties"]["context"]["type"],
+            "string"
+        );
+        let (_, sent) = call_tool(
+            json!({"session":"s-1","action":"start","request":"go","context":"D1 Owner: CSV."}),
+        );
+        assert_eq!(sent[0]["request"], "go");
+        assert_eq!(sent[0]["context"], "D1 Owner: CSV.");
         assert_eq!(
             sent[0]["capabilities"],
             crate::claude_code::tool_capabilities()
@@ -809,6 +821,8 @@ mod tests {
             json!({"session":"s-1","action":"next","artifacts":"every"}),
             json!({"session":"s-1","action":"done","artifacts":"off"}),
             json!({"session":"s-1","action":"next","diagram":"every"}),
+            json!({"session":"s-1","action":"next","context":"D1 Owner: CSV."}),
+            json!({"session":"s-1","action":"start","request":"go","context":["D1"]}),
             json!({"session":"s-1","action":["next"]}),
             json!({"action":"next"}),
             json!({"session":" ","action":"next"}),

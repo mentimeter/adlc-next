@@ -1997,6 +1997,10 @@ pub(crate) fn start(
         None
     };
     let mut request = adlc_signals::request_rules(&st.request, &rules);
+    // The judge reads the agent's context of the chat with the owner's request (contract §7.2,
+    // "The start context").
+    let judged =
+        crate::start_context::judged_text(&st.request, crate::start_context::read(&dir).as_deref());
     if st.named_issue.as_ref().is_some_and(|issue| issue.read) {
         // The text-only judge lacks context that the agent will read from issue.md.
         request
@@ -2026,7 +2030,7 @@ pub(crate) fn start(
         } else {
             adlc_signals::ScopeFacts::Read(vec![])
         };
-        outside_facts = adlc_signals::without_judge(&st.request, &mut request, &scope);
+        outside_facts = adlc_signals::without_judge(&judged, &mut request, &scope);
     }
     let start_judge = (judge_request || judge_diff)
         .then(|| match (&route, harness) {
@@ -2050,7 +2054,7 @@ pub(crate) fn start(
         &dir,
         route.as_ref(),
         harness,
-        &st.request,
+        &judged,
         &Diff::default(),
         request,
         Source::Request,

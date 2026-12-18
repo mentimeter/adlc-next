@@ -123,6 +123,7 @@ mod signals;
 mod signals_adapter;
 mod signals_harness_judge;
 mod start_cleanup;
+mod start_context;
 mod start_request_relation;
 mod step_table_upgrade;
 mod step_table_vectors;
