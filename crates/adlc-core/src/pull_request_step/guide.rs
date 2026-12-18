@@ -394,13 +394,21 @@ pub(crate) fn save_description(
         report.refusals.insert(0, problem);
     }
     if full.len() > MAX_DESCRIPTION_BYTES {
+        let footer_bytes = super::follow_ups::apply("", &core).len();
+        let fix = if footer_bytes > MAX_DESCRIPTION_BYTES {
+            format!(
+                "The core's footer alone is {footer_bytes} bytes, over the {MAX_DESCRIPTION_BYTES}-byte limit. The full findings remain in the run's review records. Ask the owner how to proceed."
+            )
+        } else {
+            format!(
+                "With the core's footer block, the description is {} bytes. Shorten your text so that the whole stays under {MAX_DESCRIPTION_BYTES} bytes.",
+                full.len()
+            )
+        };
         report.refusals.push(body::Problem {
             rule: "description-size",
             line: None,
-            fix: format!(
-                "With the core's footer block, the description is {} bytes. Shorten your text so that the whole stays under {MAX_DESCRIPTION_BYTES} bytes.",
-                full.len()
-            ),
+            fix,
         });
     }
     if !report.refusals.is_empty() {
