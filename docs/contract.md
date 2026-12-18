@@ -18277,7 +18277,7 @@ The signing check accepts these limits. The limit vectors live in
 
 `gh` changes GitHub, not the worktree. So `gh` passes in every step, with these exceptions:
 
-- In `plan`, only the GitHub reads pass ("`gh` while planning").
+- In `plan`, `questions` and `plan-approval`, only the GitHub reads pass ("GitHub before plan approval").
 - A form that writes local files stays unknown: `gh repo clone`, `fork`, `sync`, `set-default` and `create`,
   `gh pr checkout`, `gh issue develop`, `gh run download`, `gh release download`, `gh attestation download`,
   `gh gist clone`, every `gh codespace`, `auth`, `config`, `alias` and `extension` command, and a leading option.
@@ -18291,15 +18291,17 @@ The signing check accepts these limits. The limit vectors live in
 - `--body-file` only reads its file. The `pull-request` step names the run's body file, which the core writes inside the
   run folder (§6, "`pull-request`: the body file"). An agent write to that file is a write inside `.git`, and is denied.
 
-#### `gh` while planning
+#### GitHub before plan approval
 
-The owner has not approved the plan in `plan`. So in `plan`, a `gh` command passes only when it reads GitHub. These
-forms read, when each word of the command is literal:
+The owner has not approved the plan in `plan`, `questions` and `plan-approval`. So in these steps, the agent can read
+GitHub but cannot change it. A `gh` command passes only when it reads GitHub. These forms read, when each word of the
+command is literal:
 
 - `gh issue view`, `list` and `status`;
 - `gh pr view`, `list`, `diff`, `checks` and `status`;
 - `gh repo view`;
-- `gh run view` and `list`;
+- `gh run view`, `list` and `watch`;
+- `gh search issues`, `prs`, `repos`, `code` and `commits`;
 - `gh api` with one endpoint, when the method is `GET`.
 
 `gh api` reads only in this form:
@@ -18313,7 +18315,7 @@ forms read, when each word of the command is literal:
   `--template`, `--cache`, `--hostname`, `-p`, `--preview`, `-H` and `--header`. A header whose name holds `method`,
   such as `X-HTTP-Method-Override`, is refused.
 
-Every other `gh` form is denied in `plan`, such as `gh issue comment`, `gh gist create` or `gh api -X POST`:
+Every other `gh` form is denied in these steps, such as `gh issue comment`, `gh gist create` or `gh api -X POST`:
 
 - The reason names the step and the form.
 - The next action lists the read forms and says to put the GitHub change in the plan.
@@ -18321,7 +18323,33 @@ Every other `gh` form is denied in `plan`, such as `gh issue comment`, `gh gist 
 - The program is `gh` when its file name is `gh` or `gh.exe` in any case, in any folder.
 - The other `gh` rules still apply to the read forms.
 
-The `tool-before.gh-plan-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+A `curl` or `wget` call is denied in these steps when it can change GitHub. That is, when both of these hold:
+
+- It writes: the method is not `GET` or `HEAD`, or it sends a body. A body comes from curl `-d`, `--data…`, `--json`,
+  `-F`, `--form…`, `-T` or `--upload-file`, or from wget `--post-data`, `--post-file`, `--body-data` or
+  `--body-file`. With curl `-G` or `--get`, the `-d` and `--data…` values go into the query of a `GET`, so they are
+  not a body. An option that the shell expands, a curl config file (`-K`, `--config`) and a wget setting (`-e`,
+  `--execute`, `--config`) count as a write, because they can set the method and the body.
+- A target is a GitHub API URL, or a URL that the guard cannot read. A GitHub API URL has the host `api.github.com` or
+  `uploads.github.com`, an `api.` host under `ghe.com`, or a path that starts with `/api/v3`, `/api/graphql` or
+  `/api/uploads`, as on a GitHub Enterprise Server host. The scheme may be missing, and the host has no case. A URL
+  that the shell expands, a curl `--expand-url` value with `{{`, and a wget `-i` file count as unread.
+
+The program is `curl` or `wget` when its file name is `curl`, `wget` or `wget2`, with or without `.exe`, in any case,
+in any folder. A `curl` or `wget` call that reads, or that writes to another host, keeps the rules of "Unlisted
+programs".
+
+After the owner approves the plan, the steps that change GitHub do so through `gh`: the `pull-request` step, its issue
+comment and the feedback replies (§6). The guard does not read `curl` or `wget` calls to GitHub in those steps.
+
+These limits stay:
+
+- A script or another program can still call the GitHub API, such as `python3 post.py` or a `node` script. The guard
+  does not read what a plain call sends.
+- curl reads `~/.curlrc` and wget reads `~/.wgetrc`. The guard does not read these files.
+
+The `tool-before.gh-plan-*`, `tool-before.gh-questions-*`, `tool-before.gh-plan-approval-*` and
+`tool-before.http-github-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
 this rule.
 
 #### Broad steps
