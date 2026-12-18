@@ -1318,7 +1318,7 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
     assert_eq!(outcomes(&reply), ["applied"], "{reply}");
     assert_eq!(reply["status"], "stopped", "{reply}");
     // The stop leaves the record of a local stop: the owner's stop at the handover, the
-    // answer, the log request and the decision record.
+    // answer, the log request and the run record.
     assert_eq!(
         reply["stopped"],
         json!({"by":"owner","moment":"handover-plan","policy":"stop","question":"handover-plan",
@@ -1334,7 +1334,7 @@ fn the_owner_answers_a_handover_from_another_clone_only_at_its_generation() {
     }));
     assert!(
         log.iter()
-            .any(|event| event["event"] == "decision-record" && event["moment"] == "stop"),
+            .any(|event| event["event"] == "run-record" && event["moment"] == "stop"),
         "{log:?}"
     );
 }

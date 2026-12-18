@@ -163,7 +163,7 @@ fn stale(run: &str, current: &str) -> Refusal {
 /// Accepts the owner's re-pin `question` of `run`, with the re-pin digest `digest` when the
 /// decision names one. Under the run lock, the run must be open and real, its pending re-pin
 /// must be this one, and the pin must not have moved since the offer. Then the pending values
-/// become the run's pin, and the run state, the run log and the decision record hold the
+/// become the run's pin, and the run state, the run log and the run record hold the
 /// re-pin with digests and part names only.
 pub(crate) fn apply(
     repo: &Repo,

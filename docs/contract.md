@@ -1597,7 +1597,7 @@ The owner question for one advisory:
   stays open.
 - Only an owner answer accepts. An away answer (§12) does not, and the question is asked again at the next `done`.
 - `stop` stops the run. The owner can then start a new run that moves the package to a version without the advisory.
-- The decision record holds the answer, with the reason in `reply`. `advisories.json` lists the advisory as accepted,
+- The run record holds the answer, with the reason in `reply`. `advisories.json` lists the advisory as accepted,
   with its reason and `by: owner`.
 - `advisories.accept` (§12) is the list that a person approved before the run. Those advisories are not asked about.
 
@@ -2917,9 +2917,9 @@ The question `handover-build`:
 - tells the owner to fix the test on the base branch in a separate pull request, or to fix the machine or its setup
   when that is the cause;
 - offers `retry`, only when the fix reaches this run, or `stop`, to start a new run once the fix is on the base branch;
-- says that the owner can give their reason in their own words, and that the decision record keeps them.
+- says that the owner can give their reason in their own words, and that the run record keeps them.
 
-The owner's own words are the answer's `reply` (§7.2, "The decision record"). A `retry` with a `reply` keeps its own
+The owner's own words are the answer's `reply` (§7.2, "The run record"). A `retry` with a `reply` keeps its own
 entry, so a later answer does not fold the reason away.
 
 The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fit_the_failure` in
@@ -2929,7 +2929,7 @@ The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fi
 `a_failed_test_outside_the_change_is_named_and_recorded`,
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` and
 `a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record` in
-[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `decision-record.handover-retry-with-a-reason-keeps-its-entry`
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `run-record.handover-retry-with-a-reason-keeps-its-entry`
 vector pins the record entry.
 
 #### The base test run
@@ -5323,7 +5323,7 @@ verifier's reason. A not-fixed entry whose fix the core reverted also has `reaso
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
 | The pull request description | One section for each group that is not empty, in the core's footer block. |
-| The decision record | `followUps` (§7.2, "The decision record"). |
+| The run record | `followUps` (§7.2, "The run record"). |
 | The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
 
@@ -5978,7 +5978,7 @@ The `pull-request` step never asks this question.
   other check of the step stays, including the CI-skip markers, the title pattern and the footer block.
 - On `update`, the step runs as for any run.
 
-The answer is in the run's answers and decision record. It is not in the ticket, and the gate does not read it,
+The answer is in the run's answers and run record. It is not in the ticket, and the gate does not read it,
 because the gate does not check the description.
 `an_earlier_pull_request_keeps_its_description_by_the_setting_or_the_planning_answer` and
 `the_description_question_is_asked_in_planning_only_when_nothing_answers_it` in
@@ -6170,7 +6170,7 @@ body file, and the check refuses with the command `gh pr edit N --body-file <pat
 
 #### `pull-request`: the run stats block
 
-The core also writes the run's stats (§7.2, "Run stats") into the description. It reads `stats` from the decision record
+The core also writes the run's stats (§7.2, "Run stats") into the description. It reads `stats` from the run record
 at `HEAD` and adds a folded block after the follow-up sections, in the footer block. A run whose record
 has no `stats` gets no block.
 
@@ -6533,7 +6533,7 @@ rounds from the owner's words"), `commit`, the certified commit, and `round`, th
 | `review` | A review | It has words, or it requests changes. Pending and dismissed reviews do not count |
 | `review-comment` | A comment on a line of the diff | It has words |
 | `comment` | A comment on the pull request | It has words |
-| `finding` | A review finding of the run, from the core's review records, or from `followUps` in the decision record at `HEAD` when the run folder holds no review records | It is in the Not fixed, Disputed or Follow-ups group (§6, "Review: findings the run does not fix") |
+| `finding` | A review finding of the run, from the core's review records, or from `followUps` in the run record at `HEAD` when the run folder holds no review records | It is in the Not fixed, Disputed or Follow-ups group (§6, "Review: findings the run does not fix") |
 
 - Each item has a `group`. Checks and statuses are in `ci`.
 - A review, review comment or comment from a bot is in `bot`. Otherwise it is in `review`.
@@ -8451,12 +8451,12 @@ A bad flag exits 2. The [stats vectors](../conformance/vectors/run-state/stats.j
 
 ##### Run stats from the records
 
-`adlc-next stats --records [--by step|model|month] [--json]` shows the run stats that the committed decision records
+`adlc-next stats --records [--by step|model|month] [--json]` shows the run stats that the committed run records
 hold (§7.2, "Run stats"). It reads the git history, not the run folders, so it counts runs from any machine. It writes
 nothing, calls no model and sends nothing off the machine. It takes the other flags of `stats`, but not `--session` or
 `--run`. `--by` without `--records` is a usage error.
 
-It reads every commit that any ref reaches. For each path `.adlc/changes/<run>/decision-record.json` it takes the
+It reads every commit that any ref reaches. For each path `.adlc/changes/<run>/run-record.json` it takes the
 newest record that holds a `stats` section, with the trusted git reader. A run counts once. A record without `stats`,
 a record that is not valid JSON and a record of more than 4 MiB count in no row. It reads at most 20000 records.
 
@@ -10478,7 +10478,7 @@ The record of a move:
 - Run state `rebases` lists each move in order, with `from`, `to`, `step` and `at` (Unix milliseconds). An owner's
   `adlc-next move` adds `"by":"owner"` (§7.1).
 - The run log gets a `rebase` event with `from`, `to`, `step`, `stepsChanged`, `steps` and `signals`.
-- The decision record gets a `rebase` entry for each move (see "The decision record").
+- The run record gets a `rebase` entry for each move (see "The run record").
 
 An existing-work run:
 
@@ -10518,8 +10518,8 @@ The reply is
 The text tells the agent to call `next`. When nothing moved, the reply has `"moved":false` and no `steps`,
 `signals` or `stepsChanged`.
 
-The tests are in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs). The `decision-record.rebase-*` and
-`decision-record.two-rebases-*` vectors pin the record entries.
+The tests are in [`rebase.rs`](../crates/adlc-core/tests/it/rebase.rs). The `run-record.rebase-*` and
+`run-record.two-rebases-*` vectors pin the record entries.
 
 #### Owner decisions
 
@@ -10667,7 +10667,7 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
 - The click refuses `confirmation-stale` when the run state or the step's review state changed after the page was
   shown.
-- A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
+- A confirmed run records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
   question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
 
 Core installs (kind `update-core`, §7.1 "Update the core"):
@@ -11294,7 +11294,7 @@ decision never makes the core read GitHub.
   count, and that it offers the answer. Otherwise the decision refuses `remote-generation`. The run keeps its holder.
   The log request has `op: answer`, `source: remote`, `decision`, `question`, `generation`, `answers` and `holder`.
   `retry` and `stop` then act as in "Rules for `done`: tries and handover". A `stop` leaves the records of a local
-  stop answer: the `stopped` entry, the answer and the decision record (§7.2, "The decision record").
+  stop answer: the `stopped` entry, the answer and the run record (§7.2, "The run record").
 - `repin` accepts the run's re-pin offer as "Re-pinning a run's routes" (§8) says, under the run lock. `routes` must
   be the digest of the current offer, else the decision refuses `repin-stale`. `addresses` must be the offer's new
   addresses, else it refuses `repin-address`. Otherwise the routes do not change. A decision counts once, as every
@@ -11634,16 +11634,23 @@ words (§7.1):
 - Free-text questions record any reply as written.
 - Eval answers follow §7.5.
 
-#### The decision record
+#### The run record
 
-The **decision record** is `.adlc/changes/<run>/decision-record.json`. It lists the decisions of a run. Only the core
-writes it, from the answers in run state.
+The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
+know about a run. Only the core writes it, from run state and the run folder. It has four parts:
+
+| Key | Holds |
+|---|---|
+| `decisions` | The answers, approvals, handovers, stops, moves onto a newer base and re-pins of the run |
+| `followUps` | The review findings that the run does not fix |
+| `runFiles` | The run files that a record commit folded in |
+| `stats` | The run's measurements, once the run has finished |
 
 - `questions.json` stays the planner's list of questions while the run is open. The record keeps a copy once a
   record commit folds it (see "Folded run files").
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
-The record is a JSON object `{"schema":"adlc.decision-record/2","run":"<run>","decisions":[…]}`, with `followUps` when
+The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
 the run has findings that it does not fix (see "Follow-ups in the record"), `runFiles` once a record commit folds run
 files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
@@ -11693,7 +11700,7 @@ Follow-ups in the record:
 Folded run files:
 
 The record commit folds the run's other files into the record, so the branch, and `main` after the merge, keep only
-`ticket.json`, `spec.md` and `decision-record.json` in the run folder.
+`ticket.json`, `spec.md` and `run-record.json` in the run folder.
 
 - The commit reads each file of the run folder at the branch tip whose name the patch id leaves out (§9.2), other than
   these three. Each must be a regular file.
@@ -11704,7 +11711,7 @@ The record commit folds the run's other files into the record, so the branch, an
 - `runFiles` keeps what earlier record commits folded. A file of the same name replaces the earlier copy.
 - While the run is open, nothing changes: subagents write the files, and the core reads them from commits.
 - When the checkout's copy of a folded file, in the working tree or the index, differs from the branch tip, the core
-  makes no commit. A finish refuses `decision-record-write`, and the next action commits or restores the file.
+  makes no commit. A finish refuses `run-record-write`, and the next action commits or restores the file.
 - `runFiles` joins the record as one more optional key, and the version stays 2.
 
 A reader that finds no file reads the copy in the record of the run folder:
@@ -11848,7 +11855,7 @@ How the core takes the section:
   "When the core writes the record"), the next finish takes the section again.
 - A stop does not take `stats`. A stopped run that finished earlier keeps its section.
 - An eval run writes no record, so it has no section. A run with no step of P1 to P5 in its log has no section.
-- The section is part of the record's bytes, so `decisionRecord.sha256` covers it, and so does the certificate's
+- The section is part of the record's bytes, so `runRecord.sha256` covers it, and so does the certificate's
   subject, which is the record commit.
 - Runs that finished before the section existed have none. The core does not fill it in later.
 
@@ -11887,52 +11894,52 @@ When the core writes the record:
 - An eval run never writes the record. A finished run writes it, as its `stats` count as an entry.
 - A record with no decision and no finding holds `stats` only. The core writes it only when the run branch already holds
   a file in the run folder, so a run with no plan files gets none. A failed write of such a record does not stop the
-  finish: the log gets a `decision-record` event with `outcome: failed` or `skipped` and the reason, and the run has
+  finish: the log gets a `run-record` event with `outcome: failed` or `skipped` and the reason, and the run has
   no section.
 - A retried `done` for `review` or `second-opinion` after a record commit passes on the reviewed change: a tree that
   differs only in run data is the reviewed tree.
 - A stop on a branch that does not hold the run folder writes nothing. So a stop never adds a run folder to the
-  branch. The run log gets a `decision-record` event with `outcome: skipped`.
+  branch. The run log gets a `run-record` event with `outcome: skipped`.
 - The core writes the record only on the run's own branch. A run with no branch, as on a detached HEAD, gets no record
   commit. A run branch that is origin's default branch gets none either: the log gets `outcome: skipped`, and a
   finish goes on to its certificate.
 - When the checkout's copy of the record, in the working tree or the index, differs from the branch tip and from the
-  new bytes, the core keeps it and makes no commit. A finish refuses `decision-record-forged`. A stop logs
+  new bytes, the core keeps it and makes no commit. A finish refuses `run-record-forged`. A stop logs
   `outcome: skipped`.
-- A failed write at a finish refuses `decision-record-write` and writes no certificate. The next action names the error.
+- A failed write at a finish refuses `run-record-write` and writes no certificate. The next action names the error.
   `done` tries again.
 - When the certificate is not written after a new record commit, for example because signing failed, the core takes the
-  commit back. The branch, the checkout and `decisionRecord` return to what they were. The log gets a `decision-record`
+  commit back. The branch, the checkout and `runRecord` return to what they were. The log gets a `run-record`
   event with `outcome: undone`. So the retried `done` checks the same HEAD.
-- A failed write at a stop does not undo the stop. The run log gets a `decision-record` event with `outcome: failed`
+- A failed write at a stop does not undo the stop. The run log gets a `run-record` event with `outcome: failed`
   and the reason.
 
 How the core commits the record:
 
 - The commit has the tip of the run branch as its only parent. It adds or changes the record, and deletes the folded
-  run files (see "Folded run files"). It changes nothing else. Its message is `chore(adlc): record run decisions`.
+  run files (see "Folded run files"). It changes nothing else. Its message is `chore(adlc): record the run`.
 - The core writes the commit with Git plumbing and a scratch index. It runs no hooks and leaves other staged changes as
   they are. Git gets no input, so it cannot prompt.
 - Every read and write for the record turns off replace refs, grafts, fsmonitor and clone filter programs. A finish
   refuses `replace-ref` while the clone has any ref under `refs/replace/`. The next action deletes that ref.
 - Before the branch moves, the core checks that the new commit has the old tip as its only parent, and that it changes
-  the record and deletes exactly the folded run files. Otherwise a finish refuses `decision-record-write`.
+  the record and deletes exactly the folded run files. Otherwise a finish refuses `run-record-write`.
 - When a worktree of the clone has the branch checked out, the core removes the folded files and their index entries
   there. When the core takes the commit back, it restores them.
 - The branch update names the old tip. When another writer moved the branch, the update fails and the core does not
-  try again. A finish refuses `decision-record-write`; a stop logs `outcome: failed`.
+  try again. A finish refuses `run-record-write`; a stop logs `outcome: failed`.
 - When the clone sets `commit.gpgSign`, the core signs the commit. Clone or worktree config that names a signing program
   path or `gpg.ssh.defaultKeyCommand` refuses the signed write, as for evidence. When signing fails, a finish refuses
-  `decision-record-write`, and the next action is to make signing work without a prompt. A stop logs
+  `run-record-write`, and the next action is to make signing work without a prompt. A stop logs
   `outcome: failed`. Otherwise the commit is not signed.
 - When a worktree of the clone has the run branch checked out, the core also writes the file and its index entry
   there. So that tree stays clean.
 - When the branch tip already holds the same bytes, the core makes no commit. A retried `done` or a restarted core
   makes at most one commit for the same record.
-- Each write logs a `decision-record` event with `moment` (`finish` or `stop`) and `outcome`: `written`, `unchanged`,
+- Each write logs a `run-record` event with `moment` (`finish` or `stop`) and `outcome`: `written`, `unchanged`,
   `skipped`, `failed` or `undone`. A written or unchanged record also has `commit`. A skipped or failed write has
   `reason`.
-- Run state `decisionRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
+- Run state `runRecord` keeps `commit` and `sha256`, the digest of the written bytes. Older runs and runs with no
   written record have none.
 - A run that a feedback round reopens writes the record again at its next finish.
 
@@ -11951,7 +11958,7 @@ run state and never commits them on the run branch.
 - Answers in the `pull-request` step, such as a `handover-pull-request` answer, a `pull-request-merged` answer and a
   stop, stay in run state: `answers`, `refusedReplies`, `stopped`, `stoppedAt` and `stoppedStep`. The record built from
   run state holds them with the same rules as the committed copy.
-- When a stop makes no record commit for this reason, the run log gets a `decision-record` event with `moment: stop`,
+- When a stop makes no record commit for this reason, the run log gets a `run-record` event with `moment: stop`,
   `outcome: skipped` and the reason.
 - When the core cannot read the run's statements, it cannot tell whether the run is certified. A stop then makes no
   record commit either, and the log reason says that the statements are unreadable.
@@ -11959,15 +11966,15 @@ run state and never commits them on the run branch.
 Agent writes:
 
 - Before the core writes the record, a copy in the working tree or at HEAD is an agent write. At `done` for every step,
-  the core refuses it with `decision-record-forged`. The next action is to remove the file, commit the removal and call
+  the core refuses it with `run-record-forged`. The next action is to remove the file, commit the removal and call
   `done` again.
 - After the core writes the record, a copy in the working tree or at HEAD must hold the written bytes. Any other copy
-  refuses `decision-record-forged`. The next action is to restore the file from the core's commit, commit the result
+  refuses `run-record-forged`. The next action is to restore the file from the core's commit, commit the result
   and call `done` again. A removed copy is not refused.
 
-The shapes are in [`decision_record.rs`](../crates/adlc-core/src/decision_record.rs). The vectors in
-`conformance/vectors/run-state/decision-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
-without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `decisionRecord` shows
+The shapes are in [`run_record.rs`](../crates/adlc-core/src/run_record.rs). The vectors in
+`conformance/vectors/run-state/run-record.jsonl` pin the entries, the folding and the stop entry, for runs with and
+without the newer run-state fields. Their `sha256` field pins the digest of the exact bytes, and `runRecord` shows
 that the core's own write record never enters the record. `branchTip`, `certifiedCommits` and `stopCommits` pin
 whether a stop may commit the record. The tests in [`stop.rs`](../crates/adlc-core/tests/it/stop.rs) cover a stop after
 certification, right after `reopen`, after a round's fix, and with unreadable statements.
@@ -13696,7 +13703,7 @@ At `done` for any planning step, and before refreshing plan approval on `next`, 
 for:
 
 - files not in [`run_data::listed`](../crates/adlc-evidence/src/run_data.rs);
-- `decision-record.json`, which only the core writes (see "The decision record");
+- `run-record.json`, which only the core writes (see "The run record");
 - symlinks and other non-regular artifacts.
 
 Rules:
@@ -17000,7 +17007,7 @@ refuses `no-repin` when the run holds no offer, and `repin-stale` for another of
   after), `changed`, `route`, `decision` for a remote decision, `reply` for a chat relay, `session` for a page, and
   `at`;
 - logs a `route-repin` event with the same fields, without `reply`;
-- adds a `repin` entry to the decision record (§7.2, "The decision record").
+- adds a `repin` entry to the run record (§7.2, "The run record").
 
 None of these holds a value of a route variable. Review takes its route from the new pin, as it takes it from any
 pin. A later change refuses again, and a decision covers only the offer that it names.
@@ -18794,7 +18801,7 @@ this run's single verified [run folder](#run-folders) in the committed tree (a r
 holds this run's id and whose code matches, or the folder named by the run id), and it must be safe: ASCII letters,
 digits and hyphens only. Two or more folders for the run leave out nothing. `<file>` is one of:
 
-- `ticket.json`, `spec.md`, `questions.json`, `decision-record.json`, `mutation.json`, `review-verdicts.json`,
+- `ticket.json`, `spec.md`, `questions.json`, `run-record.json`, `mutation.json`, `review-verdicts.json`,
   `second-opinion-verdicts.json`, `review-fixes.json`, `second-opinion-fixes.json`, `premortem.json` or
   `premortem-cover.json`.
 - `review-r<round>-<id>.json`, where:
@@ -18806,7 +18813,7 @@ digits and hyphens only. Two or more folders for the run leave out nothing. `<fi
 - `review-eval-<n>.json`, a review eval answer (§11.2, "Review eval in a run"). `<n>` is 1 through 65535, in
   canonical decimal.
 
-The record commit deletes these files, other than `ticket.json`, `spec.md` and `decision-record.json` (§7.2, "Folded
+The record commit deletes these files, other than `ticket.json`, `spec.md` and `run-record.json` (§7.2, "Folded
 run files"). A deletion is run data too, so the patch id stays the same.
 
 The shared finite exact set is in [`run_data.rs`](../crates/adlc-evidence/src/run_data.rs). Names match byte for byte,
@@ -23804,12 +23811,12 @@ A recorded proxy answer is marked everywhere:
 - Run state and the ticket record it `by: proxy`. Run state keeps the proxy's name in `proxySources`.
 - Run state keeps the proxy's note in `proxyNotes`, by question id, apart from the answer's `reply`. A proxy answer
   has no `reply`. The note is the proxy's words, never the owner's, and it approves nothing.
-- The decision record entry has `source: proxy` and `proxy`, the proxy's name (§7.2, "The decision record").
+- The run record entry has `source: proxy` and `proxy`, the proxy's name (§7.2, "The run record").
 - `status` lists it in `proxyAnswers`: `question`, `text`, `proxy` and `at`, and `proxyNote` when the proxy gave a
   note. The key is absent without one.
 - The plan approval request lists it under "Answered by a proxy". A note shows there as "the proxy's note, in its own
   words", inside the proxy's mark.
-- The decision record entry has `proxyNote` when the proxy gave a note.
+- The run record entry has `proxyNote` when the proxy gave a note.
 - The `gate-record` of the closing statement counts it in `proxy`, apart from `person` (§9.2, "Close evidence").
 - The gate fails a run with a proxy answer when the trusted base does not allow proxy answers (§10, "Human gate
   decisions").
@@ -24513,10 +24520,10 @@ place up to the open step differs.
   readable.
 - `planning_questions` keeps each original planner question. This includes the options that the core checks for a
   late answer.
-- `refusedReplies`, `stoppedAt` and `stoppedStep` feed the decision record (§7.2, "The decision record"). Older state
+- `refusedReplies`, `stoppedAt` and `stoppedStep` feed the run record (§7.2, "The run record"). Older state
   without them stays readable.
-- `decisionRecord` names the commit and the `sha256` digest of the decision record that the core last wrote (§7.2,
-  "The decision record"). Older state without it stays readable.
+- `runRecord` names the commit and the `sha256` digest of the run record that the core last wrote (§7.2,
+  "The run record"). Older state without it stays readable.
 
 The log records these answer events:
 

@@ -1,4 +1,4 @@
-//! The run's measurements up to its finish: the `stats` section of the decision record, and the
+//! The run's measurements up to its finish: the `stats` section of the run record, and the
 //! folded block in the pull request description that shows it (contract §7.2, "Run stats").
 //!
 //! The numbers come from the code that `status` uses: [`timing`] reads `log.jsonl`, and
@@ -397,7 +397,7 @@ pub(crate) fn refresh(st: &mut RunState, dir: &Path, top: &Path) {
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
     let now = crate::engine::now_millis();
-    if st.decision_record.is_some()
+    if st.run_record.is_some()
         && let Some(Value::Object(section)) = st.stats.as_mut()
     {
         let rounds = feedback_rounds(&entries, now);

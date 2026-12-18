@@ -1,10 +1,10 @@
-//! The core-owned record of a run's decisions (contract 7.2, "The decision record").
+//! The core-owned record of a run's decisions (contract 7.2, "The run record").
 //!
 //! The record is derived from the answers in run state. Agents never write it.
 use crate::git::git;
 use crate::refusal::Refusal;
 use crate::state::{Answer, AnswerBy, RunState, RunStatus};
-use adlc_evidence::run_data::DECISION_RECORD;
+use adlc_evidence::run_data::RUN_RECORD;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -13,11 +13,11 @@ use std::path::Path;
 /// The schema of the record. Version 2 adds `schema` and `followUps`. `stats` joined the record
 /// as one more optional top-level key, so the version stays 2: a reader that does not know a
 /// section skips it. A later section can join the same way.
-pub const SCHEMA: &str = "adlc.decision-record/2";
+pub const SCHEMA: &str = "adlc.run-record/1";
 
 /// The record's path, relative to the repository root.
 pub fn path(folder: &str) -> String {
-    format!(".adlc/changes/{folder}/{DECISION_RECORD}")
+    format!(".adlc/changes/{folder}/{RUN_RECORD}")
 }
 
 /// The kind of decision that an answer settles.
@@ -349,26 +349,26 @@ pub struct Written {
 }
 
 /// The commit message of the core's record commit.
-pub const COMMIT_MESSAGE: &str = "chore(adlc): record run decisions";
+pub const COMMIT_MESSAGE: &str = "chore(adlc): record the run";
 
 fn forged(folder: &str, written: Option<&Written>) -> Refusal {
     let path = path(folder);
     match written {
         None => Refusal::new(
-            "decision-record-forged",
-            format!("{path} exists, but the core has not written the decision record."),
+            "run-record-forged",
+            format!("{path} exists, but the core has not written the run record."),
             format!(
-                "Remove {path} and commit the removal, then call done. Only the core writes the decision record."
+                "Remove {path} and commit the removal, then call done. Only the core writes the run record."
             ),
         ),
         Some(written) => Refusal::new(
-            "decision-record-forged",
+            "run-record-forged",
             format!(
-                "{path} differs from the decision record that the core wrote in commit {}.",
+                "{path} differs from the run record that the core wrote in commit {}.",
                 written.commit
             ),
             format!(
-                "Run `git checkout {} -- {path}` and commit the result, then call done. Only the core writes the decision record.",
+                "Run `git checkout {} -- {path}` and commit the result, then call done. Only the core writes the run record.",
                 written.commit
             ),
         ),
@@ -377,7 +377,7 @@ fn forged(folder: &str, written: Option<&Written>) -> Refusal {
 
 fn unreadable(path: &str, error: impl std::fmt::Display) -> Refusal {
     Refusal::new(
-        "decision-record-unreadable",
+        "run-record-unreadable",
         format!("Cannot inspect {path}: {error}."),
         "Make the run folder readable, then call done.",
     )
@@ -429,9 +429,9 @@ pub(crate) fn check_unwritten(
 
 fn write_failed(message: impl Into<String>) -> Refusal {
     Refusal::new(
-        "decision-record-write",
+        "run-record-write",
         message,
-        "Fix the Git or file error, then call done again. The core writes the decision record itself.",
+        "Fix the Git or file error, then call done again. The core writes the run record itself.",
     )
 }
 
@@ -439,7 +439,7 @@ fn write_failed(message: impl Into<String>) -> Refusal {
 /// so a read sees the objects that the certificate covers.
 fn read(top: &Path, args: &[&str]) -> Result<std::process::Output, Refusal> {
     let mut command = adlc_evidence::git_read_command(top)
-        .map_err(|e| Refusal::new("decision-record-write", e.message, e.next))?;
+        .map_err(|e| Refusal::new("run-record-write", e.message, e.next))?;
     command.args(args);
     let verb = if args[0] == "-C" { args[2] } else { args[0] };
     adlc_evidence::git_output(&mut command, &[])
@@ -492,7 +492,7 @@ fn run_git(
     index: Option<&Path>,
 ) -> Result<Vec<u8>, Refusal> {
     let mut command = adlc_evidence::git_write_command(dir)
-        .map_err(|e| Refusal::new("decision-record-write", e.message, e.next))?;
+        .map_err(|e| Refusal::new("run-record-write", e.message, e.next))?;
     command.env_remove("GIT_INDEX_FILE");
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
@@ -503,7 +503,7 @@ fn run_git(
         .map_err(|e| write_failed(format!("Cannot run git {verb}: {e}.")))?;
     if !output.status.success() {
         return Err(write_failed(format!(
-            "git {verb} failed while writing the decision record: {}",
+            "git {verb} failed while writing the run record: {}",
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
@@ -541,7 +541,7 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
             Ok(meta) if meta.is_dir() => {}
             Ok(_) => {
                 return Err(write_failed(format!(
-                    "{} is not a folder, so the core cannot write the decision record.",
+                    "{} is not a folder, so the core cannot write the run record.",
                     dir.display()
                 )));
             }
@@ -557,11 +557,11 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
             }
         }
     }
-    let file = dir.join(DECISION_RECORD);
+    let file = dir.join(RUN_RECORD);
     match std::fs::symlink_metadata(&file) {
         Ok(meta) if !meta.is_file() => {
             return Err(write_failed(format!(
-                "{} is not a regular file, so the core cannot write the decision record.",
+                "{} is not a regular file, so the core cannot write the run record.",
                 file.display()
             )));
         }
@@ -579,7 +579,7 @@ fn place(checkout: &Path, folder: &str, bytes: &[u8]) -> Result<(), Refusal> {
 }
 
 /// The refusal code for a write that the core skips on origin's default branch.
-pub(crate) const SKIPPED_DEFAULT_BRANCH: &str = "decision-record-default-branch";
+pub(crate) const SKIPPED_DEFAULT_BRANCH: &str = "run-record-default-branch";
 
 /// The short name of origin's default branch, when the clone knows it.
 fn default_branch(top: &Path) -> Option<String> {
@@ -704,9 +704,9 @@ fn run_files_at(top: &Path, tip: &str, folder: &str) -> Result<Vec<RunFile>, Ref
 fn check_checkout_run_file(top: &Path, checkout: &Path, file: &RunFile) -> Result<(), Refusal> {
     let uncommitted = || {
         Refusal::new(
-            "decision-record-write",
+            "run-record-write",
             format!(
-                "{} has changes that are not committed, and the finish folds it into the decision record.",
+                "{} has changes that are not committed, and the finish folds it into the run record.",
                 file.path
             ),
             format!(
@@ -778,12 +778,12 @@ fn update_index_entry(
 /// its only parent. It folds the other run files at the tip into the record and deletes them,
 /// and changes nothing else (contract §7.2, "Folded run files"). When a worktree of the clone
 /// has the branch checked out, its files and index entries follow, so the tree stays clean.
-/// When the tip already holds the same bytes and no file to fold, the core makes no commit. On success, `st.decision_record` names the
+/// When the tip already holds the same bytes and no file to fold, the core makes no commit. On success, `st.run_record` names the
 /// commit that holds the bytes. Returns the new commit, if the core made one.
 pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Refusal> {
     let Some(branch) = st.branch.clone() else {
         return Err(write_failed(
-            "The run has no branch, so the core cannot commit the decision record.",
+            "The run has no branch, so the core cannot commit the run record.",
         ));
     };
     let record = path(st.folder());
@@ -799,7 +799,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     )?;
     if !tip.status.success() {
         return Err(write_failed(format!(
-            "Branch {branch} has no commit, so the core cannot commit the decision record."
+            "Branch {branch} has no commit, so the core cannot commit the run record."
         )));
     }
     let tip = line(tip.stdout);
@@ -807,9 +807,9 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         return Err(Refusal::new(
             SKIPPED_DEFAULT_BRANCH,
             format!(
-                "Branch {branch} is origin's default branch, so the core does not commit the decision record there."
+                "Branch {branch} is origin's default branch, so the core does not commit the run record there."
             ),
-            "Run the work on its own branch to keep the decision record in a commit.",
+            "Run the work on its own branch to keep the run record in a commit.",
         ));
     }
     // The run files at the tip go into the record, and the record commit deletes them. An empty
@@ -829,7 +829,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     let sha256 = adlc_evidence::sha256(&bytes);
     let held = read(top, &["cat-file", "blob", &format!("{tip}:{record}")])?;
     if held.status.success() && held.stdout == bytes && deleted.is_empty() {
-        st.decision_record = Some(Written {
+        st.run_record = Some(Written {
             commit: tip,
             sha256,
         });
@@ -849,7 +849,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
             st.folder(),
             held.status.success().then_some(held.stdout.as_slice()),
             &bytes,
-            st.decision_record.as_ref(),
+            st.run_record.as_ref(),
         )?;
         for file in &deleted {
             check_checkout_run_file(top, checkout, file)?;
@@ -860,7 +860,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     if sign {
         // A signed write runs the signing program, so refuse one named by clone config.
         adlc_evidence::signing_programs(top)
-            .map_err(|e| Refusal::new("decision-record-write", e.message, e.next))?;
+            .map_err(|e| Refusal::new("run-record-write", e.message, e.next))?;
     }
     let blob = line(run_git(
         top,
@@ -912,9 +912,9 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
     .map_err(|refusal| {
         if sign {
             Refusal::new(
-                "decision-record-write",
+                "run-record-write",
                 format!(
-                    "This clone signs commits (commit.gpgSign), and signing the decision record commit failed: {}",
+                    "This clone signs commits (commit.gpgSign), and signing the run record commit failed: {}",
                     refusal.message
                 ),
                 "Make commit signing work without a prompt (for example, load the key into its agent), then call done again.",
@@ -958,7 +958,7 @@ pub(crate) fn write(top: &Path, st: &mut RunState) -> Result<Option<Commit>, Ref
         }
     }
     st.run_files = run_files;
-    let previous = st.decision_record.replace(Written {
+    let previous = st.run_record.replace(Written {
         commit: commit.clone(),
         sha256,
     });
@@ -1026,7 +1026,7 @@ pub(crate) fn undo(top: &Path, st: &mut RunState, made: Commit) -> Result<(), Re
         &[
             "update-ref",
             "-m",
-            "adlc: take back the decision record",
+            "adlc: take back the run record",
             &made.reference,
             &made.tip,
             &made.commit,
@@ -1055,7 +1055,7 @@ pub(crate) fn undo(top: &Path, st: &mut RunState, made: Commit) -> Result<(), Re
             update_index_entry(top, checkout, &file.path, Some(&file.blob))?;
         }
     }
-    st.decision_record = made.previous;
+    st.run_record = made.previous;
     st.run_files = made.previous_run_files;
     Ok(())
 }
@@ -1068,7 +1068,7 @@ fn tempfile_index(top: &Path, run: &str) -> std::path::PathBuf {
     )
     .map(|dir| std::path::PathBuf::from(dir.trim()))
     .unwrap_or_else(|_| top.join(".git"));
-    common.join(format!("adlc-next-decision-record-{run}.index"))
+    common.join(format!("adlc-next-run-record-{run}.index"))
 }
 
 /// Whether the tip of the run branch holds a file in the run folder. A branch with no commit
@@ -1162,7 +1162,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
     }
     let dir = crate::state::run_dir(&repo.common_dir, &st.run);
     let mut event =
-        json!({"ts": crate::engine::now_millis(), "event": "decision-record", "moment": "stop"});
+        json!({"ts": crate::engine::now_millis(), "event": "run-record", "moment": "stop"});
     if !folder_on_branch(&repo.top, st) {
         event["outcome"] = json!("skipped");
         event["reason"] = json!(
@@ -1185,7 +1185,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
             } else {
                 "unchanged"
             });
-            event["commit"] = json!(st.decision_record.as_ref().map(|w| &w.commit));
+            event["commit"] = json!(st.run_record.as_ref().map(|w| &w.commit));
             if let Err(error) = crate::state::save_atomic(&dir, st) {
                 event["outcome"] = json!("failed");
                 event["reason"] = json!(format!(
@@ -1193,12 +1193,7 @@ pub(crate) fn after_stop(repo: &crate::git::Repo, st: &mut RunState) {
                 ));
             }
         }
-        Err(refusal)
-            if matches!(
-                refusal.code,
-                SKIPPED_DEFAULT_BRANCH | "decision-record-forged"
-            ) =>
-        {
+        Err(refusal) if matches!(refusal.code, SKIPPED_DEFAULT_BRANCH | "run-record-forged") => {
             event["outcome"] = json!("skipped");
             event["reason"] = json!(refusal.message);
         }
@@ -1345,7 +1340,7 @@ mod tests {
 
     #[test]
     fn the_record_name_is_listed_run_data() {
-        assert!(adlc_evidence::run_data::listed(DECISION_RECORD));
+        assert!(adlc_evidence::run_data::listed(RUN_RECORD));
         assert!(adlc_evidence::run_data::exempt(
             "T-1",
             path("T-1").as_bytes(),
@@ -1357,7 +1352,7 @@ mod tests {
 
     #[test]
     fn agent_written_records_are_refused_until_the_core_writes_one() {
-        let repo = crate::testutil::temp_repo("decision-record-forged");
+        let repo = crate::testutil::temp_repo("run-record-forged");
         let top: &Path = &repo;
         // An unborn HEAD with no record passes.
         check_unwritten(top, "T-1", None).unwrap();
@@ -1368,7 +1363,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "{}\n").unwrap();
         let refusal = check_unwritten(top, "T-1", None).unwrap_err();
-        assert_eq!(refusal.code, "decision-record-forged");
+        assert_eq!(refusal.code, "run-record-forged");
         assert!(
             refusal.next.contains("Only the core writes"),
             "{}",
@@ -1381,7 +1376,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         assert_eq!(
             check_unwritten(top, "T-1", None).unwrap_err().code,
-            "decision-record-forged"
+            "run-record-forged"
         );
 
         // Committing the removal clears the refusal. Other runs' records do not count here.
@@ -1411,7 +1406,7 @@ mod tests {
 
     #[test]
     fn follow_ups_are_committed_and_readable_after_the_run_folder_is_gone() {
-        let repo = crate::testutil::temp_repo("decision-record-follow-ups");
+        let repo = crate::testutil::temp_repo("run-record-follow-ups");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let mut st = state();
@@ -1439,7 +1434,7 @@ mod tests {
             vec![entry.clone(), disputed.clone()]
         );
         assert!(committed_follow_ups(top, "T-2").is_empty());
-        let nothing = crate::testutil::temp_dir("decision-record-no-run-folder");
+        let nothing = crate::testutil::temp_dir("run-record-no-run-folder");
         let groups = crate::review_findings::groups_or_record(top, &nothing, "T-1")
             .expect("from the record");
         assert_eq!(
@@ -1453,7 +1448,7 @@ mod tests {
 
     #[test]
     fn the_core_commits_the_record_once_and_keeps_the_tree_clean() {
-        let repo = crate::testutil::temp_repo("decision-record-write");
+        let repo = crate::testutil::temp_repo("run-record-write");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
@@ -1469,7 +1464,7 @@ mod tests {
         let message = git(top, &["log", "-1", "--format=%s", &commit]).unwrap();
         assert_eq!(message.trim(), COMMIT_MESSAGE);
         assert_eq!(std::fs::read(top.join(path("T-1"))).unwrap(), bytes(&st));
-        let written = st.decision_record.clone().unwrap();
+        let written = st.run_record.clone().unwrap();
         assert_eq!(written.commit, commit);
         assert_eq!(written.sha256, adlc_evidence::sha256(&bytes(&st)));
         // The retried handover is one entry in the committed record.
@@ -1481,7 +1476,7 @@ mod tests {
         let mut again = written_state();
         assert!(write(top, &mut again).unwrap().is_none());
         assert_eq!(head(top), commit);
-        assert_eq!(again.decision_record, Some(written.clone()));
+        assert_eq!(again.run_record, Some(written.clone()));
 
         // The written copy passes the agent-write check.
         check_unwritten(top, "T-1", Some(&written)).unwrap();
@@ -1489,7 +1484,7 @@ mod tests {
 
     #[test]
     fn a_replace_ref_does_not_change_the_tree_of_the_record_commit() {
-        let repo = crate::testutil::temp_repo("decision-record-replace");
+        let repo = crate::testutil::temp_repo("run-record-replace");
         let top: &Path = &repo;
         std::fs::write(top.join("checked.txt"), "checked\n").unwrap();
         git(top, &["add", "checked.txt"]).unwrap();
@@ -1533,7 +1528,7 @@ mod tests {
 
     #[test]
     fn a_signed_record_commit_refuses_a_clone_signing_program() {
-        let repo = crate::testutil::temp_repo("decision-record-signing-program");
+        let repo = crate::testutil::temp_repo("run-record-signing-program");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
@@ -1542,25 +1537,25 @@ mod tests {
         git(top, &["config", "gpg.program", &planted.to_string_lossy()]).unwrap();
         let mut st = written_state();
         let refusal = write(top, &mut st).unwrap_err();
-        assert_eq!(refusal.code, "decision-record-write");
+        assert_eq!(refusal.code, "run-record-write");
         assert!(refusal.message.contains("gpg.program"), "{refusal:?}");
         assert_eq!(head(top), base);
-        assert!(st.decision_record.is_none());
+        assert!(st.run_record.is_none());
     }
 
     #[test]
     fn a_changed_copy_after_the_write_is_an_agent_write() {
-        let repo = crate::testutil::temp_repo("decision-record-changed");
+        let repo = crate::testutil::temp_repo("run-record-changed");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let mut st = written_state();
         write(top, &mut st).unwrap();
-        let written = st.decision_record.clone().unwrap();
+        let written = st.run_record.clone().unwrap();
         let file = top.join(path("T-1"));
 
         std::fs::write(&file, "{\"run\":\"T-1\",\"decisions\":[]}\n").unwrap();
         let refusal = check_unwritten(top, "T-1", Some(&written)).unwrap_err();
-        assert_eq!(refusal.code, "decision-record-forged");
+        assert_eq!(refusal.code, "run-record-forged");
         assert!(refusal.next.contains(&written.commit), "{}", refusal.next);
 
         // A committed change is refused after the working copy is restored.
@@ -1569,7 +1564,7 @@ mod tests {
             check_unwritten(top, "T-1", Some(&written))
                 .unwrap_err()
                 .code,
-            "decision-record-forged"
+            "run-record-forged"
         );
         git(
             top,
@@ -1587,7 +1582,7 @@ mod tests {
 
     #[test]
     fn the_write_keeps_a_differing_checkout_copy_and_other_staged_changes() {
-        let repo = crate::testutil::temp_repo("decision-record-staged");
+        let repo = crate::testutil::temp_repo("run-record-staged");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
@@ -1600,10 +1595,10 @@ mod tests {
         // An untracked copy with other bytes stays, and the core makes no commit.
         let mut st = written_state();
         let refusal = write(top, &mut st).unwrap_err();
-        assert_eq!(refusal.code, "decision-record-forged");
+        assert_eq!(refusal.code, "run-record-forged");
         assert_eq!(std::fs::read(&file).unwrap(), b"{}\n");
         assert_eq!(head(top), base);
-        assert_eq!(st.decision_record, None);
+        assert_eq!(st.run_record, None);
 
         // A staged copy with other bytes stays too.
         std::fs::remove_file(&file).unwrap();
@@ -1611,10 +1606,7 @@ mod tests {
         std::fs::write(&file, "{}\n").unwrap();
         git(top, &["add", "--", &path("T-1")]).unwrap();
         std::fs::write(&file, bytes(&st)).unwrap();
-        assert_eq!(
-            write(top, &mut st).unwrap_err().code,
-            "decision-record-forged"
-        );
+        assert_eq!(write(top, &mut st).unwrap_err().code, "run-record-forged");
         assert_eq!(head(top), base);
 
         // A copy that already holds the new bytes is fine; other staged changes stay staged.
@@ -1627,7 +1619,7 @@ mod tests {
 
     #[test]
     fn the_default_branch_and_a_detached_head_get_no_record() {
-        let repo = crate::testutil::temp_repo("decision-record-default");
+        let repo = crate::testutil::temp_repo("run-record-default");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let base = head(top);
@@ -1641,17 +1633,14 @@ mod tests {
         // A run without a branch, as on a detached HEAD, gets no commit either.
         git(top, &["checkout", "-q", "--detach"]).unwrap();
         st.branch = None;
-        assert_eq!(
-            write(top, &mut st).unwrap_err().code,
-            "decision-record-write"
-        );
+        assert_eq!(write(top, &mut st).unwrap_err().code, "run-record-write");
         assert_eq!(head(top), base);
-        assert_eq!(st.decision_record, None);
+        assert_eq!(st.run_record, None);
     }
 
     #[test]
     fn a_moved_tip_refuses_the_ref_update() {
-        let repo = crate::testutil::temp_repo("decision-record-moved");
+        let repo = crate::testutil::temp_repo("run-record-moved");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         git(top, &["branch", "run-branch"]).unwrap();
@@ -1662,7 +1651,7 @@ mod tests {
         git(top, &["update-ref", "refs/heads/run-branch", "HEAD"]).unwrap();
         assert_eq!(
             undo(top, &mut st, made).unwrap_err().code,
-            "decision-record-write"
+            "run-record-write"
         );
         let tip = git(top, &["rev-parse", "run-branch"]).unwrap();
         assert_eq!(tip.trim(), head(top));
@@ -1670,7 +1659,7 @@ mod tests {
 
     #[test]
     fn a_branch_without_a_checkout_gets_the_commit_and_the_current_tree_stays() {
-        let repo = crate::testutil::temp_repo("decision-record-elsewhere");
+        let repo = crate::testutil::temp_repo("run-record-elsewhere");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         git(top, &["branch", "run-branch"]).unwrap();
@@ -1689,7 +1678,7 @@ mod tests {
 
     #[test]
     fn the_record_commit_folds_the_run_files_deletes_them_and_undo_brings_them_back() {
-        let repo = crate::testutil::temp_repo("decision-record-fold");
+        let repo = crate::testutil::temp_repo("run-record-fold");
         let top: &Path = &repo;
         let folder = top.join(".adlc/changes/T-1");
         std::fs::create_dir_all(&folder).unwrap();
@@ -1721,7 +1710,7 @@ mod tests {
             refusal.message
         );
         assert_eq!(head(top), tip);
-        assert!(st.run_files.is_empty() && st.decision_record.is_none());
+        assert!(st.run_files.is_empty() && st.run_record.is_none());
         git(top, &["checkout", "--", ".adlc/changes/T-1/questions.json"]).unwrap();
 
         let made = write(top, &mut st).unwrap().expect("a new commit");
@@ -1732,7 +1721,7 @@ mod tests {
         assert_eq!(
             changed,
             [
-                "A\t.adlc/changes/T-1/decision-record.json",
+                "A\t.adlc/changes/T-1/run-record.json",
                 "D\t.adlc/changes/T-1/premortem.json",
                 "D\t.adlc/changes/T-1/questions.json",
                 "D\t.adlc/changes/T-1/review-r1-tests.json",
@@ -1746,13 +1735,13 @@ mod tests {
         assert_eq!(
             kept.lines().collect::<Vec<_>>(),
             [
-                ".adlc/changes/T-1/decision-record.json",
+                ".adlc/changes/T-1/run-record.json",
                 ".adlc/changes/T-1/spec.md",
                 ".adlc/changes/T-1/ticket.json",
             ]
         );
         let record: Value =
-            serde_json::from_slice(&std::fs::read(folder.join(DECISION_RECORD)).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(folder.join(RUN_RECORD)).unwrap()).unwrap();
         assert_eq!(
             record["runFiles"],
             json!({
@@ -1779,17 +1768,17 @@ mod tests {
             assert_eq!(std::fs::read_to_string(folder.join(name)).unwrap(), text);
         }
         assert!(st.run_files.is_empty());
-        assert_eq!(st.decision_record, None);
+        assert_eq!(st.run_record, None);
     }
 
     #[test]
     fn undo_restores_the_branch_the_checkout_and_the_state() {
-        let repo = crate::testutil::temp_repo("decision-record-undo");
+        let repo = crate::testutil::temp_repo("run-record-undo");
         let top: &Path = &repo;
         git(top, &["commit", "-q", "--allow-empty", "-m", "Base"]).unwrap();
         let mut st = written_state();
         let first = write(top, &mut st).unwrap().unwrap();
-        let written = st.decision_record.clone();
+        let written = st.run_record.clone();
         let tip = head(top);
         assert_eq!(tip, first.commit);
 
@@ -1806,13 +1795,13 @@ mod tests {
         undo(top, &mut st, second).unwrap();
         assert_eq!(head(top), tip);
         assert_eq!(status(top), "", "the tree stays clean");
-        assert_eq!(st.decision_record, written);
+        assert_eq!(st.run_record, written);
         check_unwritten(top, "T-1", written.as_ref()).unwrap();
 
         // Undoing the first record removes the file and its index entry.
         undo(top, &mut st, first).unwrap();
         assert_eq!(status(top), "");
         assert!(!top.join(path("T-1")).exists());
-        assert_eq!(st.decision_record, None);
+        assert_eq!(st.run_record, None);
     }
 }

@@ -1062,8 +1062,8 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     ]});
     commit_file(
         &repo,
-        &adlc_core::decision_record::path(start["folder"].as_str().unwrap()),
-        &json!({"schema": adlc_core::decision_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
+        &adlc_core::run_record::path(start["folder"].as_str().unwrap()),
+        &json!({"schema": adlc_core::run_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
     );
     let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});
     let review = json!({

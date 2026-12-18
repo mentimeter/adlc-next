@@ -348,7 +348,7 @@ pub(crate) fn write(
 
 /// The folded run stats block from the committed record, or empty when it has no `stats`.
 fn run_stats_block(top: &Path, dir: &Path, run: &str) -> String {
-    crate::decision_record::committed_stats(top, &crate::state::folder_in_dir(dir, run))
+    crate::run_record::committed_stats(top, &crate::state::folder_in_dir(dir, run))
         .map(|stats| crate::run_stats::block(&stats))
         .unwrap_or_default()
 }

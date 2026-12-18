@@ -433,10 +433,10 @@ fn require_cover_fails_closed_and_keeps_a_checked_copy() {
     premortem_step::require_cover(&f.top, &f.state, RUN).unwrap();
     assert_eq!(premortem_step::acted_on(&f.state), Ok(2));
 
-    // After a finish, the cover record lives in the decision record, and a feedback round's
+    // After a finish, the cover record lives in the run record, and a feedback round's
     // build reads it there. A folded record is checked like a file.
     std::fs::remove_file(&path).unwrap();
-    let decisions = path.with_file_name("decision-record.json");
+    let decisions = path.with_file_name("run-record.json");
     for (folded, passes) in [
         (record.clone(), true),
         (cover(vec![record["items"][0].clone()]), false),

@@ -95,35 +95,34 @@ fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
 impl Engine {
     /// Records the process group of each check command in the run folder. A
     /// group that a killed core left behind ends before the check (§13).
-    /// Commits the decision record of a finishing run with decisions, and logs the write.
+    /// Commits the run record of a finishing run with decisions, and logs the write.
     /// Returns the new commit, if the core made one.
-    fn write_decision_record(
+    fn write_run_record(
         st: &mut RunState,
         repo: &Repo,
         dir: &Path,
-    ) -> Result<Option<crate::decision_record::Commit>, Refusal> {
+    ) -> Result<Option<crate::run_record::Commit>, Refusal> {
         if st.eval {
             return Ok(None);
         }
-        crate::decision_record::refresh_follow_ups(st, dir, true);
+        crate::run_record::refresh_follow_ups(st, dir, true);
         // The settings that can add time are kept with the stats (contract §7.2, "Run stats").
-        if st.stats.is_none() || st.decision_record.is_none() {
+        if st.stats.is_none() || st.run_record.is_none() {
             crate::run_stats::log_slow_settings(repo, st, dir);
         }
         crate::run_stats::refresh(st, dir, &repo.top);
         // A record with no decision and no finding holds the run stats only. The core writes it on a
         // branch that already holds the run folder, and a failed write never stops the finish.
-        let essential = crate::decision_record::has_entries_without_stats(st);
+        let essential = crate::run_record::has_entries_without_stats(st);
         let skip = |st: &mut RunState, reason: String, outcome: &str| {
             st.stats = None;
             state::append_log(
                 dir,
-                &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":outcome,"reason":reason}),
+                &json!({"ts":now_millis(),"event":"run-record","moment":"finish","outcome":outcome,"reason":reason}),
             )
             .map_err(|e| state_io(dir, &e))
         };
-        if !essential
-            && (st.stats.is_none() || !crate::decision_record::folder_on_branch(&repo.top, st))
+        if !essential && (st.stats.is_none() || !crate::run_record::folder_on_branch(&repo.top, st))
         {
             if st.stats.is_some() {
                 skip(
@@ -134,8 +133,8 @@ impl Engine {
             }
             return Ok(None);
         }
-        let made = match crate::decision_record::write(&repo.top, st) {
-            Err(refusal) if refusal.code == crate::decision_record::SKIPPED_DEFAULT_BRANCH => {
+        let made = match crate::run_record::write(&repo.top, st) {
+            Err(refusal) if refusal.code == crate::run_record::SKIPPED_DEFAULT_BRANCH => {
                 skip(st, refusal.message, "skipped")?;
                 return Ok(None);
             }
@@ -147,7 +146,7 @@ impl Engine {
         };
         state::append_log(
             dir,
-            &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":if made.is_some() {"written"} else {"unchanged"},"commit":st.decision_record.as_ref().map(|w| &w.commit)}),
+            &json!({"ts":now_millis(),"event":"run-record","moment":"finish","outcome":if made.is_some() {"written"} else {"unchanged"},"commit":st.run_record.as_ref().map(|w| &w.commit)}),
         )
         .map_err(|e| state_io(dir, &e))?;
         Ok(made)
@@ -693,11 +692,9 @@ impl Engine {
                 refusal.next,
             ));
         }
-        if let Err(refusal) = crate::decision_record::check_unwritten(
-            ctx.top,
-            ctx.folder,
-            st.decision_record.as_ref(),
-        ) {
+        if let Err(refusal) =
+            crate::run_record::check_unwritten(ctx.top, ctx.folder, st.run_record.as_ref())
+        {
             return Err(self.flail(
                 st,
                 repo,
@@ -1248,9 +1245,9 @@ impl Engine {
                     // The opt-in learn gate refuses before the certificate; the notice follows it.
                     let unlearned = crate::learn::learned::before_certificate(repo, st)?;
                     // A replace ref could swap the tree of the certified commit.
-                    crate::decision_record::refuse_replace_refs(&repo.top)?;
-                    // The certified commit carries the decision record (contract 7.2).
-                    let record_commit = Self::write_decision_record(st, repo, &dir)?;
+                    crate::run_record::refuse_replace_refs(&repo.top)?;
+                    // The certified commit carries the run record (contract 7.2).
+                    let record_commit = Self::write_run_record(st, repo, &dir)?;
                     let mut evidence = crate::statements::existing_work_evidence(repo, st)?;
                     evidence.extend(crate::statements::eval_record_evidence(
                         repo,
@@ -1292,10 +1289,10 @@ impl Engine {
                     if report.commit.is_none()
                         && let Some(made) = record_commit
                     {
-                        crate::decision_record::undo(&repo.top, st, made)?;
+                        crate::run_record::undo(&repo.top, st, made)?;
                         state::append_log(
                             &dir,
-                            &json!({"ts":now_millis(),"event":"decision-record","moment":"finish","outcome":"undone"}),
+                            &json!({"ts":now_millis(),"event":"run-record","moment":"finish","outcome":"undone"}),
                         )
                         .map_err(|e| state_io(&dir, &e))?;
                     }

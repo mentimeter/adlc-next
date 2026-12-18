@@ -43,7 +43,7 @@ pub fn exempt(folder: &str, path: &[u8], old: &[u8], new: &[u8], paths: &[Vec<u8
 }
 
 /// The core-owned record of a run's decisions. Only the core writes it.
-pub const DECISION_RECORD: &str = "decision-record.json";
+pub const RUN_RECORD: &str = "run-record.json";
 
 /// The exact run-folder names omitted from a change's patch id.
 pub fn listed(file: &str) -> bool {
@@ -51,7 +51,7 @@ pub fn listed(file: &str) -> bool {
         "ticket.json",
         "spec.md",
         "questions.json",
-        DECISION_RECORD,
+        RUN_RECORD,
         "mutation.json",
         "review-verdicts.json",
         "second-opinion-verdicts.json",
@@ -98,13 +98,13 @@ pub fn listed(file: &str) -> bool {
 }
 
 /// The run files that stay on the branch after a finish. The finish folds every other listed
-/// file into the decision record and deletes it (contract §7.2, "Folded run files").
-pub const KEPT: &[&str] = &["ticket.json", "spec.md", DECISION_RECORD];
+/// file into the run record and deletes it (contract §7.2, "Folded run files").
+pub const KEPT: &[&str] = &["ticket.json", "spec.md", RUN_RECORD];
 
-/// The key of the decision record that holds the folded run files, by file name.
+/// The key of the run record that holds the folded run files, by file name.
 pub const FOLDED_KEY: &str = "runFiles";
 
-/// Whether the finish folds `file` into the decision record and deletes it.
+/// Whether the finish folds `file` into the run record and deletes it.
 pub fn folds(file: &str) -> bool {
     listed(file) && !KEPT.contains(&file)
 }
@@ -138,7 +138,7 @@ fn empty(value: &serde_json::Value) -> bool {
 }
 
 /// Reads run file `name` of the run folder `folder_dir` in a checkout. When the file is absent,
-/// it reads the copy that the finish folded into the folder's decision record. `None` when
+/// it reads the copy that the finish folded into the folder's run record. `None` when
 /// neither holds it.
 pub fn read_run_file(folder_dir: &Path, name: &str) -> Option<Vec<u8>> {
     match std::fs::read(folder_dir.join(name)) {
@@ -147,11 +147,11 @@ pub fn read_run_file(folder_dir: &Path, name: &str) -> Option<Vec<u8>> {
     }
 }
 
-/// The copy of run file `name` that the decision record in `folder_dir` holds. `None` when the
+/// The copy of run file `name` that the run record in `folder_dir` holds. `None` when the
 /// record is absent, unreadable, or holds no such file.
 pub fn folded(folder_dir: &Path, name: &str) -> Option<Vec<u8>> {
     let record: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(folder_dir.join(DECISION_RECORD)).ok()?).ok()?;
+        serde_json::from_slice(&std::fs::read(folder_dir.join(RUN_RECORD)).ok()?).ok()?;
     match record.get(FOLDED_KEY)?.get(name)? {
         serde_json::Value::String(text) => Some(text.clone().into_bytes()),
         value => serde_json::to_vec(value).ok(),
@@ -431,7 +431,7 @@ mod tests {
             "ticket.json",
             "spec.md",
             "questions.json",
-            "decision-record.json",
+            "run-record.json",
             "mutation.json",
             "review-verdicts.json",
             "second-opinion-verdicts.json",
@@ -665,7 +665,7 @@ mod tests {
         assert_eq!(change_diff(&repo.0, &with_files, change).unwrap(), baseline);
         crate::git::fixtures::git(&repo.0, &["rm", "-q", "--", folded]);
         let finished = commit_files(&[(
-            ".adlc/changes/ABC-12-p9qw4b/decision-record.json",
+            ".adlc/changes/ABC-12-p9qw4b/run-record.json",
             r#"{"runFiles":{"premortem.json":{"items":[{"text":"Synthetic"}]}}}"#,
         )]);
         assert_eq!(change_diff(&repo.0, &finished, change).unwrap(), baseline);
@@ -691,7 +691,7 @@ mod tests {
         for (name, folds) in [
             ("ticket.json", false),
             ("spec.md", false),
-            ("decision-record.json", false),
+            ("run-record.json", false),
             ("questions.json", true),
             ("premortem.json", true),
             ("premortem-cover.json", true),
@@ -736,7 +736,7 @@ mod tests {
         // Neither the file nor a record: nothing.
         assert_eq!(read_run_file(&dir, "questions.json"), None);
         std::fs::write(
-            dir.join(DECISION_RECORD),
+            dir.join(RUN_RECORD),
             r#"{"runFiles":{"questions.json":[{"id":"D2"}],"notes.txt":"plain"}}"#,
         )
         .unwrap();

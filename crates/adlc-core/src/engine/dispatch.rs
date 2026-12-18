@@ -1488,7 +1488,7 @@ impl Engine {
             marker.complete();
         }
         if was_open && st.status == RunStatus::Stopped {
-            crate::decision_record::after_stop(&repo, &mut st);
+            crate::run_record::after_stop(&repo, &mut st);
         }
         if did_done && reply["ok"] == false {
             self.reoffer_open_dispatch(&dir, &st, &repo);
