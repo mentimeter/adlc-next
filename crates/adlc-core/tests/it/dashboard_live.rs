@@ -606,7 +606,7 @@ fn footer_ends_with_prompt_and_keys_without_a_timestamp() {
     assert_eq!(lines[lines.len() - 2], "");
     assert_eq!(
         lines[lines.len() - 1],
-        "12 runs | o open | w wait | / find | a all | x stop | q quit"
+        "12 runs | o open | w wait | / find | a all | space mark | x stop | q quit"
     );
     assert!(!screen.contains("Last updated"), "{screen:?}");
     assert!(!screen.contains("up/down"), "{screen:?}");
@@ -616,7 +616,7 @@ fn footer_ends_with_prompt_and_keys_without_a_timestamp() {
 fn footer_on_one_to_three_rows_keeps_the_existing_priority() {
     let mut view = sample();
     view.message = "Example result".into();
-    let keys = "12 runs | o open | w wait | / find | a all | x stop | q quit";
+    let keys = "12 runs | o open | w wait | / find | a all | space mark | x stop | q quit";
     for height in 1..=3 {
         let screen = view.draw(120, height, plain_style());
         let lines: Vec<_> = screen.split("\r\n").collect();
@@ -677,7 +677,9 @@ fn stop_asks_below_the_table_and_names_the_selected_run() {
     assert_eq!(lines[lines.len() - 2], "", "{screen:?}");
     assert_eq!(lines[lines.len() - 4], "", "{screen:?}");
     type_text(&mut view, "y");
-    assert!(matches!(view.handle(Key::Enter), Action::Stop(r) if r.n == 2));
+    assert!(
+        matches!(view.handle(Key::Enter), Action::Stop(r) if matches!(r.as_slice(), [r] if r.n == 2))
+    );
     assert_eq!(view.dashboard.runs.len(), 12);
 }
 
@@ -757,7 +759,10 @@ fn stop_question_follows_the_run_and_ends_when_it_closes() {
     type_text(&mut view, "y");
     assert!(matches!(
         view.handle(Key::Enter),
-        Action::Stop(r) if r.n == 1 && r.branch.as_deref() == Some("topic/2")
+        Action::Stop(r) if matches!(
+            r.as_slice(),
+            [r] if r.n == 1 && r.branch.as_deref() == Some("topic/2")
+        )
     ));
 
     for closed in [true, false] {
@@ -779,6 +784,166 @@ fn stop_question_follows_the_run_and_ends_when_it_closes() {
         type_text(&mut view, "y");
         assert!(!matches!(view.handle(Key::Enter), Action::Stop(_)));
     }
+}
+
+#[test]
+fn marked_runs_stop_together_with_one_question() {
+    fn stopped(action: Action) -> Vec<usize> {
+        match action {
+            Action::Stop(rows) => rows.iter().map(|row| row.n).collect(),
+            _ => vec![],
+        }
+    }
+    fn last_lines(view: &mut View) -> (String, String) {
+        let screen = view.draw(140, 30, plain_style());
+        let lines: Vec<_> = screen.split("\r\n").map(str::to_owned).collect();
+        (
+            lines[lines.len() - 3].clone(),
+            lines[lines.len() - 1].clone(),
+        )
+    }
+
+    // Space marks and moves down; a second Space on the same row unmarks it.
+    let mut view = sample();
+    view.handle(Key::Char(' '));
+    assert_eq!(view.selected().unwrap().n, 2);
+    view.handle(Key::Up);
+    view.handle(Key::Char(' '));
+    assert!(!view.is_marked(&view.dashboard.runs[0].clone()));
+
+    // Each style shows its own mark next to the expand mark.
+    for (emoji, wanted) in [(false, ">+"), (true, "▸✓")] {
+        let mut view = sample();
+        view.handle(Key::Char(' '));
+        let style = Style {
+            emoji,
+            ..plain_style()
+        };
+        let screen = view.draw(140, 30, style);
+        let line = screen.lines().find(|l| l.contains("topic/1 ")).unwrap();
+        let (plain, _) = visible(line);
+        assert!(plain.starts_with(wanted), "{plain:?}");
+        let other = screen.lines().find(|l| l.contains("topic/3 ")).unwrap();
+        assert!(!visible(other).0.starts_with(wanted), "{other:?}");
+    }
+
+    // Many marks: one question, the footer counts them, and yes stops them in order.
+    let mut view = sample();
+    for key in [Key::Down, Key::Char(' '), Key::Down, Key::Char(' ')] {
+        view.handle(key);
+    }
+    let (_, footer) = last_lines(&mut view);
+    assert!(footer.starts_with("12 runs, 2 marked | "), "{footer:?}");
+    assert!(footer.contains("Esc clear"), "{footer:?}");
+    view.handle(Key::Char('x'));
+    let (prompt, _) = last_lines(&mut view);
+    assert!(
+        prompt.starts_with("Stop 2 marked runs (#2, #4)? y/n:"),
+        "{prompt:?}"
+    );
+    type_text(&mut view, "y");
+    assert_eq!(stopped(view.handle(Key::Enter)), [2, 4]);
+    let (_, footer) = last_lines(&mut view);
+    assert!(!footer.contains("marked"), "{footer:?}");
+
+    // No keeps the marks and says how many runs were kept.
+    let mut view = sample();
+    for key in [Key::Char(' '), Key::Char(' '), Key::Char('x')] {
+        view.handle(key);
+    }
+    type_text(&mut view, "n");
+    view.handle(Key::Enter);
+    let (prompt, footer) = last_lines(&mut view);
+    assert_eq!(prompt, "Kept 2 runs.");
+    assert!(footer.starts_with("12 runs, 2 marked"), "{footer:?}");
+
+    // Only visible, open marked runs are stopped; one target asks the single-run question.
+    let mut view = sample();
+    for key in [Key::Char(' '), Key::Char(' '), Key::Char(' ')] {
+        view.handle(key);
+    }
+    let mut runs = view.dashboard.runs.clone();
+    runs[2].status = RunStatus::Finished;
+    view.refresh(snapshot(runs));
+    view.handle(Key::Char('w'));
+    view.handle(Key::Char('x'));
+    let (prompt, _) = last_lines(&mut view);
+    assert!(
+        prompt.starts_with("Stop 2 marked runs (#1, #2)?"),
+        "{prompt:?}"
+    );
+    view.handle(Key::Escape);
+    view.handle(Key::Char('/'));
+    type_text(&mut view, "topic/2");
+    view.handle(Key::Enter);
+    view.handle(Key::Char('x'));
+    let (prompt, _) = last_lines(&mut view);
+    assert!(
+        prompt.starts_with("Stop #2 in example on topic/2?"),
+        "{prompt:?}"
+    );
+    type_text(&mut view, "y");
+    assert_eq!(stopped(view.handle(Key::Enter)), [2]);
+
+    // Marked runs that are hidden or closed leave nothing to stop.
+    let mut view = sample();
+    view.handle(Key::Char(' '));
+    view.handle(Key::Char('/'));
+    type_text(&mut view, "topic/5");
+    view.handle(Key::Enter);
+    view.handle(Key::Char('x'));
+    let (prompt, _) = last_lines(&mut view);
+    assert!(
+        prompt.starts_with("No visible marked run is open"),
+        "{prompt:?}"
+    );
+
+    // A marked run that leaves the list loses its mark; the question drops closed runs.
+    let mut view = sample();
+    for key in [Key::Char(' '), Key::Char(' '), Key::Char('x')] {
+        view.handle(key);
+    }
+    let mut runs = view.dashboard.runs.clone();
+    runs[0].status = RunStatus::Finished;
+    view.refresh(snapshot(runs));
+    let (prompt, _) = last_lines(&mut view);
+    assert!(prompt.starts_with("Stop #2 in example"), "{prompt:?}");
+    view.handle(Key::Escape);
+    let mut runs = view.dashboard.runs.clone();
+    runs.remove(0);
+    view.refresh(snapshot(runs));
+    let (_, footer) = last_lines(&mut view);
+    assert!(footer.starts_with("11 runs, 1 marked"), "{footer:?}");
+    let mut runs = view.dashboard.runs.clone();
+    runs[0].status = RunStatus::Finished;
+    view.refresh(snapshot(runs));
+    view.handle(Key::Char('x'));
+    let mut runs = view.dashboard.runs.clone();
+    runs.remove(0);
+    view.refresh(snapshot(runs));
+    let (_, footer) = last_lines(&mut view);
+    assert!(!footer.contains("marked"), "{footer:?}");
+
+    // Escape clears a typed number first, then the marks, then the filters.
+    let mut view = sample();
+    view.handle(Key::Char(' '));
+    view.handle(Key::Char('w'));
+    view.handle(Key::Char('3'));
+    view.handle(Key::Escape);
+    let (_, footer) = last_lines(&mut view);
+    assert!(footer.starts_with("2 of 12 runs, 1 marked"), "{footer:?}");
+    view.handle(Key::Escape);
+    let (_, footer) = last_lines(&mut view);
+    assert!(footer.starts_with("2 of 12 runs | "), "{footer:?}");
+    view.handle(Key::Escape);
+    let (_, footer) = last_lines(&mut view);
+    assert!(footer.starts_with("12 runs | "), "{footer:?}");
+
+    // In search, Space is text, not a mark.
+    let mut view = sample();
+    view.handle(Key::Char('/'));
+    type_text(&mut view, "Request 1");
+    assert!(view.visible().iter().all(|row| !view.is_marked(row)));
 }
 
 #[test]

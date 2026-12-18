@@ -317,19 +317,48 @@ mod unix {
             true
         }
     }
-    fn stop(row: &Row, eval: Option<&crate::eval::EvalMode>) -> String {
+    fn stop_one(row: &Row, eval: Option<&crate::eval::EvalMode>) -> Result<(), String> {
         let repo = crate::git::Repo {
             top: row.folder.clone().unwrap_or_else(|| row.common_dir.clone()),
             common_dir: row.common_dir.clone(),
             branch: row.branch.clone(),
         };
-        match crate::stop::stop_from_dashboard(&repo, &row.run, &mut AnsweredInView, eval) {
-            Ok(_) => format!(
+        crate::stop::stop_from_dashboard(&repo, &row.run, &mut AnsweredInView, eval)
+            .map(|_| ())
+            .map_err(|error| format!("{} {}", error.message, error.next))
+    }
+    fn stop(row: &Row, eval: Option<&crate::eval::EvalMode>) -> String {
+        match stop_one(row, eval) {
+            Ok(()) => format!(
                 "Stopped the run on {}.",
                 row.branch.as_deref().unwrap_or("(detached)")
             ),
-            Err(error) => format!("{} {}", error.message, error.next),
+            Err(error) => error,
         }
+    }
+
+    /// Stop each run in order. One result line names the stopped runs and the first failure.
+    fn stop_all(rows: &[Row], eval: Option<&crate::eval::EvalMode>) -> String {
+        if let [row] = rows {
+            return stop(row, eval);
+        }
+        let mut stopped = vec![];
+        let mut failed = vec![];
+        for row in rows {
+            match stop_one(row, eval) {
+                Ok(()) => stopped.push(row.branch.as_deref().unwrap_or("(detached)")),
+                Err(error) => failed.push(format!("#{}: {error}", row.n)),
+            }
+        }
+        let mut message = format!("Stopped {} of {} runs", stopped.len(), rows.len());
+        if !stopped.is_empty() {
+            message.push_str(&format!(": {}", stopped.join(", ")));
+        }
+        message.push('.');
+        if let Some(first) = failed.first() {
+            message.push_str(&format!(" {first}"));
+        }
+        message
     }
 
     /// Overwrite the previous frame in place. A full clear can push the old frame
@@ -483,8 +512,8 @@ mod unix {
                         terminal.enter()?;
                         view.message = message;
                     }
-                    Action::Stop(row) => {
-                        view.message = stop(&row, eval);
+                    Action::Stop(rows) => {
+                        view.message = stop_all(&rows, eval);
                         last_refresh = Instant::now() - Duration::from_secs(2);
                     }
                 }
