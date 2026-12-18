@@ -111,8 +111,9 @@ impl Engine {
             crate::run_stats::log_slow_settings(repo, st, dir);
         }
         crate::run_stats::refresh(st, dir, &repo.top);
-        // A record with no decision and no finding holds the run stats only. The core writes it on a
-        // branch that already holds the run folder, and a failed write never stops the finish.
+        // A record with no decision and no finding holds the run stats only. The core writes it
+        // also on a branch without the run folder, such as a `minimal` run's, so every finished
+        // run counts in the stats. A failed write of such a record never stops the finish.
         let essential = crate::run_record::has_entries_without_stats(st);
         let skip = |st: &mut RunState, reason: String, outcome: &str| {
             st.stats = None;
@@ -122,15 +123,7 @@ impl Engine {
             )
             .map_err(|e| state_io(dir, &e))
         };
-        if !essential && (st.stats.is_none() || !crate::run_record::folder_on_branch(&repo.top, st))
-        {
-            if st.stats.is_some() {
-                skip(
-                    st,
-                    "The run branch does not hold the run folder, so the stats add no run folder to it.".into(),
-                    "skipped",
-                )?;
-            }
+        if !essential && st.stats.is_none() {
             return Ok(None);
         }
         let made = match crate::run_record::write(&repo.top, st) {
