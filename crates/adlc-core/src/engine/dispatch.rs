@@ -1309,7 +1309,7 @@ impl Engine {
                         crate::named_issue::TIMEOUT + Duration::from_secs(10),
                     ));
                 }
-                self.answer(&mut st, &repo, obj)
+                self.answer(&mut st, &repo, obj, super::AnswerRoute::Relayed)
             }
             "status" => Ok(self.status(&st, &repo)),
             _ => self.why(&st, &repo, obj),

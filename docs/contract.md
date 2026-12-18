@@ -19373,8 +19373,23 @@ Then `done` refuses `uncommitted-changes`, adds no try, and opens a handover wit
 | Question | Names the ignore files and the files they hide, at most five of each. |
 | Saved files | The core saves a hash of each ignore file and each hidden file in the run folder as `ignore-accept.json`. |
 | `accept` | The core hashes the files again. When every hash matches, it adds the files to `ignore-baseline.json` and resets the step's tries. Otherwise it refuses `uncommitted-changes`, and the next `done` asks again. |
-| Who answers | The owner, through a relayed answer, the native prompt or the owner's terminal. An away or proxy answer cannot accept. |
+| Who accepts | Only a person, on a route where the core can show that the person answered: the harness's native prompt, through its hook, or a signed remote answer from the owner's own clone. See [who can accept](#who-can-accept-ignore-files). |
 | `stop` | Stops the run, as in any handover. |
+
+##### Who can accept ignore files
+
+An accepted file leaves the run's changes, so an agent that accepts can hide work. The core decides the route of an
+answer from the path that the answer took; no request field sets it, and a harness adapter only forwards.
+
+| Route | `accept` | `stop` |
+|---|---|---|
+| The harness's native prompt, through its hook, in a mode where a person answers | Counts | Counts |
+| A signed remote answer, or a page that the owner confirms | Counts | Counts |
+| The `answer` op: a relayed answer, the agent's own answer or `adlc-next answer` without `--remote` | Refuses `person-answer-required` | Counts |
+| An away, policy or proxy answer | Refuses `person-answer-required` | As for any handover |
+
+A refused `accept` changes nothing: the baseline, the saved files and the open question stay. The refusal names the
+routes on: the native prompt, or, for a harness without one, a signed remote answer or `stop`.
 
 After `accept`, the accepted files follow the baseline rules above: a changed accepted file, or a new or changed file
 that it hides, counts.

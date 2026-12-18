@@ -18,6 +18,23 @@ pub(crate) const FILE: &str = "ignore-accept.json";
 pub(crate) const NEXT: &str = "Do not commit, change or delete these ignore files or their folders. The core asks the owner whether to accept them for this run.";
 /// The answer that accepts the files.
 pub(crate) const ACCEPT: &str = "accept";
+/// The routes on when the core cannot count `accept`: the native prompt, a signed remote
+/// answer, or `stop`.
+const ROUTES: &str = "Ask the owner to answer in the harness's native prompt: call next, then call the tool in the packet's nativeQuestion with its args exactly. A harness without a native prompt has two other routes: the owner sends a signed `adlc-next answer --remote` from their own clone, or the owner replies stop.";
+
+/// The next action when `accept` comes from a route where the core cannot show that a person
+/// gave it: an agent's relayed or own answer, an away answer, a policy or a proxy.
+pub(crate) fn person_next(id: &str) -> String {
+    format!("{ROUTES} Relay a stop reply with: answer {id} stop.")
+}
+
+/// The agent's instruction for the handover that asks about the files.
+pub(crate) fn handover_next(id: &str, owner_text: &str) -> String {
+    format!(
+        "Show the owner the text below, word for word. The core counts accept only from the owner's native prompt or a signed remote answer, never from a relayed answer. {}\n\n{owner_text}",
+        person_next(id)
+    )
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

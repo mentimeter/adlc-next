@@ -106,7 +106,9 @@ impl Engine {
                 )),
             }
         } else {
-            self.answer(&mut st, repo, &obj)
+            // Every caller is a person route: the native prompt's hook, a page the owner
+            // confirmed, or a signed remote answer.
+            self.answer(&mut st, repo, &obj, super::AnswerRoute::Person)
         };
         let policy_settled = result.is_ok() && self.settle_policy(repo, &mut st, None)?;
         if st.open != original.open {

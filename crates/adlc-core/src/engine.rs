@@ -54,6 +54,18 @@ pub const OPS: [&str; 11] = [
 ];
 
 pub(crate) const HANDOVER_PREFIX: &str = "handover-";
+
+/// How an answer reached the core. The core sets it from the path that the answer took; no
+/// request field sets it, and a harness adapter only forwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnswerRoute {
+    /// The `answer` op: an agent relays the owner's words or sends its own.
+    Relayed,
+    /// A route where the core can show that a person answered: the harness's native prompt
+    /// through its hook, a page the owner confirmed, or a signed remote answer.
+    Person,
+}
+
 /// The relayed-approval sentence of the `plan-approval` instruction.
 pub(crate) const RELAY_APPROVAL: &str = "If the owner approves in chat in any words, call adlc_next with action approve, the id of the plan they approved as question and their words verbatim as reply. If that id is stale, you cannot identify the plan they approved, or its notices changed, show the current request and ask for approval again.";
 /// What the agent does when the owner approves in chat under an adapter without its own relayed
@@ -1012,7 +1024,7 @@ impl Engine {
             let next = if Self::is_builder_session(st) {
                 crate::build_steps::HAND_BACK.into()
             } else {
-                handover::agent_next_with(&id, &text, "accept or stop")
+                crate::tool_ignore::handover_next(&id, &text)
             };
             return Refusal::new(code, message, next);
         }
@@ -1343,11 +1355,14 @@ impl Engine {
         (id, text)
     }
 
+    /// The `answer` op. `route` says how the answer reached the core; the core sets it, never
+    /// the request.
     fn answer(
         &self,
         st: &mut RunState,
         repo: &Repo,
         obj: &Map<String, Value>,
+        route: AnswerRoute,
     ) -> Result<Value, Refusal> {
         let (Some(id), Some(text)) = (
             obj.get("question").and_then(Value::as_str),
@@ -1438,6 +1453,22 @@ impl Engine {
         } else {
             crate::answer_choice::owner_reply(&chosen, owner_words)
         };
+        // `accept` at a handover hides files from the run's changes. The core counts it only
+        // from a route where it can show that a person gave it (contract 9.2, "Ignore files
+        // written after start").
+        if route == AnswerRoute::Relayed
+            && let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
+            && chosen
+                .text
+                .trim()
+                .eq_ignore_ascii_case(crate::tool_ignore::ACCEPT)
+        {
+            return Err(Refusal::new(
+                "person-answer-required",
+                format!("A relayed answer cannot accept ignore files at {step}."),
+                crate::tool_ignore::person_next(id),
+            ));
+        }
         // A number can pick `stop`, so the chosen option is checked again.
         if proxy.is_some() && chosen.text.trim().eq_ignore_ascii_case("stop") {
             return Err(crate::proxy_answer::not_allowed("stop the run"));
@@ -1551,7 +1582,7 @@ impl Engine {
                 return Err(Refusal::new(
                     "person-answer-required",
                     format!("Only the owner can accept ignore files at {step}."),
-                    "Relay the open question to the owner and send their own answer.",
+                    crate::tool_ignore::person_next(id),
                 ));
             }
             crate::tool_ignore::accept(repo, &st.run, step)?;

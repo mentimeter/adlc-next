@@ -14,6 +14,8 @@ struct Run {
     judge: std::cell::RefCell<HarnessJudge>,
     /// More environment for `start` and `done`.
     env: Vec<(&'static str, String)>,
+    /// The harness capabilities that `start` reports, when set.
+    capabilities: Value,
     key: String,
     table: &'static str,
     // Keep the guard last so its dependents drop first.
@@ -78,6 +80,7 @@ impl Run {
             stub,
             judge: std::cell::RefCell::new(HarnessJudge::answering([answer])),
             env: vec![],
+            capabilities: Value::Null,
             key: ["test", "key"].join("-"),
             table: "signals-fixture",
             _scratch: scratch,
@@ -142,6 +145,9 @@ impl Run {
             ["done", "--step", step] => request["step"] = json!(step),
             _ => panic!("unsupported call {args:?}"),
         }
+        if args.first() == Some(&"start") && !self.capabilities.is_null() {
+            request["capabilities"] = self.capabilities.clone();
+        }
         let url = self.stub.url();
         let path = path.map(|path| path.to_string_lossy().into_owned());
         let mut env = vec![
@@ -182,6 +188,62 @@ impl Run {
             return self.judged(args, None);
         }
         reply
+    }
+    /// Runs the Claude Code hook `event` with `input`, as the harness does, and returns its
+    /// output.
+    fn hook(&self, event: &str, input: &Value) -> String {
+        use std::io::Write;
+        let mut child = support::command()
+            .args(["hook", event])
+            .current_dir(&self.repo)
+            .env("CLAUDE_PROJECT_DIR", &self.repo)
+            .env("ADLC_NEXT_STEP_TABLE", self.table)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+    /// The open run's state.
+    fn state(&self) -> adlc_core::state::RunState {
+        let repo = adlc_core::git::discover(&self.repo).unwrap();
+        adlc_core::state::find_run(&repo.common_dir, repo.branch.as_deref().unwrap()).unwrap()
+    }
+    /// Answers `question` with `answer` through the native question prompt: the owner picks
+    /// the option in the prompt that the packet offers, and the harness hook submits it.
+    fn native_answer(&self, question: &str, answer: &str) -> String {
+        // The holder session reports a permission mode where a person answers the prompt.
+        let session = self.call(&["next"]);
+        assert_eq!(session["ok"], true, "{session}");
+        let holder = self.state().session;
+        self.hook(
+            "pre-tool-use",
+            &json!({"session_id":holder,"hook_event_name":"PreToolUse","permission_mode":"default",
+                "tool_name":"Read","tool_input":{"file_path":"README.md"},"tool_use_id":"toolu_mode"}),
+        );
+        let packet = self.call(&["next"]);
+        assert_eq!(
+            packet["nativeQuestion"]["questionIds"],
+            json!([question]),
+            "{packet}"
+        );
+        let asked = packet["nativeQuestion"]["args"]["questions"].clone();
+        let text = asked[0]["question"].as_str().unwrap();
+        let holder = self.state().session;
+        self.hook(
+            "post-tool-use",
+            &json!({"session_id":holder,"hook_event_name":"PostToolUse","tool_name":"AskUserQuestion",
+                "permission_mode":"default","tool_input":{"questions":asked},
+                "tool_response":{"questions":asked,"answers":{text:answer}}}),
+        )
     }
     fn saved(&self, id: &str) -> Value {
         serde_json::from_str(
@@ -672,7 +734,7 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 12 } else { 11 });
+    assert_eq!(ran, if cfg!(unix) { 14 } else { 13 });
 }
 
 /// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
@@ -680,7 +742,8 @@ fn signal_start_local_exclude_vectors() {
 /// the owner accepts the files and a later file that they hide still counts. Without one, a
 /// committed ignore rule for the folder clears the refusal.
 fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
-    let r = Run::new("signals-new-ignore-file");
+    let mut r = Run::new("signals-new-ignore-file");
+    r.capabilities = json!({"nativeQuestion":true});
     std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
     r.commit_all();
     std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
@@ -720,11 +783,61 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
         let next = done["refusal"]["next"].as_str().unwrap();
         let id = next
             .split("answer ")
-            .nth(1)
-            .and_then(|rest| rest.split_whitespace().next())
+            .find_map(|rest| {
+                rest.split_whitespace()
+                    .next()
+                    .filter(|id| id.starts_with("handover-"))
+            })
             .unwrap_or_else(|| panic!("{}: no question id: {done}", case.at()));
-        let answered = r.call(&["answer", id, answer]);
-        assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+        let run_dir = r.repo.join(".git/adlc-next/runs").join(&r.state().run);
+        let read = |name: &str| std::fs::read(run_dir.join(name)).ok();
+        if case.str("route") == "relayed" {
+            let before = (read("ignore-baseline.json"), read("ignore-accept.json"));
+            let refused = r.call(&["answer", id, answer]);
+            assert_eq!(
+                refused["refusal"]["code"],
+                expect["answerCode"],
+                "{}: {refused}",
+                case.at()
+            );
+            assert!(
+                refused["refusal"]["next"]
+                    .as_str()
+                    .unwrap()
+                    .contains(expect["answerNextIncludes"].as_str().unwrap()),
+                "{}: {refused}",
+                case.at()
+            );
+            // Nothing changed: the baseline, the saved files and the open question stay, and
+            // the run still waits for the owner.
+            assert_eq!(
+                (read("ignore-baseline.json"), read("ignore-accept.json")),
+                before,
+                "{}",
+                case.at()
+            );
+            let state = r.state();
+            assert!(
+                state.questions.iter().any(|q| q.id == id)
+                    && !state.answers.iter().any(|a| a.question == id),
+                "{}: {state:?}",
+                case.at()
+            );
+            let again = r.call(&["done"]);
+            assert_eq!(
+                again["refusal"]["code"],
+                "waiting-for-owner",
+                "{}: {again}",
+                case.at()
+            );
+            return;
+        }
+        let context = r.native_answer(id, answer);
+        assert!(
+            context.contains("recorded the owner's answers"),
+            "{}: {context}",
+            case.at()
+        );
         let later = r.repo.join(case.str("later"));
         std::fs::write(&later, "late hook\n").unwrap();
         let refused = r.call(&["done"]);
