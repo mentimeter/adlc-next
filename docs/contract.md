@@ -18191,8 +18191,8 @@ The signing check accepts these limits. The limit vectors live in
 
 #### `gh` while planning
 
-The owner has not approved the plan in `plan`. So in `plan`, a `gh` command passes only when it reads GitHub. Each
-word of the command is literal. These forms read:
+The owner has not approved the plan in `plan`. So in `plan`, a `gh` command passes only when it reads GitHub. These
+forms read, when each word of the command is literal:
 
 - `gh issue view`, `list` and `status`;
 - `gh pr view`, `list`, `diff`, `checks` and `status`;
@@ -18205,16 +18205,22 @@ word of the command is literal. These forms read:
 - The method is `GET`. Without `-X` or `--method`, `gh` sends `GET`. A field option (`-f`, `-F`, `--field` or
   `--raw-field`) or `--input` makes it send `POST`. So with one of these, the method must be an explicit `-X GET` or
   `--method GET`.
-- The endpoint is not `graphql`. A GraphQL call can hold a mutation.
+- The endpoint is not GraphQL: its last path part, without a query, is not `graphql` in any case. A GraphQL call can
+  hold a mutation.
 - The other options are only `--paginate`, `--slurp`, `-i`, `--include`, `--silent`, `--verbose`, `-q`, `--jq`, `-t`,
-  `--template`, `--cache`, `--hostname`, `-p`, `--preview`, `-H` and `--header`. A header that overrides the method,
+  `--template`, `--cache`, `--hostname`, `-p`, `--preview`, `-H` and `--header`. A header whose name holds `method`,
   such as `X-HTTP-Method-Override`, is refused.
 
-Every other `gh` form is denied in `plan`, such as `gh issue comment`, `gh gist create` or `gh api -X POST`. The
-reason names the step and the form. The next action lists the read forms and says to put the GitHub change in the
-plan. Each `gh` command of a command list gets this check, also after an environment assignment. The other `gh`
-rules still apply to the read forms. The `tool-before.gh-plan-*` vectors in
-[tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin this rule.
+Every other `gh` form is denied in `plan`, such as `gh issue comment`, `gh gist create` or `gh api -X POST`:
+
+- The reason names the step and the form.
+- The next action lists the read forms and says to put the GitHub change in the plan.
+- Each `gh` command of a command list gets this check, also after an environment assignment.
+- The program is `gh` when its file name is `gh` or `gh.exe` in any case, in any folder.
+- The other `gh` rules still apply to the read forms.
+
+The `tool-before.gh-plan-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
 
 #### Broad steps
 

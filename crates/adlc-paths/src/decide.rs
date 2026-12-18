@@ -645,9 +645,13 @@ fn decide_line(
             );
         }
         // The owner has not approved the plan yet, so `plan` only reads GitHub (contract
-        // section 8, "`gh` while planning").
+        // section 8, "`gh` while planning"). A home path to `gh` is read by its name, as the
+        // rule for unknown lines reads it.
         if ctx.step == "plan"
-            && let Some(form) = shell::gh_github_write(command)
+            && let Some(form) = shell::gh_github_write(command).or_else(|| {
+                shell::program_path_as_name(command)
+                    .and_then(|named| shell::gh_github_write(&named))
+            })
         {
             return deny(
                 format!("Step `plan` only reads GitHub; `{form}` can change GitHub."),

@@ -5943,26 +5943,40 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
 }
 
 /// The first `gh` command on the line that is not a GitHub read, as `gh` and its first two
-/// words, such as `gh issue comment` (contract section 8, "`gh` while planning"). `None`
-/// when every `gh` command on the line only reads GitHub, or the line runs no `gh`. A line
-/// that the reader cannot read gives `None`: the step's rule for unknown lines judges it.
+/// words, such as `gh issue comment`, or `gh api` (contract section 8, "`gh` while
+/// planning"). `None` when every `gh` command on the line only reads GitHub, or the line
+/// runs no `gh`. A line that the reader cannot read gives `None`: the step's rule for
+/// unknown lines judges it.
 pub(crate) fn gh_github_write(command: &str) -> Option<String> {
     let commands = tokenise(command).and_then(split_commands).ok()?;
     commands.iter().find_map(|cmd| {
-        let mut words = cmd.words.iter().skip_while(|word| word.assignment);
-        if words.next().map(program_name) != Some(Ok("gh")) {
+        let [program, args @ ..] = skip_assignments(&cmd.words) else {
+            return None;
+        };
+        if !gh_program(program) || gh_reads_github(args) {
             return None;
         }
-        let args: Vec<Word> = words.cloned().collect();
-        if gh_reads_github(&args) {
-            return None;
-        }
+        let shown = if args.first().is_some_and(|word| word.text == "api") {
+            1
+        } else {
+            2
+        };
         let form = std::iter::once("gh")
-            .chain(args.iter().take(2).map(|word| word.text.as_str()))
+            .chain(args.iter().take(shown).map(|word| word.text.as_str()))
             .collect::<Vec<_>>()
             .join(" ");
         Some(form)
     })
+}
+
+/// Whether the literal program word runs `gh`: its file name, in any folder and in any
+/// case, is `gh` or `gh.exe`. A case-insensitive file system runs `GH` as `gh`.
+fn gh_program(word: &Word) -> bool {
+    let Ok(text) = word.literal() else {
+        return false;
+    };
+    let name = text.rsplit(['/', '\\']).next().unwrap_or(text);
+    name.eq_ignore_ascii_case("gh") || name.eq_ignore_ascii_case("gh.exe")
 }
 
 /// Whether `gh` with the words `args` only reads GitHub: `issue view|list|status`,
@@ -6016,6 +6030,8 @@ fn gh_api_reads(args: &[Word]) -> bool {
         } else {
             let (name, value) =
                 text.split_at(text.char_indices().nth(2).map_or(text.len(), |(at, _)| at));
+            // `gh` reads `-X=GET` as `-X GET`.
+            let value = value.strip_prefix('=').unwrap_or(value);
             (name.to_string(), (!value.is_empty()).then_some(value))
         };
         let valued = match name.as_str() {
@@ -6037,7 +6053,14 @@ fn gh_api_reads(args: &[Word]) -> bool {
         match name.as_str() {
             "-X" | "--method" => methods.push(value),
             "-f" | "-F" | "--field" | "--raw-field" | "--input" => fields = true,
-            "-H" | "--header" if value.to_ascii_lowercase().contains("method-override") => {
+            "-H" | "--header"
+                if value
+                    .split(':')
+                    .next()
+                    .unwrap_or(value)
+                    .to_ascii_lowercase()
+                    .contains("method") =>
+            {
                 return false;
             }
             _ => {}
@@ -6050,7 +6073,19 @@ fn gh_api_reads(args: &[Word]) -> bool {
             .iter()
             .all(|method| method.eq_ignore_ascii_case("GET"))
     };
-    get && matches!(endpoints.as_slice(), [endpoint] if *endpoint != "graphql")
+    get && matches!(endpoints.as_slice(), [endpoint] if !gh_api_graphql(endpoint))
+}
+
+/// Whether the `gh api` endpoint is GraphQL: its path without a query and a trailing `/`
+/// ends in `graphql`, in any case, also as a full URL.
+fn gh_api_graphql(endpoint: &str) -> bool {
+    let path = endpoint.split('?').next().unwrap_or(endpoint);
+    let last = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path);
+    last.eq_ignore_ascii_case("graphql")
 }
 
 /// `gh` changes GitHub, not the worktree, so most commands write no local file. The forms
