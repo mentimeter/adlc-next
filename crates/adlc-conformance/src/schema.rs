@@ -550,6 +550,10 @@ pub const SPECS: &[Spec] = &[
             opt("spend", Ty::List),
             // The time of the finish, in Unix milliseconds. An open step runs to it.
             req("now", Ty::Count),
+            // The `existingWork` of run state, for a run for existing work.
+            opt("existingWork", Ty::Obj),
+            // The saved review states, by step id: `review` or `second-opinion`.
+            opt("reviewStates", Ty::Obj),
             // The `stats` section, or `{}` when the log holds no step of P1 to P5.
             req("expect", Ty::Obj),
         ],

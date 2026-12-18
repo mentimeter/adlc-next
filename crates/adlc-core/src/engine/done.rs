@@ -110,7 +110,7 @@ impl Engine {
         if st.stats.is_none() || st.decision_record.is_none() {
             crate::run_stats::log_slow_settings(repo, st, dir);
         }
-        crate::run_stats::refresh(st, dir);
+        crate::run_stats::refresh(st, dir, &repo.top);
         // A record with no decision and no finding holds the run stats only. The core writes it on a
         // branch that already holds the run folder, and a failed write never stops the finish.
         let essential = crate::decision_record::has_entries_without_stats(st);
