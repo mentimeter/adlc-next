@@ -19239,6 +19239,10 @@ What counts as a change:
   changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, while their bytes
   stay the same.
 - An untracked `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself.
+- When the listed changes hold an ignore file, the next action names it. It tells the agent to commit an ignore file
+  that it wrote for the change. For one that a tool wrote, such as a hook manager during a package install, it tells
+  the agent not to delete the file or its folder, and to ask the owner to choose: a committed `.gitignore` rule for the
+  folder, or a new run, whose `start` saves the file in the [ignore baseline](#the-ignore-baseline).
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
 - Submodule changes count, whatever the configured ignore settings.
@@ -24418,6 +24422,14 @@ The cases are in [`pack-policy.jsonl`](../conformance/vectors/packs/pack-policy.
 #### Signing
 
 Signing defaults to `git`. It uses the owner's normal GPG or SSH git signing configuration, without overriding it.
+
+When git cannot sign a statement, the core refuses `evidence`. The next action tells the agent not to change git config
+or `.adlc/config.json`, and to ask the owner to choose one fix:
+
+| Fix | What it affects |
+|---|---|
+| Set `user.signingkey` and `gpg.format` for a key that can sign on this machine | In the global git config, all of the owner's repositories. In the clone's git config, every worktree of the clone, because linked worktrees share one config. |
+| Set `signing.mode` to `unsigned` in `.adlc/config.json` and commit it | Every run of every person in the repository. The gate reports the statements as `unsigned`, never `certified`. |
 
 When `.adlc/config.json` cannot be parsed as JSON:
 

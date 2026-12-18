@@ -185,6 +185,52 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
 }
 
 #[test]
+fn failed_git_signing_leaves_both_fixes_to_the_owner() {
+    if isolated("sign::failed_git_signing_leaves_both_fixes_to_the_owner") {
+        return;
+    }
+    // Each row is a signing setup that cannot sign on this machine.
+    let rows: [&[(&str, &str)]; 2] = [
+        &[
+            ("gpg.format", "openpgp"),
+            ("user.signingkey", "missing@example.org"),
+        ],
+        &[
+            ("gpg.format", "ssh"),
+            ("user.signingkey", "/missing/synthetic-key.pub"),
+        ],
+    ];
+    for row in rows {
+        let repo = Repo::new();
+        for (key, value) in row {
+            git(&repo.0, &["config", key, value]);
+        }
+        let config = std::fs::read(repo.0.join(".git/config")).unwrap();
+        let error = append(&repo.0, TICKET, statement(&repo.0, "build"), &Signer::Git)
+            .expect_err("signing must fail");
+        let next = &error.next;
+        assert!(next.contains("Ask the owner"), "{row:?}: {next}");
+        assert!(
+            next.contains("user.signingkey") && next.contains("signing.mode"),
+            "{row:?}: both fixes: {next}"
+        );
+        assert!(
+            next.contains("every worktree") && next.contains("every run"),
+            "{row:?}: the reach of each fix: {next}"
+        );
+        assert!(
+            !next.contains("git config --"),
+            "{row:?}: no command for the agent: {next}"
+        );
+        assert_eq!(
+            std::fs::read(repo.0.join(".git/config")).unwrap(),
+            config,
+            "{row:?}: the core changes no git config"
+        );
+    }
+}
+
+#[test]
 fn unsigned_chain_never_calls_host() {
     struct PanicHost;
     impl HostVerifier for PanicHost {

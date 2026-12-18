@@ -323,16 +323,21 @@ pub(crate) fn require_clean_in_scope(
                     repair,
                 )
         })
-        .map(|path| explain(baseline.as_ref(), path))
+        .cloned()
         .collect();
     if !outside.is_empty() {
+        let next = ignore_file_next(&outside, OUT_OF_SCOPE_NEXT);
+        let outside: Vec<_> = outside
+            .iter()
+            .map(|path| explain(baseline.as_ref(), path))
+            .collect();
         return Err(Refusal::new(
             "uncommitted-changes",
             format!(
                 "Cannot record `{step}`: changes outside this step's commit scope: {}.",
                 list_paths(&outside.iter().map(String::as_str).collect::<Vec<_>>())
             ),
-            OUT_OF_SCOPE_NEXT,
+            next,
         ));
     }
     clean_paths(step, hidden, changed, DONE_CLEAN_NEXT, baseline.as_ref())
@@ -570,6 +575,7 @@ fn clean_paths(
     if changed.is_empty() {
         return Ok(());
     }
+    let next = ignore_file_next(&changed, next);
     let changed: Vec<String> = changed.iter().map(|path| explain(baseline, path)).collect();
     Err(Refusal::new(
         "uncommitted-changes",
@@ -579,6 +585,29 @@ fn clean_paths(
         ),
         next,
     ))
+}
+
+/// An ignore file in the listed changes counts as a change, even when git ignores it, so it
+/// cannot hide work (§9.2). A tool can write one after `start`, for example a hook manager
+/// during a package install, and git may run files from its folder. So the next action names
+/// the ignore files, says not to delete them, and leaves the fix to the owner.
+pub(crate) fn ignore_file_next(changed: &[String], next: &str) -> String {
+    let ignore_files: Vec<&str> = changed
+        .iter()
+        .map(String::as_str)
+        .filter(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+        })
+        .collect();
+    if ignore_files.is_empty() {
+        return next.to_owned();
+    }
+    format!(
+        "Ignore files count as changes, even when git ignores them: {}. If you wrote one for this change, commit it. If a tool wrote it, for example a hook manager during a package install, do not delete it or its folder, because the tool may need the files there. Ask the owner to choose: add the folder to a committed .gitignore, or stop the run and start a new one, because start saves the ignore files that exist then. For the other listed changes: {next}",
+        list_paths(&ignore_files)
+    )
 }
 
 fn collect(
@@ -2708,9 +2737,20 @@ mod tests {
                     "ignore-case" => "A.rs",
                     _ => "hidden.rs",
                 }));
+                // A listed ignore file keeps its files for the owner (#2020).
+                let ignore_file = matches!(source, "untracked" | "upper");
                 assert_eq!(
-                    refusal.next,
-                    "Commit or remove these changes, then retry done."
+                    refusal.next.contains("do not delete it or its folder"),
+                    ignore_file,
+                    "{source}: {}",
+                    refusal.next
+                );
+                assert!(
+                    refusal
+                        .next
+                        .ends_with("Commit or remove these changes, then retry done."),
+                    "{source}: {}",
+                    refusal.next
                 );
             } else {
                 missed.push(source);
