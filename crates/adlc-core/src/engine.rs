@@ -882,7 +882,7 @@ impl Engine {
             }
             Err(refusal)
                 if refusal.code == "uncommitted-changes"
-                    && refusal.next == crate::statements::OUT_OF_SCOPE_NEXT =>
+                    && refusal.next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT) =>
             {
                 let marker = state::PlanningDirty {
                     step: step.into(),
@@ -1008,7 +1008,7 @@ impl Engine {
         // The last try of a review fix that still fails its checks: the core reverts the fix
         // instead of a handover (contract §6, "Review: a fix that fails its checks").
         let last_try = !free
-            && next != crate::statements::OUT_OF_SCOPE_NEXT
+            && !next.ends_with(crate::statements::OUT_OF_SCOPE_NEXT)
             && st.flail.get(step).copied().unwrap_or(0) + 1 >= FLAIL_LIMIT;
         if last_try
             && let Some(reverted) =
@@ -1172,7 +1172,8 @@ impl Engine {
             st.counted_refusal = Some(failure);
             return None;
         }
-        let paths = (next == crate::statements::OUT_OF_SCOPE_NEXT)
+        let paths = next
+            .ends_with(crate::statements::OUT_OF_SCOPE_NEXT)
             .then(|| {
                 message.strip_prefix(&format!(
                     "Cannot record `{step}`: changes outside this step's commit scope: "

@@ -536,7 +536,8 @@ fn signal_start_saves_a_pre_existing_ignore_file_and_later_checks_its_hidden_fil
     }
 }
 
-/// The local-exclude kinds of the start-ignore vectors need a signal-driven table.
+/// The local-exclude and new-ignore-file kinds of the start-ignore vectors need a
+/// signal-driven table.
 #[test]
 fn signal_start_local_exclude_vectors() {
     if signing_fixture::isolated("signals::signal_start_local_exclude_vectors") {
@@ -545,12 +546,16 @@ fn signal_start_local_exclude_vectors() {
     let file = "planning/start-ignore.jsonl";
     let cases = adlc_conformance::vectors::load(file).unwrap();
     let mut ran = 0;
-    for case in cases
-        .iter()
-        .filter(|case| case.str("kind").starts_with("local-"))
-    {
+    for case in cases.iter().filter(|case| {
+        case.str("kind").starts_with("local-") || case.str("kind") == "ignore-file-new"
+    }) {
         adlc_conformance::schema::check_vector(file, &case.value)
             .unwrap_or_else(|e| panic!("{}: {e}", case.at()));
+        if case.str("kind") == "ignore-file-new" {
+            ran += 1;
+            new_ignore_file_case(case);
+            continue;
+        }
         if !cfg!(unix) && case.str("before").contains(':') {
             eprintln!("{}: skipped, Windows names cannot hold ':'", case.at());
             continue;
@@ -667,7 +672,74 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 10 } else { 9 });
+    assert_eq!(ran, if cfg!(unix) { 11 } else { 10 });
+}
+
+/// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
+/// package install. It counts as a change, and the refusal keeps the files for the owner.
+/// A committed ignore rule for the folder then clears the refusal.
+fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
+    let r = Run::new("signals-new-ignore-file");
+    std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
+    r.commit_all();
+    std::fs::write(r.repo.join(".git/info/exclude"), case.str("initial")).unwrap();
+    let started = r.call(&["start", "Edit README.md"]);
+    assert_eq!(started["ok"], true, "{}: {started}", case.at());
+    std::fs::write(r.repo.join("README.md"), "Edited docs\n").unwrap();
+    r.commit_all();
+    let ignore = r.repo.join(case.str("after"));
+    let folder = ignore.parent().unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    std::fs::write(&ignore, "*\n").unwrap();
+    std::fs::write(folder.join("hook"), "synthetic hook\n").unwrap();
+    let expect = case.get("expect");
+    let done = r.call(&["done"]);
+    assert_eq!(
+        done["refusal"]["code"],
+        expect["code"],
+        "{}: {done}",
+        case.at()
+    );
+    for (field, key) in [("message", "messageIncludes"), ("next", "nextIncludes")] {
+        assert!(
+            done["refusal"][field]
+                .as_str()
+                .unwrap()
+                .contains(expect[key].as_str().unwrap()),
+            "{}: {done}",
+            case.at()
+        );
+    }
+    assert!(
+        ignore.is_file() && folder.join("hook").is_file(),
+        "{}",
+        case.at()
+    );
+    let rule = folder
+        .strip_prefix(&r.repo)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    std::fs::write(r.repo.join(".gitignore"), format!("/{rule}/\n")).unwrap();
+    signing_fixture::git(&r.repo, &["add", ".gitignore"]);
+    signing_fixture::git(
+        &r.repo,
+        &[
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+            "-m",
+            "Ignore hook folder",
+        ],
+    );
+    let done = r.call(&["done"]);
+    assert_ne!(
+        done["refusal"]["code"],
+        "uncommitted-changes",
+        "{}: {done}",
+        case.at()
+    );
 }
 
 #[test]

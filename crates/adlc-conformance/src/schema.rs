@@ -1193,11 +1193,13 @@ pub const SPECS: &[Spec] = &[
                     "local-nested-changed",
                     "local-nested-run-file",
                     "local-nested-unexcluded",
+                    "ignore-file-new",
                 ]),
             ),
             req("initial", Ty::Str),
             // Local kinds: `initial` is `.git/info/exclude`, `before` exists at start
-            // and `after` is written after start.
+            // and `after` is written after start. `ignore-file-new`: `after` is a
+            // self-ignoring ignore file that a tool writes after start.
             opt("before", Ty::NonEmptyStr),
             opt("after", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
@@ -1214,7 +1216,10 @@ pub const SPECS: &[Spec] = &[
                 &[req("noticeIncludes", Ty::NonEmptyStr)],
                 "expect",
             ),
-            Some("local-nested-unexcluded") => check_fields(
+            Some("ignore-file-new") if v["after"].is_null() => {
+                Err("ignore-file-new vectors need after".into())
+            }
+            Some("local-nested-unexcluded" | "ignore-file-new") => check_fields(
                 &v["expect"],
                 &[
                     req("code", Ty::NonEmptyStr),

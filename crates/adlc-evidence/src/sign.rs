@@ -118,6 +118,10 @@ impl Approver {
     }
 }
 
+/// The next action when the person's own git signer fails (contract §12, "Signing").
+/// Both fixes change settings beyond this run, so the owner chooses; the agent changes neither.
+const GIT_SIGNING_NEXT: &str = "Git signing failed. Do not change git config or .adlc/config.json yourself. Ask the owner to choose one fix, then retry: (1) The owner sets user.signingkey and gpg.format for a GPG or SSH key that can sign on this machine. In the global git config this affects all of the owner's repositories. In the clone's git config it affects every worktree of the clone, because linked worktrees share one config. (2) The owner sets signing.mode to unsigned in .adlc/config.json and commits it. This affects every run of every person in the repository, and the gate reports unsigned statements as unsigned, never certified.";
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit(
     repo: &Path,
@@ -217,7 +221,7 @@ pub(crate) fn commit(
         } else {
             match signer {
                 Signer::Unsigned => error,
-                Signer::Git => Error::new(error.message, "Set git user.signingkey and gpg.format for your GPG or SSH key, or set signing.mode to unsigned in .adlc/config.json, then retry."),
+                Signer::Git => Error::new(error.message, GIT_SIGNING_NEXT),
                 Signer::Eval { .. } => Error::new(error.message, "Use an unencrypted SSH eval key outside the repository, then restart the eval process."),
                 Signer::RunKey { .. } => Error::new(error.message, "Start a new run; its core makes a new signer key."),
             }
