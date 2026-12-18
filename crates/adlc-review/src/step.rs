@@ -459,6 +459,37 @@ fn issued_file(kind: Kind, round: u8, role: &str) -> String {
 /// `reviewer.<id>` for a reviewer whose answer is due, or `verifier`. The record is kept
 /// for the round. It shows that a subagent call was made. It does not show that the
 /// subagent wrote the file, or which model ran.
+/// Moves a passed review of `kind` from the reviewed tree `reviewed` to `replay`, so that the
+/// next reopened round diffs from `replay`. A feedback round after an update merge uses it: the
+/// replay is the certified change on the newest merged default-branch commit, so the round
+/// reviews only its own change (contract §6, "Commits made after the certificate").
+///
+/// Returns whether it moved the review. A review that is not passed, or whose tree differs from
+/// `reviewed` in more than run data, stays as it is.
+pub fn move_passed_tree(
+    top: &Path,
+    run_dir: &Path,
+    run: &str,
+    base: &str,
+    kind: Kind,
+    reviewed: &str,
+    replay: &str,
+) -> Result<bool> {
+    let Some(mut state) = state::load_kind(run_dir, kind)? else {
+        return Ok(false);
+    };
+    if state.phase != Phase::Passed
+        || state.to == replay
+        || adlc_evidence::run_data::trees_differ(top, run, &state.to, reviewed)
+            .map_err(|e| format!("{} {}", e.message, e.next))?
+    {
+        return Ok(false);
+    }
+    pin_tree(top, run, base, kind, &mut state, replay)?;
+    state.to = replay.to_owned();
+    state::save_kind(run_dir, &state, kind)?;
+    Ok(true)
+}
 pub fn record_dispatch_issued(dir: &Path, kind: Kind, role: &str) -> Result<()> {
     let Some(state) = state::load_kind(dir, kind)? else {
         return Ok(());

@@ -140,6 +140,13 @@ fn with_context<T>(
     ) -> Result<T, String>,
 ) -> Result<T, String> {
     let signals = crate::signals::load(ctx.state_dir).map_err(|r| r.message)?;
+    // A packet never holds a merge's code that is not part of the change (contract §7.2,
+    // "Rules for `done`: a merge in an open run").
+    let retroactive = crate::state::load_from_dir(ctx.state_dir, ctx.run)
+        .map(|st| st.retroactive.is_some())
+        .unwrap_or(false);
+    crate::run_merge::check(ctx.top, ctx.state_dir, retroactive)
+        .map_err(|r| format!("{} {}", r.message, r.next))?;
     let base = signals
         .as_ref()
         .and_then(|s| s.base.clone())

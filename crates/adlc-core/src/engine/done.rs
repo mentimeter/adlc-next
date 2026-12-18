@@ -623,6 +623,11 @@ impl Engine {
         if self.table.signal_driven() {
             crate::settings::Settings::load_for_run(st.eval)?;
         }
+        // From build on, the run's local history stays linear (contract §7.2, "Rules for
+        // `done`: a merge in an open run").
+        if self.table.signal_driven() && steps.iter().take(st.open + 1).any(|id| id == "build") {
+            crate::run_merge::check(&repo.top, &dir, st.retroactive.is_some())?;
+        }
         if (crate::statements::checked(open.id) || crate::second_opinion_step::review_like(open.id))
             && let Some(head) = checked_head.as_deref()
             && self.table.signal_driven()

@@ -113,16 +113,19 @@ pub fn close_run_with_packs(
         req.namespace,
         &publisher,
     ) {
-        Ok(branch_published) => issued(
+        Ok(outcome) => issued(
             true,
-            &match req.branch {
-                Some(branch) if branch_published => {
+            &match (req.branch, outcome) {
+                (Some(branch), evidence::ClosingBranch::Certified) => {
                     format!("Certificate refs and branch `{branch}` were pushed.")
                 }
-                Some(branch) => format!(
+                (Some(branch), evidence::ClosingBranch::Merged(merge)) => format!(
+                    "Certificate refs were pushed. Origin's `{branch}` held an update from the default branch, so the core pushed `{merge}`, a merge of the certified commit and that update."
+                ),
+                (Some(branch), evidence::ClosingBranch::Left) => format!(
                     "Certificate refs were pushed; branch `{branch}` was left out because it is origin's default branch."
                 ),
-                None => "Certificate refs were pushed.".into(),
+                (None, _) => "Certificate refs were pushed.".into(),
             },
             "Continue to the pull request.",
         ),

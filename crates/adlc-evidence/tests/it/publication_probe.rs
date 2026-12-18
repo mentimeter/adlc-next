@@ -784,7 +784,10 @@ fn run_branch_repo() -> (Repo, std::path::PathBuf, String) {
 fn the_run_branch_push_moves_only_that_branch_and_only_forward() {
     let (repo, remote, head) = run_branch_repo();
     let main = git(&remote, &["rev-parse", "refs/heads/main"]);
-    assert!(push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        RunBranchPush::Pushed
+    );
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), head);
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/main"]), main);
     let mut refs = remote_refs(&remote);
@@ -797,17 +800,26 @@ fn the_run_branch_push_moves_only_that_branch_and_only_forward() {
         ]
     );
     // Nothing new: no push.
-    assert!(!push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        RunBranchPush::Current
+    );
     // A new commit fast-forwards the branch.
     let next = repo.commit("work.txt", "two\n");
-    assert!(push_run_branch(&repo.0, "run/push", &next).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &next).unwrap(),
+        RunBranchPush::Pushed
+    );
     assert_eq!(git(&remote, &["rev-parse", "refs/heads/run/push"]), next);
 }
 
 #[test]
 fn a_diverged_remote_run_branch_is_never_forced() {
     let (repo, remote, head) = run_branch_repo();
-    assert!(push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        RunBranchPush::Pushed
+    );
     // Rewrite local history so origin's branch is no longer contained.
     git(&repo.0, &["reset", "--quiet", "--hard", "HEAD~1"]);
     let other = repo.commit("other.txt", "other\n");
@@ -825,7 +837,10 @@ fn the_run_branch_push_skips_without_origin_and_refuses_the_default_branch_or_a_
     let repo = Repo::new();
     git(&repo.0, &["checkout", "--quiet", "-b", "run/push"]);
     let head = repo.commit("work.txt", "one\n");
-    assert!(!push_run_branch(&repo.0, "run/push", &head).unwrap());
+    assert_eq!(
+        push_run_branch(&repo.0, "run/push", &head).unwrap(),
+        RunBranchPush::Current
+    );
 
     let (repo, remote, head) = run_branch_repo();
     // HEAD is not the head that the core checked.
@@ -878,4 +893,133 @@ fn a_run_branch_push_that_origin_refuses_moves_nothing() {
             .iter()
             .any(|line| line.starts_with("refs/heads/run/push ")),
     );
+}
+
+/// Origin's `run/push` after a person's change on the host, at the run's pushed head `head`,
+/// with `main` one commit ahead. `kind` names the change. The local objects of the new tip are
+/// pruned, so the core fetches them.
+fn update_origin(repo: &Repo, kind: &str) -> String {
+    let on = |args: &[&str]| git(&repo.0, args);
+    on(&["checkout", "--quiet", "main"]);
+    repo.commit("main.txt", "main\n");
+    on(&["push", "--quiet", "origin", "main"]);
+    on(&["checkout", "--quiet", "--detach", "run/push"]);
+    match kind {
+        "update merge" | "hand-edited merge" => {
+            on(&["merge", "--quiet", "--no-edit", "--no-ff", "main"]);
+            if kind == "hand-edited merge" {
+                repo.commit("edit.txt", "edit\n");
+                on(&["reset", "--quiet", "--soft", "HEAD~1"]);
+                on(&["commit", "--quiet", "--amend", "--no-edit"]);
+            }
+        }
+        "merge of another branch" => {
+            on(&["checkout", "--quiet", "-b", "side", "main~1"]);
+            repo.commit("side.txt", "side\n");
+            on(&["checkout", "--quiet", "--detach", "run/push"]);
+            on(&["merge", "--quiet", "--no-edit", "--no-ff", "side"]);
+            on(&["branch", "--quiet", "-D", "side"]);
+        }
+        "rewritten" => {
+            on(&["checkout", "--quiet", "--detach", "main"]);
+            on(&["cherry-pick", "run/push"]);
+        }
+        other => panic!("unknown kind {other}"),
+    }
+    let tip = on(&["rev-parse", "HEAD"]);
+    on(&[
+        "push",
+        "--quiet",
+        "--force",
+        "origin",
+        "HEAD:refs/heads/run/push",
+    ]);
+    on(&["checkout", "--quiet", "run/push"]);
+    on(&["reflog", "expire", "--expire=now", "--all"]);
+    on(&["gc", "--quiet", "--prune=now"]);
+    tip
+}
+
+#[test]
+fn an_update_merge_on_origin_defers_the_push_and_other_changes_keep_a_refusal() {
+    for (kind, deferred) in [
+        ("update merge", true),
+        ("hand-edited merge", false),
+        ("merge of another branch", false),
+        ("rewritten", false),
+    ] {
+        let (repo, remote, head) = run_branch_repo();
+        assert_eq!(
+            push_run_branch(&repo.0, "run/push", &head).unwrap(),
+            RunBranchPush::Pushed,
+            "{kind}"
+        );
+        let tip = update_origin(&repo, kind);
+        let next = repo.commit("work.txt", "two\n");
+        let pushed = push_run_branch(&repo.0, "run/push", &next);
+        if deferred {
+            assert_eq!(pushed.unwrap(), RunBranchPush::UpdateMerge, "{kind}");
+        } else {
+            let error = pushed.unwrap_err();
+            if kind == "rewritten" {
+                assert!(
+                    error.message.contains("Update with rebase"),
+                    "{kind}: {error}"
+                );
+            }
+        }
+        assert_eq!(
+            git(&remote, &["rev-parse", "refs/heads/run/push"]),
+            tip,
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn close_merges_the_certified_commit_with_an_update_merge_and_never_a_conflict() {
+    for (name, conflict) in [("clean", false), ("conflict", true)] {
+        let (repo, remote, head) = run_branch_repo();
+        push_run_branch(&repo.0, "run/push", &head).unwrap();
+        let tip = update_origin(&repo, "update merge");
+        // The certified commit: a conflict adds the file that the default branch added.
+        let certified = if conflict {
+            repo.commit("main.txt", "run\n")
+        } else {
+            repo.commit("work.txt", "two\n")
+        };
+        append_local(
+            &repo.0,
+            TICKET,
+            statement(&repo.0, "build"),
+            &Signer::Unsigned,
+        )
+        .unwrap();
+        let report = close_run(&CloseRun {
+            repo: &repo.0,
+            ticket: TICKET,
+            branch: Some("run/push"),
+            signals: &[],
+            signer: &Signer::Unsigned,
+            namespace: adlc_evidence::Namespace::Adlc,
+        });
+        let origin = git(&remote, &["rev-parse", "refs/heads/run/push"]);
+        if conflict {
+            assert!(!report.pushed, "{name}: {report:?}");
+            assert_eq!(origin, tip, "{name}");
+            continue;
+        }
+        assert!(report.pushed, "{name}: {report:?}");
+        assert_eq!(
+            git(&remote, &["rev-parse", "refs/heads/run/push^1"]),
+            certified,
+            "{name}"
+        );
+        assert_eq!(
+            git(&remote, &["rev-parse", "refs/heads/run/push^2"]),
+            tip,
+            "{name}"
+        );
+        assert_eq!(git(&repo.0, &["rev-parse", "HEAD"]), certified, "{name}");
+    }
 }
