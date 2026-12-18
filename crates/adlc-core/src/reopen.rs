@@ -892,6 +892,10 @@ fn finish(
     ] {
         event[key] = value;
     }
+    // The run stats count the adopted commits of each round (contract §7.2, "Run stats").
+    if let Some(adopted) = round["adopted"].as_array().filter(|list| !list.is_empty()) {
+        event["adopted"] = json!(adopted.len());
+    }
     state::append_log(&dir, &event).map_err(|_| {
         Refusal::new(
             "state-io",

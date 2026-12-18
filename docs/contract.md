@@ -6181,7 +6181,7 @@ has no `stats` gets no block.
 |---|---|---|---|---|---|---|
 | P1 Plan | 7m 17s | 5s | <1s | team/frontier | 2.6M / 12.5k | $1.51 |
 
-The table covers the steps up to the finish of the run. …
+The phase table covers the steps up to the first finish of the run. …
 </details>
 ```
 
@@ -6195,7 +6195,16 @@ The table covers the steps up to the finish of the run. …
 - `≥` before a value marks a partial value: a part of it is unknown, so the real value is at least this much. `–` marks
   a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
   phase with no entry shows `–`.
-- The note under the table says that the pull-request step and later fix rounds are not in it.
+- Under the table and the settings line, the block shows the other parts of the section, each only when the section
+  holds it:
+  - `existingWork`: the line "Run for existing work: N commits, intent from `<source>`.";
+  - `scope`: the line "Changed files: N, outside the planned scope: N.";
+  - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
+    `Dismissed`, `Not fixed` and `Follow-ups`;
+  - `feedbackRounds`: a table with one row for each round, with its source, its item counts by kind, its adopted
+    commits and the sums of its steps' wall, owner wait and core times.
+- The note at the end says that the phase table covers the steps up to the first finish, without the pull-request
+  step, and that each later feedback round has its own row.
 - A block is a closed `<details>` block, so the description check does not count it against a length rule.
 
 #### `pull-request`: the title and commit subjects
@@ -6633,7 +6642,7 @@ After the person types `reopen`, the core:
 4. Clears the tries, setup refusals and waits of the queued steps. Each passed `review` and `second-opinion` gets one
    reopened round, so the new diff gets its own review once (§6, "Review: fixes").
 5. Logs a `feedback-round` event with `source` (`terminal`, `chat` or `remote`), the item ids, the queued steps and
-   the statement commit. A remote round's event also has `decision`. A chat page round's event also has `session`,
+   the statement commit. When the round adopts commits, the event also has `adopted`, their count. A remote round's event also has `decision`. A chat page round's event also has `session`,
    the clicking chat, and `kind: reopen`. A relayed round's event also has `session`, the relaying chat,
    `relay: agent-relayed` and the scrubbed `words`.
 
@@ -11723,7 +11732,15 @@ each step on one line.
     {"step":"plan","phase":1,"startedAt":1797352639529,"wallMs":377139,"coreMs":24441,"refusals":{"plan-rules":1},"usage":[{"role":"planner","model":"team/frontier","costUsd":1.51,"tokens":{"input":48,"output":7733,"reasoning":4796,"cacheRead":2486398,"cacheWrite":152879}}]}
   ],
   "reapprovals": [{"cause": "trust-root-change", "paths": ["docs/a.md"]}],
-  "slowSettings": [{"key": "planReview.diagram", "level": "most"}]
+  "slowSettings": [{"key": "planReview.diagram", "level": "most"}],
+  "existingWork": {"commits": 3, "intent": "pull-request", "owner": "pr-approvers"},
+  "scope": {"changed": 5, "unplanned": 1, "unplannedPaths": ["Cargo.toml"]},
+  "findings": [
+    {"step":"review","rounds":2,"revertedFixes":1,"reviewers":[{"id":"correctness","raised":2,"confirmed":1,"dismissed":1,"disputed":1}]}
+  ],
+  "feedbackRounds": [
+    {"round":1,"source":"chat","items":{"finding":1,"review-comment":1},"adopted":1,"steps":[{"step":"build","phase":4,"startedAt":1797353639529,"wallMs":4900,"coreMs":53,"refusals":{"test-failed":1}}]}
+  ]
 }
 ```
 
@@ -11733,6 +11750,14 @@ each step on one line.
 | `usageStatus` | It is `recorded` |
 | `reapprovals` | It is empty |
 | `slowSettings` | No setting that can add time is on for the run |
+| `existingWork` | The run is not a run for existing work |
+| `scope` | No file changed, or the core cannot read the run base or the ticket |
+| `unplanned` and `unplannedPaths` of `scope` | Every changed file is planned |
+| `findings` | The run has no saved state of `review` or `second-opinion` |
+| `revertedFixes` of a `findings` entry | The core reverted no fix |
+| A count of a reviewer in `findings` | It is 0 |
+| `feedbackRounds` | The run took no feedback round |
+| `adopted` of a feedback round | The round adopted no commit |
 | `ownerWaitMs` of a step | It is 0 |
 | `refusals` of a step | It is empty |
 | `rounds` of a step | The step has one round. The step then has `startedAt` |
@@ -11747,9 +11772,9 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
 [record_stats.rs](../crates/adlc-core/tests/it/record_stats.rs) and the `-slim` vectors of
 [run-stats-block.jsonl](../conformance/vectors/run-state/run-stats-block.jsonl) pin this.
 
-- The section covers the steps from the start of the run to the moment of the finish. A step that is open at the finish
-  runs to that moment. The `pull-request` step and the rounds of a later feedback round are not in it. Only steps of P1
-  to P5 are listed, in the order of their first round.
+- `steps` covers the steps from the start of the run to the moment of the first finish. A step that is open at the finish
+  runs to that moment. The `pull-request` step and the steps of a later feedback round are not in it. Only steps of P1
+  to P5 are listed, in the order of their first round. `steps` reads the log up to its first `feedback-round` line.
 - Each step has `step`, its `phase`, `wallMs`, `coreMs` and `usage`, and the fields of the table when they are not
   their default.
   - `wallMs` is the sum of the step's rounds. A round starts at the first accepted packet that names the step. It ends
@@ -11788,12 +11813,39 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   artifacts"), each when its level is not `off`. Before it takes the section, the finishing `done` logs one
   `slow-settings` line with the levels of the run. The section reads the last such line. The description block names
   them under the table, with the meter of each level.
+- `existingWork` marks a run for existing work (§7.2, "Existing work"). Teams also call it a retroactive move. It
+  holds `commits`, the ticket's `existingWork.commitCount`, `intent`, the intent source, and `owner`, the owner kind.
+  A field that run state does not hold yet is left out.
+- `scope` compares the changed files with the planned scope at the first finish. `changed` counts the files that
+  changed from the run base to `HEAD`. A file is unplanned when it is outside the ticket's `scope` and outside the run's
+  own folder, by the rule of the run report (§6, "`pull-request`: artifacts"). `unplanned` counts them, and
+  `unplannedPaths` lists at most 20 of them, in the order of the change.
+- `findings` has one entry for `review` and then one for `second-opinion`, from the core's saved state of each step.
+  An entry has `step`, `rounds`, the reviewer rounds of the step, `revertedFixes`, the fixes that the core reverted
+  (§6, "Review: a fix that fails its checks"), and `reviewers`, in id order. Each reviewer has `id` and these counts:
+  - `raised`: the findings that the reviewer reported, in every round;
+  - `confirmed` and `dismissed`: the verifier's verdicts on them, with the copies for merged findings
+    (§6, "Review: duplicate findings");
+  - `notFixed`, `disputed` and `followUps`: the findings in each group of "Review: findings the run does not fix". A
+    merged finding counts for each of its reviewers.
+- `feedbackRounds` has one entry for each `feedback-round` line of the log, in order (§6, "`pull-request`: a feedback
+  round"). An entry has `round`, `source`, `items`, `adopted` and `steps`:
+  - `items` counts the picked items by kind. An id such as `R3` or `S1` is a `finding`. Any other id is its kind and a
+    number, such as `review-comment-61`. Another id counts as `unknown`;
+  - `adopted` is the count of commits that the round adopted, from the log line, at most 50;
+  - `steps` lists the round's steps of P1 to P5, from the log lines after the round's line up to the next round's line.
+    Each step has the fields of a step of `steps` without `usage`. The usage of a round is not split from the run's
+    usage.
+- The [run stats vectors](../conformance/vectors/run-state/run-stats.jsonl) pin `existingWork`, `findings` and
+  `feedbackRounds`. `feedback_round_reopens_a_certified_run_and_passes_gate` in
+  [run_passes_gate.rs](../crates/adlc-core/tests/it/run_passes_gate.rs) pins a round's entry and the kept first section.
 
 How the core takes the section:
 
 - The core takes `stats` once, in the `done` that finishes the run, before it writes the record. After a feedback round
-  finishes the run again, the record keeps the first section: it covers the steps up to the first finish. When the core
-  takes a record commit back (see "When the core writes the record"), the next finish takes the section again.
+  finishes the run again, the record keeps the first section: it covers the steps up to the first finish. Only
+  `feedbackRounds` changes: each finish reads it again from the log. When the core takes a record commit back (see
+  "When the core writes the record"), the next finish takes the section again.
 - A stop does not take `stats`. A stopped run that finished earlier keeps its section.
 - An eval run writes no record, so it has no section. A run with no step of P1 to P5 in its log has no section.
 - The section is part of the record's bytes, so `decisionRecord.sha256` covers it, and so does the certificate's

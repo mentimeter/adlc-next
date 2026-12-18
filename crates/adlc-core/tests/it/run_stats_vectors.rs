@@ -36,8 +36,13 @@ fn run_stats_vectors_pass() {
             let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
             fs::write(dir.join("spend.jsonl"), text).unwrap();
         }
+        for (step, review) in case.value["reviewStates"].as_object().into_iter().flatten() {
+            fs::write(dir.join(format!("{step}.json")), review.to_string()).unwrap();
+        }
+        let mut st = state();
+        st.existing_work = case.value.get("existingWork").cloned();
         let log = case.value["log"].as_array().unwrap();
-        let got = run_stats::build(&dir, log, &state(), case.value["now"].as_u64().unwrap());
+        let got = run_stats::build(&dir, log, &st, case.value["now"].as_u64().unwrap());
         // An empty `expect` stands for a run with no step of P1 to P5.
         let want = Some(case.value["expect"].clone()).filter(|want| want != &json!({}));
         assert_eq!(got, want, "{}", case.at());

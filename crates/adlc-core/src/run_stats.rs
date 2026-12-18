@@ -13,6 +13,8 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod parts;
+
 /// The title of the folded block in the description.
 pub(crate) const BLOCK_TITLE: &str = "ADLC run stats";
 /// The most paths that one repeat approval lists.
@@ -203,19 +205,8 @@ fn usage_status(usage: &Value) -> &'static str {
     }
 }
 
-/// One step of the section, with its defaults left out. `usage` is the run's usage summary, as
-/// `status` gives it.
-fn step_json(
-    stats: &StepStats,
-    phase: u8,
-    usage: &Value,
-    core: Option<&BTreeMap<CallKey, Totals>>,
-) -> Value {
-    let calls: Vec<_> = core
-        .into_iter()
-        .flatten()
-        .filter(|((step, _, _), _)| *step == stats.step)
-        .collect();
+/// The timing of one step, with its defaults left out.
+fn step_timing(stats: &StepStats, phase: u8) -> Map<String, Value> {
     let mut step = Map::new();
     step.insert("step".into(), json!(stats.step));
     step.insert("phase".into(), json!(phase));
@@ -240,6 +231,23 @@ fn step_json(
                 .collect(),
         );
     }
+    step
+}
+
+/// One step of the section, with its defaults left out. `usage` is the run's usage summary, as
+/// `status` gives it.
+fn step_json(
+    stats: &StepStats,
+    phase: u8,
+    usage: &Value,
+    core: Option<&BTreeMap<CallKey, Totals>>,
+) -> Value {
+    let calls: Vec<_> = core
+        .into_iter()
+        .flatten()
+        .filter(|((step, _, _), _)| *step == stats.step)
+        .collect();
+    let mut step = step_timing(stats, phase);
     step.insert(
         "usage".into(),
         if usage.is_null() {
@@ -251,23 +259,47 @@ fn step_json(
     Value::Object(step)
 }
 
-/// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
-/// no step of P1 to P5.
-pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<Value> {
-    let usage = crate::run_usage::summary(dir, entries, st, now);
-    let core = adlc_models::spend::by_call(&dir.join("spend.jsonl")).ok();
-    let steps: Vec<Value> = timing::step_stats(entries, now)
-        .iter()
+/// The steps of P1 to P5 in `entries`, each with its phase.
+fn phase_steps(entries: &[Value], now: u64) -> Vec<(StepStats, u8)> {
+    timing::step_stats(entries, now)
+        .into_iter()
         .filter_map(|stats| {
             let phase = adlc_signals::steps::phase(&stats.step).filter(|p| *p <= LAST_PHASE)?;
-            Some(step_json(stats, phase, &usage, core.as_ref()))
+            Some((stats, phase))
         })
+        .collect()
+}
+
+/// The feedback rounds of the log, each with the timing of its steps of P1 to P5. A round that
+/// is open at `now` runs to `now`.
+fn feedback_rounds(entries: &[Value], now: u64) -> Vec<Value> {
+    parts::feedback_rounds(entries, |lines| {
+        phase_steps(lines, now)
+            .iter()
+            .map(|(stats, phase)| Value::Object(step_timing(stats, *phase)))
+            .collect()
+    })
+}
+
+/// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
+/// no step of P1 to P5 before its first feedback round. `steps` covers the log up to the first
+/// feedback round, and `feedbackRounds` each round after it.
+pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<Value> {
+    let first = parts::round_starts(entries)
+        .first()
+        .copied()
+        .unwrap_or(entries.len());
+    let usage = crate::run_usage::summary(dir, &entries[..first], st, now);
+    let core = adlc_models::spend::by_call(&dir.join("spend.jsonl")).ok();
+    let steps: Vec<Value> = phase_steps(&entries[..first], now)
+        .iter()
+        .map(|(stats, phase)| step_json(stats, *phase, &usage, core.as_ref()))
         .collect();
     if steps.is_empty() {
         return None;
     }
-    // The section leaves out `coveredUntil: "finish"`, `usageStatus: "recorded"` and empty
-    // `reapprovals`.
+    // The section leaves out `coveredUntil: "finish"`, `usageStatus: "recorded"` and each part
+    // that is empty.
     let mut section = Map::new();
     let status = usage_status(&usage);
     if status != "recorded" {
@@ -281,6 +313,17 @@ pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<V
     let slow = slow_settings(entries);
     if !slow.is_empty() {
         section.insert("slowSettings".into(), json!(slow));
+    }
+    if let Some(work) = parts::existing_work(st) {
+        section.insert("existingWork".into(), work);
+    }
+    let findings = parts::findings(dir);
+    if !findings.is_empty() {
+        section.insert("findings".into(), json!(findings));
+    }
+    let rounds = feedback_rounds(entries, now);
+    if !rounds.is_empty() {
+        section.insert("feedbackRounds".into(), json!(rounds));
     }
     Some(Value::Object(section))
 }
@@ -340,13 +383,12 @@ pub(crate) fn log_slow_settings(repo: &crate::git::Repo, st: &RunState, dir: &Pa
     );
 }
 
-/// Takes the section into `st`, for the record. The core takes it once. After a feedback round
-/// finishes the run again, the first section stays: it covers the steps up to the first finish.
-/// A record that the core took back is not committed, so a later finish takes the section again.
-pub(crate) fn refresh(st: &mut RunState, dir: &Path) {
-    if st.stats.is_some() && st.decision_record.is_some() {
-        return;
-    }
+/// Takes the section into `st`, for the record. The core takes it once, when the run first
+/// finishes, with the planned scope of the checkout at `top`. After a feedback round finishes
+/// the run again, the first section stays: it covers the steps up to the first finish. Only
+/// its `feedbackRounds` follow the log. A record that the core took back is not committed, so
+/// a later finish takes the section again.
+pub(crate) fn refresh(st: &mut RunState, dir: &Path, top: &Path) {
     let Ok(log) = std::fs::read_to_string(dir.join("log.jsonl")) else {
         return;
     };
@@ -354,7 +396,25 @@ pub(crate) fn refresh(st: &mut RunState, dir: &Path) {
         .lines()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect();
-    st.stats = build(dir, &entries, st, crate::engine::now_millis());
+    let now = crate::engine::now_millis();
+    if st.decision_record.is_some()
+        && let Some(Value::Object(section)) = st.stats.as_mut()
+    {
+        let rounds = feedback_rounds(&entries, now);
+        if rounds.is_empty() {
+            section.remove("feedbackRounds");
+        } else {
+            section.insert("feedbackRounds".into(), json!(rounds));
+        }
+        return;
+    }
+    let scope = parts::read_scope(top, dir, st);
+    st.stats = build(dir, &entries, st, now);
+    if let Some(Value::Object(section)) = st.stats.as_mut()
+        && let Some(scope) = scope
+    {
+        section.insert("scope".into(), scope);
+    }
 }
 
 /// A time as `1h 02m`, `6m 17s`, `5s` or `<1s`.
@@ -537,9 +597,95 @@ pub fn block(stats: &Value) -> String {
             slow.join(", ")
         ));
     }
+    text.push_str(&parts_text(stats));
     text.push_str(
-        "\nThe table covers the steps up to the finish of the run. The `pull-request` step and later fix rounds are not in it. Wall time includes the owner wait and the core time. In counts input and cache tokens. Out counts output and reasoning tokens. `≥` marks a partial value and `–` an unknown one.\n\n</details>\n",
+        "\nThe phase table covers the steps up to the first finish of the run. The `pull-request` step is not in it, and each later feedback round has its own row. Wall time includes the owner wait and the core time. In counts input and cache tokens. Out counts output and reasoning tokens. `≥` marks a partial value and `–` an unknown one.\n\n</details>\n",
     );
+    text
+}
+
+/// A count of a stats part, or 0 when it is left out.
+fn n(value: &Value, key: &str) -> u64 {
+    value[key].as_u64().unwrap_or(0)
+}
+
+/// The lines of the block for the parts beside `steps`: the run for existing work, the planned
+/// scope, the review findings and the feedback rounds. Empty when the section has none.
+fn parts_text(stats: &Value) -> String {
+    let mut text = String::new();
+    let work = &stats["existingWork"];
+    if work.is_object() {
+        let mut line = "\nRun for existing work".to_owned();
+        if let Some(commits) = work["commits"].as_u64() {
+            line.push_str(&format!(": {commits} commits"));
+        }
+        if let Some(intent) = work["intent"].as_str() {
+            line.push_str(&format!(", intent from `{}`", plain(&one_line(intent, 40))));
+        }
+        text.push_str(&format!("{line}.\n"));
+    }
+    let scope = &stats["scope"];
+    if scope.is_object() {
+        text.push_str(&format!(
+            "\nChanged files: {}, outside the planned scope: {}.\n",
+            n(scope, "changed"),
+            n(scope, "unplanned")
+        ));
+    }
+    let findings = stats["findings"].as_array().into_iter().flatten();
+    let mut rows = String::new();
+    for step in findings {
+        let name = plain(&one_line(step["step"].as_str().unwrap_or_default(), 40));
+        for reviewer in step["reviewers"].as_array().into_iter().flatten() {
+            let id = plain(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
+            let cells = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
+                .map(|key| n(reviewer, key).to_string())
+                .join(" | ");
+            rows.push_str(&format!("| {name} | {id} | {cells} |\n"));
+        }
+    }
+    if !rows.is_empty() {
+        text.push_str("\n| Review step | Reviewer | Raised | Confirmed | Dismissed | Not fixed | Follow-ups |\n|---|---|---|---|---|---|---|\n");
+        text.push_str(&rows);
+    }
+    let rounds = stats["feedbackRounds"].as_array().into_iter().flatten();
+    let mut rows = String::new();
+    for round in rounds {
+        let mut wall = Sum::default();
+        let mut owner = Sum::default();
+        let mut core = Sum::default();
+        for step in round["steps"].as_array().into_iter().flatten() {
+            wall.add(step["wallMs"].as_u64());
+            owner.add(read::owner_wait(step));
+            core.add(step["coreMs"].as_u64());
+        }
+        let items: Vec<String> = round["items"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(kind, count)| {
+                format!(
+                    "{} {}",
+                    count.as_u64().unwrap_or(0),
+                    plain(&one_line(kind, 40))
+                )
+            })
+            .collect();
+        let source = plain(&one_line(round["source"].as_str().unwrap_or("–"), 40));
+        rows.push_str(&format!(
+            "| {} | {source} | {} | {} | {} | {} | {} |\n",
+            n(round, "round"),
+            items.join(", "),
+            n(round, "adopted"),
+            wall.show(duration),
+            owner.show(duration),
+            core.show(duration)
+        ));
+    }
+    if !rows.is_empty() {
+        text.push_str("\n| Feedback round | Source | Items | Adopted commits | Wall | Owner wait | Core |\n|---|---|---|---|---|---|---|\n");
+        text.push_str(&rows);
+    }
     text
 }
 
