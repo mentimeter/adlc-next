@@ -166,14 +166,6 @@ pub(crate) mod read {
             .as_array()
             .map_or(1, |rounds| rounds.len() as u64)
     }
-
-    /// The usage status of a section. A slim section leaves out `recorded`.
-    pub(crate) fn usage_status(stats: &Value) -> &str {
-        match stats.get("usageStatus") {
-            None => "recorded",
-            Some(value) => value.as_str().unwrap_or("unreadable"),
-        }
-    }
 }
 
 /// The repeat plan approvals that the log records, each with its cause and paths.
@@ -626,106 +618,47 @@ impl Sum {
     }
 }
 
-/// One row of the table: the sums of the steps of one phase.
+/// One row of the table: the time sums of the steps of one phase.
 #[derive(Default)]
 struct Row {
     wall: Sum,
     owner: Sum,
     core: Sum,
-    input: Sum,
-    output: Sum,
-    cost: f64,
-    cost_partial: bool,
-    has_usage: bool,
-    models: BTreeSet<String>,
-    unnamed: bool,
 }
 
 impl Row {
-    fn add(&mut self, step: &Value, status: &str) {
+    fn add(&mut self, step: &Value) {
         self.wall.add(step["wallMs"].as_u64());
         self.owner.add(read::owner_wait(step));
         self.core.add(step["coreMs"].as_u64());
-        // Without the harness usage, or with an unreadable file, the sums are partial.
-        if status != "recorded" {
-            self.input.partial = true;
-            self.output.partial = true;
-            self.cost_partial = true;
-        }
-        let Some(entries) = step["usage"].as_array() else {
-            return;
-        };
-        for entry in entries {
-            self.has_usage = true;
-            let token = |kind: &&str| entry["tokens"][*kind].as_u64().unwrap_or(0);
-            let complete = read::tokens_complete(entry);
-            let sums: [(&mut Sum, &[&str]); 2] = [
-                (&mut self.input, &["input", "cacheRead", "cacheWrite"]),
-                (&mut self.output, &["output", "reasoning"]),
-            ];
-            for (sum, kinds) in sums {
-                sum.value = sum.value.saturating_add(kinds.iter().map(token).sum());
-                sum.partial |= !complete;
-            }
-            let (cost, cost_complete) = read::cost(entry);
-            self.cost += cost;
-            self.cost_partial |= !cost_complete;
-            match read::alias(entry) {
-                Some(alias) => {
-                    self.models.insert(alias.to_owned());
-                }
-                None => self.unnamed = true,
-            }
-        }
     }
 
-    fn cells(&self) -> [String; 6] {
-        let time = [
+    fn cells(&self) -> [String; 3] {
+        [
             self.wall.show(duration),
             self.owner.show(duration),
             self.core.show(duration),
-        ];
-        let [wall, owner, core] = time;
-        if !self.has_usage {
-            let dash = || "–".to_owned();
-            return [wall, owner, core, dash(), dash(), dash()];
-        }
-        let mut models: Vec<String> = self
-            .models
-            .iter()
-            .map(|alias| plain(&one_line(alias, 60)))
-            .collect();
-        if self.unnamed {
-            models.push("other".into());
-        }
-        let mark = if self.cost_partial { "≥ " } else { "" };
-        [
-            wall,
-            owner,
-            core,
-            models.join(", "),
-            format!("{} / {}", self.input.show(count), self.output.show(count)),
-            format!("{mark}${:.2}", self.cost),
         ]
     }
 }
 
-/// The folded block for the description: one row per phase, no total, partial values marked.
-/// Empty when the record has no section. `stats` is the record's `stats` value.
+/// The folded block for the description: the times of each phase, no total, partial values
+/// marked. Empty when the record has no section. `stats` is the record's `stats` value. The
+/// record keeps the models, tokens, cost and other parts; the block shows only what a reader of
+/// the pull request needs.
 pub fn block(stats: &Value) -> String {
-    let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
     for step in stats["steps"].as_array().into_iter().flatten() {
         let Some(phase) = step["phase"].as_u64() else {
             continue;
         };
-        rows.entry(phase).or_default().add(step, status);
+        rows.entry(phase).or_default().add(step);
     }
     if rows.is_empty() {
         return String::new();
     }
     let mut text = format!(
-        "<details><summary>{BLOCK_TITLE}</summary>\n\n| Phase | Wall | Owner wait | Core | Models | Tokens in / out | Cost |\n|---|---|---|---|---|---|---|\n"
+        "<details><summary>{BLOCK_TITLE}</summary>\n\n| Phase | Wall | Owner wait | Core |\n|---|---|---|---|\n"
     );
     for (phase, row) in &rows {
         let label = u8::try_from(*phase)
@@ -735,10 +668,8 @@ pub fn block(stats: &Value) -> String {
                 || format!("P{phase}"),
                 |(number, name)| format!("P{number} {name}"),
             );
-        let [wall, owner, core, models, tokens, cost] = row.cells();
-        text.push_str(&format!(
-            "| {label} | {wall} | {owner} | {core} | {models} | {tokens} | {cost} |\n"
-        ));
+        let [wall, owner, core] = row.cells();
+        text.push_str(&format!("| {label} | {wall} | {owner} | {core} |\n"));
     }
     let slow: Vec<String> = stats["slowSettings"]
         .as_array()
@@ -759,10 +690,8 @@ pub fn block(stats: &Value) -> String {
             slow.join(", ")
         ));
     }
-    text.push_str(&parts_text(stats));
-    text.push_str(
-        "\nThe phase table covers the steps up to the first finish of the run. The `pull-request` step is not in it, and each later feedback round has its own row. Wall time includes the owner wait and the core time. In counts input and cache tokens. Out counts output and reasoning tokens. `≥` marks a partial value and `–` an unknown one.\n\n</details>\n",
-    );
+    text.push_str(&rounds_text(stats));
+    text.push_str("\n</details>\n");
     text
 }
 
@@ -771,82 +700,9 @@ fn n(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
 
-/// The lines of the block for the parts beside `steps`: the core builds, the retroactive run,
-/// the planned scope, the review findings and the feedback rounds. Empty when the section has none.
-fn parts_text(stats: &Value) -> String {
+/// The table of the feedback rounds, one row for each round. Empty when the section has none.
+fn rounds_text(stats: &Value) -> String {
     let mut text = String::new();
-    let cores: Vec<String> = stats["cores"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|core| {
-            let mut line = format!(
-                "`{}`",
-                plain(&one_line(core["build"].as_str().unwrap_or("unknown"), 80))
-            );
-            if let Some(step) = core["step"].as_str() {
-                line.push_str(&format!(" from `{}`", plain(&one_line(step, 40))));
-            }
-            if let Some(round) = core["round"].as_u64() {
-                line.push_str(&format!(" in feedback round {round}"));
-            }
-            let after = &core["after"];
-            if after["stopped"] == true {
-                line.push_str(" after a stop");
-            } else if let Some(code) = after["refusal"].as_str() {
-                line.push_str(&format!(
-                    " after the refusal `{}`",
-                    plain(&one_line(code, 40))
-                ));
-                if let Some(cause) = after["cause"].as_str() {
-                    line.push_str(&format!(" (`{}`)", plain(&one_line(cause, 40))));
-                }
-            }
-            line
-        })
-        .collect();
-    if !cores.is_empty() {
-        let label = if cores.len() == 1 { "build" } else { "builds" };
-        text.push_str(&format!(
-            "\nadlc-next {label}: {}.\n",
-            cores.join(", then ")
-        ));
-    }
-    let work = &stats["retroactive"];
-    if work.is_object() {
-        let mut line = "\nRetroactive run".to_owned();
-        if let Some(commits) = work["commits"].as_u64() {
-            line.push_str(&format!(": {commits} commits"));
-        }
-        if let Some(intent) = work["intent"].as_str() {
-            line.push_str(&format!(", intent from `{}`", plain(&one_line(intent, 40))));
-        }
-        text.push_str(&format!("{line}.\n"));
-    }
-    let scope = &stats["scope"];
-    if scope.is_object() {
-        text.push_str(&format!(
-            "\nChanged files: {}, outside the planned scope: {}.\n",
-            n(scope, "changed"),
-            n(scope, "unplanned")
-        ));
-    }
-    let findings = stats["findings"].as_array().into_iter().flatten();
-    let mut rows = String::new();
-    for step in findings {
-        let name = plain(&one_line(step["step"].as_str().unwrap_or_default(), 40));
-        for reviewer in step["reviewers"].as_array().into_iter().flatten() {
-            let id = plain(&one_line(reviewer["id"].as_str().unwrap_or_default(), 40));
-            let cells = ["raised", "confirmed", "dismissed", "notFixed", "followUps"]
-                .map(|key| n(reviewer, key).to_string())
-                .join(" | ");
-            rows.push_str(&format!("| {name} | {id} | {cells} |\n"));
-        }
-    }
-    if !rows.is_empty() {
-        text.push_str("\n| Review step | Reviewer | Raised | Confirmed | Dismissed | Not fixed | Follow-ups |\n|---|---|---|---|---|---|---|\n");
-        text.push_str(&rows);
-    }
     let rounds = stats["feedbackRounds"].as_array().into_iter().flatten();
     let mut rows = String::new();
     for round in rounds {
@@ -871,15 +727,8 @@ fn parts_text(stats: &Value) -> String {
             })
             .collect();
         let source = plain(&one_line(round["source"].as_str().unwrap_or("–"), 40));
-        let cost = match round.get("costUsd") {
-            None => "–".to_owned(),
-            Some(_) => match read::cost(round) {
-                (value, true) => format!("${value:.2}"),
-                (value, false) => format!("≥ ${value:.2}"),
-            },
-        };
         rows.push_str(&format!(
-            "| {} | {source} | {} | {} | {} | {} | {} | {cost} |\n",
+            "| {} | {source} | {} | {} | {} | {} | {} |\n",
             n(round, "round"),
             items.join(", "),
             n(round, "adopted"),
@@ -889,7 +738,7 @@ fn parts_text(stats: &Value) -> String {
         ));
     }
     if !rows.is_empty() {
-        text.push_str("\n| Feedback round | Source | Items | Adopted commits | Wall | Owner wait | Core | Cost |\n|---|---|---|---|---|---|---|---|\n");
+        text.push_str("\n| Feedback round | Source | Items | Adopted commits | Wall | Owner wait | Core |\n|---|---|---|---|---|---|---|\n");
         text.push_str(&rows);
     }
     text

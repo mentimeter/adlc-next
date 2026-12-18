@@ -1099,7 +1099,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## ADLC: disputed\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n{}\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## ADLC: disputed\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n<sub>To act on a follow-up, ask your agent to \"fix R2\".</sub>\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n<sub>To act on a follow-up, ask your agent to \"fix R1\".</sub>\n\n{}\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
             block.trim_end()
         )

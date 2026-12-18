@@ -6180,7 +6180,7 @@ line:
 
 - **R1** (🟡 low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
-<small>To act on a follow-up, ask your agent to "fix R1".</small>
+<sub>To act on a follow-up, ask your agent to "fix R1".</sub>
 ```
 
 - The severity has its label from "Review: findings the run does not fix".
@@ -6193,7 +6193,7 @@ line:
   `Reason:` and the check that the fix failed.
 - The text and the reason are a reviewer's. Each entry is one line of at most 300 characters. The core escapes Markdown
   and HTML in them, and writes a backtick as an apostrophe.
-- The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
+- The hint is exactly `<sub>To act on a follow-up, ask your agent to "fix <id>".</sub>`, with the first id of its section.
   The entries, not the hint, name every id.
 - Without a certified commit or a host, an entry has no link.
 
@@ -6250,37 +6250,23 @@ has no `stats` gets no block.
 ```markdown
 <details><summary>ADLC run stats</summary>
 
-| Phase | Wall | Owner wait | Core | Models | Tokens in / out | Cost |
-|---|---|---|---|---|---|---|
-| P1 Plan | 7m 17s | 5s | <1s | team/frontier | 2.6M / 12.5k | $1.51 |
+| Phase | Wall | Owner wait | Core |
+|---|---|---|---|
+| P1 Plan | 7m 17s | 5s | <1s |
 
-The phase table covers the steps up to the first finish of the run. …
 </details>
 ```
 
 - The table has one row for each phase of P1 to P5 that the section lists, in phase order, and no row for the total.
-  There is no total of the cost.
+  It covers the steps up to the first finish of the run, without the `pull-request` step.
 - A row sums the steps of its phase. The wall time includes the owner wait and the core time.
-- `In` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
-- `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
-- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
-  `2.7M`.
-- `≥` before a value marks a partial value: a part of it is unknown, so the real value is at least this much. `–` marks
-  a phase with no usage entry. With `usageStatus` other than `recorded`, every usage cell of a phase is partial, and a
-  phase with no entry shows `–`.
-- Under the table and the settings line, the block shows the other parts of the section, each only when the section
-  holds it:
-  - `cores`: the line "adlc-next build: `<build>`.", or with more than one build, each build with the step, the
-    feedback round and the refusal or stop that came before it;
-  - `retroactive`: the line "Retroactive run: N commits, intent from `<source>`.";
-  - `scope`: the line "Changed files: N, outside the planned scope: N.";
-  - `findings`: a table with one row for each reviewer of each step, with the columns `Raised`, `Confirmed`,
-    `Dismissed`, `Not fixed` and `Follow-ups`;
-  - `feedbackRounds`: a table with one row for each round, with its source, its item counts by kind, its adopted
-    commits, the sums of its steps' wall, owner wait and core times, and its cost. `≥` marks a partial cost and `–`
-    a round without `costUsd`.
-- The note at the end says that the phase table covers the steps up to the first finish, without the pull-request
-  step, and that each later feedback round has its own row.
+- A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`.
+- `≥` before a time marks a partial value: a part of it is unknown, so the real value is at least this much.
+- Under the table, the block shows the settings that can add time, when the section names any.
+- With `feedbackRounds`, the block then shows a table with one row for each round: its source, its item counts by kind,
+  its adopted commits, and the sums of its steps' wall, owner wait and core times.
+- The block shows no models, tokens, cost, core builds, retroactive mode, planned scope or review findings. The
+  record keeps them, and `adlc-next stats --records` shows them (§7.2, "Run stats from the records").
 - A block is a closed `<details>` block, so the description check does not count it against a length rule.
 
 #### `pull-request`: the title and commit subjects
