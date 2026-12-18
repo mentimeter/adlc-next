@@ -1066,7 +1066,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
         &json!({"schema": adlc_core::run_record::SCHEMA, "run": run, "decisions": [], "stats": stats}).to_string(),
     );
     let finding = |id: &str, severity: &str| json!({"id": id, "reviewer": "review", "severity": severity, "path": "src/lib.rs", "line": 3, "text": "Name the <limit>."});
-    let review = json!({
+    let mut review = json!({
         "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
         "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
         "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
@@ -1099,7 +1099,7 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         format!(
-            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## ADLC: disputed\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n{}\n\n<!-- /adlc-next:footer -->\n",
+            "{}\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) src/lib.rs:3: Name the &lt;limit&gt;. Verifier reason: Locked.\n\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix R2\".</small>\n\n## ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (🟡 low) src/lib.rs:3: Name the &lt;limit&gt;.\n\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n{}\n\n<!-- /adlc-next:footer -->\n",
             text.trim_end(),
             block.trim_end()
         )
@@ -1124,6 +1124,24 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
             .unwrap()
             .contains("`core-sections` (line 5)"),
         "{own}"
+    );
+
+    // A full finding can exceed the host's body limit. Refuse rather than clip it or
+    // overwrite the last valid description.
+    let saved_body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
+    review["unfixed"][0]["finding"]["text"] = json!("Long finding. ".repeat(6000));
+    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let oversized = done(text);
+    assert_eq!(
+        oversized["refusal"]["code"], "pull-request-description",
+        "{oversized}"
+    );
+    let message = oversized["refusal"]["message"].as_str().unwrap();
+    assert!(message.contains("`description-size`"), "{oversized}");
+    assert!(message.contains("footer alone"), "{oversized}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
+        saved_body
     );
 }
 

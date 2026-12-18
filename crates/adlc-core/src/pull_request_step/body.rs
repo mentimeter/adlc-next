@@ -508,6 +508,50 @@ fn core_lines(visible: &[&str]) -> Vec<bool> {
     lines
 }
 
+/// The entry IDs in the core's own folded group, not in other folded content.
+fn folded_core_ids(states: &[LineState]) -> Vec<&str> {
+    let mut pending = None;
+    let mut inside = false;
+    let mut entries = Vec::new();
+    for state in states {
+        if state.fence || state.fence_marker {
+            continue;
+        }
+        let visible = visible_line(state);
+        if let Some((_, title)) = heading(visible) {
+            pending = adlc_review::state::Group::ALL
+                .into_iter()
+                .find(|group| heading_key(title) == heading_key(super::follow_ups::title(*group)));
+            inside = false;
+            continue;
+        }
+        let text = state.text.trim();
+        if let Some(group) = pending {
+            if text.is_empty() {
+                continue;
+            }
+            let prefix = format!("<details><summary>{} (", super::follow_ups::title(group));
+            inside = state.hidden && text.starts_with(&prefix) && text.ends_with(")</summary>");
+            pending = None;
+            continue;
+        }
+        if inside {
+            // Core entries escape tags. Any other details tag ends recognition, so a nested
+            // or later hidden block cannot supply an ID.
+            if DETAILS.is_match(text) {
+                inside = false;
+            } else if state.hidden
+                && let Some((id, _)) = text
+                    .strip_prefix("- **")
+                    .and_then(|line| line.split_once("** ("))
+            {
+                entries.push(id);
+            }
+        }
+    }
+    entries
+}
+
 /// The problem when an agent's `text` holds a section or a block that only the core writes.
 pub(crate) fn core_sections_problem(text: &str) -> Option<Problem> {
     let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -733,13 +777,15 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         );
     }
 
+    let folded_ids = folded_core_ids(&states);
     let missing: Vec<&str> = rules
         .finding_ids
         .iter()
         .filter(|id| {
-            !everything
-                .iter()
-                .any(|line| names_an_id(line, std::slice::from_ref(id)))
+            !folded_ids.contains(&id.as_str())
+                && !everything
+                    .iter()
+                    .any(|line| names_an_id(line, std::slice::from_ref(id)))
         })
         .map(String::as_str)
         .collect();
@@ -748,7 +794,7 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
             "review-findings",
             None,
             format!(
-                "Each review finding that the run did not fix needs a visible line that names its id. The core writes these lines in its own sections when it saves the description: call done with `text` again, then run `gh pr edit` with the body file. Missing: {}.",
+                "Each review finding that the run did not fix needs a line that names its id, visible or in the core's folded group. The core writes these lines in its own sections when it saves the description: call done with `text` again, then run `gh pr edit` with the body file. Missing: {}.",
                 missing.join(", ")
             ),
         );
@@ -1180,6 +1226,48 @@ mod tests {
                 ),
                 with_ids(&["R1", "S1", "S2"]),
                 &[],
+                &[],
+            ),
+            (
+                "folded core entries name each ID even when the hint names only the first",
+                format!("{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high, 🟡 1 low)</summary>\n\n- **R1** (high) a:1: Text. Verifier reason: Done.\n- **S2** (low) b:2: Text.\n\n</details>\n\n<small>Fix R1.</small>\n", good()),
+                with_ids(&["R1", "S2"]),
+                &[],
+                &[],
+            ),
+            (
+                "another fold under a core heading does not name an ID",
+                format!("{}\n\n## ADLC follow-ups\n\n<details><summary>Other notes</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "a group summary under another heading does not name an ID",
+                with_section("<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>"),
+                with_ids(&["R1"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "a nested fold in a core group does not name an ID",
+                format!("{}\n\n## ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<details><summary>Other</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "comments fences and non-entry text in a core group do not name an ID",
+                format!("{}\n\n## ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n<!-- - **R1** -->\n\n```text\n- **R1** (low) a:1: Hidden.\n```\n\nR1 is mentioned.\n\n- **R2** (low) a:1: Other. See R1.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
+                &[],
+            ),
+            (
+                "a mismatched core group summary does not name an ID",
+                format!("{}\n\n## ADLC: disputed\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (low) a:1: Hidden.\n\n</details>\n", good()),
+                with_ids(&["R1"]),
+                &["review-findings"],
                 &[],
             ),
             (

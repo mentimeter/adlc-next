@@ -6114,6 +6114,7 @@ Before the check, the core removes a footer block that the text holds, so an age
 The core checks the text with its footer block added, so the check reads the whole body file. A text
 that holds a section of the core, or a folded block titled `ADLC run stats`, refuses `pull-request-description` with the
 rule `core-sections`. A body of more than 65536 bytes with the footer block added refuses with `description-size`.
+If the footer alone exceeds that limit, the refusal says so. The core does not shorten the findings to fit.
 
 This `done` adds no try and does not read the host. The agent then runs
 `gh pr create --head <branch> --title "…" --body-file <path>`, or `gh pr edit N --body-file <path>` for an open pull
@@ -6144,7 +6145,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `unclosed-details` | A `<details>` block never closes. |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
-| `review-findings` | The run has a review finding that it did not fix, and no visible line names its id as a whole word. The core's sections satisfy it. A run with no such finding needs no group. |
+| `review-findings` | The run has a review finding that it did not fix, and no visible line or entry in a core follow-up section names its id as a whole word. A run with no such finding needs no group. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 
 | Length notice | It reports |
@@ -6172,17 +6173,22 @@ Each group that is not empty gets one `##` section, in this order:
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
 
-The core does not put a rule between its own sections. A section holds one list item for each finding, then a hint
-line:
+The first section title starts with 🧭. The core does not put a rule between its own sections. Each section folds its
+finding list, shows the severity counts in the summary, and keeps the hint outside the folded block:
 
 ```markdown
-## ADLC follow-ups
+## 🧭 ADLC follow-ups
+
+<details><summary>ADLC follow-ups (🟡 1 low)</summary>
 
 - **R1** (🟡 low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
+
+</details>
 
 <small>To act on a follow-up, ask your agent to "fix R1".</small>
 ```
 
+- The summary counts only findings in its section. It omits zero counts and orders the others critical, high, medium, low.
 - The severity has its label from "Review: findings the run does not fix".
 
 - The link is a permalink at the certified commit. The path in it is percent-encoded: every byte except a letter, a
@@ -6191,8 +6197,8 @@ line:
   the link shows the line.
 - A disputed entry ends with `Verifier reason:` and the reason. A not-fixed entry whose fix the core reverted ends with
   `Reason:` and the check that the fix failed.
-- The text and the reason are a reviewer's. Each entry is one line of at most 300 characters. The core escapes Markdown
-  and HTML in them, and writes a backtick as an apostrophe.
+- The text and the reason are a reviewer's. The core includes them in full and puts each entry on one line. It replaces
+  whitespace and control characters with spaces and escapes Markdown and HTML in them.
 - The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
   The entries, not the hint, name every id.
 - Without a certified commit or a host, an entry has no link.

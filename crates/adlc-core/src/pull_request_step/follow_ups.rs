@@ -5,17 +5,26 @@
 //! with the markup escaped. The description check does not count these sections against any
 //! length rule.
 
-use adlc_review::state::{Group, Unfixed};
+use adlc_review::{
+    findings::Severity,
+    state::{Group, Unfixed},
+};
 use std::path::Path;
 
-/// The most characters of a finding's text or reason in a section.
-const MAX_TEXT_CHARS: usize = 300;
 /// The most characters of a finding's path in a link label.
 const MAX_PATH_CHARS: usize = 120;
 /// The most bytes of a diff that the core reads to move one line.
 const MAX_DIFF_BYTES: usize = 1 << 20;
 /// The file types that GitHub renders. A link to one needs `?plain=1` to show its lines.
 const RENDERED: &[&str] = &["md", "rst", "adoc", "ipynb", "svg", "csv"];
+
+/// Severities in the order of a group summary.
+const SUMMARY_ORDER: [Severity; 4] = [
+    Severity::Critical,
+    Severity::High,
+    Severity::Medium,
+    Severity::Low,
+];
 
 /// The heading title of each group's section.
 pub(crate) fn title(group: Group) -> &'static str {
@@ -87,12 +96,28 @@ pub(crate) fn one_line(text: &str, max: usize) -> String {
     cut
 }
 
+/// Normalize reviewer text to one line without cutting it or changing its punctuation.
+fn full_line(text: &str) -> String {
+    text.chars()
+        .map(|ch| {
+            if ch.is_control() || ch.is_whitespace() {
+                ' '
+            } else {
+                ch
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// `text` as plain Markdown text: no link, emphasis, table cell or HTML.
 pub(crate) fn plain(text: &str) -> String {
     let mut out = String::new();
     for ch in text.chars() {
         match ch {
-            '\\' | '*' | '_' | '[' | ']' | '~' | '|' => {
+            '\\' | '`' | '*' | '_' | '[' | ']' | '~' | '|' => {
                 out.push('\\');
                 out.push(ch);
             }
@@ -257,12 +282,12 @@ fn entry_line(top: &Path, certified: Option<&str>, group: Group, entry: &Unfixed
         } else {
             "Reason"
         };
-        format!(" {name}: {}", plain(&one_line(reason, MAX_TEXT_CHARS)))
+        format!(" {name}: {}", plain(&full_line(reason)))
     });
     format!(
         "- **{}** ({severity}) {at}: {}{reason}",
         entry.id,
-        plain(&one_line(&finding.text, MAX_TEXT_CHARS))
+        plain(&full_line(&finding.text))
     )
 }
 
@@ -275,13 +300,32 @@ pub(crate) fn sections(top: &Path, dir: &Path, certified: Option<&str>) -> Strin
         let Some((_, first)) = entries.first() else {
             continue;
         };
-        let mut section = format!("## {}\n\n", title(group));
+        let counts = SUMMARY_ORDER
+            .into_iter()
+            .filter_map(|severity| {
+                let count = entries
+                    .iter()
+                    .filter(|(_, entry)| entry.finding.severity == severity)
+                    .count();
+                if count == 0 {
+                    return None;
+                }
+                let label = crate::review_findings::severity_label(severity);
+                let (emoji, name) = label.split_once(' ')?;
+                Some(format!("{emoji} {count} {name}"))
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let prefix = if sections.is_empty() { "🧭 " } else { "" };
+        let heading = title(group);
+        let mut section =
+            format!("## {prefix}{heading}\n\n<details><summary>{heading} ({counts})</summary>\n\n");
         for (_, entry) in &entries {
             section.push_str(&entry_line(top, certified, group, entry));
             section.push('\n');
         }
         section.push_str(&format!(
-            "\n<small>To act on a follow-up, ask your agent to \"fix {}\".</small>\n",
+            "\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix {}\".</small>\n",
             first.id
         ));
         sections.push(section);
@@ -572,7 +616,7 @@ mod tests {
             format!("<small>To act on a follow-up, ask your agent to \"fix {first}\".</small>")
         };
         let want = format!(
-            "## ADLC: not fixed\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n- **R7** (🔴 high) src/gone.rs:4 (not in the certified commit): Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\n{}\n\n## ADLC: disputed\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n{}\n\n## ADLC follow-ups\n\n- **R1** (🟡 low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (🟡 low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (🟡 low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (🟡 low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n{}\n",
+            "## 🧭 ADLC: not fixed\n\n<details><summary>ADLC: not fixed (🔴 1 high, 🟠 1 medium)</summary>\n\n- **R3** (🟠 medium) [src/b.rs]({base}/src/b.rs) (line 3 when reviewed; the code changed since): Leak. Reason: The tests failed.\n- **R7** (🔴 high) src/gone.rs:4 (not in the certified commit): Retry the call. Reason: needs-owner: The fix needs a retry setting that the plan does not cover.\n\n</details>\n\n{}\n\n## ADLC: disputed\n\n<details><summary>ADLC: disputed (🔴 1 high)</summary>\n\n- **R2** (🔴 high) [docs/Read me.md:2]({base}/docs/Read%20me.md?plain=1#L2): A &lt;b&gt;race&lt;/b&gt;. Verifier reason: Locked.\n\n</details>\n\n{}\n\n## ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 4 low)</summary>\n\n- **R1** (🟡 low) [src/a.rs:10]({base}/src/a.rs#L10): Name the \\*limit\\*.\n- **R4** (🟡 low) src/gone.rs:1 (not in the certified commit): Gone.\n- **R5** (🟡 low) ../etc/passwd:1 (not in the certified commit): Unsafe.\n- **R6** (🟡 low) [src/a.rs]({base}/src/a.rs) (line 2 when reviewed; the code changed since): No tree.\n\n</details>\n\n{}\n",
             hint("R3"),
             hint("R2"),
             hint("R1"),
@@ -583,7 +627,7 @@ mod tests {
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
         let full = apply(text, &sections(top, &dir, Some(&certified)));
         assert!(full.starts_with(
-            "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## ADLC: not fixed\n"
+            "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: not fixed\n"
         ));
         assert_eq!(full.matches("\n---\n").count(), 1, "{full}");
         let rules = super::super::body::Rules {
@@ -611,13 +655,71 @@ mod tests {
     #[test]
     fn reviewer_text_cannot_add_markup() {
         let text = "Fix `x`.\n\n# Heading <details> [a](b) *bold* <!-- c --> & more";
-        let line = plain(&one_line(text, MAX_TEXT_CHARS));
-        assert!(!line.contains('\n') && !line.contains('`'), "{line}");
+        let line = plain(&full_line(text));
+        assert!(!line.contains('\n'), "{line}");
         assert!(!line.contains('<') && !line.contains('>'), "{line}");
         assert_eq!(
             line,
-            "Fix 'x'. # Heading &lt;details&gt; \\[a\\](b) \\*bold\\* &lt;!-- c --&gt; &amp; more"
+            "Fix \\`x\\`. # Heading &lt;details&gt; \\[a\\](b) \\*bold\\* &lt;!-- c --&gt; &amp; more"
         );
+
+        // Each long finding and reason keeps its punctuation and all content after 300
+        // characters. Only whitespace and controls become spaces; Markdown is escaped.
+        let text = format!(
+            "{}\n`last` </details> [link](relative) & end!",
+            "finding ".repeat(50)
+        );
+        let reason = format!("{}\t`why` <!-- hidden --> *end*.", "reason ".repeat(50));
+        let expected_text = format!(
+            "{} \\`last\\` &lt;/details&gt; \\[link\\](relative) &amp; end!",
+            "finding ".repeat(50).trim_end()
+        );
+        let expected_reason = format!(
+            "{} \\`why\\` &lt;!-- hidden --&gt; \\*end\\*.",
+            "reason ".repeat(50).trim_end()
+        );
+        let ids: Vec<String> = (1..=6).map(|n| format!("R{n}")).collect();
+        let severities = ["critical", "high", "medium", "low"];
+        let entries: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                (
+                    id.as_str(),
+                    if i == 5 { "not-fixed" } else { "disputed" },
+                    severities[i % severities.len()],
+                    text.as_str(),
+                    Some(reason.as_str()),
+                )
+            })
+            .collect();
+        let dir = crate::testutil::temp_dir("follow-up-long");
+        crate::review_findings::tests::write_state(&dir, "review", &entries);
+        let footer = sections(Path::new("."), &dir, None);
+        assert!(footer.contains("<summary>ADLC: disputed (🔴 2 critical, 🔴 1 high, 🟠 1 medium, 🟡 1 low)</summary>"), "{footer}");
+        assert_eq!(footer.matches(&expected_text).count(), 6);
+        assert_eq!(
+            footer
+                .matches(&format!("Verifier reason: {expected_reason}"))
+                .count(),
+            5
+        );
+        assert_eq!(
+            footer
+                .matches(&format!(" Reason: {expected_reason}"))
+                .count(),
+            1
+        );
+        assert_eq!(footer.matches("\n- **R").count(), 6);
+        assert_eq!(footer.matches("</details>").count(), 2);
+        let body = apply("A short introduction.\n", &footer);
+        assert_eq!(apply(&body, &footer), body);
+        let rules = super::super::body::Rules {
+            finding_ids: ids,
+            ..Default::default()
+        };
+        let report = super::super::body::check(&body, &rules);
+        assert_eq!((report.refusals, report.notices), (vec![], vec![]));
     }
 
     #[test]
