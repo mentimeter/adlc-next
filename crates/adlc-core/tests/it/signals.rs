@@ -4145,6 +4145,13 @@ fn late_sensitive_build_fixture() -> (Run, String) {
     let id = started["run"].as_str().unwrap();
     let id_folder = adlc_evidence::run_folder::name(id, None);
     support::planning::write_plan(&r.repo, id);
+    // The plan does not foresee the sensitive file: a scope that covers it raises the signal at plan.
+    let ticket = r
+        .repo
+        .join(format!(".adlc/changes/{id_folder}/ticket.json"));
+    let mut planned: Value = serde_json::from_slice(&std::fs::read(&ticket).unwrap()).unwrap();
+    planned["scope"] = json!(["tests/**"]);
+    std::fs::write(&ticket, planned.to_string()).unwrap();
     let spec = r.repo.join(format!(".adlc/changes/{id_folder}/spec.md"));
     std::fs::write(
         spec,

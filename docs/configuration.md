@@ -210,12 +210,18 @@ You can add paths to the `sensitive-code` and `trust-root-change` signals. You c
   "signals": {
     "sensitive-code": { "paths": ["src/auth/**"] },
     "trust-root-change": { "paths": ["deploy/**"] },
-    "wide-change": { "lines": 300, "files": 15, "modules": 2 }
+    "wide-change": { "lines": 300, "files": 15, "modules": 2 },
+    "scope-scan": { "files": 200 }
   }
 }
 ```
 
 The `wide-change` limits can only be lower than the built-in defaults in [contract §5](contract.md#wide-change).
+
+At `plan`, a folder or glob entry of the plan's `scope` expands to the files that the run base tracks under it. The
+expanded files can raise signals before the approval, so a build that edits them does not ask again.
+`scope-scan.files` is the most files that one entry can expand to. The default is 200. An entry with more files raises
+nothing at `plan`. See [when signals are computed](contract.md#when-signals-are-computed).
 
 A change to CODEOWNERS files only raises `ownership-change`, not `trust-root-change`. A person approves the plan, and
 the second opinion does not run. To keep the second opinion, add the CODEOWNERS path to `trust-root-change`. See

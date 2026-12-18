@@ -348,29 +348,67 @@ pub fn spec_path_signals(text: &str, repo: &RepoRules) -> Vec<Signal> {
     text_path_signals(text.split_whitespace(), repo, under_run_folder)
 }
 
-/// Apply path rules to the entries of the plan's `scope` that name one file. Each result holds the entry and the signal
-/// that it raised. An entry is skipped when it is empty, `.`, absolute, has a `..` part, ends in `/`, holds a glob
-/// character or is under the run folder. The caller skips the entries that name a folder. The diff check keeps all of
-/// those.
-pub fn scope_path_signals(entries: &[String], repo: &RepoRules) -> Vec<(String, Signal)> {
-    entries
-        .iter()
-        .map(String::as_str)
-        .filter(|path| {
-            !(path.is_empty()
-                || *path == "."
-                || path.starts_with('/')
-                || path.ends_with('/')
-                || path.contains(['*', '?', '[', '{'])
-                || path.split('/').any(|part| part == "..")
-                || under_run_folder(path))
-        })
-        .flat_map(|path| {
-            path_rules(path, repo, true, false)
-                .into_iter()
-                .map(move |signal| (path.to_string(), signal))
-        })
-        .collect()
+/// Apply path rules to the entries of the plan's `scope` (contract §5, "Rules for the scope scan"). Each result holds the
+/// path that raised the signal, and the signal.
+///
+/// - An entry is skipped when it is empty, `.`, absolute, has a `..` part or is under the run folder.
+/// - An entry that ends in `/`, holds a glob character, or is a folder of `tracked`, expands to the paths of `tracked`
+///   under it. The caller adds the `/` to an entry that names a folder in the working tree. Each such path runs the
+///   rules on its own, so a folder that only holds a rule match raises nothing.
+/// - An expanded entry that matches more paths than the repository's cap raises nothing.
+/// - Any other entry names one file and runs the rules as written.
+///
+/// `tracked` holds the files of the run base. The diff check keeps every path that this scan leaves out.
+pub fn scope_path_signals(
+    entries: &[String],
+    tracked: &[String],
+    repo: &RepoRules,
+) -> Vec<(String, Signal)> {
+    let cap = usize::try_from(repo.scope_files_cap()).unwrap_or(usize::MAX);
+    let mut out: Vec<(String, Signal)> = vec![];
+    let mut add = |path: &str| {
+        for signal in path_rules(path, repo, true, false) {
+            if !out.iter().any(|(p, s)| p == path && s.id == signal.id) {
+                out.push((path.to_string(), signal));
+            }
+        }
+    };
+    for path in entries.iter().map(|entry| entry.trim_start_matches("./")) {
+        if path.is_empty()
+            || path == "."
+            || path.starts_with('/')
+            || path.split('/').any(|part| part == "..")
+            || under_run_folder(path)
+        {
+            continue;
+        }
+        let Some(under) = scope_entry_files(path, tracked) else {
+            add(path);
+            continue;
+        };
+        if under.len() <= cap {
+            for file in under.into_iter().filter(|file| !under_run_folder(file)) {
+                add(file);
+            }
+        }
+    }
+    out
+}
+
+/// The paths of `tracked` under a folder or glob entry of the plan's `scope`. `None` when the entry names one file.
+fn scope_entry_files<'a>(entry: &str, tracked: &'a [String]) -> Option<Vec<&'a str>> {
+    let tracked = tracked.iter().map(String::as_str);
+    if entry.contains(['*', '?', '[', '{']) {
+        let folder = format!("{}/**", entry.trim_end_matches('/'));
+        return Some(
+            tracked
+                .filter(|path| matches(entry, path) || matches(&folder, path))
+                .collect(),
+        );
+    }
+    let prefix = format!("{}/", entry.trim_end_matches('/'));
+    let under: Vec<&str> = tracked.filter(|path| path.starts_with(&prefix)).collect();
+    (entry.ends_with('/') || !under.is_empty()).then_some(under)
 }
 
 /// The request judgment for `behavior-change`. Each kind of change it names keeps the `minimal`

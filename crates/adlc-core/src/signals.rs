@@ -3114,36 +3114,77 @@ fn skip_current_reviews(
     Ok(false)
 }
 
-/// The signals that the file entries of the plan's `scope` raise, each with its entry. A folder entry is left to the diff
-/// check, as a glob is.
-fn scope_hits(top: &Path, planned: &[String], rules: &RepoRules) -> Vec<(String, Signal)> {
-    let files: Vec<String> = planned
+/// The signals that the entries of the plan's `scope` raise, each with the path that raised it. A folder or glob entry
+/// expands to the files that the run base tracks under it (contract §5, "Rules for the scope scan").
+fn scope_hits(
+    top: &Path,
+    planned: &[String],
+    base: Option<&str>,
+    rules: &RepoRules,
+) -> Result<Vec<(String, Signal)>, Refusal> {
+    let entries: Vec<String> = planned
         .iter()
-        .filter(|entry| !top.join(entry).is_dir())
-        .cloned()
+        .map(|entry| {
+            if !entry.ends_with('/') && top.join(entry).is_dir() {
+                format!("{entry}/")
+            } else {
+                entry.clone()
+            }
+        })
         .collect();
-    adlc_signals::scope_path_signals(&files, rules)
+    // A plan of only existing files needs no listing. Any other entry may be a folder of the base.
+    let expands = entries
+        .iter()
+        .any(|entry| entry != "." && !top.join(entry).is_file());
+    let tracked = match base {
+        Some(base) if expands => base_files(top, base)?,
+        _ => vec![],
+    };
+    Ok(adlc_signals::scope_path_signals(&entries, &tracked, rules))
 }
 
-/// The signals that a plan approval records and that the plan's `scope` already raises, each with the entry that
+/// The paths of the files in the tree of the commit `base`.
+fn base_files(top: &Path, base: &str) -> Result<Vec<String>, Refusal> {
+    let args = ["ls-tree", "-r", "-z", "--name-only", base];
+    let failure = |detail: String| {
+        Refusal::new(
+            "signals-diff",
+            format!("Cannot list the files of the run base {base}: {detail}"),
+            "Check git and the run base, then retry.",
+        )
+    };
+    let output = adlc_evidence::git_output(reader(top)?.args(args), &[])
+        .map_err(|e| failure(e.to_string()))?;
+    if !output.status.success() {
+        return Err(failure(git_stderr("ls-tree", &output.stderr)));
+    }
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
+/// The signals that a plan approval records and that the plan's `scope` already raises, each with the path that
 /// raises it. Empty when the rules cannot be read: the diff check still decides then.
 pub(crate) fn planned_approval_signals(repo: &Repo, st: &RunState) -> Vec<(String, SignalId)> {
     let planned = crate::human_gates::planned_paths(repo, st);
     if planned.is_empty() {
         return vec![];
     }
-    let rules = (|| -> Result<RepoRules, Refusal> {
+    let hits = (|| -> Result<Vec<(String, Signal)>, Refusal> {
         let base = trusted_run_base(repo, st)?;
         let current =
             RepoRules::from_config_json(config(&repo.top).map_err(config_error)?.as_deref())
                 .map_err(config_error)?;
-        Ok(base_rules(&repo.top, base.as_deref())?.union(current))
+        let rules = base_rules(&repo.top, base.as_deref())?.union(current);
+        scope_hits(&repo.top, &planned, base.as_deref(), &rules)
     })();
-    let Ok(rules) = rules else {
+    let Ok(hits) = hits else {
         return vec![];
     };
-    scope_hits(&repo.top, &planned, &rules)
-        .into_iter()
+    hits.into_iter()
         .filter(|(_, signal)| adlc_signals::steps::APPROVAL_RECORDED.contains(&signal.id))
         .map(|(path, signal)| (path, signal.id))
         .collect()
@@ -3229,7 +3270,7 @@ pub(crate) fn after_with_eval(
             added.extend(adlc_signals::spec_path_signals(text, &rules));
         }
         added.extend(
-            scope_hits(&repo.top, &planned, &rules)
+            scope_hits(&repo.top, &planned, base, &rules)?
                 .into_iter()
                 .map(|(_, signal)| signal),
         );
@@ -4775,5 +4816,66 @@ mod ticket_shape_tests {
             serde_json::from_str::<Value>(&shape).unwrap(),
             serde_json::from_str::<Value>(&json).unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod scope_hits_tests {
+    use super::scope_hits;
+    use crate::testutil::git;
+    use adlc_signals::RepoRules;
+
+    #[test]
+    fn folder_and_glob_entries_expand_to_the_files_of_the_run_base() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
+        let dir = crate::testutil::temp_repo("scope-hits");
+        for path in [".github/workflows/ci.yml", "docs/AGENTS.md", "src/lib.rs"] {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "synthetic\n").unwrap();
+        }
+        git(&dir, &["add", "--all"]).unwrap();
+        git(&dir, &["commit", "--quiet", "--no-gpg-sign", "-m", "Base"]).unwrap();
+        let base = git(&dir, &["rev-parse", "HEAD"])
+            .unwrap()
+            .trim()
+            .to_string();
+        // A folder that the working tree no longer has still expands from the base.
+        std::fs::remove_dir_all(dir.join("docs")).unwrap();
+        let rules = RepoRules::default();
+        // Each row: name, planned entries, run base, expected paths.
+        type Row<'a> = (&'a str, &'a [&'a str], Option<&'a str>, &'a [&'a str]);
+        let rows: &[Row] = &[
+            (
+                "folder in the working tree, no slash",
+                &[".github/workflows"],
+                Some(&base),
+                &[".github/workflows/ci.yml"],
+            ),
+            (
+                "folder only in the base",
+                &["docs"],
+                Some(&base),
+                &["docs/AGENTS.md"],
+            ),
+            ("glob", &["*/AGENTS.md"], Some(&base), &["docs/AGENTS.md"]),
+            (
+                "new exact file",
+                &["src/AGENTS.md"],
+                Some(&base),
+                &["src/AGENTS.md"],
+            ),
+            ("ordinary folder", &["src"], Some(&base), &[]),
+            ("whole repository", &["."], Some(&base), &[]),
+            ("no base", &["docs"], None, &[]),
+        ];
+        for (name, planned, base, expected) in rows {
+            let planned: Vec<String> = planned.iter().map(|entry| entry.to_string()).collect();
+            let hits = scope_hits(&dir, &planned, *base, &rules).unwrap();
+            let paths: Vec<&str> = hits.iter().map(|(path, _)| path.as_str()).collect();
+            assert_eq!(&paths, expected, "{name}");
+        }
     }
 }

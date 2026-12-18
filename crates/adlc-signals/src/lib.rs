@@ -199,6 +199,9 @@ impl SignalSet {
         self.0.iter().map(|s| s.id().into()).collect()
     }
 }
+/// The built-in `signals.scope-scan.files` cap (contract §5, "Rules for the scope scan").
+pub const SCOPE_FILES: u64 = 200;
+const SCOPE_FILES_MAX: u64 = 100_000;
 #[derive(Debug, Clone, Default)]
 pub struct RepoRules {
     pub sensitive: Vec<String>,
@@ -207,6 +210,9 @@ pub struct RepoRules {
     pub wide_lines: Option<u64>,
     pub wide_files: Option<u64>,
     pub wide_modules: Option<u64>,
+    /// The `signals.scope-scan.files` cap: the most tracked files that one folder or glob
+    /// entry of the plan's `scope` may match and still be scanned (contract §5).
+    pub scope_files: Option<u64>,
     /// Whether a `humanGates` section turns the fixed floor on (contract §12).
     pub human_gates: bool,
     /// The `humanGates.floorPaths` globs.
@@ -258,6 +264,19 @@ impl RepoRules {
                         }
                         continue;
                     }
+                    if id == "scope-scan" {
+                        let valid = rule.as_object().is_some_and(|o| {
+                            o.iter().all(|(k, v)| {
+                                k == "files" && v.as_u64().is_some_and(|n| n <= SCOPE_FILES_MAX)
+                            })
+                        });
+                        if !valid {
+                            return Err(ConfigError {
+                                message: "Use only files, an integer from 0 to 100000, for signals.scope-scan in .adlc/config.json.".into(),
+                            });
+                        }
+                        continue;
+                    }
                     if id == "behavior-change" {
                         let valid = rule.as_object().is_some_and(|o| {
                             o.keys().all(|k| {
@@ -277,7 +296,7 @@ impl RepoRules {
                             .as_object()
                             .is_some_and(|o| o.keys().all(|k| k == "paths"))
                     {
-                        let message = "Use only paths for sensitive-code and trust-root-change, and lines, files and modules for wide-change, in .adlc/config.json.";
+                        let message = "Use only paths for sensitive-code and trust-root-change, lines, files and modules for wide-change, and files for scope-scan, in .adlc/config.json.";
                         return Err(ConfigError {
                             message: message.into(),
                         });
@@ -320,6 +339,9 @@ impl RepoRules {
             wide_lines: wide("lines"),
             wide_files: wide("files"),
             wide_modules: wide("modules"),
+            scope_files: value
+                .as_ref()
+                .and_then(|value| value["signals"]["scope-scan"]["files"].as_u64()),
             sensitive: adlc_paths::config::patterns_at(
                 text,
                 &["signals", "sensitive-code", "paths"],
@@ -329,6 +351,10 @@ impl RepoRules {
                 &["signals", "trust-root-change", "paths"],
             )?,
         })
+    }
+    /// The scope-scan cap that applies: the lowest configured value, or the built-in one.
+    pub fn scope_files_cap(&self) -> u64 {
+        self.scope_files.unwrap_or(SCOPE_FILES)
     }
     pub fn union(mut self, other: Self) -> Self {
         self.sensitive.extend(other.sensitive);
@@ -340,6 +366,7 @@ impl RepoRules {
         self.wide_lines = lower(self.wide_lines, other.wide_lines);
         self.wide_files = lower(self.wide_files, other.wide_files);
         self.wide_modules = lower(self.wide_modules, other.wide_modules);
+        self.scope_files = lower(self.scope_files, other.scope_files);
         self.human_gates |= other.human_gates;
         self.floor.extend(other.floor);
         self.policy.extend(other.policy);

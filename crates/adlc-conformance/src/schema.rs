@@ -2995,6 +2995,7 @@ pub const SPECS: &[Spec] = &[
             ),
             opt("request", Ty::Str),
             opt("scope", Ty::StrList),
+            opt("tracked", Ty::StrList),
             opt("config", Ty::Obj),
             opt("baseConfig", Ty::Obj),
             opt("baseConfigUnreadable", Ty::Bool),
