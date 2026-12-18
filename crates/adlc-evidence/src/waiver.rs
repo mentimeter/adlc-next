@@ -17,6 +17,7 @@ pub const WAIVABLE_STEPS: &[&str] = &[
     "mutation",
     "review",
     "second-opinion",
+    "visual-check",
 ];
 
 /// The step and the not-run statement digest that a waiver names. A waiver has

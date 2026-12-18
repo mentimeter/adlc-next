@@ -17,9 +17,10 @@ pub const ORDER: &[&str] = &[
 ];
 pub const TAIL: &[&str] = &["pull-request"];
 
-/// The steps of [`ORDER`] that this version builds. A waiver of a step outside this list
-/// is a waiver of a step that this version lacks (contract §12, `waiverNotBuilt`). The
-/// core's own step table must never build a step outside it.
+/// The steps of [`ORDER`] that this version builds, and `visual-check`, which the opt-in
+/// pack records after `static-checks`. A waiver of a step outside this list is a waiver of
+/// a step that this version lacks (contract §12, `waiverNotBuilt`). The core's own step
+/// table must never build a step outside it.
 pub const BUILT: &[&str] = &[
     "plan",
     "questions",
@@ -34,6 +35,7 @@ pub const BUILT: &[&str] = &[
     "mutation",
     "review",
     "second-opinion",
+    "visual-check",
 ];
 
 /// Signals that a plan approval covers only when its statement records them

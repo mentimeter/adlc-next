@@ -8970,7 +8970,8 @@ grant, the human gate policy can also waive a step (§7.2, "Decisions after the 
   shows hidden characters as escapes, as the terminal plan approval does.
 - It then writes a `not-run-waiver` statement with `Adlc-Actor: person` and `Adlc-Approval-Source: terminal` (§9.3).
 - The run log gets a `not-run-waived` event with `by`, `source`, `step`, `waived` and `commit`.
-- `<step>` is one of `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review` and `second-opinion`.
+- `<step>` is one of `test-first`, `base-proof`, `build`, `static-checks`, `mutation`, `review`, `second-opinion` and
+  `visual-check`.
 - The run must be open. The certificate closes the chain, so a waiver comes before it.
 - A step with no `not-run` statement, or whose latest statement is not `not-run`, has nothing to waive.
 - A second waiver of the same statement returns the first one.
@@ -18831,7 +18832,7 @@ The chain can also hold a `not-run` statement of step `advisory-check` (§5). Th
 it.
 
 The chain can also hold a statement of step `visual-check` from the opt-in pack of §11.2, "Visual-check pack". Its result
-is `pass`, `needs-attention` or `not-run`. The gate accepts it but never requires it.
+is `pass`, `needs-attention` or `not-run`. The gate accepts it but never requires it. A `not-run` one can have a waiver.
 
 A `not-run-waiver` statement records that a person, or the human gate policy under a person's grant, waived a checked
 step that did not run (§7.1, §7.2).
@@ -18839,7 +18840,7 @@ step that did not run (§7.1, §7.2).
 - Its result is `pass`. It never makes the waived step pass.
 - Its only evidence entry is `{name: "waived:<step>", digest: <SHA-256 of the waived statement's stored bytes>}`.
 - The waived statement comes earlier in the chain, has step `<step>` and has result `not-run`.
-- `<step>` is a checked step other than `plan-approval`.
+- `<step>` is a checked step other than `plan-approval`, or `visual-check`.
 - The chain check refuses any other shape as `bad-waiver`. The `statements.*waiver*` vectors pin it.
 
 #### Eval statements
@@ -20657,6 +20658,13 @@ Step `review` did not run; a person waived it. Reason: `…`
 ```
 
 For a policy waiver, the line names ``the human gate policy (model, grant `<id>`)`` in place of `a person`.
+
+`visual-check` is never a finding (§11.2, "Visual-check pack"). When its latest statement is `not-run`, the status
+comment shows the waiver line above when a valid waiver binds it. Otherwise it shows:
+
+```text
+Step `visual-check` did not run, and no one waived it. Reason: `…`
+```
 
 A later statement of the same step replaces the waived one. So a waiver never hides a later `fail`. The
 [gate tests](../crates/adlc-gate/tests/it/gate.rs) cover each case.
@@ -22687,7 +22695,8 @@ The **capture ladder** chooses one rung after `static-checks` passes:
 
 - With no rung, the core records a `not-run` statement of step `visual-check` with the reason. It asks no person.
 - The gate accepts a `visual-check` statement but never requires it (§9.2).
-- The core records the statement once per run, after the first `static-checks` pass.
+- The core records the statement once per run, after the first `static-checks` pass, and again after each `retry`
+  (see "A capture that fails" below).
 
 The capture command of the rung runs once per side for each retake: base 1, head 1, base 2, head 2, and so on.
 
@@ -22705,13 +22714,34 @@ The capture command of the rung runs once per side for each retake: base 1, head
 - A capture writes at most 64 shots. The command must not change tracked files.
 - A shot that only some retakes of a side hold is `flaky`.
 
-The capture gives `not-run` with the reason, and asks no person, when:
+The capture fails when:
 
 - the core cannot export the run base;
 - the command does not start, fails, or runs out of time;
 - the output folder holds another file, a link, a bad shot name, too many shots or a file over 8 MiB;
 - a file is not a valid PNG file;
 - neither side wrote a shot.
+
+##### A capture that fails
+
+A rung applied, so the change has something to show, but the core has no shots of it. Reviewers then see no visual
+changes. So the core tells the owner:
+
+1. It records a `not-run` statement of step `visual-check` with the reason.
+2. It asks the owner `not-run-visual-check` with the reason and the options `retry`, `continue` and `stop`. The
+   question has no recommendation. `static-checks` stays open until the owner answers.
+
+| Answer | Effect |
+|---|---|
+| `retry` | The next `done` runs `static-checks` and the capture again. A new statement replaces the earlier one. A capture that fails again asks again |
+| `continue` | The run goes on without the visual check |
+| `stop` | The run stops |
+
+- `continue` writes no statement. `adlc-next approve --waive visual-check` waives the `not-run` statement (§7.1).
+- The eval `notRun` policy answers `continue` and writes its waiver (§7.5). Under a person's grant, the human gate
+  policy can answer `continue` and waive the step at the `waiver` gate (§7.2). Away answers never answer it.
+- The gate never requires `visual-check`. The status comment names a `not-run` statement, and its waiver when one
+  holds (§10, "Waived steps").
 
 The statement:
 

@@ -640,14 +640,18 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
         steps::static_checks_after_review,
     );
     // The opt-in visual-check pack records its statement after the checks pass (§11.2).
-    if ctx.on_done
-        && matches!(outcome, Outcome::Pass)
-        && let Err(refusal) = crate::visual_step::record(ctx)
-    {
-        return Outcome::NotReady {
-            message: refusal.message,
-            next: refusal.next,
-        };
+    // A failed capture asks the owner.
+    if ctx.on_done && matches!(outcome, Outcome::Pass) {
+        match crate::visual_step::record(ctx) {
+            Ok(Some(reason)) => return crate::visual_step::question(&reason),
+            Ok(None) => {}
+            Err(refusal) => {
+                return Outcome::NotReady {
+                    message: refusal.message,
+                    next: refusal.next,
+                };
+            }
+        }
     }
     outcome
 }

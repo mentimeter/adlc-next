@@ -21,7 +21,8 @@ const CHECKED_STEPS: &[&str] = &[
 // Statements the gate accepts but never requires. `advisory-check` needs the
 // network, so the gate does not repeat it; the core records it when it did not run.
 // `visual-check` belongs to an opt-in pack, and its finding goes to the owner, not the gate.
-const RECORDED_ONLY: &[&str] = &["advisory-check", "visual-check"];
+const RECORDED_ONLY: &[&str] = &["advisory-check", VISUAL_CHECK];
+const VISUAL_CHECK: &str = "visual-check";
 /// The statements that the chain must hold: the steps that the signals derive, plus the checked
 /// steps that the ticket records. A run whose ticket records `build` planned, so it never needs a
 /// `minimal` statement, also when its signals derive none (contract §10). A run with a signal
@@ -133,8 +134,12 @@ pub(crate) struct Checked {
     /// The plan approval predates `approved-checks`, so the gate did not
     /// compare the Appendix checks with the approved ones.
     pub checks_not_frozen: bool,
-    /// Required steps that did not run, each with a valid person waiver.
+    /// Required steps that did not run, and a `visual-check` that did not run, each with a
+    /// valid waiver.
     pub waived: Vec<Waived>,
+    /// The reason of the latest `visual-check` statement when it is `not-run` and no valid
+    /// waiver binds it. A notice; it never fails.
+    pub visual_not_run: Option<String>,
     /// Human gate policy or floor violations. They fail the gate in every mode.
     pub violations: Vec<String>,
     /// The checked `gate-record` of the closing statement.
@@ -718,12 +723,21 @@ pub(crate) fn check(
             adlc_evidence::waived(&s.predicate.evidence).map(|(step, _)| step.to_owned())
         })
         .collect();
+    // The gate never requires `visual-check`, but the comment names its valid waiver.
     let waived: Vec<_> = waived
         .into_iter()
         .filter(|w| {
-            required.contains(&w.step) && (moved == 0 || waived_after_move.contains(&w.step))
+            (required.contains(&w.step) || w.step == VISUAL_CHECK)
+                && (moved == 0 || waived_after_move.contains(&w.step))
         })
         .collect();
+    // A `visual-check` that did not run is a notice, never a finding (contract §10).
+    let visual_not_run = match latest.get(VISUAL_CHECK).map(|s| &s.predicate.result) {
+        Some(StepResult::NotRun { reason }) if !waived.iter().any(|w| w.step == VISUAL_CHECK) => {
+            Some(reason.clone())
+        }
+        _ => None,
+    };
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
     let mut approved_config_reason = false;
@@ -1039,6 +1053,7 @@ pub(crate) fn check(
         reviews,
         checks_not_frozen,
         waived,
+        visual_not_run,
         delegated,
         countersigned,
     })
