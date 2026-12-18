@@ -17159,8 +17159,8 @@ This is not a shell sandbox. A harness without `toolHook`, or a parser bypass, c
 
 #### Scoped commit forms
 
-In `minimal`, `plan`, `questions`, `plan-approval`, `premortem`, `test-first`, `build`, `static-checks`, `mutation`,
-`review` and `second-opinion`, the path guard also accepts these scoped commit forms:
+In `minimal`, `plan`, `questions`, `plan-approval`, `premortem`, `test-first`, `base-proof`, `build`, `static-checks`,
+`mutation`, `review` and `second-opinion`, the path guard also accepts these scoped commit forms:
 
 - `git add -- <path>…`
 - `git commit -m <message> -- <path>…`
@@ -17194,6 +17194,8 @@ first.
 - Outside `minimal`, an ordinary `git commit -m x` stays unknown.
 - `test-first` gains no other commands and no plan-file write permission. Its packet's `mayWrite` holds only test
   files. During repair, the guard also allows the exact `.adlc/config.json` path.
+- `base-proof` gains the same forms for the tests that the agent adds there. Its packet's `mayWrite` holds only test
+  files.
 
 Review steps need these forms to commit reviewer answers, verifier verdicts and fixes without widening `mayWrite`.
 Build steps need them because a narrow step, or one with protected files, is not broad. Such a step denies other git
