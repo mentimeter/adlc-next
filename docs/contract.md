@@ -12347,8 +12347,13 @@ The known hosts are in [known-link-hosts.json](../crates/adlc-core/data/known-li
 | `github.com`, `slack.com` | The host or any subdomain, such as `gist.github.com` or `acme.slack.com` |
 | `linear.app`, `notion.so`, `www.notion.so`, `figma.com`, `www.figma.com` | Exact |
 | `developer.mozilla.org`, `www.typescriptlang.org`, `nodejs.org`, `react.dev`, `doc.rust-lang.org`, `rust-lang.github.io`, `www.rfc-editor.org`, `datatracker.ietf.org`, `www.w3.org`, `html.spec.whatwg.org`, `tc39.es`, `docs.python.org`, `go.dev`, `golang.org`, `vercel.com`, `nextjs.org` | Exact |
-| `links.allowedHosts` in `.adlc/config.json` of the working tree | Exact |
+| `links.allowedHosts` in `.adlc/config.json` at the run base | Exact |
 | `links.allowedHosts` in the personal settings file (§12) | Exact |
+
+The core reads the repository's `links.allowedHosts` from `.adlc/config.json` at the run base, never from the working
+tree, so a branch or an uncommitted edit cannot add a host. `start` records the run base before it lists links: the
+commit at HEAD, or the checked merge-base of a retroactive run. A run folder without a recorded base adds no
+repository hosts.
 
 The vendor or a standards body writes the pages on these hosts. A host where anyone can publish, such as a package
 registry, a question site or `*.notion.site`, is not known.

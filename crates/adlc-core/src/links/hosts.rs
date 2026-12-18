@@ -83,23 +83,33 @@ pub(crate) fn known(link: &str, allowed: &[String]) -> bool {
     }) || allowed.contains(&host)
 }
 
-/// The hosts that the settings add to [`known_hosts`]: `links.allowedHosts` in the working
-/// tree's `.adlc/config.json`, then the owner's personal `links.allowedHosts`.
-pub(crate) fn allowed(top: &Path) -> Result<Vec<String>, Refusal> {
+/// The hosts that the settings add to [`known_hosts`]: `links.allowedHosts` in
+/// `.adlc/config.json` at the run base, then the owner's personal `links.allowedHosts`. The
+/// run base is recorded before the core lists links, so a branch or an edit in the working tree
+/// cannot add a host. A run folder without a base adds no repository hosts.
+pub(crate) fn allowed(top: &Path, run_dir: &Path) -> Result<Vec<String>, Refusal> {
     let invalid = |message: String| {
         Refusal::new(
             "config-invalid",
             message,
-            "Fix links.allowedHosts in .adlc/config.json, then try again.",
+            "Fix links.allowedHosts in .adlc/config.json on the base branch, then try again.",
         )
     };
-    let mut hosts = match crate::signals::config(top)
-        .map_err(|e| invalid(format!("Cannot read .adlc/config.json: {e}.")))?
-    {
+    let text = match adlc_packs::changes::base(run_dir) {
+        Err(_) => None,
+        Ok(base) => {
+            adlc_packs::team_rules::base_text(top, &base, ".adlc/config.json").map_err(|e| {
+                invalid(format!(
+                    "Cannot read .adlc/config.json at the run base: {e}."
+                ))
+            })?
+        }
+    };
+    let mut hosts = match text {
         None => Vec::new(),
         Some(text) => {
             let config: serde_json::Value = serde_json::from_str(&text)
-                .map_err(|e| invalid(format!("Invalid .adlc/config.json: {e}.")))?;
+                .map_err(|e| invalid(format!("Invalid .adlc/config.json at the run base: {e}.")))?;
             adlc_paths::config::links_allowed_hosts(&config).map_err(|e| invalid(e.message))?
         }
     };

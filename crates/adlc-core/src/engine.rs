@@ -1752,7 +1752,7 @@ impl Engine {
         if st.eval {
             return Ok(());
         }
-        let allowed = crate::links::hosts::allowed(top)?;
+        let allowed = crate::links::hosts::allowed(top, dir)?;
         let question = crate::links::save(
             dir,
             &st.request,

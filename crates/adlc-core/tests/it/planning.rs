@@ -649,28 +649,35 @@ esac
     #[test]
     fn an_outside_issue_link_to_an_unknown_host_asks_the_owner_first() {
         const PACKAGE: &str = "https://www.npmjs.com/package/left-pad";
-        // (body author association, body link, request, asks)
-        for (association, link, request, asks) in [
+        const ISSUE: &str = "Do example/widgets#17.";
+        // (body author association, body link, request, where config allows the host, asks)
+        for (association, link, request, allowed_in, asks) in [
             (
                 "NONE",
                 "https://developer.mozilla.org/en-US/docs/Web",
-                "Do example/widgets#17.",
+                ISSUE,
+                "",
                 false,
             ),
-            ("NONE", PACKAGE, "Do example/widgets#17.", true),
+            ("NONE", PACKAGE, ISSUE, "", true),
             (
                 "NONE",
                 PACKAGE,
                 "Do example/widgets#17. See https://www.npmjs.com/package/left-pad",
+                "",
                 false,
             ),
-            ("MEMBER", PACKAGE, "Do example/widgets#17.", false),
+            ("MEMBER", PACKAGE, ISSUE, "", false),
             (
                 "NONE",
                 "https://github.com@evil.example/steer",
-                "Do example/widgets#17.",
+                ISSUE,
+                "",
                 true,
             ),
+            // Only the run base's config counts: an edit in the working tree adds no host.
+            ("NONE", PACKAGE, ISSUE, "working tree", true),
+            ("NONE", PACKAGE, ISSUE, "run base", false),
         ] {
             let mut fx = Fixture::new(None, false);
             let mut response: Value =
@@ -678,8 +685,17 @@ esac
             response["body"] = json!(format!("See {link} for the steps."));
             response["author_association"] = json!(association);
             fs::write(&fx.response, response.to_string()).unwrap();
+            if !allowed_in.is_empty() {
+                let path = fx.repo.0.join(".adlc/config.json");
+                let mut config: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                config["links"] = json!({"allowedHosts": ["www.npmjs.com"]});
+                fs::write(&path, config.to_string()).unwrap();
+                if allowed_in == "run base" {
+                    fx.repo.git(&["commit", "-qam", "Allow a link host"]);
+                }
+            }
             let reply = fx.ask("start", request);
-            let row = format!("{association} {link} {request}");
+            let row = format!("{association} {link} {request} {allowed_in}");
             let run = reply["run"].as_str().unwrap().to_owned();
             let list = fx
                 .repo
