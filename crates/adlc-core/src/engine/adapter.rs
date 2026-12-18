@@ -214,6 +214,19 @@ fn refused_spent_nudges_text(step: &str, message: &str, next: &str) -> String {
     )
 }
 
+/// The spent-nudges question when the agent's last `done` at the step was refused before the
+/// core counted a try, such as for uncommitted changes. The run log keeps that refusal.
+fn early_refused_spent_nudges_text(step: &str, message: &str, next: &str) -> String {
+    handover::owner_text(
+        &format!(
+            "The agent called done at step `{step}`, and the core refused it before counting a try. After {NUDGE_LIMIT} reminders, the step is still blocked."
+        ),
+        message,
+        next,
+        &format!("give the agent {NUDGE_LIMIT} more reminders."),
+    )
+}
+
 /// The spent-nudges question when away answers could not be taken.
 fn away_failure_text(step: &str, message: &str, next: &str) -> String {
     handover::owner_text(
@@ -1863,10 +1876,16 @@ impl Engine {
                     (None, Some(refusal)) => {
                         refused_spent_nudges_text(step.id, &refusal.message, &refusal.next)
                     }
-                    (None, None) => format!(
-                        "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
-                        step.id
-                    ),
+                    // A refusal before the try count saves no state; the log keeps it.
+                    (None, None) => match handover::latest_done_refusal(dir, step.id) {
+                        Some((message, next)) => {
+                            early_refused_spent_nudges_text(step.id, &message, &next)
+                        }
+                        None => format!(
+                            "The agent ended its turn at step `{}` after {NUDGE_LIMIT} reminders without calling done.\n\nReply retry to give the agent {NUDGE_LIMIT} more reminders, or stop to end the run.",
+                            step.id
+                        ),
+                    },
                 };
                 let (id, _) = Self::open_handover(st, step.id, text);
                 let mut reply = titled_open(

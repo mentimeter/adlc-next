@@ -10742,6 +10742,37 @@ Prompts and records:
   freshness before acting. Away answers must be off except for kind `agent-question`. Eval runs and eval processes
   cannot confirm.
 
+A refused confirmation prompt:
+
+- A question tool call can fail before the tool runs, for example when another plugin's hook rejects its words. The
+  tool is then available but refused, which differs from a missing tool. The reply's instruction tells the agent not to
+  show `confirmPage` for a refused call.
+- The agent calls `confirm` with the same `kind` and the tool's error text in `promptRefused`
+  ([`prompt_refused`](../crates/adlc-core/src/confirm.rs)). The session must hold a current, unexpired confirmation of
+  that kind. Otherwise the core refuses `confirmation-stale`, or `confirmation-expired`. A missing kind or empty error
+  text refuses `bad-request`.
+- The reply holds `promptRefused: true`, `ownerText` and an `instruction`. It holds no `confirmPage` and no
+  `confirmPrompt`.
+- `ownerText` says that another plugin blocked the question and that nothing was decided. It quotes the first line of
+  the error, without a leading code such as `SOME_CODE:`, capped at 300 characters. It names the two choices. For
+  `stop`, `archive` and `skip-team-review`, it tells the owner to reply in chat with a choice or to ask for the page.
+  For other kinds, it tells the owner to ask for the page.
+- The instruction tells the agent to show `ownerText` word for word, not to ask the same question again, and to show
+  the earlier `confirmPage` unchanged only when the owner asks for it.
+- The report never confirms, declines or consumes the confirmation. Its nonce, expiry, ancestry and freshness rules
+  stay as above.
+- The core cannot make such a guard accept the question. A guard that refuses questions by their words also refuses
+  owner or agent text inside the question, such as the request or the reason.
+
+The confirmation page:
+
+- The page shows each line of the confirmation text whole, on its own line. A `Key: value` line shows as a field, and
+  other lines show as sentences. All text is escaped, so a reason cannot draw a field or markup.
+- The confirmation id and the run id are correlation data. They show only in a small reference block at the end.
+- The two choices are buttons in a labelled group. For `stop`, `archive` and `remove-stopped-run`, the choice that
+  acts comes second and has a distinct danger style. Otherwise it comes first.
+- A click disables both buttons before it submits the choice, and a status line names the choice sent.
+
 Nonces:
 
 - Approval prompts, approval pages, confirmation forms and confirmation pages require a matching forwarded nonce.
@@ -13589,6 +13620,12 @@ The question text says what happened:
 - When the step holds a saved counted refusal (see "turn end with a saved refusal" above), the agent did call `done`.
   The text says that the core refused it and that the agent then ended its turn three times without another try. It
   keeps each line of that refusal's message and next action, as the tries handover does.
+- Otherwise, when the run log holds a refused `done` at the step, the agent did call `done`, but the core refused it
+  before it counted a try, such as for `uncommitted-changes`. Such a refusal saves no state, so the core reads it from
+  `log.jsonl`. The text says that the core refused `done` before it counted a try, and keeps each line of the latest
+  such refusal's message and next action. The read looks back from the end of the log. It stops at an accepted reply
+  that names another step, at an accepted `done`, and at the owner's last answer to `handover-<step>`
+  ([`latest_done_refusal`](../crates/adlc-core/src/engine/handover.rs)).
 - Otherwise, the text says that the agent ended its turn three times without calling `done`.
 
 This happens only when all of these hold:
@@ -24805,6 +24842,34 @@ Before the core uses a run for a request, it compares `writer` with its own buil
   `a_core_older_than_the_run_writer_refuses_contract` in
   [`run_writer.rs`](../crates/adlc-core/tests/it/run_writer.rs).
 
+#### Renamed saved names
+
+A rename of a saved field or signal id leaves runs that an older core saved under the old name. The core does not read
+the old name as the new one: the ticket and the evidence are sealed with the old name. Read as absent, the field would
+turn a retroactive run into a normal run.
+
+[`saved_names.rs`](../crates/adlc-core/src/saved_names.rs) lists each renamed name in `RENAMED`:
+
+| File | Place | Old name | New name |
+|---|---|---|---|
+| `state.json` | Top-level key | `existingWork` | `retroactive` |
+| `signals.json` | Signal id | `existing-work` | `retroactive` |
+| `ticket.json` | Top-level key | `existingWork` | `retroactive` |
+| `ticket.json` | Signal id | `existing-work` | `retroactive` |
+
+Before the retroactive checks of a request, the core reads the run's `state.json`, `signals.json` and `ticket.json`,
+and the signal ids of the checked chain. When one of them holds an old name, the core refuses `run-saved-names`:
+
+- The message names the run, the saved `writer` build, this build, and each file and old name it found. It names no
+  path.
+- The next action says that nothing changed. It names two ways on: finish the run with the build that started it, or
+  ask the owner to stop the run with `confirm` kind `stop`, then call `start` again.
+- The refusal changes no file. `stop` still works on the run and keeps its commits, run folder and evidence.
+
+A rename of a saved ticket key or signal id adds a `RENAMED` row in the same pull request. The
+[saved names fixture](../crates/adlc-core/tests/fixtures/saved_names.json) lists the ticket keys and signal ids that
+runs save today. A unit test fails when a name leaves the code without a row.
+
 #### Check command groups
 
 A check command can outlive a core that is killed. The core records each command's process group, so a later
@@ -24969,6 +25034,11 @@ Before it returns a packet, the core refuses with `signals-state` when:
 
 - `state.json` and the saved signals disagree on retroactive mode.
 - The checked chain claims retroactive mode, but state does not.
+- At `base-proof`, the ticket cannot be read. The message starts "Cannot read the ticket's retroactive record" and
+  adds the first schema or read problem.
+- At `base-proof`, the ticket's `retroactive` differs from the state's. The message says that the record differs.
+
+A run that an older core saved under a renamed name refuses `run-saved-names` first (§13, "Renamed saved names").
 
 A new run does not need statements yet. Full `done` checks also verify the signal digests and the base.
 

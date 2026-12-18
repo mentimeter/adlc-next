@@ -1,7 +1,9 @@
 //! The text of a handover question (contract 7.2) and the problem fingerprints
 //! that decide whether a plan refusal adds a try.
 
+use serde_json::Value;
 use std::collections::BTreeSet;
+use std::path::Path;
 
 /// The owner's text for a handover question.
 ///
@@ -53,6 +55,46 @@ pub(crate) fn owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) 
         "\nReply with one choice:\n\n- `retry`: {retry}\n- `stop`: end the run."
     ));
     text
+}
+
+/// The message and next action of the latest refused `done` at `step` in the run log.
+///
+/// A refusal before the core counts a try, such as `uncommitted-changes`, saves no state, but
+/// its request and reply reach `log.jsonl`. The read looks back from the end of the log and
+/// stops at the first accepted reply that names another step and at the owner's last answer to
+/// this step's handover, so only a refusal since then counts. An
+/// unreadable log reads as no refusal.
+pub(crate) fn latest_done_refusal(dir: &Path, step: &str) -> Option<(String, String)> {
+    let log = crate::state::read_log_tail(dir).ok()?;
+    for line in log.lines().rev() {
+        let Ok(line) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let (request, reply) = (&line["request"], &line["reply"]);
+        if reply["ok"] == true
+            && let Some(other) = reply["step"].as_str()
+            && other != step
+        {
+            return None;
+        }
+        // The owner's last `retry` starts new reminders: refusals before it are settled.
+        if request["op"] == "answer"
+            && request["question"].as_str() == Some(&format!("handover-{step}"))
+        {
+            return None;
+        }
+        if request["op"] != "done" {
+            continue;
+        }
+        let refusal = &reply["refusal"];
+        if let (Some(message), Some(next)) = (refusal["message"].as_str(), refusal["next"].as_str())
+        {
+            return Some((message.to_owned(), next.to_owned()));
+        }
+        // An accepted `done` at this step: any earlier refusal is settled.
+        return None;
+    }
+    None
 }
 
 /// `text` in a fenced text block that no backtick run inside it can close.

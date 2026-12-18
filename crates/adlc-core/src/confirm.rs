@@ -126,6 +126,8 @@ fn archive_paths(repo: &Repo, run: &str) -> Result<ArchivePaths, Refusal> {
 const CONFIRMATION_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 const CONFIRMATION_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
 const HEADER: &str = "Owner confirmation";
+/// What the agent does when the question tool refuses the confirmation prompt.
+const REFUSED_PROMPT: &str = "If the question tool call fails before it runs, for example because another plugin rejects it, the tool is available but refused: do not show confirmPage. Call confirm with the same kind and the tool's error text in promptRefused, and follow that reply.";
 const RETRY: &str = "Call confirm again with the appropriate kind: stop, archive, skip-team-review, setting or resume-run.";
 const STOP: &str = "Yes, stop this run";
 const KEEP: &str = "Keep the run going";
@@ -554,14 +556,79 @@ pub(crate) fn html_escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn page(question: &str, yes: &str, no: &str) -> Value {
+/// The style of the confirmation page: readable text, a clear choice group, a destructive
+/// button that looks different, a visible focus ring, and dark mode.
+const PAGE_STYLE: &str = "body{font:1rem/1.5 system-ui,sans-serif;margin:0;color:#1b1b1b;background:#fff}main{max-width:42rem;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.25rem;margin:0 0 1rem}p{margin:.5rem 0}p{overflow-wrap:anywhere}p.field{margin:.2rem 0;padding-left:.75rem;border-left:3px solid #c9c9c9}p.text{margin:.75rem 0}.choices{display:flex;flex-wrap:wrap;gap:.75rem;margin-top:1.5rem}button{font:inherit;padding:.55rem 1.1rem;border-radius:.4rem;border:1px solid #6b6b6b;background:#fff;color:#1b1b1b;cursor:pointer}button.danger{background:#b42318;border-color:#b42318;color:#fff}button:focus-visible{outline:3px solid #2563eb;outline-offset:2px}button:disabled{opacity:.6;cursor:default}.ref{margin-top:1.5rem;font-size:.8rem;color:#5c5c5c;white-space:pre-line}@media (prefers-color-scheme:dark){body{background:#1b1b1b;color:#eee}button{background:#2a2a2a;color:#eee;border-color:#8a8a8a}.ref{color:#aaa}}";
+
+/// The label of a `Key: value` line of a confirmation's text, when the line has one.
+fn field_label(line: &str) -> Option<(&str, &str)> {
+    let (key, value) = line.split_once(": ")?;
+    (!key.is_empty()
+        && key.chars().count() <= 40
+        && !key.contains(['.', ':', '`'])
+        && key.chars().next().is_some_and(char::is_uppercase))
+    .then_some((key, value))
+}
+
+/// The page body of a confirmation's text, and its reference lines. Each line keeps its words
+/// whole and starts its own source line, so the raw page reads as the text does. A `Key: value`
+/// line is a field; other lines are sentences. The confirmation id and the run id go to the
+/// reference lines.
+fn page_parts(question: &str) -> (String, Vec<String>) {
+    let mut body = String::new();
+    let mut reference = Vec::new();
+    for line in question.lines() {
+        let line = line.trim_end();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("Confirmation C-")
+            || field_label(line).is_some_and(|(key, _)| key == "Run")
+        {
+            reference.push(html_escape(line));
+            continue;
+        }
+        let class = if field_label(line).is_some() {
+            "field"
+        } else {
+            "text"
+        };
+        body.push_str(&format!(
+            "<p class=\"{class}\">\n{}\n</p>",
+            html_escape(line)
+        ));
+    }
+    (body, reference)
+}
+
+/// How the page shows `detail`, the text after the confirmation id. A check that the page
+/// shows exactly some text looks for this.
+pub(crate) fn shown_on_page(detail: &str) -> String {
+    page_parts(detail).0
+}
+
+/// The confirmation page: the owner's fallback when no question tool is available. The text
+/// shows as fields and sentences. The confirmation id and the run id are correlation data, so
+/// they show only in a small reference line at the end. The choice that changes something
+/// irreversibly, such as a stop, looks different and comes second.
+fn page(question: &str, yes: &str, no: &str, destructive: bool) -> Value {
+    let (body, reference) = page_parts(question);
+    let button = |choice: &str, class: &str| {
+        format!(
+            r#"<button type="button"{class} data-choice="{0}">{0}</button>"#,
+            html_escape(choice)
+        )
+    };
+    let (first, second) = if destructive {
+        (button(no, ""), button(yes, r#" class="danger""#))
+    } else {
+        (button(yes, ""), button(no, ""))
+    };
     let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}button{{margin:.5rem .5rem 0 0}}</style></head><body><pre>{}</pre><button data-choice="{}">{}</button><button data-choice="{}">{}</button><script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{await openchamber.submit({{button:button.dataset.choice}},button.dataset.choice);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
-        html_escape(question),
-        html_escape(yes),
-        html_escape(yes),
-        html_escape(no),
-        html_escape(no)
+        r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Owner confirmation</title><style>{PAGE_STYLE}</style></head><body><main><h1>Owner confirmation</h1>{body}<div class="choices" role="group" aria-label="Your choice">{first}{second}</div><p class="status" role="status" aria-live="polite"></p><p class="ref">Reference
+{}
+</p></main><script>for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{for(const b of document.querySelectorAll('button'))b.disabled=true;await openchamber.submit({{button:button.dataset.choice}},button.dataset.choice);document.querySelector('.status').textContent='Sent: '+button.dataset.choice}})</script></body></html>"#,
+        reference.join("\n")
     );
     json!({"action":"render.page","parameters":{"html":html,"title":"Owner confirmation","awaitAnswer":true}})
 }
@@ -1143,13 +1210,15 @@ pub(crate) fn request(
         harness_owned: vec![],
         scratchpad: None,
     };
+    // A stop, an archive or a removal cannot be taken back from the page.
+    let destructive = matches!(kind, "stop" | "archive") || kind == crate::stopped_run_page::KIND;
     let shown = |detail: &str| {
         let text = format!("Confirmation C-{nonce}\n\n{detail}");
         let rendered = match &agent_question {
             Some(question) => {
                 crate::agent_question::page(&nonce, run.as_deref().unwrap_or_default(), question)
             }
-            None => page(&text, yes, no),
+            None => page(&text, yes, no, destructive),
         };
         let safe = adlc_paths::decide::decide(&ctx, "openchamber_render", &rendered)
             == adlc_paths::decide::Decision::Allow;
@@ -1179,7 +1248,7 @@ pub(crate) fn request(
     drop(_lock);
     let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
         format!(
-            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner: call the question tool with confirmPrompt.args unchanged. Relay only a clear chat go-ahead for this current request, never your summary of a question form answer; if unsure, ask again. A child request must be answered by an eligible ancestor. Show confirmPage unchanged only when no question tool is available."
+            "If the owner already gave a go-ahead for this exact action in chat, call confirm with kind {kind:?} and their words verbatim in reply. Otherwise ask the owner: call the question tool with confirmPrompt.args unchanged. Relay only a clear chat go-ahead for this current request, never your summary of a question form answer; if unsure, ask again. A child request must be answered by an eligible ancestor. {REFUSED_PROMPT} Show confirmPage unchanged only when no question tool is available."
         )
     } else if kind == crate::agent_question::KIND {
         format!(
@@ -1187,7 +1256,7 @@ pub(crate) fn request(
         )
     } else {
         format!(
-            "Ask the owner for kind {kind:?}: call the question tool with confirmPrompt.args unchanged. The owner's choice there confirms the action. Show confirmPage unchanged only when no question tool is available. With neither, this action cannot be confirmed in chat."
+            "Ask the owner for kind {kind:?}: call the question tool with confirmPrompt.args unchanged. The owner's choice there confirms the action. {REFUSED_PROMPT} Show confirmPage unchanged only when no question tool is available. With neither, this action cannot be confirmed in chat."
         )
     };
     Ok(
@@ -1326,6 +1395,112 @@ pub(crate) fn pending_run_of(repo: &Repo, requester: &str) -> Result<Option<Stri
     }
     let (pending, _) = read_pending(&path)?;
     Ok(pending_run(&pending)?.map(str::to_owned))
+}
+
+/// The longest part of a question tool's refusal that the owner text keeps.
+const PROMPT_REFUSAL_MAX: usize = 300;
+
+/// The owner's words for a question tool's refusal: its first line, without a leading code
+/// such as `SOME_CODE:`, and at most [`PROMPT_REFUSAL_MAX`] characters.
+pub(crate) fn prompt_refusal_words(error: &str) -> String {
+    let line = error.trim().lines().next().unwrap_or_default().trim();
+    let line = match line.split_once(':') {
+        Some((code, rest))
+            if !code.is_empty()
+                && code
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_') =>
+        {
+            rest.trim()
+        }
+        _ => line,
+    };
+    let mut words: String = line.chars().take(PROMPT_REFUSAL_MAX).collect();
+    if line.chars().count() > PROMPT_REFUSAL_MAX {
+        words.push('…');
+    }
+    words
+}
+
+/// The agent reports that the harness refused the question tool call of the current
+/// confirmation before it ran, for example because another plugin rejected its words
+/// (contract §8, "A refused confirmation prompt"). A refusal is not a missing tool: the
+/// confirmation stays pending and unanswered, and the reply tells the owner what happened and
+/// how to go on. It never confirms, declines or consumes the confirmation.
+pub(crate) fn prompt_refused(
+    repo: &Repo,
+    obj: &serde_json::Map<String, Value>,
+    session: &str,
+) -> Result<Value, Refusal> {
+    let kind = obj.get("kind").and_then(Value::as_str).ok_or_else(|| {
+        refused(
+            "bad-request",
+            "A confirmation needs a kind.",
+            "Pass the kind of the confirmation whose question was refused.",
+        )
+    })?;
+    let error = obj
+        .get("promptRefused")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| {
+            refused(
+                "bad-request",
+                "A refused prompt report needs the question tool's error text.",
+                "Pass the error text of the refused question tool call in promptRefused.",
+            )
+        })?;
+    let dir = folder(repo)?;
+    let _lock = state::lock(&dir)?;
+    let path = dir.join(name(session));
+    if regular_file(&path)?.is_none() {
+        return Err(refused(
+            "confirmation-stale",
+            "This session has no pending confirmation.",
+            RETRY,
+        ));
+    }
+    let (pending, _) = read_pending(&path)?;
+    if pending["session"] != session || pending["kind"] != kind {
+        return Err(refused(
+            "confirmation-stale",
+            "This confirmation is no longer current.",
+            RETRY,
+        ));
+    }
+    if pending["time"]
+        .as_u64()
+        .is_none_or(|time| expired(time, crate::engine::now_millis()))
+    {
+        return Err(expired_refusal());
+    }
+    let (yes, no) = (
+        pending["yes"].as_str().unwrap_or_default(),
+        pending["no"].as_str().unwrap_or_default(),
+    );
+    let words = prompt_refusal_words(error);
+    let way_on = if matches!(kind, "stop" | "archive" | "skip-team-review") {
+        format!(
+            "To go on, reply in chat with \"{yes}\" or \"{no}\". You can also ask for the confirmation page, which offers the same two choices."
+        )
+    } else {
+        format!(
+            "To go on, ask for the confirmation page. It offers the same two choices: \"{yes}\" or \"{no}\"."
+        )
+    };
+    let owner_text = format!(
+        "Another installed plugin blocked the confirmation question before it reached you, so nothing was decided. It said: \"{words}\"\n\n{way_on}"
+    );
+    let instruction = if matches!(kind, "stop" | "archive" | "skip-team-review") {
+        format!(
+            "Show the owner ownerText word for word, then end your turn. Do not call the question tool again with this prompt, and do not show confirmPage unless the owner asks for the page. When the owner replies with a clear go-ahead, call confirm with kind {kind:?} and their words verbatim in reply. When the owner asks for the page, show confirmPage from the earlier confirm reply unchanged."
+        )
+    } else {
+        format!(
+            "Show the owner ownerText word for word, then end your turn. Do not call the question tool again with this prompt. When the owner asks for the page, show confirmPage from the earlier confirm reply unchanged for kind {kind:?}."
+        )
+    };
+    Ok(json!({"ok":true,"promptRefused":true,"ownerText":owner_text,"instruction":instruction}))
 }
 
 pub(crate) fn relay(
@@ -2694,5 +2869,79 @@ mod archive_move_tests {
         assert!(!source.exists());
         assert_eq!(held_text(&lock, &destination), "");
         drop(lock);
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    #[test]
+    fn a_question_tool_refusal_reads_without_its_code() {
+        let long = "x".repeat(PROMPT_REFUSAL_MAX + 5);
+        let cases = [
+            ("RETRO_QUESTION: do not name it.\nMore.", "do not name it."),
+            ("P1_PROCESS_QUESTION:  keep it short", "keep it short"),
+            (
+                "Tool failed: lower case code stays",
+                "Tool failed: lower case code stays",
+            ),
+            ("  plain words  ", "plain words"),
+        ];
+        for (error, words) in cases {
+            assert_eq!(prompt_refusal_words(error), words, "{error}");
+        }
+        let cut = prompt_refusal_words(&long);
+        assert_eq!(cut.chars().count(), PROMPT_REFUSAL_MAX + 1);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn the_page_shows_fields_and_marks_the_destructive_choice() {
+        let text = "Confirmation C-ABC\n\nRun: T-XYZ\nStep: build\nStopping keeps commits.\nReason: a <b> & \"c\"";
+        for (destructive, first, danger) in [
+            (true, "Keep", r#"class="danger" data-choice="Stop""#),
+            (false, "Stop", ""),
+        ] {
+            let page = page(text, "Stop", "Keep", destructive);
+            let html = page["parameters"]["html"].as_str().unwrap();
+            let lines: Vec<&str> = html.lines().collect();
+            for line in [
+                "Step: build",
+                "Stopping keeps commits.",
+                "Reason: a &lt;b&gt; &amp; &quot;c&quot;",
+            ] {
+                assert_eq!(lines.iter().filter(|l| **l == line).count(), 1, "{html}");
+            }
+            assert!(
+                html.contains("<p class=\"field\">\nStep: build\n</p>"),
+                "{html}"
+            );
+            assert!(html.contains("<p class=\"text\">\nStopping"), "{html}");
+            // The run and the confirmation id show only in the reference lines, after the choices.
+            let reference = html.find("<p class=\"ref\">").unwrap();
+            assert!(reference > html.find("role=\"group\"").unwrap(), "{html}");
+            assert_eq!(html.matches("T-XYZ").count(), 1, "{html}");
+            assert!(
+                html[reference..].contains("\nConfirmation C-ABC\nRun: T-XYZ\n"),
+                "{html}"
+            );
+            assert!(!html.contains("<pre>"), "{html}");
+            let choices = &html[html.find("role=\"group\"").unwrap()..];
+            let first_button = choices.find("data-choice=").unwrap();
+            assert!(
+                choices[first_button..].starts_with(&format!("data-choice=\"{first}\"")),
+                "{html}"
+            );
+            assert_eq!(
+                html.contains(danger) && !danger.is_empty(),
+                destructive,
+                "{html}"
+            );
+            assert!(
+                html.contains("lang=\"en\"") && html.contains("aria-live"),
+                "{html}"
+            );
+        }
     }
 }

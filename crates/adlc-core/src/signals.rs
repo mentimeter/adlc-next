@@ -390,6 +390,8 @@ fn save(dir: &Path, run: &RunSignals, st: &mut RunState) -> Result<(), Refusal> 
 
 #[derive(Default)]
 struct ChainChecks {
+    /// Every signal id in the checked chain.
+    ids: Vec<String>,
     retroactive: bool,
     tests_required: bool,
     mutation_recorded: bool,
@@ -403,6 +405,7 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
     let mut checks = ChainChecks {
         retroactive: ids.iter().any(|id| id == "retroactive"),
         tests_required: ids.iter().any(|id| id == "behavior-change"),
+        ids,
         ..Default::default()
     };
     for (_, bytes) in entries {
@@ -424,10 +427,12 @@ fn chain_checks(top: &Path, run: &str) -> Result<ChainChecks, Refusal> {
 /// Read-only verbs preserve their normal behavior, while still refusing a
 /// dropped retroactive claim before constructing any packet.
 pub(crate) fn check_retroactive(top: &Path, dir: &Path, st: &RunState) -> Result<(), Refusal> {
+    crate::saved_names::check(top, dir, st)?;
     let Some(run) = load(dir)? else {
         return Ok(());
     };
     let chain = chain_checks(top, &st.run)?;
+    crate::saved_names::check_chain(dir, &st.run, &chain.ids)?;
     if run.signals.contains(SignalId::Retroactive) != st.retroactive.is_some()
         || (chain.retroactive && st.retroactive.is_none())
     {
@@ -461,10 +466,15 @@ pub(crate) fn check_retroactive_ticket(
         &top.join(format!(".adlc/changes/{}/ticket.json", st.folder())),
         &st.run,
     )
-    .map_err(|_| {
+    .map_err(|problems| {
+        let cause = problems
+            .first()
+            .map_or_else(String::new, |problem| format!(" {}", problem.message));
         Refusal::new(
             "signals-state",
-            "Cannot read the ticket's retroactive record.",
+            format!(
+                "Cannot read the ticket's retroactive record: ticket.json is unreadable or invalid.{cause}"
+            ),
             restart_next(dir),
         )
     })?;
@@ -484,6 +494,7 @@ fn verified(
     st: &RunState,
     available: &[&str],
 ) -> Result<RunSignals, Refusal> {
+    crate::saved_names::check(top, dir, st)?;
     let bytes = std::fs::read(dir.join("signals.json")).map_err(failure)?;
     let run = serde_json::from_slice(&bytes).map_err(failure)?;
     checked_base(dir, st, &run)?;
@@ -505,6 +516,7 @@ fn verified(
         ));
     }
     let chain = chain_checks(top, &st.run)?;
+    crate::saved_names::check_chain(dir, &st.run, &chain.ids)?;
     if run.signals.contains(SignalId::Retroactive) != st.retroactive.is_some()
         || (chain.retroactive && st.retroactive.is_none())
     {
