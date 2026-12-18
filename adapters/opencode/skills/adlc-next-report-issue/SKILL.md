@@ -46,10 +46,11 @@ backticks, dollar signs, quotes and newlines.
 
 Write the body with the headings below, in order, without the drafting notes.
 
-This repository is public. Remove secrets, private code and customer data from the draft. Show the whole title and
-body, say that the repository is public, and ask with the question tool: `File it`, `Change something` or
-`Do not file`. File only on `File it`. On `Change something`, ask what to change, change it, and ask again. On
-`Do not file` or a dismissed question, stop and say that nothing was filed.
+This repository is public. Remove secrets, private code and customer data from the draft. Do not add the branch
+name, the run title or the request text. The bundle leaves them out, because they can name private work. Show the
+whole title and body, say that the repository is public, and ask with the question tool: `File it`,
+`Change something` or `Do not file`. File only on `File it`. On `Change something`, ask what to change, change it,
+and ask again. On `Do not file` or a dismissed question, stop and say that nothing was filed.
 
 ## 5. File
 
@@ -63,10 +64,6 @@ holds a run step. Then show the exact command in a `bash` block for the person t
 to run this skill in a new chat when the body file does not exist.
 
 <!-- This repository is public. Do not paste secrets, private code or customer data. -->
-
-### What you asked for
-
-The value of the bundle's `title:` line, or `none`.
 
 ### What happened
 

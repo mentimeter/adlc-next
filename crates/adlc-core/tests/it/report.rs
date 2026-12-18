@@ -73,12 +73,13 @@ fn reports_no_run_in_or_outside_git() {
                 "run: none",
             ],
         );
+        assert!(!text.contains("master"), "{text}");
     }
 }
 
 #[test]
-fn reports_branch_run_refusal_and_only_five_events() {
-    let (root, dir, run) = setup("report-current", "Fallback title");
+fn reports_run_refusal_and_only_five_events_without_branch_or_title() {
+    let (root, dir, run) = setup("report-current", "Fallback request");
     let ticket = root
         .join(".adlc/changes")
         .join(adlc_evidence::run_folder::name(&run, None));
@@ -110,11 +111,9 @@ fn reports_branch_run_refusal_and_only_five_events() {
         &text,
         &[
             &format!("run: {run}"),
-            "branch: master",
             "step: stub-one",
             "status: open",
             "waiting for: agent",
-            "title: A synthetic title",
             "last refusal: synthetic-refusal",
             "  message: Try again.",
             "  next: Run the check.",
@@ -125,10 +124,15 @@ fn reports_branch_run_refusal_and_only_five_events() {
     );
     let (_, log) = text.split_once("log (last 5 events):\n").unwrap();
     assert_eq!(log.lines().count(), 5, "{text}");
-    assert!(
-        !text.contains("earlier") && !text.contains("Do not print"),
-        "{text}"
-    );
+    for hidden in [
+        "earlier",
+        "Do not print",
+        "master",
+        "A synthetic title",
+        "Fallback request",
+    ] {
+        assert!(!text.contains(hidden), "{hidden}\n{text}");
+    }
 }
 
 #[test]
@@ -138,7 +142,11 @@ fn reports_named_run_and_rejects_unknown_or_invalid_ids() {
     assert_lines(&bundle(report(&root, &["report"])), &["run: none"]);
     for args in [vec!["report", "--run", &run], vec!["--run", &run, "report"]] {
         let text = bundle(report(&root, &args));
-        assert_lines(&text, &[&format!("run: {run}"), "branch: master"]);
+        assert_lines(&text, &[&format!("run: {run}")]);
+        assert!(
+            !text.contains("master") && !text.contains("A named run"),
+            "{text}"
+        );
     }
     for id in [ids::new_ticket_id(), "../invalid".into()] {
         let output = report(&root, &["report", "--run", &id]);
@@ -198,14 +206,13 @@ fn scrubs_known_values_and_common_secret_forms() {
     assert_lines(
         &text,
         &[
-            "title: Check [redacted]",
             "  message: Value: [redacted] [redacted] [redacted]",
             "  next: [redacted]",
             "  123 [redacted] refused synthetic-refusal",
         ],
     );
-    for secret in [&known, &github, &gateway, &common] {
-        assert!(!text.contains(secret), "{text}");
+    for hidden in [known.as_str(), &github, &gateway, &common, "Another line"] {
+        assert!(!text.contains(hidden), "{text}");
     }
 }
 
@@ -226,7 +233,7 @@ fn scrubs_judge_endpoint_key_in_report() {
 }
 
 #[test]
-fn scrubs_secret_prefixes_at_the_title_and_refusal_limits() {
+fn scrubs_secret_prefixes_at_the_refusal_limit_and_omits_the_request() {
     let secret = ["hidden", "gateway", "value"].join("-").repeat(256);
     let title_start = "x".repeat(108);
     let message_start = "y".repeat(1988);
@@ -248,25 +255,14 @@ fn scrubs_secret_prefixes_at_the_title_and_refusal_limits() {
             .output()
             .unwrap(),
     );
-    for label in ["title:", "  message:"] {
-        let line = text.lines().find(|line| line.starts_with(label)).unwrap();
-        assert!(!line.contains(&secret[..8]), "secret prefix in {label}");
-    }
-    assert_lines(
-        &text,
-        &[
-            &format!("title: {title_start}[redacted]"),
-            &format!("  message: {message_start}[redacted]"),
-        ],
-    );
+    assert!(!text.contains(&secret[..8]), "{text}");
+    assert!(!text.contains(&title_start), "{text}");
+    assert_lines(&text, &[&format!("  message: {message_start}[redacted]")]);
 }
 
 #[test]
 fn replaces_runs_of_three_or_more_backticks_in_report_fields() {
-    let (root, dir, _) = setup(
-        "report-backticks",
-        "Keep `one` and ``two``, replace ```three```",
-    );
+    let (root, dir, _) = setup("report-backticks", "A request");
     state::append_log(
         &dir,
         &json!({"ts":123,"request":{"op":"next"},"reply":{"ok":false,"refusal":{
@@ -275,13 +271,7 @@ fn replaces_runs_of_three_or_more_backticks_in_report_fields() {
     )
     .unwrap();
     let text = bundle(report(&root, &["report"]));
-    assert_lines(
-        &text,
-        &[
-            "title: Keep `one` and ``two``, replace '''three'''",
-            "  message: ''''text Example ''''",
-        ],
-    );
+    assert_lines(&text, &["  message: ''''text Example ''''"]);
     assert!(!text.contains("```"));
 }
 
@@ -331,12 +321,12 @@ fn reports_finished_and_falls_back_to_counted_refusal() {
         &[
             "step: finished",
             "status: finished",
-            &format!("title: {}", "é".repeat(120)),
             "last refusal: unknown",
             "  message: Try again.",
             "  next: Run the check.",
         ],
     );
+    assert!(!text.contains('é'), "{text}");
 }
 
 #[cfg(unix)]

@@ -7832,10 +7832,13 @@ another commit than the run's base. `start` then says so.
 
 `adlc-next report [--run ID]` shows the run of this branch, or the named run. It shows:
 
-- the id, branch, step, status, title and last refusal;
+- the run id, step, status and last refusal;
 - who the run waits for;
 - up to five log events;
 - the OS, and the core and harness versions.
+
+The bundle goes into a public issue. So it does not show the branch name, the title or the request text. These can
+name private work in the repository of the run. The run id is a generated ticket id (§9.1), so it names no work.
 
 It scrubs the whole bundle like evidence. It writes nothing.
 
