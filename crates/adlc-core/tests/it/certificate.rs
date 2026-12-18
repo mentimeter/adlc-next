@@ -709,7 +709,7 @@ fn failed_feature_branch_push_retry_includes_branch() {
 }
 
 #[test]
-fn missing_remote_commit_names_ancestry_check_failure() {
+fn unrelated_remote_commit_names_a_rewritten_branch_and_pushes_nothing() {
     let (repo, remote) = feature_repo();
     let other = Repo::new();
     other.commit("remote.txt", "synthetic remote change\n");
@@ -726,12 +726,15 @@ fn missing_remote_commit_names_ancestry_check_failure() {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("Could not check whether the certified commit contains origin's `feature`:"),
+            .contains("origin's branch was rewritten"),
         "{reply}"
     );
-    assert_eq!(
-        reply["refusal"]["next"],
-        "Fetch origin's `feature` (unshallow the clone if needed), then retry done."
+    assert!(
+        reply["refusal"]["next"]
+            .as_str()
+            .unwrap()
+            .contains("start a new run on a new branch"),
+        "{reply}"
     );
     assert_eq!(git(&remote, &["for-each-ref", "refs/adlc/"]), before);
 }

@@ -887,6 +887,19 @@ pub(crate) fn origin_branch(
     if local && crate::update_merge::is_ancestor(repo, oid, head).map_err(checked)? {
         return Ok(OriginBranch::Behind);
     }
+    // A shallow clone cannot tell a rewritten branch from one that is only behind: the history
+    // that joins the tip to HEAD may be missing. So it refuses, as before an update merge counted.
+    if !local
+        && git::text(repo, &["rev-parse", "--is-shallow-repository"], &[])
+            .map_err(checked)?
+            .trim()
+            == "true"
+    {
+        return Err(checked(Error::new(
+            format!("the clone is shallow and does not hold `{oid}`"),
+            "",
+        )));
+    }
     // HEAD does not hold the tip: it is an update merge, or origin's branch was rewritten.
     let update = match fetch_for_update(repo, publisher, destination, branch, oid)
         .map_err(checked)?
