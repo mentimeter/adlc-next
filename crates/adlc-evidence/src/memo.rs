@@ -50,6 +50,8 @@ struct Memo {
     readers: HashMap<(PathBuf, bool), ReaderScan>,
     /// `git remote` lists of this read phase, for each repository.
     remotes: HashMap<PathBuf, Vec<String>>,
+    /// Whether git prints commit messages as UTF-8, for each repository in this read phase.
+    encodings: HashMap<PathBuf, bool>,
 }
 
 type ReaderScan = (crate::program::GitReader, crate::program::CheckoutSettings);
@@ -81,6 +83,7 @@ impl Drop for Scope {
                 memo.done.clear();
                 memo.readers.clear();
                 memo.remotes.clear();
+                memo.encodings.clear();
                 crate::refs::clear();
                 if memo.write_depth == 0 {
                     memo.writers.clear();
@@ -112,6 +115,7 @@ pub fn reset_request_reads() {
         memo.done.clear();
         memo.readers.clear();
         memo.remotes.clear();
+        memo.encodings.clear();
         crate::refs::clear();
         // Successful raw bytes keyed by full object id remain immutable. Keep
         // those request-local bytes, not a process or configuration snapshot.
@@ -274,8 +278,59 @@ pub(crate) fn maybe_object(
     from_batch(repo, oid, |batch| batch.read_if_kind(oid, kind))
 }
 
+/// The type and bytes of the object `oid` in `repo`, through the request's object batch.
+/// `None` outside a request, for a name that is not a full id, and while a deadline holds.
+pub(crate) fn any_object(
+    repo: &Path,
+    oid: &str,
+) -> Option<Result<(String, Vec<u8>), crate::Error>> {
+    from_batch(repo, oid, |batch| batch.read_any(oid))?.transpose()
+}
+
+/// The type and size of the object `oid` in `repo`, through the request's object batch,
+/// with the same `None` cases as [`any_object`]. A large object is not kept.
+pub(crate) fn object_size(repo: &Path, oid: &str) -> Option<Result<(String, usize), crate::Error>> {
+    from_batch(repo, oid, |batch| batch.size(oid))?.transpose()
+}
+
+/// Whether the request's object batch keeps the bytes of `oid` in `repo`.
+#[cfg(test)]
+pub(crate) fn object_kept(repo: &Path, oid: &str) -> bool {
+    MEMO.with_borrow(|memo| {
+        memo.objects
+            .get(repo)
+            .is_some_and(|objects| objects.borrow().contains_key(oid))
+    })
+}
+
 pub(crate) fn message(repo: &Path, oid: &str) -> Option<Result<Option<Vec<u8>>, crate::Error>> {
-    from_batch(repo, oid, |batch| batch.message(repo, oid))
+    let message = from_batch(repo, oid, |batch| batch.message(oid))?;
+    Some(message.and_then(|message| match message {
+        Some(message) => Ok(utf8_messages(repo)?.then_some(message)),
+        None => Ok(None),
+    }))
+}
+
+/// Whether git prints the commit messages of `repo` as UTF-8: neither
+/// `i18n.logOutputEncoding` nor, when that is unset, `i18n.commitEncoding` names another
+/// encoding. Like the filter scan, the answer is a snapshot for one read phase, because the
+/// person's check can change config. The checkout scan of the filter settings reads the same
+/// keys, so a read phase that has that scan needs no other git process for them.
+fn utf8_messages(repo: &Path) -> Result<bool, crate::Error> {
+    if let Some(utf8) = MEMO.with_borrow(|memo| memo.encodings.get(repo).copied()) {
+        return Ok(utf8);
+    }
+    let scanned = crate::program::GitReader::open_with_settings(repo)
+        .ok()
+        .and_then(|(reader, _)| reader.utf8_messages());
+    let utf8 = match scanned {
+        Some(utf8) => utf8,
+        None => crate::batch::utf8_output(repo)?,
+    };
+    if active() {
+        MEMO.with_borrow_mut(|memo| memo.encodings.insert(repo.to_path_buf(), utf8));
+    }
+    Ok(utf8)
 }
 
 fn from_batch<T>(
@@ -408,10 +463,18 @@ pub fn reuse_commit<E>(
     Ok(commit)
 }
 
+/// Whether the request's object batch reads `oid` as a commit. A name that is not a full
+/// id, and any read outside a request or with a deadline, is not shown to be one.
+fn commit_object(repo: &Path, oid: &str) -> bool {
+    active()
+        && full_width(repo).is_some_and(|width| oid.len() == width)
+        && matches!(any_object(repo, oid), Some(Ok((kind, _))) if kind == "commit")
+}
+
 /// Whether `ancestor` is an ancestor of `descendant` in `repo`. Inside a request, the
 /// answer for two full ids that git already resolved as commits in this repository is
-/// kept: the ancestry of two commit objects cannot change. `check` runs git. A failure
-/// is never kept.
+/// kept: the ancestry of two commit objects cannot change. A commit is its own ancestor
+/// without git. `check` runs git. A failure is never kept.
 pub fn reuse_ancestry<E>(
     repo: &Path,
     ancestor: &str,
@@ -430,6 +493,11 @@ pub fn reuse_ancestry<E>(
         .and_then(|key| MEMO.with_borrow(|memo| memo.ancestry.get(key).copied()))
     {
         return Ok(answer);
+    }
+    // A commit is its own ancestor: `git merge-base --is-ancestor` says yes for it. The
+    // request's object batch can show that a full id names a commit.
+    if ancestor == descendant && (key.is_some() || commit_object(repo, ancestor)) {
+        return Ok(true);
     }
     let answer = check()?;
     if let Some(key) = key {
@@ -545,9 +613,9 @@ fn output_key(repo: &Path, args: &[&str]) -> Option<Key> {
         ["ls-tree", options @ .., oid, "--", path] if listing(options) && plain(path) => {
             vec![(*oid).into()]
         }
-        ["rev-parse", "--verify", spec] | ["rev-parse", "--verify", "--end-of-options", spec] => {
-            vec![peeled(spec)?]
-        }
+        ["rev-parse", "--verify", spec]
+        | ["rev-parse", "--verify", "--end-of-options", spec]
+        | ["rev-parse", spec] => vec![peeled(spec)?],
         [diff @ .., from, to, "--"] if *diff == TREE_DIFF => vec![(*from).into(), (*to).into()],
         _ => return None,
     };
@@ -664,7 +732,14 @@ pub fn reuse_object_output<E>(
     {
         return Ok(bytes);
     }
-    let bytes = read()?;
+    // The request's object batch answers most of these reads without a new git process.
+    let answered = key
+        .as_ref()
+        .and_then(|_| crate::object_answer::answer(repo, args, full_width(repo)?));
+    let bytes = match answered {
+        Some(bytes) => bytes,
+        None => read()?,
+    };
     if let Some(key) = key {
         MEMO.with_borrow_mut(|memo| memo.outputs.insert(key, bytes.clone()));
     }
@@ -697,7 +772,10 @@ pub fn reuse_blob_bytes<E>(
     }
     let mut fresh: HashMap<&[u8], Vec<u8>> = HashMap::new();
     if !missing.is_empty() {
-        let bytes = read(&missing)?;
+        let bytes = match batch_blobs(repo, &missing) {
+            Some(bytes) => bytes,
+            None => read(&missing)?,
+        };
         assert_eq!(bytes.len(), missing.len(), "one result for each blob id");
         if let Some(width) = full_width(repo) {
             let full = |id: &[u8]| {
@@ -723,6 +801,20 @@ pub fn reuse_blob_bytes<E>(
                 .expect("a kept or fresh blob")
         })
         .collect())
+}
+
+/// The bytes of each blob in `ids` through the request's object batch, or `None` when one
+/// of them is not a blob with a full id, so that the caller's own read runs and reports it.
+fn batch_blobs(repo: &Path, ids: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
+    ids.iter()
+        .map(|id| {
+            let oid = std::str::from_utf8(id).ok()?;
+            match any_object(repo, oid)?.ok()? {
+                (kind, bytes) if kind == "blob" => Some(bytes),
+                _ => None,
+            }
+        })
+        .collect()
 }
 
 pub(crate) fn get(key: &Key) -> Option<Vec<u8>> {

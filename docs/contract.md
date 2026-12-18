@@ -14423,6 +14423,25 @@ phases. The helpers are in [`memo.rs`](../crates/adlc-evidence/src/memo.rs).
 - A read whose output depends only on objects that it names by full object id runs once (`reuse_object_output`). An
   example is a tree entry or a blob at a path in the run base. A ref name, a short id or a path with pathspec magic
   reads again each time.
+- The request's object batch, one `git cat-file --batch` for each repository and read phase, answers most of these
+  reads without a new git process. It builds the bytes that git prints in
+  [`object_answer.rs`](../crates/adlc-evidence/src/object_answer.rs):
+  - a blob, a commit or the type of an object, also at a path in a tree;
+  - an entry at a plain path, and a tree listing with `-z`, as `git ls-tree` prints them;
+  - the tree or commit id of a full id, as `git rev-parse` prints it;
+  - the blobs that `reuse_blob_bytes` reads by full id.
+- For the size of a blob in an `ls-tree -l` listing, the batch keeps no blob larger than 1 MiB. A size check thus does
+  not hold a large file in memory.
+- Git runs instead for any read that the batch does not fully cover. Examples are a missing object, a tag to peel or
+  list, a commit whose tree is not a tree object, a tree entry mode that git does not write itself, a path through a
+  submodule, a path with pathspec magic, a recursive listing with sizes, and a listing of more than 2048 trees.
+- A commit is its own ancestor. Inside a request, the batch shows that a full id names a commit, so that ancestry
+  check needs no git process.
+- The checkout form of the filter scan also reads `i18n.logOutputEncoding` and `i18n.commitEncoding`. Only the
+  clone's own config counts for them, not system or global config. The object batch needs the two keys to decide
+  whether git prints a commit message as stored.
+  - When the batch needs the keys first, it runs that scan. Later readers in the read phase reuse the scan.
+  - When the scan cannot answer, one `git config` process reads the two keys.
 
 #### Known limits
 

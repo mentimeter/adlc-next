@@ -751,6 +751,9 @@ pub struct GitReader {
     repo: PathBuf,
     trusted: TrustedProgram,
     filters: Vec<(std::ffi::OsString, std::ffi::OsString)>,
+    /// Whether git prints commit messages as UTF-8, from the clone's `i18n` keys that the
+    /// checkout scan reads. `None` for the plain scan.
+    utf8_messages: Option<bool>,
 }
 
 /// The settings that [`GitReader::open_with_settings`] reads with its filter scan.
@@ -808,7 +811,7 @@ impl GitReader {
                 "--null",
                 "--show-scope",
                 "--get-regexp",
-                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.(autocrlf|worktree))$",
+                "^(filter\\..*\\.(clean|smudge|process|required)|hook\\..*\\.(command|event)|core\\.(autocrlf|worktree)|i18n\\.(logoutputencoding|commitencoding))$",
             ]);
         } else {
             command.args([
@@ -828,6 +831,8 @@ impl GitReader {
         let mut drivers = std::collections::BTreeSet::new();
         let mut autocrlf = false;
         let mut core_worktree = false;
+        // The last value of each key wins, as for `git config --get`.
+        let (mut log_encoding, mut commit_encoding) = (None, None);
         let fields: Vec<_> = output.stdout.split(|b| *b == 0).collect();
         let mut names = Vec::new();
         if checkout {
@@ -874,6 +879,17 @@ impl GitReader {
                     core_worktree |= !matches!(entry[0], b"system" | b"global");
                     continue;
                 }
+                // The object reader reads these keys without system and global config.
+                if name == b"i18n.logoutputencoding" || name == b"i18n.commitencoding" {
+                    if !matches!(entry[0], b"system" | b"global") {
+                        if name == b"i18n.logoutputencoding" {
+                            log_encoding = Some(value);
+                        } else {
+                            commit_encoding = Some(value);
+                        }
+                    }
+                    continue;
+                }
                 if matches!(entry[0], b"system" | b"global") {
                     continue;
                 }
@@ -908,17 +924,30 @@ impl GitReader {
                 ));
             }
         }
+        // Git's log output falls back to the commit encoding, then to UTF-8.
+        let utf8_messages = checkout.then(|| {
+            log_encoding.or(commit_encoding).is_none_or(|value| {
+                value.eq_ignore_ascii_case(b"utf-8") || value.eq_ignore_ascii_case(b"utf8")
+            })
+        });
         Ok((
             Self {
                 repo: repo.to_path_buf(),
                 trusted,
                 filters,
+                utf8_messages,
             },
             CheckoutSettings {
                 autocrlf,
                 core_worktree: checkout.then_some(core_worktree),
             },
         ))
+    }
+
+    /// Whether git prints commit messages as UTF-8, as the checkout scan read it. `None` when
+    /// this reader did not read it.
+    pub(crate) fn utf8_messages(&self) -> Option<bool> {
+        self.utf8_messages
     }
 
     pub fn command(&self) -> Command {

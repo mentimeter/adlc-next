@@ -192,14 +192,18 @@ fn commit_of(dir: &Path, reference: &str) -> Result<Option<String>, Refusal> {
         .filter(|oid| !oid.is_empty()))
 }
 
+/// Whether `ancestor` is an ancestor of `descendant`. Inside a request, the answer for two
+/// commit ids that git already printed is kept ([`adlc_evidence::reuse_ancestry`]).
 fn is_ancestor(dir: &Path, ancestor: &str, descendant: &str) -> Result<bool, Refusal> {
-    Ok(trusted(
-        dir,
-        &["merge-base", "--is-ancestor", ancestor, descendant],
-        false,
-    )?
-    .status
-    .success())
+    adlc_evidence::reuse_ancestry(dir, ancestor, descendant, || {
+        Ok(trusted(
+            dir,
+            &["merge-base", "--is-ancestor", ancestor, descendant],
+            false,
+        )?
+        .status
+        .success())
+    })
 }
 
 /// The statements of the run's chain, checked, with their commits.

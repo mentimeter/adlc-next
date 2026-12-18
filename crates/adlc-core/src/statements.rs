@@ -720,20 +720,24 @@ fn collect(
             ));
         }
     }
-    let index = read_bytes(&["ls-files", "-v", "-z"])?;
-    let flagged: Vec<_> = index
+    // One git process reads the index: `ls-files -s -v` prints each entry as the tag of
+    // `ls-files -v` and a space, then the line of `ls-files -s`.
+    let index = read_bytes(&["ls-files", "-s", "-v", "-z"])?;
+    let entries: Vec<(u8, &[u8])> = index
         .split(|byte| *byte == 0)
-        .filter(|entry| {
-            entry
-                .first()
-                .is_some_and(|tag| *tag == b'S' || tag.is_ascii_lowercase())
-        })
-        .map(|entry| (entry[0], &entry[2..]))
+        .filter_map(|entry| Some((*entry.first()?, entry.get(2..)?)))
         .collect();
-    let staged = read_bytes(&["ls-files", "-s", "-z"])?;
-    let blobs: std::collections::BTreeMap<_, _> = staged
-        .split(|byte| *byte == 0)
-        .filter_map(|entry| {
+    let flagged: Vec<_> = entries
+        .iter()
+        .filter(|(tag, _)| *tag == b'S' || tag.is_ascii_lowercase())
+        .filter_map(|(tag, line)| {
+            let tab = line.iter().position(|byte| *byte == b'\t')?;
+            Some((*tag, &line[tab + 1..]))
+        })
+        .collect();
+    let blobs: std::collections::BTreeMap<_, _> = entries
+        .iter()
+        .filter_map(|(_, entry)| {
             let tab = entry.iter().position(|byte| *byte == b'\t')?;
             let metadata = std::str::from_utf8(&entry[..tab]).ok()?;
             let path = &entry[tab + 1..];

@@ -11,6 +11,9 @@ use std::{
 
 pub(crate) type Objects = Rc<RefCell<HashMap<String, (String, Vec<u8>)>>>;
 
+/// The largest object that [`Batch::size`] keeps. A larger one is read through and dropped.
+pub(crate) const KEEP_BYTES: usize = 1 << 20;
+
 fn failure(reason: impl std::fmt::Display) -> Error {
     Error::new(
         format!("Cannot read a git object through cat-file --batch: {reason}."),
@@ -18,7 +21,7 @@ fn failure(reason: impl std::fmt::Display) -> Error {
     )
 }
 
-fn utf8_output(repo: &Path) -> Result<bool, Error> {
+pub(crate) fn utf8_output(repo: &Path) -> Result<bool, Error> {
     // Git's log output override falls back to commitEncoding, then UTF-8.
     // A present empty value is not an unset key: let Git handle it too.
     // One git process reads both keys. Like `git config --get`, the last value of a
@@ -68,9 +71,6 @@ pub(crate) struct Batch {
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
     objects: Objects,
-    // The batch and this conversion-policy snapshot end before check commands
-    // can edit config. Unusual encodings still use Git's formatted-message read.
-    utf8_messages: Option<bool>,
     oid_width: usize,
 }
 
@@ -98,7 +98,6 @@ impl Batch {
             input,
             output,
             objects,
-            utf8_messages: None,
             oid_width,
         })
     }
@@ -119,10 +118,57 @@ impl Batch {
         Ok((actual == kind).then_some(bytes))
     }
 
+    /// The type and bytes of the object with the full id `oid`, whatever its type. A name
+    /// of another width is not sent to git.
+    pub(crate) fn read_any(&mut self, oid: &str) -> Result<Option<(String, Vec<u8>)>, Error> {
+        if oid.len() != self.oid_width {
+            return Ok(None);
+        }
+        self.read_object(oid).map(Some)
+    }
+
+    /// The type and size of the object with the full id `oid`, whatever its type. An object
+    /// larger than [`KEEP_BYTES`] that the batch has not read yet is read through and not
+    /// kept, so that a size check does not hold a large blob in memory.
+    pub(crate) fn size(&mut self, oid: &str) -> Result<Option<(String, usize)>, Error> {
+        if oid.len() != self.oid_width {
+            return Ok(None);
+        }
+        if let Some((kind, bytes)) = self.objects.borrow().get(oid) {
+            return Ok(Some((kind.clone(), bytes.len())));
+        }
+        self.request(oid)?;
+        let (kind, size) = header(&mut self.output, oid, None)?;
+        if size <= KEEP_BYTES {
+            let bytes = body(&mut self.output, size)?;
+            self.objects
+                .borrow_mut()
+                .insert(oid.to_string(), (kind.clone(), bytes));
+        } else {
+            let mut content = (&mut self.output).take(size as u64);
+            let read = std::io::copy(&mut content, &mut std::io::sink()).map_err(failure)?;
+            if read != size as u64 {
+                return Err(failure("the batch ended inside an object"));
+            }
+            terminator(&mut self.output)?;
+        }
+        Ok(Some((kind, size)))
+    }
+
     fn read_object(&mut self, oid: &str) -> Result<(String, Vec<u8>), Error> {
         if let Some(object) = self.objects.borrow().get(oid).cloned() {
             return Ok(object);
         }
+        self.request(oid)?;
+        let (kind, bytes) = response(&mut self.output, oid, None)?;
+        self.objects
+            .borrow_mut()
+            .insert(oid.to_string(), (kind.clone(), bytes.clone()));
+        Ok((kind, bytes))
+    }
+
+    /// Sends the request for `oid` to the batch.
+    fn request(&mut self, oid: &str) -> Result<(), Error> {
         if self.child.try_wait().map_err(failure)?.is_some() {
             return Err(failure("batch process exited before the object request"));
         }
@@ -133,14 +179,13 @@ impl Batch {
             .expect("open batch input")
             .flush()
             .map_err(failure)?;
-        let (kind, bytes) = response(&mut self.output, oid, None)?;
-        self.objects
-            .borrow_mut()
-            .insert(oid.to_string(), (kind.clone(), bytes.clone()));
-        Ok((kind, bytes))
+        Ok(())
     }
 
-    pub(crate) fn message(&mut self, repo: &Path, oid: &str) -> Result<Option<Vec<u8>>, Error> {
+    /// The message bytes of the commit `oid` when git prints them as they are stored, given
+    /// that its output encoding is UTF-8 ([`crate::memo::message`] checks that). `None`
+    /// sends the read to git's formatted-message read.
+    pub(crate) fn message(&mut self, oid: &str) -> Result<Option<Vec<u8>>, Error> {
         let Some(raw) = self.read_if_kind(oid, "commit")? else {
             return Ok(None);
         };
@@ -159,15 +204,7 @@ impl Batch {
         if message.contains(&0) || message.starts_with(&[0xef, 0xbb, 0xbf]) {
             return Ok(None);
         }
-        let utf8 = match self.utf8_messages {
-            Some(utf8) => utf8,
-            None => {
-                let utf8 = utf8_output(repo)?;
-                self.utf8_messages = Some(utf8);
-                utf8
-            }
-        };
-        Ok(utf8.then(|| message.to_vec()))
+        Ok(Some(message.to_vec()))
     }
 }
 
@@ -197,6 +234,16 @@ fn response(
     oid: &str,
     kind: Option<&str>,
 ) -> Result<(String, Vec<u8>), Error> {
+    let (object_kind, size) = header(reader, oid, kind)?;
+    Ok((object_kind, body(reader, size)?))
+}
+
+/// The type and size in the header line of the batch's answer for `oid`.
+fn header(
+    reader: &mut impl BufRead,
+    oid: &str,
+    kind: Option<&str>,
+) -> Result<(String, usize), Error> {
     let mut header = String::new();
     reader.take(256).read_line(&mut header).map_err(failure)?;
     let fields: Vec<_> = header.trim_end_matches('\n').split(' ').collect();
@@ -209,16 +256,27 @@ fn response(
         ));
     }
     let size: usize = size.parse().map_err(failure)?;
+    Ok((object_kind.to_string(), size))
+}
+
+/// The `size` content bytes of an answer, after its header line.
+fn body(reader: &mut impl BufRead, size: usize) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
     bytes.try_reserve_exact(size).map_err(failure)?;
     bytes.resize(size, 0);
     reader.read_exact(&mut bytes).map_err(failure)?;
+    terminator(reader)?;
+    Ok(bytes)
+}
+
+/// The line break that ends each answer of the batch.
+fn terminator(reader: &mut impl BufRead) -> Result<(), Error> {
     let mut newline = [0];
     reader.read_exact(&mut newline).map_err(failure)?;
     if newline != [b'\n'] {
         return Err(failure("invalid batch object terminator"));
     }
-    Ok((object_kind.to_string(), bytes))
+    Ok(())
 }
 
 // Test-only protocol diagnostics. Normal builds neither inspect the trace path
