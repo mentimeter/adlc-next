@@ -863,12 +863,18 @@ impl View {
         let mut lines: Vec<String> = lines.into_iter().map(|line| line.text).collect();
         if heading {
             lines.insert(0, String::new());
+            // The compass needs two cells and a space; a narrower screen keeps the plain title.
+            let title = if style.emoji && cols >= 7 {
+                "🧭 ADLC"
+            } else {
+                "ADLC"
+            };
             lines.insert(
                 0,
                 if style.bold {
-                    "\x1b[1mADLC\x1b[0m".into()
+                    format!("\x1b[1m{title}\x1b[0m")
                 } else {
-                    "ADLC".into()
+                    title.into()
                 },
             );
         }

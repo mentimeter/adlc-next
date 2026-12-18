@@ -9294,9 +9294,10 @@ it scrolls, waiting runs stay at the top when space permits.
   A FIFO or a device reads as no log.
 - Each redraw overwrites the previous frame in place and clears what is left. Only entering the view clears the whole
   screen, so old frames cannot pile up in the scrollback.
-- The live view starts with `ADLC`, bold on a capable terminal, then a blank line. It omits both on a screen under four
-  columns or seven rows, or when the selected row and candidate waiting rows, with their group title, header and
-  intervening lines, do not fit. It also omits them when they would leave a row without its group title and header.
+- The live view starts with `🧭 ADLC`, bold on a capable terminal, then a blank line. In ASCII mode or under seven
+  columns, the title is `ADLC`. It omits both on a screen under four columns or seven rows, or when the selected row
+  and candidate waiting rows, with their group title, header and intervening lines, do not fit. It also omits them
+  when they would leave a row without its group title and header.
 - Each group repeats the column header below its title. Group titles are bold, except the dimmed abandoned group, and
   column headers are dimmed. Table output keeps one header at the top.
 - When the view scrolls, the selected row's group title and column header stay above its first visible row. The view
