@@ -193,7 +193,7 @@ fn listed(text: &str, numbered: bool) -> String {
 /// says the Appendix is not covered. The core checks the prompt against this text.
 pub fn prompt_body(covered: &Covered) -> String {
     let mut blocks = Vec::new();
-    let existing = covered.existing_work_text();
+    let existing = covered.retroactive_text();
     if !existing.is_empty() {
         blocks.push(existing);
     }
@@ -739,8 +739,8 @@ fn check_relay(
     let dir = state::run_dir(&repo.common_dir, &st.run);
     table.check_binding(&dir)?;
     crate::signals::check_state(&repo.top, &dir, st, table)?;
-    crate::signals::check_existing_work(&repo.top, &dir, st)?;
-    crate::existing_work::local::check_moved(repo, st)?;
+    crate::signals::check_retroactive(&repo.top, &dir, st)?;
+    crate::retroactive::local::check_moved(repo, st)?;
     let steps = crate::signals::ids(&dir, table)?;
     if st.status != RunStatus::Open
         || steps.get(st.open).map(String::as_str) != Some("plan-approval")
@@ -1532,7 +1532,7 @@ const EXPRESS_BLOCKERS: &[&str] = &[
     "trust-root-change",
     "ownership-change",
     "unclear-request",
-    "existing-work",
+    "retroactive",
     "existing-test-change",
     "gate-policy-change",
 ];
@@ -1545,7 +1545,7 @@ fn express_eligible(
 ) -> Result<Option<Covered>, Refusal> {
     if st.eval
         || !settings.approval_express
-        || st.existing_work.is_some()
+        || st.retroactive.is_some()
         || signals
             .iter()
             .any(|id| EXPRESS_BLOCKERS.contains(&id.as_str()))
@@ -1571,7 +1571,7 @@ fn express_eligible(
     let covered = approval::covered_ticket(&plan.spec, &plan.ticket);
     if covered.changed_tests.is_some()
         || covered.outside_states.is_some()
-        || covered.existing_work.is_some()
+        || covered.retroactive.is_some()
         || settings.team_review(repo, st)?.team
     {
         return Ok(None);
@@ -1682,13 +1682,13 @@ pub(crate) fn policy_approvable(
     table: &crate::steps::StepTable,
     policy: &crate::human_gates::Policy,
 ) -> Result<Option<(Covered, Vec<String>)>, Refusal> {
-    if st.existing_work.is_some() {
+    if st.retroactive.is_some() {
         return Ok(None);
     }
     let Some((covered, gates, signals)) = approvable_plan(repo, st, table)? else {
         return Ok(None);
     };
-    if !policy.allows_approval(&gates) || covered.existing_work.is_some() {
+    if !policy.allows_approval(&gates) || covered.retroactive.is_some() {
         return Ok(None);
     }
     // An approval that reopened because a policy decision no longer holds goes to a person.
@@ -1702,8 +1702,8 @@ pub(crate) fn policy_approvable(
     Ok(Some((covered, gates)))
 }
 
-/// The covered plan of existing work that a GitHub approval of the head may approve
-/// (contract §6, "Who settles `plan-approval`"). `planApproval.existing-work` must be the
+/// The covered plan of a retroactive run that a GitHub approval of the head may approve
+/// (contract §6, "Who settles `plan-approval`"). `planApproval.retroactive` must be the
 /// only approval gate, and the plan and decision checks of a person's approval must
 /// pass. The caller checks the owner record and the base policy.
 pub(crate) fn github_approvable(
@@ -1711,14 +1711,14 @@ pub(crate) fn github_approvable(
     st: &state::RunState,
     table: &crate::steps::StepTable,
 ) -> Result<Option<Covered>, Refusal> {
-    if st.existing_work.is_none() {
+    if st.retroactive.is_none() {
         return Ok(None);
     }
     let Some((covered, gates, _)) = approvable_plan(repo, st, table)? else {
         return Ok(None);
     };
     Ok(
-        (gates == [adlc_signals::gates::EXISTING_WORK] && covered.existing_work.is_some())
+        (gates == [adlc_signals::gates::RETROACTIVE] && covered.retroactive.is_some())
             .then_some(covered),
     )
 }
@@ -1877,10 +1877,10 @@ fn check_plan_and_answers(repo: &Repo, st: &state::RunState) -> Result<plan::Pla
     let run = &st.run;
     let dir = state::run_dir(&repo.common_dir, run);
     let plan = planning::checked_plan(&repo.top, run)?;
-    crate::existing_work::ticket::reserved_question_ids(
+    crate::retroactive::ticket::reserved_question_ids(
         &repo.top,
         st.folder(),
-        st.existing_work.is_some(),
+        st.retroactive.is_some(),
         &st.answers,
     )?;
     let answers: Vec<_> = st
@@ -2159,9 +2159,9 @@ mod express_tests {
     }
 
     #[test]
-    fn a_reserved_intent_id_blocks_approval_in_existing_work() {
+    fn a_reserved_intent_id_blocks_approval_in_retroactive() {
         let (_scratch, repo, mut st, _settings) = fixture(|_, _| {});
-        st.existing_work = Some(json!({"intent": {"source": "answer", "decision": "D1"}}));
+        st.retroactive = Some(json!({"intent": {"source": "answer", "decision": "D1"}}));
         // The intent answer counts as an answer to D1, so the unanswered-question check passes.
         st.answers.push(state::Answer {
             question: "D1".into(),
@@ -2205,7 +2205,7 @@ mod express_tests {
     blocks_signal!(trust_root_change_is_ineligible, "trust-root-change");
     blocks_signal!(ownership_change_is_ineligible, "ownership-change");
     blocks_signal!(unclear_request_is_ineligible, "unclear-request");
-    blocks_signal!(existing_work_is_ineligible, "existing-work");
+    blocks_signal!(retroactive_is_ineligible, "retroactive");
     blocks_signal!(existing_test_change_is_ineligible, "existing-test-change");
 
     #[test]

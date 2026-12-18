@@ -448,10 +448,10 @@ pub(crate) fn prepare(
             "Stop the eval and start it again on the current default branch.",
         ));
     }
-    if st.existing_work.is_some() {
+    if st.retroactive.is_some() {
         return Err(refuse(
-            "rebase-existing-work",
-            "An existing-work run proves its commits against their recorded merge-base, so it cannot move onto a newer base.",
+            "rebase-retroactive",
+            "A retroactive run proves its commits against their recorded merge-base, so it cannot move onto a newer base.",
             RESTART,
         ));
     }
@@ -797,7 +797,7 @@ pub(crate) fn check_run(repo: &Repo, dir: &Path, st: &RunState) -> Result<(), Re
     {
         return Err(wrong_checkout(&st.run, moved));
     }
-    if st.existing_work.is_some() {
+    if st.retroactive.is_some() {
         return Ok(());
     }
     let Some(branch) = st

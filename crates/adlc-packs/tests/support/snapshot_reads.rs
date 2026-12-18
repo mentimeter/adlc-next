@@ -99,7 +99,7 @@ impl Scenario {
             frozen_at: None,
             frozen_base: None,
             built_tree: None,
-            existing_work: None,
+            retroactive: None,
         }
     }
 }

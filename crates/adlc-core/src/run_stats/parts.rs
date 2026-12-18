@@ -1,5 +1,5 @@
-//! The parts of the `stats` section beside `steps` (contract §7.2, "Run stats"): the run for
-//! existing work, the feedback rounds, the outcome of the review findings and the planned scope.
+//! The parts of the `stats` section beside `steps` (contract §7.2, "Run stats"): the retroactive
+//! run, the feedback rounds, the outcome of the review findings and the planned scope.
 
 use crate::state::RunState;
 use adlc_review::state::{Group, State};
@@ -12,10 +12,10 @@ use std::path::Path;
 /// The log event that opens a feedback round.
 pub(super) const FEEDBACK_ROUND_EVENT: &str = "feedback-round";
 
-/// The run for existing work: the full commit count, the intent source and the owner kind.
+/// The retroactive run: the full commit count, the intent source and the owner kind.
 /// `None` for any other run. A field that state does not hold yet is left out.
-pub(super) fn existing_work(st: &RunState) -> Option<Value> {
-    let work = st.existing_work.as_ref()?;
+pub(super) fn retroactive(st: &RunState) -> Option<Value> {
+    let work = st.retroactive.as_ref()?;
     let mut part = Map::new();
     for (key, value) in [
         ("commits", &work["commitCount"]),

@@ -4992,7 +4992,7 @@ fn a_proxy_answer_cannot_approve_reopen_stop_grant_waive_or_delegate() {
         );
     }
     // Where or whether a run starts stays with a person.
-    for id in ["worktree-choice-1", "existing-work-choice-1"] {
+    for id in ["worktree-choice-1", "retroactive-choice-1"] {
         assert_refusal(
             &proxy_answer(&mut model, id, "1"),
             "proxy-answer-not-allowed",

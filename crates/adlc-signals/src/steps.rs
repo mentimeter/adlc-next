@@ -176,7 +176,7 @@ pub fn added_by(id: SignalId) -> &'static [&'static str] {
         // A CODEOWNERS-only change: a person still approves, without a second opinion (contract §5).
         SignalId::OwnershipChange => &["plan-approval"],
         SignalId::UnclearRequest => &["questions", "plan-approval"],
-        SignalId::ExistingWork => &["plan-approval", "base-proof", "review"],
+        SignalId::Retroactive => &["plan-approval", "base-proof", "review"],
         // A changed existing test gets the tests reviewer. A plan that lists it under
         // `## Changed tests` needs plan approval by its own rule (contract §4, "Changed tests").
         // It keeps the `minimal` path: a test fix runs `review` after `static-checks`.
@@ -271,7 +271,7 @@ pub fn derive(signals: &SignalSet, available: &[&str]) -> RunSteps {
         wanted.extend_from_slice(added_by(s.id));
     }
     let minimal = signals.iter().all(|s| keeps_minimal(s.id));
-    if signals.contains(SignalId::ExistingWork) {
+    if signals.contains(SignalId::Retroactive) {
         wanted.retain(|step| *step != "test-first");
     }
     let reviewers = crate::reviewers::select(signals);

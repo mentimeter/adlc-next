@@ -31,8 +31,8 @@ pub const CAPABILITIES: [&str; 13] = [
 ];
 
 /// The command text for `/adlc-next` with no argument when the branch has
-/// existing work and no run.
-pub const START_EXISTING_WORK: &str = "Call adlc_next with action start and no request, to check the commits on this branch. Then follow each packet and relay questions word for word.";
+/// unchecked commits and no run.
+pub const START_RETROACTIVE: &str = "Call adlc_next with action start and no request, to check the commits on this branch. Then follow each packet and relay questions word for word.";
 
 pub fn command_text(arguments: &str) -> String {
     match arguments.trim() {
@@ -849,17 +849,17 @@ impl Engine {
         })
     }
 
-    /// `/adlc-next` with no argument starts a run for existing work when the
+    /// `/adlc-next` with no argument starts a retroactive run when the
     /// branch has no run and qualifies. Otherwise it resumes.
     fn resume_text(&self) -> String {
         let existing = git::discover(&self.cwd).is_ok_and(|repo| {
             repo.branch
                 .as_ref()
                 .is_some_and(|branch| state::find_run(&repo.common_dir, branch).is_none())
-                && crate::existing_work::local::gather(&repo).is_ok()
+                && crate::retroactive::local::gather(&repo).is_ok()
         });
         if existing {
-            START_EXISTING_WORK.into()
+            START_RETROACTIVE.into()
         } else {
             command_text("")
         }
@@ -1557,7 +1557,7 @@ impl Engine {
                 return Ok(None);
             };
             self.table.check_binding(dir)?;
-            crate::signals::check_existing_work(&repo.top, dir, st)?;
+            crate::signals::check_retroactive(&repo.top, dir, st)?;
             taken = match self.take_away_answers(st, repo, None) {
                 Ok(answers) => answers,
                 Err(error) => {

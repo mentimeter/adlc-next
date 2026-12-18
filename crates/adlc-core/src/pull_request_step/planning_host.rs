@@ -2,7 +2,7 @@
 use super::*;
 
 impl GitHubPullRequests {
-    pub fn for_existing_work(top: &Path) -> Result<Self, &'static str> {
+    pub fn for_retroactive(top: &Path) -> Result<Self, &'static str> {
         let destination = resolve_destination(top, std::env::var("GITHUB_REPOSITORY").ok(), false)
             .map_err(|error| match error {
                 DestinationError::MissingOrigin | DestinationError::NeedsBinding => {

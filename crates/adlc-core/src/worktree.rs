@@ -6,7 +6,7 @@
 //! session there. The reply keeps a command that opens the harness there, for an agent that
 //! cannot move a session.
 
-use crate::existing_work::{local, merged::Merged};
+use crate::retroactive::{local, merged::Merged};
 use crate::settings::WorktreeMode;
 use crate::state::{self, RunStatus};
 use serde::{Deserialize, Serialize};
@@ -252,7 +252,7 @@ pub fn about(request: &str) -> Option<Work> {
         "new work" => return Some(Work::New),
         _ => {}
     }
-    use crate::existing_work::relation::{Relation, directive};
+    use crate::retroactive::relation::{Relation, directive};
     match directive(request)? {
         Relation::Related => Some(Work::ThisBranch),
         Relation::Unrelated => Some(Work::New),
@@ -281,7 +281,7 @@ pub fn decide_on(host: Host, cwd: &Path, mode: WorktreeMode, request: &str, now:
             .is_some_and(|run| run.status == RunStatus::Open)
         && let Ok(work) = local::gather(&repo)
         && let Some(merged) =
-            crate::existing_work::merged::merged(&repo, work["head"].as_str().unwrap())
+            crate::retroactive::merged::merged(&repo, work["head"].as_str().unwrap())
     {
         return hand_off_merged(host, &repo, merged, mode, now);
     }

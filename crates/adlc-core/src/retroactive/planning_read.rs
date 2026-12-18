@@ -21,7 +21,7 @@ fn io_error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 fn read_host(repo: &Repo, head: &str, branch: &str) -> (Value, String, String) {
-    let host = match GitHubPullRequests::for_existing_work(&repo.top) {
+    let host = match GitHubPullRequests::for_retroactive(&repo.top) {
         Ok(host) => host,
         Err(reason) => {
             return (
@@ -102,7 +102,7 @@ fn read_owner(repo: &Repo, head: &str, branch: &str, patch_id: &Value) -> (Value
 /// Intent stays as it was read.
 pub(crate) fn reread_owner(repo: &Repo, st: &mut RunState) {
     let branch = st.branch.clone().unwrap_or_default();
-    let Some(work) = st.existing_work.as_mut() else {
+    let Some(work) = st.retroactive.as_mut() else {
         return;
     };
     if work.get("owner").is_none() {
@@ -140,7 +140,7 @@ fn same_patch(top: &std::path::Path, facts: &Value, head: &str, patch_id: &Value
                 commit,
                 Some(adlc_evidence::Change {
                     base,
-                    run: "existing-work",
+                    run: "retroactive",
                 }),
             )
             .is_ok_and(|digest| digest.patch_id.as_deref() == Some(patch_id))
@@ -158,7 +158,7 @@ pub(crate) fn first_done(
     st: &mut RunState,
     before_read: impl FnOnce(),
 ) -> Result<bool, Refusal> {
-    let Some(work) = st.existing_work.as_ref() else {
+    let Some(work) = st.retroactive.as_ref() else {
         return Ok(false);
     };
     if work.get("owner").is_some() {
@@ -208,7 +208,7 @@ pub(crate) fn first_done(
         intent::file(&title, &body, &commits),
     )
     .map_err(io_error)?;
-    let work = st.existing_work.as_mut().unwrap();
+    let work = st.retroactive.as_mut().unwrap();
     work["owner"] = owner;
     work["intent"] = json!({"source":source});
     if source == "none" {
@@ -230,7 +230,7 @@ pub(crate) fn first_done(
 pub fn answer(repo: &Repo, st: &mut RunState, id: &str, text: &str) -> Result<(), Refusal> {
     if id != "D1"
         || !st
-            .existing_work
+            .retroactive
             .as_ref()
             .is_some_and(|w| w["intent"]["source"] == "none")
     {
@@ -251,6 +251,6 @@ pub fn answer(repo: &Repo, st: &mut RunState, id: &str, text: &str) -> Result<()
         json!({"D1":sections}).to_string(),
     )
     .map_err(io_error)?;
-    st.existing_work.as_mut().unwrap()["intent"] = json!({"source":"answer","decision":"D1"});
+    st.retroactive.as_mut().unwrap()["intent"] = json!({"source":"answer","decision":"D1"});
     Ok(())
 }

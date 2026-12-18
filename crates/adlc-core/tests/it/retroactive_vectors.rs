@@ -1,9 +1,9 @@
-use adlc_core::existing_work::{entry, intent, owner};
+use adlc_core::retroactive::{entry, intent, owner};
 use serde_json::Value;
 
 fn vectors(name: &str) -> Vec<Value> {
     std::fs::read_to_string(format!(
-        "{}/../../conformance/vectors/existing-work/{name}.jsonl",
+        "{}/../../conformance/vectors/retroactive/{name}.jsonl",
         env!("CARGO_MANIFEST_DIR")
     ))
     .unwrap()

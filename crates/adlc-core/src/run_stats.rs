@@ -314,8 +314,8 @@ pub fn build(dir: &Path, entries: &[Value], st: &RunState, now: u64) -> Option<V
     if !slow.is_empty() {
         section.insert("slowSettings".into(), json!(slow));
     }
-    if let Some(work) = parts::existing_work(st) {
-        section.insert("existingWork".into(), work);
+    if let Some(work) = parts::retroactive(st) {
+        section.insert("retroactive".into(), work);
     }
     let findings = parts::findings(dir);
     if !findings.is_empty() {
@@ -609,13 +609,13 @@ fn n(value: &Value, key: &str) -> u64 {
     value[key].as_u64().unwrap_or(0)
 }
 
-/// The lines of the block for the parts beside `steps`: the run for existing work, the planned
+/// The lines of the block for the parts beside `steps`: the retroactive run, the planned
 /// scope, the review findings and the feedback rounds. Empty when the section has none.
 fn parts_text(stats: &Value) -> String {
     let mut text = String::new();
-    let work = &stats["existingWork"];
+    let work = &stats["retroactive"];
     if work.is_object() {
-        let mut line = "\nRun for existing work".to_owned();
+        let mut line = "\nRetroactive run".to_owned();
         if let Some(commits) = work["commits"].as_u64() {
             line.push_str(&format!(": {commits} commits"));
         }

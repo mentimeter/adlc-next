@@ -99,7 +99,7 @@ fn relation_packet(reply: &Value) -> String {
         reply["refusal"]["message"]
             .as_str()
             .unwrap()
-            .contains("existing-work relation"),
+            .contains("retroactive relation"),
         "{reply}"
     );
     let brief = reply["refusal"]["dispatch"]["brief"].as_str().unwrap();
@@ -178,9 +178,9 @@ fn run(request: &str, named_issue: bool) {
     let state: Value =
         serde_json::from_slice(&std::fs::read(run_dir.join("state.json")).unwrap()).unwrap();
     assert_eq!(state["request"], request);
-    assert_eq!(state["existingWork"]["base"], base);
-    assert_eq!(state["existingWork"]["head"], head);
-    assert_eq!(state["existingWork"]["intent"]["source"], "request");
+    assert_eq!(state["retroactive"]["base"], base);
+    assert_eq!(state["retroactive"]["head"], head);
+    assert_eq!(state["retroactive"]["intent"]["source"], "request");
     if named_issue {
         assert!(
             std::fs::read_to_string(run_dir.join("issue.md"))
@@ -249,7 +249,7 @@ fn answer_resumes_start_with_one_unmarked_frame_and_publishes(phased: bool) {
     assert_eq!(pending["ok"], true, "{pending}");
     assert!(pending["run"].is_null(), "{pending}");
     let question = pending["questions"][0]["id"].as_str().unwrap();
-    assert!(question.starts_with("existing-work-choice-"), "{pending}");
+    assert!(question.starts_with("retroactive-choice-"), "{pending}");
 
     let mut answer = json!({"id":"answer", "session":"budget-test", "op":"answer", "question":question, "text":"These commits", "replyBudget":true});
     if phased {
@@ -291,9 +291,9 @@ fn answer_resumes_start_with_one_unmarked_frame_and_publishes(phased: bool) {
     )
     .unwrap();
     assert_eq!(state["request"], REQUEST);
-    assert_eq!(state["existingWork"]["base"], base);
-    assert_eq!(state["existingWork"]["head"], head);
-    assert_eq!(state["existingWork"]["intent"]["source"], "request");
+    assert_eq!(state["retroactive"]["base"], base);
+    assert_eq!(state["retroactive"]["head"], head);
+    assert_eq!(state["retroactive"]["intent"]["source"], "request");
     let local = adlc_evidence::local_refs(&repo, run).unwrap();
     assert!(!local.is_empty(), "the resumed start must create evidence");
     assert_eq!(adlc_evidence::local_refs(&remote, run).unwrap(), local);

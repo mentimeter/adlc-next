@@ -57,43 +57,43 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
         )
     } else if facts.unborn_head {
         (
-            "no-existing-work",
+            "no-retroactive",
             "There is nothing to check: no commits ahead with a change outside run data.",
             "Make and commit a change, or call start with a request for new work.",
         )
     } else if !facts.origin_head {
         (
-            "existing-work-no-base",
+            "retroactive-no-base",
             "Origin's default branch is not recorded locally.",
             "Run `git remote set-head origin --auto`, then call start again.",
         )
     } else if facts.merge_base_count == 0 {
         (
-            "existing-work-no-base",
+            "retroactive-no-base",
             "The branch has no merge-base with origin's default branch.",
             "Run `git fetch --unshallow origin`, then call start again.",
         )
     } else if facts.merge_base_count > 1 {
         (
-            "existing-work-many-bases",
+            "retroactive-many-bases",
             "The branch has more than one merge-base with origin's default branch.",
             "Merge or rebase onto the default branch, then call start again.",
         )
     } else if facts.commits_ahead == 0 || !facts.patch_id {
         (
-            "no-existing-work",
+            "no-retroactive",
             "There is nothing to check: no commits ahead with a change outside run data.",
             "Make and commit a change, or call start with a request for new work.",
         )
     } else if facts.setup_only {
         (
-            "no-existing-work",
+            "no-retroactive",
             "There is nothing to check: the commits ahead change only setup files.",
             "Make and commit a change, or call start with a request for new work.",
         )
     } else if let Some(branch) = &facts.default_branch {
         return Err(Refusal::new(
-            "existing-work-on-default-branch",
+            "retroactive-on-default-branch",
             format!(
                 "These commits are on `{branch}`, origin's default branch, so a run cannot publish them."
             ),
@@ -109,7 +109,7 @@ pub fn decide(facts: &Facts) -> Result<(), Refusal> {
         ));
     } else if facts.other_ticket {
         (
-            "existing-work-has-ticket",
+            "retroactive-has-ticket",
             "The diff already holds a ticket.json; a pull request can hold only one run.",
             "Resume that run or remove its folder in a commit, then call start again.",
         )

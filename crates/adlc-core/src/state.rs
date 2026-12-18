@@ -335,10 +335,10 @@ pub struct RunState {
     /// Core-owned snapshot. Absent on normal runs and older states.
     #[serde(
         default,
-        rename = "existingWork",
+        rename = "retroactive",
         skip_serializing_if = "Option::is_none"
     )]
-    pub existing_work: Option<Value>,
+    pub retroactive: Option<Value>,
     #[serde(
         default,
         rename = "namedIssue",
@@ -1824,7 +1824,7 @@ mod tests {
             eval: false,
             interventions: None,
             stopped: None,
-            existing_work: None,
+            retroactive: None,
             named_issue: None,
             folder: None,
             run: "T-0000000000000000000000000A".into(),

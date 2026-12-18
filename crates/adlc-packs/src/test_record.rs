@@ -379,9 +379,9 @@ impl Record {
 fn config_only_holds(ctx: &crate::steps::Ctx, base: &str, commit: &str) -> Result<(), PackError> {
     let top = ctx.top;
     let work = ctx
-        .existing_work
+        .retroactive
         .as_ref()
-        .ok_or_else(|| error("Config-only proof has no existing-work record."))?;
+        .ok_or_else(|| error("Config-only proof has no retroactive record."))?;
     let config_only = |head: &str| {
         adlc_signals::config_only_between(top, base, head, ctx.folder)
             .map_err(|e| io_error(format!("Cannot check config-only proof: {e}.")))

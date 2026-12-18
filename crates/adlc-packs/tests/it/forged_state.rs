@@ -75,7 +75,7 @@ impl Scenario {
             frozen_at: last("test-first")
                 .map(|statement| statement.subject[0].digest.git_commit.clone()),
             built_tree: last("build").map(|statement| statement.subject[0].digest.git_tree.clone()),
-            existing_work: None,
+            retroactive: None,
         }
     }
     fn statement(&self, step: &str) {

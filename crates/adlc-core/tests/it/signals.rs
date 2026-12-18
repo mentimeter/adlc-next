@@ -21,14 +21,14 @@ struct Run {
 }
 
 #[test]
-fn existing_work_signal_and_base_proof_have_explanations() {
-    if signing_fixture::isolated("signals::existing_work_signal_and_base_proof_have_explanations") {
+fn retroactive_signal_and_base_proof_have_explanations() {
+    if signing_fixture::isolated("signals::retroactive_signal_and_base_proof_have_explanations") {
         return;
     }
-    let run = Run::new("existing-work-explanations");
+    let run = Run::new("retroactive-explanations");
     let started = run.call(&["start", "Update docs"]);
     assert_eq!(started["ok"], true, "{started}");
-    let signal = run.call(&["why", "existing-work"]);
+    let signal = run.call(&["why", "retroactive"]);
     assert_eq!(signal["ok"], true, "{signal}");
     assert_eq!(signal["present"], false);
     assert!(
@@ -449,7 +449,7 @@ fn signal_start_refuses_dirty_work_before_creating_a_run() {
         assert!(message.contains("extra.md"), "{started}");
         assert_eq!(
             started["refusal"]["next"],
-            adlc_core::existing_work::entry::DIRTY_NEXT
+            adlc_core::retroactive::entry::DIRTY_NEXT
         );
         assert!(!r.repo.join(".git/adlc-next/runs").exists());
         assert!(r.stub.requests().is_empty());
@@ -750,7 +750,7 @@ fn signal_start_refuses_hidden_index_changes_before_creating_a_run() {
             );
             assert_eq!(
                 started["refusal"]["next"],
-                adlc_core::existing_work::entry::DIRTY_HIDDEN_NEXT
+                adlc_core::retroactive::entry::DIRTY_HIDDEN_NEXT
             );
             assert!(!r.repo.join(".git/adlc-next/runs").exists());
             assert!(r.stub.requests().is_empty());

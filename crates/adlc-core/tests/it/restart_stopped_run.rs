@@ -158,7 +158,7 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     for request in [Some("Check the earlier work and extend the note"), None] {
         let reply = f.start(request);
         assert_eq!(
-            reply["refusal"]["code"], "existing-work-stopped-run",
+            reply["refusal"]["code"], "retroactive-stopped-run",
             "{reply}"
         );
         assert!(
@@ -256,7 +256,7 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     let mut reply = f.start(Some("Check the earlier work and extend the note"));
     if reply["questions"][0]["id"]
         .as_str()
-        .is_some_and(|id| id.starts_with("existing-work-choice-"))
+        .is_some_and(|id| id.starts_with("retroactive-choice-"))
     {
         reply = f
             .serve
@@ -269,7 +269,7 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     assert_eq!(reply["ok"], true, "{reply}");
     let new = reply["run"].as_str().unwrap();
     let st = state::load(&f.repo.common_dir, new).unwrap();
-    let work = st.existing_work.unwrap();
+    let work = st.retroactive.unwrap();
     assert_eq!(work["base"], f.base);
     assert_eq!(work["head"], git(&f.path, &["rev-parse", "HEAD"]));
     let dir = state::run_dir(&f.repo.common_dir, new);
@@ -348,7 +348,7 @@ fn stop_and_restart_explain_when_the_chain_has_no_closing_statement() {
         assert_eq!(notice.contains(&sentence), closing.is_none(), "{notice}");
         let reply = f.start(None);
         assert_eq!(
-            reply["refusal"]["code"], "existing-work-stopped-run",
+            reply["refusal"]["code"], "retroactive-stopped-run",
             "{reply}"
         );
         let next = reply["refusal"]["next"].as_str().unwrap();

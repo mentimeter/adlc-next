@@ -271,8 +271,8 @@ pub(crate) fn rebase(
             ));
         }
     }
-    if st.existing_work.is_some() {
-        return crate::existing_work::rebase::rebase(
+    if st.retroactive.is_some() {
+        return crate::retroactive::rebase::rebase(
             repo, dir, st, request, table, mode, &step, &branch,
         );
     }

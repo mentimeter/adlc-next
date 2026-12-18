@@ -141,7 +141,7 @@ impl Fixture {
             .join(format!(".adlc/changes/{run_folder}/ticket.json"));
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] =
-            json!({"text":self.state(run)["request"],"source":{"kind":"existing-work","ref":null}});
+            json!({"text":self.state(run)["request"],"source":{"kind":"retroactive","ref":null}});
         std::fs::write(path, ticket.to_string()).unwrap();
         support::planning::commit(&self.repo, &format!(".adlc/changes/{run_folder}"));
     }
@@ -159,7 +159,7 @@ impl Fixture {
 }
 
 #[test]
-fn existing_work_can_configure_its_test_command_before_base_proof() {
+fn retroactive_can_configure_its_test_command_before_base_proof() {
     let mut f = Fixture::with_command(
         "existing-test-command",
         "Add CSV export for invoices",
@@ -210,7 +210,7 @@ fn status_without_run_reports_unchecked_commits_without_starting() {
 
 #[test]
 fn status_without_run_or_unchecked_commits_waits_for_the_owner() {
-    let mut f = Fixture::new("status-no-existing-work", "Add CSV export for invoices");
+    let mut f = Fixture::new("status-no-retroactive", "Add CSV export for invoices");
     git(&f.repo, &["reset", "--hard", &f.base]);
     let reply = f.ask("status", json!({}));
     refused(&reply, "no-run");
@@ -316,9 +316,9 @@ fn next_without_run_on_a_dirty_tree_names_the_files() {
             }
             let next = reply["refusal"]["next"].as_str().unwrap();
             let dirty = if flagged {
-                adlc_core::existing_work::entry::DIRTY_HIDDEN_NEXT
+                adlc_core::retroactive::entry::DIRTY_HIDDEN_NEXT
             } else {
-                adlc_core::existing_work::entry::DIRTY_NEXT
+                adlc_core::retroactive::entry::DIRTY_NEXT
             };
             let expected = if op == "next" {
                 format!(
@@ -401,7 +401,7 @@ fn next_without_run_on_a_dirty_tree_names_the_files() {
 }
 
 #[test]
-fn command_without_arguments_starts_existing_work() {
+fn command_without_arguments_starts_retroactive() {
     let mut f = Fixture::new("existing-command", "Add CSV export for invoices");
     for arguments in [None, Some(""), Some("  ")] {
         let mut request = json!({});
@@ -412,7 +412,7 @@ fn command_without_arguments_starts_existing_work() {
         assert_eq!(reply["ok"], true, "{reply}");
         assert_eq!(
             reply["text"],
-            adlc_core::engine::adapter::START_EXISTING_WORK,
+            adlc_core::engine::adapter::START_RETROACTIVE,
             "{reply}"
         );
         assert!(reply.get("request").is_none(), "{reply}");
@@ -433,7 +433,7 @@ fn planner_brief_names_known_gaps() {
         let start = f.ask("start", json!({"request":request}));
         if start["questions"][0]["id"]
             .as_str()
-            .is_some_and(|id| id.starts_with("existing-work-choice-"))
+            .is_some_and(|id| id.starts_with("retroactive-choice-"))
         {
             f.ask(
                 "answer",
@@ -448,7 +448,7 @@ fn planner_brief_names_known_gaps() {
             "None.",
             "nobody will build in this run",
             "not Done-when",
-            r#""source":{"kind":"existing-work","ref":null}"#,
+            r#""source":{"kind":"retroactive","ref":null}"#,
             r#""links":{"issue":null"#,
             "then ### Checks",
         ] {
@@ -476,7 +476,7 @@ fn commits_brief_names_the_request_file_and_copies_none_of_it() {
     let reply = f.ask("done", json!({}));
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     assert_eq!(
-        f.state(&run)["existingWork"]["intent"]["source"],
+        f.state(&run)["retroactive"]["intent"]["source"],
         "commits",
         "{reply}"
     );
@@ -494,7 +494,7 @@ fn commits_brief_names_the_request_file_and_copies_none_of_it() {
 }
 
 #[test]
-fn plan_without_known_gaps_is_refused_for_existing_work_with_the_fix() {
+fn plan_without_known_gaps_is_refused_for_retroactive_with_the_fix() {
     let mut f = Fixture::new("existing-gaps-missing", "Add CSV export for invoices");
     let run = f.start();
     let run_folder = adlc_evidence::run_folder::name(&run, None);
@@ -510,7 +510,7 @@ fn plan_without_known_gaps_is_refused_for_existing_work_with_the_fix() {
         "{} {}",
         reply["refusal"]["message"], reply["refusal"]["next"]
     );
-    assert!(refusal.contains("The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"), "{reply}");
+    assert!(refusal.contains("The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"), "{reply}");
 }
 
 #[test]
@@ -538,7 +538,7 @@ fn plan_with_known_gaps_is_refused_in_a_normal_run() {
         "{} {}",
         reply["refusal"]["message"], reply["refusal"]["next"]
     );
-    assert!(refusal.contains("`## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`."), "{reply}");
+    assert!(refusal.contains("`## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`."), "{reply}");
 }
 
 #[test]
@@ -550,7 +550,7 @@ fn known_gaps_shows_in_the_chat_approval_request() {
 }
 
 #[test]
-fn change_planner_brief_for_existing_work_says_checks_may_quote() {
+fn change_planner_brief_for_retroactive_says_checks_may_quote() {
     let mut f = Fixture::new("existing-change-quoted", "Add CSV export for invoices");
     let (_, reply) = f.approval();
     let id = reply["questions"][0]["id"].as_str().unwrap().to_owned();
@@ -572,7 +572,7 @@ fn start_for_explicitly_unrelated_new_work_keeps_the_commits() {
         "start",
         json!({"request":"Start new unrelated work: add a payment retry"}),
     );
-    refused(&reply, "existing-work-unrelated-request");
+    refused(&reply, "retroactive-unrelated-request");
     let next = reply["refusal"]["next"].as_str().unwrap();
     assert!(next.contains("worktree"), "{reply}");
     assert_eq!(git(&f.repo, &["rev-parse", "HEAD"]), f.head);
@@ -592,9 +592,9 @@ fn start_without_request_asks_nothing() {
     );
     let run = reply["run"].as_str().unwrap();
     let state = f.state(run);
-    assert_eq!(state["existingWork"]["base"], f.base);
-    assert_eq!(state["existingWork"]["head"], f.head);
-    assert_eq!(state["existingWork"]["commitCount"], 1);
+    assert_eq!(state["retroactive"]["base"], f.base);
+    assert_eq!(state["retroactive"]["head"], f.head);
+    assert_eq!(state["retroactive"]["commitCount"], 1);
     assert_eq!(
         std::fs::read_to_string(f.dir(run).join("base"))
             .unwrap()
@@ -608,13 +608,13 @@ fn start_without_request_asks_nothing() {
 }
 
 #[test]
-fn existing_work_start_registers_its_repo_and_appears_in_the_dashboard() {
+fn retroactive_start_registers_its_repo_and_appears_in_the_dashboard() {
     let mut f = Fixture::new(
         "existing-dashboard-registration",
         "Document synthetic behavior",
     );
     let common = adlc_core::git::discover(&f.repo).unwrap().common_dir;
-    // Keep personal-state fixtures inside git so existing-work's clean-tree
+    // Keep personal-state fixtures inside git so retroactive's clean-tree
     // check does not see them as uncommitted source files.
     let list = common.join("dashboard-repos.json");
     f.serve = Serve::start_with_env(
@@ -624,7 +624,7 @@ fn existing_work_start_registers_its_repo_and_appears_in_the_dashboard() {
     )
     .unwrap();
     let run = f.start();
-    assert!(f.state(&run)["existingWork"].is_object());
+    assert!(f.state(&run)["retroactive"].is_object());
     assert_eq!(
         adlc_core::dashboard::repos::read(&list).unwrap(),
         vec![common]
@@ -658,22 +658,22 @@ fn start_refuses_dirty_tree_with_commit_commands() {
     );
     assert_eq!(
         reply["refusal"]["next"],
-        adlc_core::existing_work::entry::DIRTY_NEXT
+        adlc_core::retroactive::entry::DIRTY_NEXT
     );
 }
 #[test]
-fn rewritten_history_refuses_existing_work_moved() {
+fn rewritten_history_refuses_retroactive_moved() {
     let mut f = Fixture::new("existing-rewrite", "Add CSV export for invoices");
     f.start();
     git(&f.repo, &["commit", "--amend", "-m", "Different head"]);
-    refused(&f.ask("done", json!({})), "existing-work-moved");
+    refused(&f.ask("done", json!({})), "retroactive-moved");
 }
 #[test]
-fn forged_state_without_existing_work_is_refused() {
+fn forged_state_without_retroactive_is_refused() {
     let mut f = Fixture::new("existing-forged", "Add CSV export for invoices");
     let run = f.start();
     let mut state = f.state(&run);
-    state.as_object_mut().unwrap().remove("existingWork");
+    state.as_object_mut().unwrap().remove("retroactive");
     std::fs::write(f.dir(&run).join("state.json"), state.to_string()).unwrap();
     refused(&f.ask("done", json!({})), "signals-state");
 }
@@ -699,7 +699,7 @@ fn first_done_reads_owner_and_intent_once() {
         "{brief}"
     );
     assert!(brief.split_whitespace().count() <= adlc_core::steps::MAX_INSTRUCTION_WORDS);
-    let work = &f.state(&run)["existingWork"];
+    let work = &f.state(&run)["retroactive"];
     assert_eq!(work["owner"]["kind"], "pr-approvers");
     assert_eq!(work["owner"]["pullRequest"]["draft"], true);
     assert_eq!(work["intent"]["source"], "pull-request");
@@ -742,7 +742,7 @@ fn an_approval_of_an_earlier_commit_counts_only_with_the_same_patch() {
     let run = f.start();
     let reply = f.ask("done", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
-    let owner = &f.state(&run)["existingWork"]["owner"];
+    let owner = &f.state(&run)["retroactive"]["owner"];
     let logins = |key: &str| -> Vec<Value> {
         owner[key]
             .as_array()
@@ -779,7 +779,7 @@ fn no_intent_asks_one_question_and_records_d1() {
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     assert!(reply["dispatch"]["brief"].as_str().unwrap().contains("D2"));
     assert_eq!(
-        f.state(&run)["existingWork"]["intent"],
+        f.state(&run)["retroactive"]["intent"],
         json!({"source":"answer","decision":"D1"})
     );
     let decisions: Value =
@@ -850,7 +850,7 @@ fn host_error_degrades_to_runner() {
     let reply = f.ask("done", json!({}));
     assert_eq!(reply["dispatch"]["role"], "planner", "{reply}");
     assert_eq!(
-        f.state(&run)["existingWork"]["owner"]["reason"],
+        f.state(&run)["retroactive"]["owner"]["reason"],
         "host-error"
     );
 }
@@ -858,7 +858,7 @@ fn host_error_degrades_to_runner() {
 #[test]
 fn intent_file_is_quoted_capped_and_scrubbed() {
     let commits: Vec<_> = (0..60)
-        .map(|_| adlc_core::existing_work::intent::Commit {
+        .map(|_| adlc_core::retroactive::intent::Commit {
             message: "word ".repeat(300),
             author: "writer".into(),
             author_type: "User".into(),
@@ -866,7 +866,7 @@ fn intent_file_is_quoted_capped_and_scrubbed() {
         })
         .collect();
     let secret = ["ghp", &"x".repeat(36)].join("_");
-    let file = adlc_core::existing_work::intent::file(
+    let file = adlc_core::retroactive::intent::file(
         &format!("hello\u{1b} {secret}"),
         &"line\n".repeat(2000),
         &commits,
@@ -899,12 +899,12 @@ fn approval_prompt_shows_owner_and_intent_source() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(ticket["existingWork"]["head"], f.head);
-    assert!(ticket["existingWork"].get("tree").is_none());
+    assert_eq!(ticket["retroactive"]["head"], f.head);
+    assert!(ticket["retroactive"].get("tree").is_none());
 }
 
 #[test]
-fn existing_work_always_needs_plan_approval() {
+fn retroactive_always_needs_plan_approval() {
     let mut f = Fixture::new("existing-always-approval", "Add CSV export for invoices");
     let (_, reply) = f.approval();
     assert_eq!(reply["waitingFor"], "owner");
@@ -926,7 +926,7 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
         ("existing-github-default", json!({}), true),
         (
             "existing-github-person",
-            json!({"humanGates":{"gates":{"planApproval.existing-work":"person"}}}),
+            json!({"humanGates":{"gates":{"planApproval.retroactive":"person"}}}),
             false,
         ),
         (
@@ -955,7 +955,7 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
         server.respond(json!([{"number":12,"html_url":"https://github.com/example/project/pull/12","head":{"ref":"topic","sha":f.head,"repo":{"full_name":"example/project"}},"state":"open","merged_at":null,"body":"Add CSV export for invoices","title":"Export invoices","draft":false,"user":{"login":"writer"}}]));
         server.respond_path("/repos/example/project/pulls/12/reviews?per_page=100&page=1", 200,
             json!([{"id":101,"user":{"login":"reader","type":"User"},"state":"APPROVED","commit_id":f.head,"submitted_at":"2026-01-01T10:00:00Z"}]));
-        // A judge that finds the request clear, so existing work is the only approval signal.
+        // A judge that finds the request clear, so retroactive mode is the only approval signal.
         let run = f.start_judged(json!({"verdicts":[
             {"signal":"behavior-change","verdict":"none","reason":"synthetic diff"},
             {"signal":"unclear-request","verdict":"none","reason":"clear request"}
@@ -1014,7 +1014,7 @@ fn a_github_approval_of_the_head_settles_the_plan_approval_only_where_the_base_a
 }
 
 #[test]
-fn planner_cannot_edit_existing_work_field() {
+fn planner_cannot_edit_retroactive_field() {
     let mut f = Fixture::new("existing-planner-field", "Add CSV export for invoices");
     let run = f.start();
     let run_folder = adlc_evidence::run_folder::name(&run, None);
@@ -1024,13 +1024,13 @@ fn planner_cannot_edit_existing_work_field() {
         .repo
         .join(format!(".adlc/changes/{run_folder}/ticket.json"));
     let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    ticket["existingWork"] = json!({"base":"forged"});
+    ticket["retroactive"] = json!({"base":"forged"});
     std::fs::write(&path, ticket.to_string()).unwrap();
     support::planning::commit(&f.repo, &format!(".adlc/changes/{run_folder}"));
     let reply = f.done_plan();
     assert_eq!(reply["step"], "questions", "{reply}");
     let ticket: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(ticket["existingWork"]["base"], f.base);
+    assert_eq!(ticket["retroactive"]["base"], f.base);
 }
 
 #[test]
@@ -1046,7 +1046,7 @@ fn owner_kind_changes_no_required_step() {
     let approved_run = approved.start();
     approved.ask("done", json!({}));
     assert_eq!(
-        approved.state(&approved_run)["existingWork"]["owner"]["kind"],
+        approved.state(&approved_run)["retroactive"]["owner"]["kind"],
         "pr-approvers"
     );
     let signals = |f: &Fixture, run: &str| -> Value {
@@ -1229,7 +1229,7 @@ fn merge_commit_with_code_before_approval_is_refused() {
     git(&f.repo, &["add", "hidden.rs"]);
     git(&f.repo, &["commit", "-q", "-m", "Merge side"]);
     assert!(git(&f.repo, &["diff", "--name-only", &head, "HEAD"]).contains("hidden.rs"));
-    refused(&f.ask("done", json!({})), "existing-work-moved");
+    refused(&f.ask("done", json!({})), "retroactive-moved");
 }
 
 struct Person;
@@ -1251,7 +1251,7 @@ fn changed_state_and_cached_base_are_refused_before_base_proof() {
     let mut f = Fixture::new("existing-state-base", "Add CSV export for invoices");
     let run = open_base_proof(&mut f);
     let mut state = f.state(&run);
-    state["existingWork"]["base"] = json!(f.head);
+    state["retroactive"]["base"] = json!(f.head);
     std::fs::write(f.dir(&run).join("state.json"), state.to_string()).unwrap();
     std::fs::write(f.dir(&run).join("base"), &f.head).unwrap();
     git(

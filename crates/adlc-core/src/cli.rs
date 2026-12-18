@@ -1113,7 +1113,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 };
             };
             // No text is `start` with no request: the core checks the branch's
-            // existing work, or refuses when there is none (contract §7.2).
+            // unchecked commits, or refuses when there is none (contract §7.2).
             if !text.is_empty() {
                 request["request"] = json!(text.join(" "));
             }

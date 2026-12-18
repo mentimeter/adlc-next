@@ -6,9 +6,8 @@ use fixture::git;
 use serde_json::{Value, json};
 
 #[test]
-fn existing_work_steps_are_a_superset_of_normal_checks() {
-    if fixture::isolated("existing_work_steps::existing_work_steps_are_a_superset_of_normal_checks")
-    {
+fn retroactive_steps_are_a_superset_of_normal_checks() {
+    if fixture::isolated("retroactive_steps::retroactive_steps_are_a_superset_of_normal_checks") {
         return;
     }
     let run = Run::open(true, false, false, false);
@@ -28,7 +27,7 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
             "-q",
             "-b",
             "normal",
-            run.state()["existingWork"]["head"].as_str().unwrap(),
+            run.state()["retroactive"]["head"].as_str().unwrap(),
         ],
     );
     git(
@@ -90,7 +89,7 @@ fn existing_work_steps_are_a_superset_of_normal_checks() {
 
 #[test]
 fn base_proof_replaces_test_first_before_build() {
-    if fixture::isolated("existing_work_steps::base_proof_replaces_test_first_before_build") {
+    if fixture::isolated("retroactive_steps::base_proof_replaces_test_first_before_build") {
         return;
     }
     let run = Run::open(true, false, false, false);
@@ -113,9 +112,8 @@ fn base_proof_replaces_test_first_before_build() {
 
 #[test]
 fn tests_that_pass_on_base_are_refused_with_next_action() {
-    if fixture::isolated(
-        "existing_work_steps::tests_that_pass_on_base_are_refused_with_next_action",
-    ) {
+    if fixture::isolated("retroactive_steps::tests_that_pass_on_base_are_refused_with_next_action")
+    {
         return;
     }
     let run = Run::open(true, false, true, false);
@@ -140,7 +138,7 @@ fn tests_that_pass_on_base_are_refused_with_next_action() {
 
 #[test]
 fn red_base_is_refused_not_counted_as_proof() {
-    if fixture::isolated("existing_work_steps::red_base_is_refused_not_counted_as_proof") {
+    if fixture::isolated("retroactive_steps::red_base_is_refused_not_counted_as_proof") {
         return;
     }
     let run = Run::open(true, true, false, false);
@@ -157,9 +155,9 @@ fn red_base_is_refused_not_counted_as_proof() {
 }
 
 #[test]
-fn approved_config_only_existing_work_reaches_build_without_test_proof() {
+fn approved_config_only_retroactive_reaches_build_without_test_proof() {
     if fixture::isolated(
-        "existing_work_steps::approved_config_only_existing_work_reaches_build_without_test_proof",
+        "retroactive_steps::approved_config_only_retroactive_reaches_build_without_test_proof",
     ) {
         return;
     }
@@ -240,7 +238,7 @@ fn remove_raw_evidence(run: &Run) {
 #[test]
 fn legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_verified() {
     if fixture::isolated(
-        "existing_work_steps::legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_verified",
+        "retroactive_steps::legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_verified",
     ) {
         return;
     }
@@ -255,7 +253,7 @@ fn legacy_base_proof_survives_missing_raw_evidence_when_freeze_is_independently_
 
 #[test]
 fn missing_raw_evidence_never_waives_tests() {
-    if fixture::isolated("existing_work_steps::missing_raw_evidence_never_waives_tests") {
+    if fixture::isolated("retroactive_steps::missing_raw_evidence_never_waives_tests") {
         return;
     }
     let config = Run::open_config_only(true);
@@ -269,7 +267,7 @@ fn missing_raw_evidence_never_waives_tests() {
 #[test]
 fn config_only_proof_rechecks_approval_and_history_after_freeze() {
     if fixture::isolated(
-        "existing_work_steps::config_only_proof_rechecks_approval_and_history_after_freeze",
+        "retroactive_steps::config_only_proof_rechecks_approval_and_history_after_freeze",
     ) {
         return;
     }
@@ -305,7 +303,7 @@ fn config_only_proof_rechecks_approval_and_history_after_freeze() {
 #[test]
 fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
     if fixture::isolated(
-        "existing_work_steps::config_only_proof_requires_current_person_approval_and_no_mixed_work",
+        "retroactive_steps::config_only_proof_requires_current_person_approval_and_no_mixed_work",
     ) {
         return;
     }
@@ -373,7 +371,7 @@ fn config_only_proof_requires_current_person_approval_and_no_mixed_work() {
 
 #[test]
 fn no_tests_required_base_proof_runs_no_test() {
-    if fixture::isolated("existing_work_steps::no_tests_required_base_proof_runs_no_test") {
+    if fixture::isolated("retroactive_steps::no_tests_required_base_proof_runs_no_test") {
         return;
     }
     let run = Run::open(false, false, false, false);
@@ -395,7 +393,7 @@ fn no_tests_required_base_proof_runs_no_test() {
 #[test]
 fn build_after_base_proof_lets_the_builder_fix_a_proved_test() {
     if fixture::isolated(
-        "existing_work_steps::build_after_base_proof_lets_the_builder_fix_a_proved_test",
+        "retroactive_steps::build_after_base_proof_lets_the_builder_fix_a_proved_test",
     ) {
         return;
     }
@@ -417,9 +415,9 @@ fn build_after_base_proof_lets_the_builder_fix_a_proved_test() {
 }
 
 #[test]
-fn base_proof_statement_has_base_proof_evidence_and_existing_work_evidence() {
+fn base_proof_statement_has_base_proof_evidence_and_retroactive_evidence() {
     if fixture::isolated(
-        "existing_work_steps::base_proof_statement_has_base_proof_evidence_and_existing_work_evidence",
+        "retroactive_steps::base_proof_statement_has_base_proof_evidence_and_retroactive_evidence",
     ) {
         return;
     }
@@ -442,57 +440,55 @@ fn base_proof_statement_has_base_proof_evidence_and_existing_work_evidence() {
         run.evidence("base-proof", "test-scope"),
         json!({"command":"cargo test --offline","paths":["src/**","tests/**"]})
     );
-    let mut expected = run.ticket()["existingWork"].clone();
-    expected["schema"] = json!("adlc.existing-work/1");
-    assert_eq!(run.evidence("base-proof", "existing-work"), expected);
+    let mut expected = run.ticket()["retroactive"].clone();
+    expected["schema"] = json!("adlc.retroactive/1");
+    assert_eq!(run.evidence("base-proof", "retroactive"), expected);
     assert!(!expected.to_string().contains("description"));
 }
 
 #[test]
-fn certificate_carries_existing_work_evidence_and_signal() {
-    if fixture::isolated(
-        "existing_work_steps::certificate_carries_existing_work_evidence_and_signal",
-    ) {
+fn certificate_carries_retroactive_evidence_and_signal() {
+    if fixture::isolated("retroactive_steps::certificate_carries_retroactive_evidence_and_signal") {
         return;
     }
     let run = Run::open(false, false, false, false);
     run.finish(false);
     assert_eq!(
-        run.evidence("certificate", "existing-work"),
-        run.evidence("base-proof", "existing-work")
+        run.evidence("certificate", "retroactive"),
+        run.evidence("base-proof", "retroactive")
     );
     assert!(
         run.chain()
             .iter()
-            .all(|s| s.predicate.signals.contains(&"existing-work".into()))
+            .all(|s| s.predicate.signals.contains(&"retroactive".into()))
     );
 }
 
 #[test]
 fn certificate_records_owner_kind_and_no_test_first() {
-    if fixture::isolated("existing_work_steps::certificate_records_owner_kind_and_no_test_first") {
+    if fixture::isolated("retroactive_steps::certificate_records_owner_kind_and_no_test_first") {
         return;
     }
     let run = Run::open(false, false, false, false);
     run.finish(false);
     assert_eq!(
-        run.evidence("certificate", "existing-work")["owner"]["kind"],
+        run.evidence("certificate", "retroactive")["owner"]["kind"],
         "runner"
     );
     assert!(run.chain().iter().all(|s| s.predicate.step != "test-first"));
 }
 
 #[test]
-fn existing_work_signal_cannot_be_dropped_from_state_to_get_test_first() {
+fn retroactive_signal_cannot_be_dropped_from_state_to_get_test_first() {
     if fixture::isolated(
-        "existing_work_steps::existing_work_signal_cannot_be_dropped_from_state_to_get_test_first",
+        "retroactive_steps::retroactive_signal_cannot_be_dropped_from_state_to_get_test_first",
     ) {
         return;
     }
     let run = Run::open(true, false, false, false);
     run.prove();
     let mut state = run.state();
-    state.as_object_mut().unwrap().remove("existingWork");
+    state.as_object_mut().unwrap().remove("retroactive");
     std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
     let reply = run.call(&["done"]);
     assert_eq!(reply["refusal"]["code"], "signals-state", "{reply}");
@@ -503,7 +499,7 @@ fn existing_work_signal_cannot_be_dropped_from_state_to_get_test_first() {
 #[test]
 fn missing_base_proof_statement_cannot_use_the_freeze_cache_for_build() {
     if fixture::isolated(
-        "existing_work_steps::missing_base_proof_statement_cannot_use_the_freeze_cache_for_build",
+        "retroactive_steps::missing_base_proof_statement_cannot_use_the_freeze_cache_for_build",
     ) {
         return;
     }
@@ -530,9 +526,8 @@ fn missing_base_proof_statement_cannot_use_the_freeze_cache_for_build() {
 
 #[test]
 fn deleting_the_ticket_seal_after_base_proof_is_refused() {
-    if fixture::isolated(
-        "existing_work_steps::deleting_the_ticket_seal_after_base_proof_is_refused",
-    ) {
+    if fixture::isolated("retroactive_steps::deleting_the_ticket_seal_after_base_proof_is_refused")
+    {
         return;
     }
     let run = Run::open(false, false, false, false);

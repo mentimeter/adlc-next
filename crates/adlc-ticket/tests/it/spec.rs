@@ -330,12 +330,12 @@ fn outside_states_requires_a_behavior_and_a_test_or_reason() {
     }
 }
 
-fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> {
+fn check_run_spec(text: &str, retroactive: bool) -> Vec<adlc_ticket::Problem> {
     let top = scratch();
     let mut ticket: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/tickets/good/basic.json")).unwrap();
-    if existing_work {
-        ticket["existingWork"] = serde_json::json!({
+    if retroactive {
+        ticket["retroactive"] = serde_json::json!({
             "base":"a".repeat(40), "baseRef":"refs/remotes/origin/HEAD",
             "head":"b".repeat(40), "patchId":"c".repeat(40), "commitCount":1,
             "commits":[], "owner":{"kind":"runner", "reason":"no-token",
@@ -355,7 +355,7 @@ fn check_run_spec(text: &str, existing_work: bool) -> Vec<adlc_ticket::Problem> 
 }
 
 #[test]
-fn known_gaps_is_required_in_existing_work_specs_and_refused_elsewhere() {
+fn known_gaps_is_required_in_retroactive_specs_and_refused_elsewhere() {
     let normal = format!("{HUMAN}\n---\n\n{APPENDIX}");
     let existing = format!(
         "{HUMAN}\n## Known gaps\nScheduled exports are not built in this run.\n\n---\n\n{APPENDIX}"
@@ -365,7 +365,7 @@ fn known_gaps_is_required_in_existing_work_specs_and_refused_elsewhere() {
     assert!(
         says(
             &missing,
-            "The spec of a run for existing work needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"
+            "The spec of a retroactive run needs a `## Known gaps` section after `## Out of scope`. Write what the intent asks for and the commits do not do, or `None.`"
         ),
         "{missing:?}"
     );
@@ -374,7 +374,7 @@ fn known_gaps_is_required_in_existing_work_specs_and_refused_elsewhere() {
     assert!(
         says(
             &unexpected,
-            "`## Known gaps` is only for a run for existing work. Remove it, or move its lines to `## Out of scope`."
+            "`## Known gaps` is only for a retroactive run. Remove it, or move its lines to `## Out of scope`."
         ),
         "{unexpected:?}"
     );

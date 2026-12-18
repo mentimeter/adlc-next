@@ -1,5 +1,5 @@
-//! Moves an existing-work run before approval onto the newest commit of origin's default branch
-//! (contract 7.2, "Move a run onto a newer base: `rebase`", existing work).
+//! Moves a retroactive run before approval onto the newest commit of origin's default branch
+//! (contract 7.2, "Move a run onto a newer base: `rebase`", retroactive mode).
 //!
 //! The core replays every commit since the recorded merge-base `B` in a worktree of its own,
 //! with trusted git. The newer base must leave the branch's paths alone, so the replay keeps
@@ -151,7 +151,7 @@ fn commit_list(top: &Path, base: &str, head: &str) -> Result<Vec<Value>, Refusal
     Ok(recorded)
 }
 
-/// Moves an existing-work run at a planning step. The caller checked the session, the step,
+/// Moves a retroactive run at a planning step. The caller checked the session, the step,
 /// the branch and that the chain holds no signed decision.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rebase(
@@ -164,14 +164,14 @@ pub(crate) fn rebase(
     step: &str,
     branch: &str,
 ) -> Result<Value, Refusal> {
-    let work = st.existing_work.clone().unwrap_or_default();
+    let work = st.retroactive.clone().unwrap_or_default();
     let (Some(from), Some(old_head), Some(patch_id)) = (
         work["base"].as_str().map(str::to_owned),
         work["head"].as_str().map(str::to_owned),
         work["patchId"].as_str().map(str::to_owned),
     ) else {
         return Err(refuse(
-            "existing-work-moved",
+            "retroactive-moved",
             "The run's recorded base, head or patch id is missing.",
             RESTART_NEXT,
         ));
@@ -309,7 +309,7 @@ pub(crate) fn rebase(
         .map(|(_, new)| new.clone())
         .ok_or_else(|| {
             refuse(
-                "existing-work-moved",
+                "retroactive-moved",
                 format!(
                     "The recorded head {} is not among the replayed commits.",
                     short(&old_head)
@@ -323,7 +323,7 @@ pub(crate) fn rebase(
         &new_head,
         Some(adlc_evidence::Change {
             base: &to,
-            run: "existing-work",
+            run: "retroactive",
         }),
     )
     .map_err(|e| refuse("rebase-read", e.message, e.next))?;
@@ -359,13 +359,13 @@ pub(crate) fn rebase(
     }
     let recorded = commit_list(&repo.top, &to, &new_head).map_err(undo)?;
     {
-        let work = st.existing_work.as_mut().expect("existing work");
+        let work = st.retroactive.as_mut().expect("retroactive mode");
         work["base"] = json!(to);
         work["head"] = json!(new_head);
         work["tree"] = json!(digest.git_tree);
         work["commits"] = json!(recorded);
     }
-    crate::signals::move_existing_work_base(&repo.top, dir, st, &to, &new_head, &mut signals)
+    crate::signals::move_retroactive_base(&repo.top, dir, st, &to, &new_head, &mut signals)
         .map_err(undo)?;
     super::planning_read::reread_owner(repo, st);
     let before = st.questions.len();

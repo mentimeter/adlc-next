@@ -60,8 +60,8 @@ enum Start {
 }
 
 #[test]
-fn existing_work_run_passes_gate() {
-    if fixture::isolated("run_passes_gate::existing_work_run_passes_gate") {
+fn retroactive_run_passes_gate() {
+    if fixture::isolated("run_passes_gate::retroactive_run_passes_gate") {
         return;
     }
     let mut run = existing_steps::Run::open(true, false, false, false);
@@ -102,9 +102,9 @@ fn existing_work_run_passes_gate() {
     );
 }
 #[test]
-fn approved_config_only_existing_work_passes_gate_without_a_test_claim() {
+fn approved_config_only_retroactive_passes_gate_without_a_test_claim() {
     if fixture::isolated(
-        "run_passes_gate::approved_config_only_existing_work_passes_gate_without_a_test_claim",
+        "run_passes_gate::approved_config_only_retroactive_passes_gate_without_a_test_claim",
     ) {
         return;
     }

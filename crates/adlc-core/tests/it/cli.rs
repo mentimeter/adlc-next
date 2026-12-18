@@ -208,7 +208,7 @@ fn usage_errors_exit_2() {
 }
 
 /// `start` with no request text is the contract's `start` with no request: it reaches the
-/// core, which checks the branch for existing work. A branch with none is refused, not started.
+/// core, which checks the branch for unchecked commits. A branch with none is refused, not started.
 #[test]
 fn start_without_a_request_reaches_the_core() {
     let repo = scratch_repo("cli-start-empty");
@@ -221,7 +221,7 @@ fn start_without_a_request_reaches_the_core() {
         let (code, reply) = run(&repo, args);
         assert_eq!(code, 1, "{args:?}: {reply}");
         assert_eq!(
-            reply["refusal"]["code"], "no-existing-work",
+            reply["refusal"]["code"], "no-retroactive",
             "{args:?}: {reply}"
         );
         assert!(

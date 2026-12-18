@@ -14,7 +14,7 @@ pub const RULE_OFF_PREFIX: &str = "rule-off:";
 pub const FINDINGS: &str = "findings";
 
 /// The closing-evidence names that a normal run keeps: a run that is neither
-/// existing-work nor eval. The close drops every other name the core passes.
+/// retroactive nor eval. The close drops every other name the core passes.
 const NORMAL_RUN_EVIDENCE: &[&str] = &[
     "gate-record",
     FINDINGS,
@@ -186,7 +186,7 @@ fn close(
         _ => None,
     }
     .filter(|base| git::run(req.repo, &["merge-base", base, head], &[]).is_ok());
-    let keep_other = signals.iter().any(|signal| signal == "existing-work")
+    let keep_other = signals.iter().any(|signal| signal == "retroactive")
         || matches!(req.signer, crate::Signer::Eval { .. });
     let evidence = evidence
         .iter()
@@ -334,7 +334,7 @@ mod tests {
             FINDINGS,
             "run-grant",
             crate::SIGNER_DELEGATIONS_EVIDENCE,
-            "existing-work-proof",
+            "retroactive-proof",
             "synthetic-unknown",
         ];
         let evidence: Vec<_> = names
@@ -386,10 +386,10 @@ mod tests {
                 crate::SIGNER_DELEGATIONS_EVIDENCE
             ]
         );
-        // An existing-work run keeps every name.
+        // A retroactive run keeps every name.
         assert_eq!(
             kept(
-                &["existing-work".into()],
+                &["retroactive".into()],
                 &crate::Signer::Unsigned,
                 "T-00000000000000000000000004"
             ),

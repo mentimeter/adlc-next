@@ -244,7 +244,7 @@ impl Engine {
         }
         let pending_existing_read = step == "plan"
             && st
-                .existing_work
+                .retroactive
                 .as_ref()
                 .is_some_and(|work| work.get("owner").is_none());
         if pending_existing_read {
@@ -253,15 +253,15 @@ impl Engine {
         }
         if !pending_existing_read
             && matches!(step.as_str(), Some("plan" | "questions"))
-            && st.existing_work.is_some()
+            && st.retroactive.is_some()
         {
             instruction.push_str(" Require ## Known gaps after ## Out of scope and before ---: what intent asks for but the commits lack and nobody will build in this run, or None. Gaps are not Done-when lines. Explicitly requested work belongs in ## Done when, not gaps; add no work to close gaps.");
         }
         let existing_request = st
-            .existing_work
+            .retroactive
             .as_ref()
             .is_some_and(|work| work["intent"]["source"] == "request");
-        let existing_build = step == "build" && st.existing_work.is_some();
+        let existing_build = step == "build" && st.retroactive.is_some();
         let existing_build_brief = crate::build_steps::existing_build_brief(
             existing_request,
             existing_build && crate::premortem_step::has_items(&state_dir),
@@ -405,8 +405,8 @@ impl Engine {
                 .iter()
                 .any(|a| a.by == AnswerBy::Policy && a.question.starts_with("approval-"));
         if policy_approved {
-            // The policy never approves existing work: only a GitHub approval does.
-            instruction = if st.existing_work.is_some() {
+            // The policy never approves the plan of a retroactive run: only a GitHub approval does.
+            instruction = if st.retroactive.is_some() {
                 GITHUB_APPROVED
             } else {
                 POLICY_APPROVED
@@ -492,11 +492,11 @@ impl Engine {
         } else if !test_command_question
             && !issue_question
             && matches!(step.as_str(), Some("plan" | "questions"))
-            && let Some(work) = &st.existing_work
+            && let Some(work) = &st.retroactive
         {
             // As in a new-work run, confirmed answers leave nothing for the planner at `questions`.
             (step != "questions" || !crate::planning::answers_linked(&ctx))
-                .then(|| crate::existing_work::planner::for_work(&ctx, work, &st.request))
+                .then(|| crate::retroactive::planner::for_work(&ctx, work, &st.request))
                 .flatten()
         } else {
             dispatch
@@ -538,7 +538,7 @@ impl Engine {
                     step.as_str().unwrap_or_default(),
                     joined,
                     st.builder_step.as_deref(),
-                    st.existing_work.is_some(),
+                    st.retroactive.is_some(),
                     late_test_first,
                     &st.request,
                 )
@@ -1163,7 +1163,7 @@ impl Engine {
                 crate::proxy_answer::NotePlace::Tail => format!("{instruction}{note}"),
             });
         }
-        // Existing-work build asks the holder to call done directly. It publishes a
+        // Retroactive build asks the holder to call done directly. It publishes a
         // builder brief for fallback without asking the holder to dispatch.
         let describe_dispatch = !existing_build && packet["dispatch"]["title"].is_string();
         let planner = packet["dispatch"]["role"] == "planner";

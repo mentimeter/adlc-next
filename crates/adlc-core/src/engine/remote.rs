@@ -65,8 +65,8 @@ impl Engine {
         recheck(&st).map_err(logged)?;
         self.table.check_binding(&dir).map_err(logged)?;
         crate::signals::ids(&dir, &self.table).map_err(logged)?;
-        crate::signals::check_existing_work(&repo.top, &dir, &st).map_err(logged)?;
-        crate::existing_work::local::check_moved(repo, &st).map_err(logged)?;
+        crate::signals::check_retroactive(&repo.top, &dir, &st).map_err(logged)?;
+        crate::retroactive::local::check_moved(repo, &st).map_err(logged)?;
         let settings = Self::open_personal_settings(&st);
         let notify = settings
             .as_ref()
@@ -124,7 +124,7 @@ impl Engine {
                 Self::keep_counted_tries(&mut st, counted, step);
                 st.signals_sha256 = saved.signals_sha256;
                 st.previous_signals_sha256 = saved.previous_signals_sha256;
-                st.existing_work = saved.existing_work;
+                st.retroactive = saved.retroactive;
                 Err(refusal)
             }
             result => result,

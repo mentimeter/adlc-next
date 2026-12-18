@@ -173,8 +173,7 @@ fn deciding_rule(top: &Path, output: &[u8]) -> Result<Ignored, Refusal> {
 const REPAIR_MARKER: &[u8] = b"adlc-run-documents-repair/1\n";
 
 fn repair_marker(repo: &Repo) -> Result<PathBuf, Refusal> {
-    let gitdir =
-        crate::existing_work::local::read(&repo.top, &["rev-parse", "--absolute-git-dir"])?;
+    let gitdir = crate::retroactive::local::read(&repo.top, &["rev-parse", "--absolute-git-dir"])?;
     Ok(PathBuf::from(gitdir).join("adlc-next-run-documents-repair.pending"))
 }
 
@@ -304,15 +303,15 @@ pub(crate) fn repair_for_start(
     }
     // A repair commit must never absorb pre-existing work, even for stub tables.
     crate::statements::require_clean_for_start_repair(repo, clean_next)?;
-    if !crate::existing_work::local::output(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?
+    if !crate::retroactive::local::output(&repo.top, &["rev-parse", "--verify", "HEAD^{commit}"])?
         .status
         .success()
     {
         // Never create a branch's first commit. Keep the refusals that rank above this
         // one, such as a detached HEAD or an open run. The unborn-branch refusal ranks
         // below it and would hide the ignore rule, so name that rule instead.
-        match crate::existing_work::local::gather(repo) {
-            Err(error) if error.code != "no-existing-work" => return Err(error),
+        match crate::retroactive::local::gather(repo) {
+            Err(error) if error.code != "no-retroactive" => return Err(error),
             Ok(_) => return Err(refused("Cannot read HEAD before repairing .gitignore.")),
             Err(_) => {}
         }
@@ -355,7 +354,7 @@ pub(crate) fn repair_for_start(
             ".gitignore has a Git filter, so the core cannot safely commit its repair. Remove the filter or repair and commit the file yourself, then retry.",
         ));
     }
-    let index = crate::existing_work::local::output(
+    let index = crate::retroactive::local::output(
         &repo.top,
         &["ls-files", "--stage", "-z", "--", ".gitignore"],
     )?;

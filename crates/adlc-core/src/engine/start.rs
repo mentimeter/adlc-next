@@ -2,8 +2,8 @@
 
 use super::{
     Engine, HOST_REPLY_LIMIT, ReplyBudget, adapter, bad_request, check_start_git_deadline,
-    no_approve_action, notifier, pending_existing_work_conflict, record_dispatch,
-    stale_existing_work_choice, start_git_timeout, state_io, unrelated_existing_work,
+    no_approve_action, notifier, pending_retroactive_conflict, record_dispatch,
+    stale_retroactive_choice, start_git_timeout, state_io, unrelated_retroactive,
 };
 use crate::git::{self, Repo};
 use crate::ids;
@@ -495,26 +495,26 @@ impl Engine {
         if approved_work.is_none() && !unreadable_open_ancestry {
             if state::find_run(&repo.common_dir, branch)
                 .is_some_and(|run| run.status == RunStatus::Open)
-                && crate::existing_work::pending::exists(repo, session)?
+                && crate::retroactive::pending::exists(repo, session)?
             {
-                return Err(pending_existing_work_conflict());
+                return Err(pending_retroactive_conflict());
             }
-            crate::existing_work::pending::discard_stale_on_start(repo, session)?;
+            crate::retroactive::pending::discard_stale_on_start(repo, session)?;
         }
         if approved_work.is_none()
             && !unreadable_open_ancestry
-            && let Some(pending) = crate::existing_work::pending::peek(repo, session)?
+            && let Some(pending) = crate::retroactive::pending::peek(repo, session)?
         {
             if state::find_run(&repo.common_dir, branch)
                 .is_some_and(|run| run.status == RunStatus::Open)
             {
-                return Err(pending_existing_work_conflict());
+                return Err(pending_retroactive_conflict());
             }
             if request.as_deref() == pending["request"].as_str() {
                 return Ok(pending);
             }
             return Err(Refusal::new(
-                "existing-work-choice-pending",
+                "retroactive-choice-pending",
                 "This session already has a pending question about unchecked commits.",
                 "Call next and answer that question, or start the other request in a new session.",
             ));
@@ -596,8 +596,8 @@ impl Engine {
             return Err(refusal);
         }
         let clean_next = (
-            crate::existing_work::entry::DIRTY_NEXT,
-            crate::existing_work::entry::DIRTY_HIDDEN_NEXT,
+            crate::retroactive::entry::DIRTY_NEXT,
+            crate::retroactive::entry::DIRTY_HIDDEN_NEXT,
         );
         // Decide before the ignore-file repair can commit anything. A refusal or
         // owner question must leave the branch and its unchecked work alone.
@@ -611,7 +611,7 @@ impl Engine {
                 .and_then(|params| params.get(worktree::MOVE_FAILED))
                 .and_then(Value::as_bool)
                 == Some(true);
-        // A pull request link selects existing work before any new-work hand-off or
+        // A pull request link selects retroactive mode before any new-work hand-off or
         // ignore-file repair. In particular, a failed move must not start on main.
         let mut pr_head = None;
         if approved_work.is_none()
@@ -723,7 +723,7 @@ impl Engine {
                 Err(refusal) => worktree_notice = Some(refusal.message),
             }
         }
-        let work = crate::existing_work::local::gather(repo);
+        let work = crate::retroactive::local::gather(repo);
         if pr_head.is_none()
             && approved_work.is_none()
             && let Ok(work) = &work
@@ -736,16 +736,16 @@ impl Engine {
                     "git",
                 ));
             }
-            let merged = crate::existing_work::merged::merged(repo, head);
+            let merged = crate::retroactive::merged::merged(repo, head);
             if phased {
                 check_start_git_deadline(phased)?;
                 announce(ReplyBudget::Staged(Duration::from_secs(20), "git"));
             }
             if let Some(merged) = merged {
                 if git::discover(&repo.top)?.branch != repo.branch
-                    || crate::existing_work::local::read(&repo.top, &["rev-parse", "HEAD"])? != head
+                    || crate::retroactive::local::read(&repo.top, &["rev-parse", "HEAD"])? != head
                 {
-                    return Err(stale_existing_work_choice());
+                    return Err(stale_retroactive_choice());
                 }
                 crate::statements::require_clean_with_baseline(repo, "start", clean_next)?;
                 if self.eval.is_none() && !move_failed {
@@ -783,7 +783,7 @@ impl Engine {
                         .as_deref()
                         .is_some_and(|head| work["head"].as_str() != Some(head))
                     {
-                        return Err(stale_existing_work_choice());
+                        return Err(stale_retroactive_choice());
                     }
                     if self.table.signal_driven() {
                         crate::statements::require_clean_with_baseline(repo, "start", clean_next)
@@ -793,14 +793,14 @@ impl Engine {
                     }
                     let relation = if let Some(approved) = approved_work {
                         if approved != &work {
-                            return Err(stale_existing_work_choice());
+                            return Err(stale_retroactive_choice());
                         }
-                        crate::existing_work::relation::Relation::Related
+                        crate::retroactive::relation::Relation::Related
                     } else if pr_head.is_some() || crate::worktree::carried(repo, text) {
                         // The pull request names this branch, or the owner already chose it.
-                        crate::existing_work::relation::Relation::Related
+                        crate::retroactive::relation::Relation::Related
                     } else {
-                        crate::existing_work::relation::classify(
+                        crate::retroactive::relation::classify(
                             repo,
                             text,
                             &work,
@@ -808,9 +808,9 @@ impl Engine {
                         )?
                     };
                     if git::discover(&repo.top)?.branch != repo.branch
-                        || crate::existing_work::local::gather(repo).ok().as_ref() != Some(&work)
+                        || crate::retroactive::local::gather(repo).ok().as_ref() != Some(&work)
                     {
-                        return Err(stale_existing_work_choice());
+                        return Err(stale_retroactive_choice());
                     }
                     if state::find_run(&repo.common_dir, branch)
                         .is_some_and(|run| run.status == RunStatus::Open)
@@ -822,16 +822,16 @@ impl Engine {
                         ));
                     }
                     match relation {
-                        crate::existing_work::relation::Relation::Related => {
+                        crate::retroactive::relation::Relation::Related => {
                             screened_work = Some(work);
                         }
-                        crate::existing_work::relation::Relation::Unrelated => {
-                            return Err(unrelated_existing_work());
+                        crate::retroactive::relation::Relation::Unrelated => {
+                            return Err(unrelated_retroactive());
                         }
-                        crate::existing_work::relation::Relation::Unclear => {
+                        crate::retroactive::relation::Relation::Unclear => {
                             if self.eval.is_some() {
                                 return Err(Refusal::new(
-                                    "eval-existing-work-unclear",
+                                    "eval-retroactive-unclear",
                                     "The eval request cannot be matched to the unchecked commits.",
                                     "Use an unambiguous request or start on a branch without unchecked commits.",
                                 ));
@@ -861,28 +861,26 @@ impl Engine {
                                 "_pendingHarnessBaseGateway".into(),
                                 json!(harness_base_gateway),
                             );
-                            return crate::existing_work::pending::ask(
-                                repo, session, &start, &work,
-                            );
+                            return crate::retroactive::pending::ask(repo, session, &start, &work);
                         }
                     }
                 }
-                Err(_) if approved_work.is_some() => return Err(stale_existing_work_choice()),
-                // A pull request is existing work, never a request for a new run at HEAD.
+                Err(_) if approved_work.is_some() => return Err(stale_retroactive_choice()),
+                // A pull request is retroactive, never a request for a new run at HEAD.
                 Err(error) if pr_head.is_some() => return Err(error),
                 Err(error)
                     if matches!(
                         error.code,
-                        "no-existing-work"
-                            | "existing-work-has-ticket"
-                            | "existing-work-no-base"
-                            | "existing-work-many-bases"
-                            | "existing-work-on-default-branch"
+                        "no-retroactive"
+                            | "retroactive-has-ticket"
+                            | "retroactive-no-base"
+                            | "retroactive-many-bases"
+                            | "retroactive-on-default-branch"
                     ) => {}
                 Err(error) => return Err(error),
             }
         } else if approved_work.is_some() {
-            return Err(stale_existing_work_choice());
+            return Err(stale_retroactive_choice());
         }
         let repair_notice = crate::run_documents::repair_for_start(repo, clean_next)
             .map_err(|refusal| with_hand_off_reason(refusal, worktree_notice.as_deref()))?;
@@ -909,20 +907,20 @@ impl Engine {
         // baseline, later checks use the strict rule (#509).
         let ignore_baseline =
             ignore_baseline.or_else(|| crate::ignore_baseline::current(repo).ok());
-        let mut existing_work = if merged_here {
+        let mut retroactive = if merged_here {
             None
         } else {
-            match crate::existing_work::local::gather(repo) {
+            match crate::retroactive::local::gather(repo) {
                 Ok(work) => Some(work),
                 Err(error)
                     if request.is_some()
                         && matches!(
                             error.code,
-                            "no-existing-work"
-                                | "existing-work-has-ticket"
-                                | "existing-work-no-base"
-                                | "existing-work-many-bases"
-                                | "existing-work-on-default-branch"
+                            "no-retroactive"
+                                | "retroactive-has-ticket"
+                                | "retroactive-no-base"
+                                | "retroactive-many-bases"
+                                | "retroactive-on-default-branch"
                         ) =>
                 {
                     None
@@ -930,14 +928,14 @@ impl Engine {
                 Err(error) => return Err(report_repair(error)),
             }
         };
-        if request.is_some() && screened_work.is_some() && existing_work.is_none() {
-            return Err(report_repair(stale_existing_work_choice()));
+        if request.is_some() && screened_work.is_some() && retroactive.is_none() {
+            return Err(report_repair(stale_retroactive_choice()));
         }
         if request.is_some()
-            && let Some(work) = &existing_work
+            && let Some(work) = &retroactive
         {
             let Some(screened) = &screened_work else {
-                return Err(report_repair(stale_existing_work_choice()));
+                return Err(report_repair(stale_retroactive_choice()));
             };
             let same_work = if repair_notice.is_none() {
                 screened == work
@@ -945,15 +943,15 @@ impl Engine {
                 let old = screened["head"].as_str().unwrap_or("");
                 let new = work["head"].as_str().unwrap_or("");
                 screened["base"] == work["base"]
-                    && crate::existing_work::local::read(
+                    && crate::retroactive::local::read(
                         &repo.top,
                         &["rev-list", "--count", &format!("{old}..{new}")],
                     )? == "1"
-                    && crate::existing_work::local::read(
+                    && crate::retroactive::local::read(
                         &repo.top,
                         &["diff", "--name-only", old, new, "--"],
                     )? == ".gitignore"
-                    && crate::existing_work::local::output(
+                    && crate::retroactive::local::output(
                         &repo.top,
                         &["merge-base", "--is-ancestor", old, new],
                     )?
@@ -961,18 +959,18 @@ impl Engine {
                     .success()
             };
             if !same_work {
-                return Err(report_repair(stale_existing_work_choice()));
+                return Err(report_repair(stale_retroactive_choice()));
             }
         }
         if request.is_some()
-            && let Some(work) = &mut existing_work
+            && let Some(work) = &mut retroactive
         {
             work["intent"] = json!({"source":"request"});
         }
         let request = request.unwrap_or_else(|| {
             format!(
                 "Check the {} commits on this branch that no run has checked.",
-                existing_work.as_ref().unwrap()["commitCount"]
+                retroactive.as_ref().unwrap()["commitCount"]
             )
         });
         let settings = if self.eval.is_some() {
@@ -988,7 +986,7 @@ impl Engine {
         // the plan, so the agent sends it as context; the owner is not asked again.
         if context.is_none()
             && self.eval.is_none()
-            && existing_work.is_none()
+            && retroactive.is_none()
             && crate::start_context::go_ahead(&request)
         {
             return Err(report_repair(crate::start_context::missing()));
@@ -1000,7 +998,7 @@ impl Engine {
         let id = run.clone();
         let mut result: Result<_, Refusal> = (|| {
             check_start_git_deadline(phased)?;
-            let recorded = if let Some(work) = &existing_work {
+            let recorded = if let Some(work) = &retroactive {
                 adlc_packs::changes::record_base_at(&repo.top, &dir, work["base"].as_str().unwrap())
             } else {
                 adlc_packs::changes::record_base(&repo.top, &dir)
@@ -1018,7 +1016,7 @@ impl Engine {
                 interventions: self.eval.as_ref().map(|_| BTreeMap::new()),
                 stopped: None,
                 last_notified_moment: None,
-                existing_work,
+                retroactive,
                 named_issue: None,
                 folder: Some(crate::named_issue::folder_name(&run, &request)),
                 run,

@@ -40,7 +40,7 @@ fn run_stats_vectors_pass() {
             fs::write(dir.join(format!("{step}.json")), review.to_string()).unwrap();
         }
         let mut st = state();
-        st.existing_work = case.value.get("existingWork").cloned();
+        st.retroactive = case.value.get("retroactive").cloned();
         let log = case.value["log"].as_array().unwrap();
         let got = run_stats::build(&dir, log, &st, case.value["now"].as_u64().unwrap());
         // An empty `expect` stands for a run with no step of P1 to P5.

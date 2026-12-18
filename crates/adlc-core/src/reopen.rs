@@ -260,7 +260,7 @@ const ADOPTED_LIMIT: usize = 50;
 
 /// The commits from `base` (excluded) to `head`, oldest first, each with its scrubbed subject.
 pub(crate) fn adopted_commits(top: &Path, base: &str, head: &str) -> Result<Vec<Value>, Refusal> {
-    let read = crate::existing_work::local::read;
+    let read = crate::retroactive::local::read;
     let list = read(top, &["rev-list", "--reverse", &format!("{base}..{head}")])?;
     let mut adopted = Vec::new();
     for sha in list.lines().take(ADOPTED_LIMIT) {
@@ -1070,7 +1070,7 @@ pub(crate) fn check(
         return Err(head_moved());
     };
     let merges = !adopted.is_empty()
-        && !crate::existing_work::local::read(
+        && !crate::retroactive::local::read(
             &repo.top,
             &[
                 "rev-list",

@@ -1,4 +1,4 @@
-//! Contract 7.2: existing-work planning reads credentials without exposing them.
+//! Contract 7.2: retroactive planning reads credentials without exposing them.
 #![cfg(unix)]
 
 use adlc_conformance::core;
@@ -125,9 +125,9 @@ fn assert_not_in_files(dir: &Path, secrets: &[&str]) {
 }
 
 #[test]
-fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
+fn retroactive_planning_uses_gh_only_when_environment_tokens_are_empty() {
     let Some(bin) =
-        core::bin_or_skip("existing_work_planning_uses_gh_only_when_environment_tokens_are_empty")
+        core::bin_or_skip("retroactive_planning_uses_gh_only_when_environment_tokens_are_empty")
     else {
         return;
     };
@@ -284,7 +284,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
         let dir = repo.0.join(".git/adlc-next/runs").join(run);
         let state: Value =
             serde_json::from_slice(&fs::read(dir.join("state.json")).unwrap()).unwrap();
-        let owner = &state["existingWork"]["owner"];
+        let owner = &state["retroactive"]["owner"];
         let requests = host.requests.lock().unwrap();
         match expected {
             "no-token" => {
@@ -300,7 +300,7 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
             }
             selected => {
                 assert_eq!(owner["kind"], "pr-approvers", "{owner}");
-                assert_eq!(state["existingWork"]["intent"]["source"], "pull-request");
+                assert_eq!(state["retroactive"]["intent"]["source"], "pull-request");
                 assert_eq!(replies[1]["dispatch"]["role"], "planner");
                 assert_eq!(requests.len(), 2);
                 assert!(requests[0].0.contains(&format!("/commits/{head}/pulls?")));
@@ -361,9 +361,9 @@ fn existing_work_planning_uses_gh_only_when_environment_tokens_are_empty() {
 }
 
 #[test]
-fn existing_work_refuses_userless_enterprise_origin_without_api_url() {
+fn retroactive_refuses_userless_enterprise_origin_without_api_url() {
     let Some(bin) =
-        core::bin_or_skip("existing_work_refuses_userless_enterprise_origin_without_api_url")
+        core::bin_or_skip("retroactive_refuses_userless_enterprise_origin_without_api_url")
     else {
         return;
     };
@@ -456,15 +456,15 @@ fn existing_work_refuses_userless_enterprise_origin_without_api_url() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(state["existingWork"]["owner"]["kind"], "runner");
-    assert_eq!(state["existingWork"]["owner"]["reason"], "no-github-origin");
+    assert_eq!(state["retroactive"]["owner"]["kind"], "runner");
+    assert_eq!(state["retroactive"]["owner"]["reason"], "no-github-origin");
 }
 
 #[test]
-fn existing_work_binds_rewrites_and_local_origins_before_credential_lookup() {
-    let Some(bin) = core::bin_or_skip(
-        "existing_work_binds_rewrites_and_local_origins_before_credential_lookup",
-    ) else {
+fn retroactive_binds_rewrites_and_local_origins_before_credential_lookup() {
+    let Some(bin) =
+        core::bin_or_skip("retroactive_binds_rewrites_and_local_origins_before_credential_lookup")
+    else {
         return;
     };
     for (origin, push, global, explicit_api, repository, allowed) in [
@@ -583,7 +583,7 @@ fn existing_work_binds_rewrites_and_local_origins_before_credential_lookup() {
         .unwrap();
         let requests = host.requests.lock().unwrap();
         if allowed {
-            assert_eq!(state["existingWork"]["owner"]["kind"], "pr-approvers");
+            assert_eq!(state["retroactive"]["owner"]["kind"], "pr-approvers");
             assert_eq!(requests.len(), 2);
             assert!(
                 requests
@@ -603,8 +603,8 @@ fn existing_work_binds_rewrites_and_local_origins_before_credential_lookup() {
                 ]
             );
         } else {
-            assert_eq!(state["existingWork"]["owner"]["kind"], "runner");
-            assert_eq!(state["existingWork"]["owner"]["reason"], "no-github-origin");
+            assert_eq!(state["retroactive"]["owner"]["kind"], "runner");
+            assert_eq!(state["retroactive"]["owner"]["reason"], "no-github-origin");
             assert!(requests.is_empty());
             assert!(
                 !log.exists(),

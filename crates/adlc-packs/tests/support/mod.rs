@@ -255,7 +255,7 @@ impl TypeScriptScenario {
             frozen_at: None,
             frozen_base: None,
             built_tree: None,
-            existing_work: None,
+            retroactive: None,
         }
     }
     pub fn spec(&self, first: &str, second: &str) {

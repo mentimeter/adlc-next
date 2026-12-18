@@ -2,7 +2,7 @@ use adlc_conformance::{schema, vectors};
 use adlc_signals::{Diff, FileChange, Status, config_only_diff};
 use serde_json::Value;
 
-const FILE: &str = "existing-work/config-only.jsonl";
+const FILE: &str = "retroactive/config-only.jsonl";
 
 // These vectors exercise the classifier, not the separate tree-mode checks.
 fn file_change(file: &Value) -> FileChange {
@@ -36,7 +36,7 @@ fn file_change(file: &Value) -> FileChange {
 fn config_only_vectors_pass() {
     let cases = vectors::parse(
         FILE,
-        include_str!("../../../../conformance/vectors/existing-work/config-only.jsonl"),
+        include_str!("../../../../conformance/vectors/retroactive/config-only.jsonl"),
     )
     .expect("read config-only vectors");
     let mut failures = Vec::new();
@@ -86,12 +86,12 @@ fn config_only_schema_rejects_bad_file_shapes() {
 #[test]
 fn proof_schema_accepts_config_only_kind() {
     let mut value: Value = serde_json::from_str(
-        include_str!("../../../../conformance/vectors/existing-work/base-proof.jsonl")
+        include_str!("../../../../conformance/vectors/retroactive/base-proof.jsonl")
             .lines()
             .next()
             .unwrap(),
     )
     .unwrap();
     value["expect"]["kind"] = serde_json::json!("config-only-no-test");
-    schema::check_vector("existing-work/base-proof.jsonl", &value).unwrap();
+    schema::check_vector("retroactive/base-proof.jsonl", &value).unwrap();
 }

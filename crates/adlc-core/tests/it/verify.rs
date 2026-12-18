@@ -1040,7 +1040,7 @@ fn verify_chain_mode_off_remains_a_usage_error() {
 }
 
 #[test]
-fn verify_chain_accepts_existing_work_statement_kind() {
+fn verify_chain_accepts_retroactive_statement_kind() {
     let repo = Repo::new();
     let ticket = "T-00000000000000000000000001";
     for step in ["base-proof", "certificate"] {
@@ -1056,7 +1056,7 @@ fn verify_chain_accepts_existing_work_statement_kind() {
                 ticket: ticket.into(),
                 step: step.into(),
                 result: StepResult::Pass,
-                signals: vec!["existing-work".into()],
+                signals: vec!["retroactive".into()],
                 reviewers: vec![],
                 missing_capabilities: vec![],
                 evidence: vec![],

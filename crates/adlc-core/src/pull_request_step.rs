@@ -76,9 +76,9 @@ pub const DESCRIPTION_QUESTION: &str = "pr-description";
 /// The instruction when the run keeps the description of the branch's pull request.
 const KEPT_DESCRIPTION: &str = "The run keeps the pull request description as its authors wrote it. Do not edit their text. Call done without `text`: the core writes its footer block after their text into the body file and names the `gh pr edit` command to run. Keep the head at the certified commit and do not merge.";
 
-/// The pull request that the owner read found for existing work, from run state.
+/// The pull request that the owner read found for a retroactive run, from run state.
 fn earlier_pull_request(state: &Value) -> Option<&Value> {
-    state["existingWork"]["owner"]
+    state["retroactive"]["owner"]
         .get("pullRequest")
         .filter(|pull| pull["number"].is_u64())
 }
@@ -980,7 +980,7 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
                 ),
             ));
         }
-        // Existing work: the personal setting or the owner's answer in planning says whether
+        // Retroactive mode: the personal setting or the owner's answer in planning says whether
         // the run keeps the description that the branch's authors wrote (contract §6,
         // "`pull-request`: an earlier description"). This step never asks.
         let kept = keeps_description(
@@ -1719,7 +1719,7 @@ mod tests {
             let pull = PullRun::new(None, "{}", "Update", "- A list first.");
             std::fs::write(
                 pull.dir.join("state.json"),
-                json!({"branch":"main","answers":answers,"existingWork":{"owner":{"kind":"runner","pullRequest":{"number":7}}}}).to_string(),
+                json!({"branch":"main","answers":answers,"retroactive":{"owner":{"kind":"runner","pullRequest":{"number":7}}}}).to_string(),
             )
             .unwrap();
             let settings = Settings {
@@ -1748,7 +1748,7 @@ mod tests {
     #[test]
     fn the_description_question_is_asked_in_planning_only_when_nothing_answers_it() {
         let dir = crate::testutil::temp_dir("pr-description-question");
-        let earlier = json!({"branch":"main","existingWork":{"owner":{"kind":"runner","pullRequest":{"number":7}}}});
+        let earlier = json!({"branch":"main","retroactive":{"owner":{"kind":"runner","pullRequest":{"number":7}}}});
         let answered = [crate::state::Answer {
             question: DESCRIPTION_QUESTION.into(),
             text: "keep".into(),

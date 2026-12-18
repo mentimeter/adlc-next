@@ -27,12 +27,12 @@ pub(super) fn entry(v: &Value) -> Result<(), String> {
             "detached-head",
             "run-open",
             "uncommitted-changes",
-            "existing-work-no-base",
-            "existing-work-on-default-branch",
-            "existing-work-many-bases",
-            "no-existing-work",
-            "existing-work-stopped-run",
-            "existing-work-has-ticket",
+            "retroactive-no-base",
+            "retroactive-on-default-branch",
+            "retroactive-many-bases",
+            "no-retroactive",
+            "retroactive-stopped-run",
+            "retroactive-has-ticket",
         ]),
     )
 }

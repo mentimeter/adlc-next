@@ -1,4 +1,4 @@
-//! Scripted existing-work runs through the public serve protocol.
+//! Scripted retroactive runs through the public serve protocol.
 #![allow(dead_code)]
 use crate::{
     fixture::{Repo, git},
@@ -160,7 +160,7 @@ impl Run {
         let path = folder.join("ticket.json");
         let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         ticket["request"] =
-            json!({"text":run.state()["request"],"source":{"kind":"existing-work","ref":null}});
+            json!({"text":run.state()["request"],"source":{"kind":"retroactive","ref":null}});
         if !behavior {
             ticket["signals"] = json!([]);
             ticket["tests"] = json!({"required":false,"skipReason":"Documentation only"});
@@ -235,7 +235,7 @@ impl Run {
         if args == ["start"]
             && reply["questions"][0]["id"]
                 .as_str()
-                .is_some_and(|id| id.starts_with("existing-work-choice-"))
+                .is_some_and(|id| id.starts_with("retroactive-choice-"))
         {
             reply = serve
                 .ask(

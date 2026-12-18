@@ -112,7 +112,7 @@ pub(crate) struct Waived {
 #[derive(Default)]
 pub(crate) struct Checked {
     pub findings: Vec<String>,
-    pub existing_work: Option<crate::report::ExistingWork>,
+    pub retroactive: Option<crate::report::Retroactive>,
     pub express_approved: bool,
     pub config_only_no_test: bool,
     /// The tests of `test-first` that a later commit changed. A notice; it never fails.
@@ -293,20 +293,20 @@ pub(crate) fn check(
         }
     }
     // The object is also a claim, even if its signal was removed from the ticket.
-    if ticket.get("existingWork").is_some() {
+    if ticket.get("retroactive").is_some() {
         signals.merge([Signal {
-            id: SignalId::ExistingWork,
+            id: SignalId::Retroactive,
             from: Source::Request,
-            reason: "Recorded existing work".into(),
+            reason: "Recorded retroactive run".into(),
         }]);
     }
-    let existing = signals.contains(SignalId::ExistingWork);
+    let existing = signals.contains(SignalId::Retroactive);
     if existing
         && statements
             .iter()
             .any(|st| st.predicate.step == "test-first")
     {
-        findings.push("Existing work must not claim test-first; regenerate the chain with base-proof instead.".into());
+        findings.push("Retroactive mode must not claim test-first; regenerate the chain with base-proof instead.".into());
     }
     let required = required_steps(&signals, ticket, existing)?;
     let verification = match (&policy.signing.signer, &policy.signing.domain) {
@@ -413,7 +413,7 @@ pub(crate) fn check(
         );
     }
     let scope = grant.as_ref().map(|(_, grant)| grant);
-    // The approver of each policy plan approval: reviewers on GitHub for existing work, or
+    // The approver of each policy plan approval: reviewers on GitHub for a retroactive run, or
     // the rules and the model approver of the human gate policy.
     let mut policy_approvers = Vec::new();
     for (statement, (sha, _)) in statements.iter().zip(&entries) {
@@ -527,7 +527,7 @@ pub(crate) fn check(
         .any(|actor| actor == "policy");
     if let Some(Err(reason)) = &github {
         violations.push(format!(
-            "GitHub reviewers approved the plan of existing work, but {}; a person must approve the plan in a new run.",
+            "GitHub reviewers approved the plan of a retroactive run, but {}; a person must approve the plan in a new run.",
             report_name(reason)
         ));
     }
@@ -612,7 +612,7 @@ pub(crate) fn check(
         adlc_evidence::after_base_move(statements.iter().map(|s| s.predicate.step.as_str()));
     let current = &statements[moved..];
     if moved > 0 && existing {
-        findings.push("A run for existing work cannot move onto a newer base; stop the run and start a new one on the current default branch.".into());
+        findings.push("A retroactive run cannot move onto a newer base; stop the run and start a new one on the current default branch.".into());
     }
     let latest: BTreeMap<_, _> = current
         .iter()
@@ -664,19 +664,19 @@ pub(crate) fn check(
         &mut findings,
         &mut violations,
     )?;
-    if existing && let Some(work) = ticket.get("existingWork") {
-        let expected = adlc_evidence::existing_work_digest(work)
-            .map_err(|_| error("Cannot encode existingWork; restore the approved ticket.", "Restore the approved ticket on the pull request branch, commit it, then retry verify."))?;
+    if existing && let Some(work) = ticket.get("retroactive") {
+        let expected = adlc_evidence::retroactive_digest(work)
+            .map_err(|_| error("Cannot encode retroactive; restore the approved ticket.", "Restore the approved ticket on the pull request branch, commit it, then retry verify."))?;
         for step in ["base-proof", "certificate"] {
             if let Some(statement) = latest.get(step) {
                 let evidence: Vec<_> = statement
                     .predicate
                     .evidence
                     .iter()
-                    .filter(|e| e.name == "existing-work")
+                    .filter(|e| e.name == "retroactive")
                     .collect();
                 if evidence.len() != 1 || evidence[0].digest != expected {
-                    findings.push(format!("The existingWork field differs from the {step} existing-work evidence digest; restore the approved ticket and restart the run."));
+                    findings.push(format!("The retroactive field differs from the {step} retroactive evidence digest; restore the approved ticket and restart the run."));
                 }
             }
         }
@@ -691,7 +691,7 @@ pub(crate) fn check(
         })
     {
         findings.push(
-            "Missing spec-diff review for existing work; run review and publish its certificate."
+            "Missing spec-diff review for a retroactive run; run review and publish its certificate."
                 .into(),
         );
     }
@@ -727,7 +727,7 @@ pub(crate) fn check(
     let expected = adlc_evidence::subject(top, head, Some(change_context))?;
     let mut express_approved = false;
     let mut approved_config_reason = false;
-    // A person approved `- No new test:` in a run that is not existing work (contract §6, "No
+    // A person approved `- No new test:` in a run that is not retroactive (contract §6, "No
     // new test"). The plan approval comes before `test-first` in `latest`, so it is set first.
     let mut approved_no_test = false;
     let mut proof_subject = None;
@@ -847,13 +847,13 @@ pub(crate) fn check(
                     .into_iter()
                     .map(|problem| format!("spec.md: {}", problem.message)),
             );
-            // Old existing-work chains did not require this section. Request
+            // Old retroactive chains did not require this section. Request
             // intent was introduced with it, so those chains must include it.
-            if !signals.contains(SignalId::ExistingWork)
-                || ticket["existingWork"]["intent"]["source"] == "request"
+            if !signals.contains(SignalId::Retroactive)
+                || ticket["retroactive"]["intent"]["source"] == "request"
             {
                 findings.extend(
-                    spec.check_existing_work(signals.contains(SignalId::ExistingWork))
+                    spec.check_retroactive(signals.contains(SignalId::Retroactive))
                         .into_iter()
                         .map(|problem| problem.message),
                 );
@@ -939,7 +939,7 @@ pub(crate) fn check(
     crate::review_eval::check(reader, top, id, base, head, &statements, &mut findings);
     let reviews = crate::capabilities::check(reader, top, id, &statements, secret);
     let summary = if existing {
-        crate::existing_work::check(view, id, ticket, &mut findings, secret)?
+        crate::retroactive::check(view, id, ticket, &mut findings, secret)?
     } else {
         None
     };
@@ -1024,7 +1024,7 @@ pub(crate) fn check(
     changed_tests.retain(|path| !fixed.contains(path));
     Ok(Checked {
         findings,
-        existing_work: summary,
+        retroactive: summary,
         express_approved,
         violations,
         gate_record,
@@ -1881,16 +1881,16 @@ fn human_gate_record(
             ));
             continue;
         }
-        // A GitHub approval settles only the plan approval of existing work, and only
+        // A GitHub approval settles only the plan approval of a retroactive run, and only
         // when the host confirms it.
         if decision.approver == adlc_evidence::Approver::Github.as_str() {
             if !(github_confirmed
-                && decision.gate == adlc_signals::gates::EXISTING_WORK
+                && decision.gate == adlc_signals::gates::RETROACTIVE
                 && decision.question.starts_with("approval-")
                 && decision.answer == "approve")
             {
                 violations.push(format!(
-                    "The gate-record decides {} for {} with a GitHub approval, but a GitHub approval settles only the plan approval of existing work that the host confirms; a person must decide in a new run.",
+                    "The gate-record decides {} for {} with a GitHub approval, but a GitHub approval settles only the plan approval of a retroactive run that the host confirms; a person must decide in a new run.",
                     report_name(&decision.gate),
                     report_name(&decision.question)
                 ));
@@ -2538,7 +2538,7 @@ fn config_proof_evidence(
         };
         if data.schema != "adlc.base-proof/1"
             || data.kind != "config-only-no-test"
-            || ticket["existingWork"]["base"].as_str() != Some(data.base.as_str())
+            || ticket["retroactive"]["base"].as_str() != Some(data.base.as_str())
             || data.head != subject.digest.git_commit
             || !data.command.is_null()
             || !data.scope.is_null()

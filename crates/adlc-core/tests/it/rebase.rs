@@ -604,9 +604,9 @@ fn the_moved_files_are_the_same_whatever_the_global_attributes() {
     }
 }
 
-/// An existing-work run at `plan` on branch `work`: one commit on `work.md` past origin's
+/// A retroactive run at `plan` on branch `work`: one commit on `work.md` past origin's
 /// `main`, started with no request.
-fn existing_work_run() -> Run {
+fn retroactive_run() -> Run {
     let repo = Repo::new();
     std::fs::create_dir_all(repo.0.join(".adlc")).unwrap();
     repo.commit(
@@ -640,9 +640,9 @@ fn existing_work_run() -> Run {
 }
 
 #[test]
-fn an_existing_work_run_replays_its_commits_onto_the_newer_base() {
-    let r = existing_work_run();
-    let before = r.state()["existingWork"].clone();
+fn an_retroactive_run_replays_its_commits_onto_the_newer_base() {
+    let r = retroactive_run();
+    let before = r.state()["retroactive"].clone();
     let old_head = r.head();
     let tip = advance_origin(&r.remote, &[("merged.md", "Merged\n")]);
     let reply = r.rebase();
@@ -661,7 +661,7 @@ fn an_existing_work_run_replays_its_commits_onto_the_newer_base() {
     );
     assert_eq!(git(&r.repo.0, &["branch", "--show-current"]), "work");
     assert!(r.repo.0.join("merged.md").is_file());
-    let work = r.state()["existingWork"].clone();
+    let work = r.state()["retroactive"].clone();
     assert_eq!(work["base"], tip, "{work}");
     assert_eq!(work["head"], head, "{work}");
     assert_eq!(work["patchId"], before["patchId"], "{work}");
@@ -680,7 +680,7 @@ fn an_existing_work_run_replays_its_commits_onto_the_newer_base() {
 }
 
 #[test]
-fn an_existing_work_run_that_cannot_move_keeps_its_commits() {
+fn an_retroactive_run_that_cannot_move_keeps_its_commits() {
     // (name, files that origin's main gains, expected refusal)
     type Row<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
     let rows: [Row; 2] = [
@@ -696,13 +696,13 @@ fn an_existing_work_run_that_cannot_move_keeps_its_commits() {
         ),
     ];
     for (name, files, code) in rows {
-        let r = existing_work_run();
+        let r = retroactive_run();
         let head = r.head();
-        let work = r.state()["existingWork"].clone();
+        let work = r.state()["retroactive"].clone();
         advance_origin(&r.remote, files);
         let reply = r.rebase();
         assert_eq!(refusal(&reply), code, "{name}: {reply}");
         assert_eq!(r.head(), head, "{name}");
-        assert_eq!(r.state()["existingWork"], work, "{name}");
+        assert_eq!(r.state()["retroactive"], work, "{name}");
     }
 }

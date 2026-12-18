@@ -5,7 +5,7 @@
 //! the core's page, in a top-level chat, that the core removes exactly that folder in one commit.
 //! The page binds the run, the worktree, the branch, HEAD and the folder's tree. The click acts
 //! only while all of them are the same.
-use crate::{existing_work::local, git::Repo, refusal::Refusal, state};
+use crate::{git::Repo, refusal::Refusal, retroactive::local, state};
 use serde_json::{Value, json};
 
 pub(crate) const KIND: &str = "remove-stopped-run";
@@ -18,7 +18,7 @@ fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "bad-request",
         message,
-        "Pass params.run with the run id that the existing-work-stopped-run refusal names.",
+        "Pass params.run with the run id that the retroactive-stopped-run refusal names.",
     )
 }
 
@@ -26,7 +26,7 @@ fn stale() -> Refusal {
     Refusal::new(
         "confirmation-stale",
         "The stopped run, its folder, the branch or HEAD changed after the page was shown, so nothing was removed.",
-        "Call start again. If it still refuses existing-work-stopped-run, request a new confirmation with kind remove-stopped-run.",
+        "Call start again. If it still refuses retroactive-stopped-run, request a new confirmation with kind remove-stopped-run.",
     )
 }
 
@@ -42,7 +42,7 @@ fn not_carried(run: &str, why: &str) -> Refusal {
     Refusal::new(
         "stopped-run-folder",
         format!("Run {run} is not a stopped run whose folder this branch holds: {why}."),
-        "Call start again and pass the run id that its existing-work-stopped-run refusal names.",
+        "Call start again and pass the run id that its retroactive-stopped-run refusal names.",
     )
 }
 

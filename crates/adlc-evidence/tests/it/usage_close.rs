@@ -250,7 +250,7 @@ fn usage_close_keeps_order_and_retry_certificate() {
             Signer::Unsigned
         };
         let signals = if existing {
-            vec!["existing-work".into()]
+            vec!["retroactive".into()]
         } else {
             vec![]
         };
@@ -263,7 +263,7 @@ fn usage_close_keeps_order_and_retry_certificate() {
             namespace: adlc_evidence::Namespace::Adlc,
         };
         let mut other = put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, b"other").unwrap();
-        other.name = if eval { "eval-record" } else { "existing-work" }.into();
+        other.name = if eval { "eval-record" } else { "retroactive" }.into();
         let mut usage =
             put_evidence(&repo.0, TICKET, EvidenceKind::TestOutput, b"usage one").unwrap();
         usage.name = "usage".into();

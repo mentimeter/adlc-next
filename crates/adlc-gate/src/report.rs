@@ -14,12 +14,12 @@ pub enum Verdict {
 pub struct Report {
     pub verdict: Verdict,
     pub text: String,
-    pub existing_work: Option<ExistingWork>,
+    pub retroactive: Option<Retroactive>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ExistingWork {
+pub struct Retroactive {
     pub base: String,
     pub head: String,
     pub commit_count: usize,
@@ -34,10 +34,10 @@ pub struct ExistingCommit {
     pub subject: String,
 }
 
-impl ExistingWork {
+impl Retroactive {
     pub(crate) fn text(&self, config_only_no_test: bool) -> String {
         let mut text = format!(
-            "Existing work: {} commits on base {}, up to {}.\n",
+            "Retroactive run: {} commits on base {}, up to {}.\n",
             self.commit_count,
             &self.base[..12],
             &self.head[..12]

@@ -2507,7 +2507,7 @@ fn a_stale_prompt_answer_signs_nothing_and_a_typed_approve_signs() {
 #[test]
 fn chat_prompt_shows_the_tests_fields() {
     let base = adlc_ticket::approval::Covered {
-        existing_work: None,
+        retroactive: None,
         known_gaps: None,
         changed_tests: None,
         outside_states: None,

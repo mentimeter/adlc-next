@@ -22,7 +22,7 @@ pub struct Covered {
     pub outside_states: Option<String>,
     pub decisions: Vec<(String, String)>,
     /// Core-owned ticket record. Only its binding fields enter the digest.
-    pub existing_work: Option<Value>,
+    pub retroactive: Option<Value>,
     /// The ticket's `tests` field: whether a failing test is required, and why
     /// not. `None` only when the covered plan was read without a ticket.
     pub tests: Option<Tests>,
@@ -221,7 +221,7 @@ pub enum Origin {
     Policy,
     /// The model approver, for a gate that the owner's grant opens.
     Grant,
-    /// The reviewers' approval of the head of existing work on GitHub.
+    /// The reviewers' approval of the head of a retroactive run on GitHub.
     Github,
     /// The simulated owner of an eval run.
     Eval,
@@ -411,7 +411,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect(),
-        existing_work: None,
+        retroactive: None,
         tests: None,
         retractions: Vec::new(),
     }
@@ -433,10 +433,10 @@ pub fn retractions(ticket: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Includes the core-owned existing-work binding when the ticket has one.
+/// Includes the core-owned retroactive binding when the ticket has one.
 pub fn covered_ticket(spec: &Spec, ticket: &Value) -> Covered {
     let mut result = covered(spec, &ticket::decisions(ticket));
-    result.existing_work = ticket.get("existingWork").cloned();
+    result.retroactive = ticket.get("retroactive").cloned();
     result.tests = Tests::from_ticket(ticket);
     result.retractions = retractions(ticket);
     result
@@ -459,7 +459,7 @@ impl Covered {
             changed_tests: self.changed_tests.as_deref().map(canonical),
             outside_states: self.outside_states.as_deref().map(canonical),
             decisions,
-            existing_work: self.existing_work.clone(),
+            retroactive: self.retroactive.clone(),
             tests: self.tests.as_ref().map(|tests| Tests {
                 required: tests.required,
                 skip_reason: tests.skip_reason.as_deref().map(canonical),
@@ -545,7 +545,7 @@ impl Covered {
         if !now.retractions.is_empty() {
             text.push_str(&format!("## {RETRACTED}\n{}\n\n", now.retractions_text()));
         }
-        let existing = now.existing_work_text();
+        let existing = now.retroactive_text();
         if !existing.is_empty() {
             text.push_str(&existing);
             text.push_str("\n\n");
@@ -559,7 +559,7 @@ impl Covered {
     pub fn reply_text(&self) -> String {
         let now = self.normalized();
         let mut blocks = Vec::new();
-        let existing = now.existing_work_text();
+        let existing = now.retroactive_text();
         if !existing.is_empty() {
             blocks.push(existing);
         }
@@ -619,8 +619,8 @@ impl Covered {
             field("outside-states");
             field(states);
         }
-        if let Some(work) = &normalized.existing_work {
-            field("existing-work");
+        if let Some(work) = &normalized.retroactive {
+            field("retroactive");
             for key in ["base", "head", "patchId"] {
                 field(work[key].as_str().unwrap_or_default());
             }
@@ -680,8 +680,8 @@ impl Covered {
         if let Some(states) = &self.outside_states {
             value["outsideStates"] = json!(states);
         }
-        if let Some(work) = &self.existing_work {
-            value["existingWork"] = work.clone();
+        if let Some(work) = &self.retroactive {
+            value["retroactive"] = work.clone();
         }
         if let Some(tests) = &self.tests {
             value["tests"] = json!({"required":tests.required,"skipReason":tests.skip_reason});
@@ -730,7 +730,7 @@ impl Covered {
                     ))
                 })
                 .collect::<io::Result<_>>()?,
-            existing_work: value.get("existingWork").cloned(),
+            retroactive: value.get("retroactive").cloned(),
             tests: match value.get("tests") {
                 None => None,
                 Some(tests) => Some(Tests {
@@ -762,8 +762,8 @@ impl Covered {
         })
     }
 
-    pub fn existing_work_text(&self) -> String {
-        let Some(work) = &self.existing_work else {
+    pub fn retroactive_text(&self) -> String {
+        let Some(work) = &self.retroactive else {
             return String::new();
         };
         let short = |key| {
