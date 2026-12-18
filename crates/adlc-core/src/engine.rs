@@ -860,6 +860,24 @@ impl Engine {
         Ok(())
     }
 
+    /// A clean check outside `test-first` and `mutation` whose only changes are ignore files
+    /// that a tool wrote after start asks the owner at once (contract §9.2).
+    pub(crate) fn tool_ignore_result<T>(
+        &self,
+        st: &mut RunState,
+        repo: &Repo,
+        step: &str,
+        result: Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        result.map_err(|refusal| {
+            if refusal.next == crate::tool_ignore::NEXT {
+                self.flail(st, repo, step, refusal.code, refusal.message, refusal.next)
+            } else {
+                refusal
+            }
+        })
+    }
+
     fn scoped_clean_result<T>(
         &self,
         st: &mut RunState,
@@ -879,6 +897,9 @@ impl Engine {
                     st.planning_dirty = None;
                 }
                 Ok(value)
+            }
+            Err(refusal) if refusal.next == crate::tool_ignore::NEXT => {
+                Err(self.flail(st, repo, step, refusal.code, refusal.message, refusal.next))
             }
             Err(refusal)
                 if refusal.code == "uncommitted-changes"
@@ -978,6 +999,23 @@ impl Engine {
         message: String,
         next: String,
     ) -> Refusal {
+        if next == crate::tool_ignore::NEXT
+            && let Some(text) =
+                crate::tool_ignore::question_text(&state::run_dir(&repo.common_dir, &st.run), step)
+        {
+            // The owner decides at once, and the refusal adds no try.
+            st.nudges.remove(step);
+            let (id, text) = Self::open_handover(st, step, text);
+            if let Some(open) = st.questions.iter_mut().find(|q| q.id == id) {
+                open.options = vec![crate::tool_ignore::ACCEPT.into(), "stop".into()];
+            }
+            let next = if Self::is_builder_session(st) {
+                crate::build_steps::HAND_BACK.into()
+            } else {
+                handover::agent_next_with(&id, &text, "accept or stop")
+            };
+            return Refusal::new(code, message, next);
+        }
         let next = if step == "test-first" && crate::test_command::missing(&message) {
             st.test_command_recovery = true;
             crate::test_command::repair_text(repo, st)
@@ -1506,6 +1544,18 @@ impl Engine {
         let question = st.questions[index].clone();
         let id = question.id.as_str();
         let choice = text.trim().to_lowercase();
+        if choice == crate::tool_ignore::ACCEPT
+            && let Some(step) = id.strip_prefix(HANDOVER_PREFIX)
+        {
+            if !matches!(by, AnswerBy::Owner) {
+                return Err(Refusal::new(
+                    "person-answer-required",
+                    format!("Only the owner can accept ignore files at {step}."),
+                    "Relay the open question to the owner and send their own answer.",
+                ));
+            }
+            crate::tool_ignore::accept(repo, &st.run, step)?;
+        }
         if id == crate::test_command::QUESTION {
             crate::test_command::answer(repo, st, text)?;
         }
@@ -1538,7 +1588,7 @@ impl Engine {
         });
         if let Some(step) = id.strip_prefix(HANDOVER_PREFIX) {
             match choice.as_str() {
-                "retry" => {
+                "retry" | crate::tool_ignore::ACCEPT => {
                     st.flail.remove(step);
                     st.nudges.remove(step);
                     if st

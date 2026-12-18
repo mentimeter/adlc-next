@@ -672,12 +672,13 @@ fn signal_start_local_exclude_vectors() {
             case.at()
         );
     }
-    assert_eq!(ran, if cfg!(unix) { 11 } else { 10 });
+    assert_eq!(ran, if cfg!(unix) { 12 } else { 11 });
 }
 
 /// A tool writes a self-ignoring ignore file after start, as a hook manager does during a
-/// package install. It counts as a change, and the refusal keeps the files for the owner.
-/// A committed ignore rule for the folder then clears the refusal.
+/// package install. It counts as a change, and the refusal asks the owner. With an answer,
+/// the owner accepts the files and a later file that they hide still counts. Without one, a
+/// committed ignore rule for the folder clears the refusal.
 fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
     let r = Run::new("signals-new-ignore-file");
     std::fs::write(r.repo.join("README.md"), "Base docs\n").unwrap();
@@ -715,6 +716,37 @@ fn new_ignore_file_case(case: &adlc_conformance::vectors::Case) {
         "{}",
         case.at()
     );
+    if let Some(answer) = case.value.get("answer").and_then(Value::as_str) {
+        let next = done["refusal"]["next"].as_str().unwrap();
+        let id = next
+            .split("answer ")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next())
+            .unwrap_or_else(|| panic!("{}: no question id: {done}", case.at()));
+        let answered = r.call(&["answer", id, answer]);
+        assert_eq!(answered["ok"], true, "{}: {answered}", case.at());
+        let later = r.repo.join(case.str("later"));
+        std::fs::write(&later, "late hook\n").unwrap();
+        let refused = r.call(&["done"]);
+        assert_eq!(
+            refused["refusal"]["code"],
+            expect["code"],
+            "{}: {refused}",
+            case.at()
+        );
+        assert!(
+            refused["refusal"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(expect["laterMessageIncludes"].as_str().unwrap()),
+            "{}: {refused}",
+            case.at()
+        );
+        std::fs::remove_file(&later).unwrap();
+        let done = r.call(&["done"]);
+        assert_eq!(done["ok"], true, "{}: {done}", case.at());
+        return;
+    }
     let rule = folder
         .strip_prefix(&r.repo)
         .unwrap()
