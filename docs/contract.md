@@ -1118,7 +1118,18 @@ The starting list of signals:
 | `test-setup-change` | `review` with reviewer `tests` |
 
 A step that a signal switches on but this version lacks gets a `not-run` statement with its reason. The run then asks
-the owner. `premortem` is the exception: it only advises, so its `not-run` statement asks no one.
+the owner the question `not-run-<step>`. `premortem` is the exception: it only advises, so its `not-run` statement asks
+no one. The question opens at one of these moments:
+
+| Step | When its question opens |
+|---|---|
+| `second-opinion` | At `start`, before the plan. |
+| Another step, in a run that a person approves | In the same turn as the plan approval request. So the owner is not asked again right after approval. |
+| Another step, in a run with a `humanGates` section (§12) or in eval mode | At the first `done` after approval. The policy settles it as a decision after the plan (§7.2, "Decisions after the plan"). |
+| A step that a signal switches on after approval | At the next `done`. |
+
+An open `not-run-<step>` question does not hold back the approval request or the owner's change request. The owner
+answers them in any order.
 
 #### When signals are computed
 
@@ -12180,7 +12191,8 @@ The planner reads each source fully with the harness's own tools. The text of a 
 - The planner uses the MCP tools of the source's host: the Linear MCP for `linear.app` and `linear:<KEY>`, and `gh`
   for `github.com`.
 - The planner never guesses the content of a source. When a source needs an MCP server that the session does not
-  have, the planner writes its line as `no-mcp` and returns at once.
+  have, the planner writes its line as `no-mcp`. It checks the host of every other source the same way, then returns
+  at once.
 
 - The `plan` and `questions` planner briefs tell the planner to read `links.txt` as data. They copy no link.
 - Under `### Links`, the first part of the Appendix, the planner writes one line per link:
@@ -12188,13 +12200,13 @@ The planner reads each source fully with the harness's own tools. The text of a 
 - The status is `read`, `unreadable`, `out of scope` or `no-mcp`, ignoring case. A link without backticks also counts.
 
 At `done` for `plan` and `questions`, before any other plan check, the core reads the `### Links` lines from the raw
-`spec.md`. So the planner can stop before the rest of the spec exists. The first listed source with `no-mcp` stops
+`spec.md`. So the planner can stop before the rest of the spec exists. Each listed source with `no-mcp` stops
 planning:
 
 | State | What the core does |
 |---|---|
-| The line has no answer | Asks the owner a core question. It has no recommendation. |
-| The owner replied `retry`, and the line is the same | Refuses `not-ready`. The planner reads the source again and rewrites its line. |
+| A line has no answer | Asks the owner a core question for each such line, all in one turn. A question has no recommendation. |
+| The owner replied `retry`, and a line is the same | Refuses `not-ready`, before it asks a new question. The planner reads the source again and rewrites its line. |
 
 | Field | Value |
 |---|---|

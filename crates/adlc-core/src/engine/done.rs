@@ -989,7 +989,7 @@ impl Engine {
                         refusal.next,
                     ));
                 }
-                self.apply_questions(st, questions);
+                self.apply_questions(st, repo, questions);
                 self.refresh_team_review(st, repo, announce)?;
                 if may_settle_express && self.settle_express(st, repo)? {
                     return self.done(st, repo, &Map::new(), announce, false);
@@ -1197,7 +1197,7 @@ impl Engine {
                 if open.id == "plan" {
                     let steps = crate::signals::ids(&dir, &self.table)?;
                     if let Some(question) = crate::test_command::question(repo, st, &steps)? {
-                        self.apply_questions(st, vec![question]);
+                        self.apply_questions(st, repo, vec![question]);
                         return self.packet(st, repo);
                     }
                 }

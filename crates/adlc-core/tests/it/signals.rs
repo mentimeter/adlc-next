@@ -2310,6 +2310,72 @@ fn why_uses_saved_step_states_for_present_and_absent_signals() {
     );
 }
 #[test]
+fn not_run_questions_come_with_the_approval_request_unless_a_policy_settles_them() {
+    let name =
+        "signals::not_run_questions_come_with_the_approval_request_unless_a_policy_settles_them";
+    if signing_fixture::isolated(name) {
+        return;
+    }
+    // Row: name, the base's humanGates section, whether not-run comes with the request.
+    for (label, gates, with_request) in [
+        ("no-policy", None, true),
+        ("policy", Some(json!({"level":"strict"})), false),
+    ] {
+        let r = Run::new(&format!("signals-not-run-{label}"));
+        if let Some(gates) = gates {
+            std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+            std::fs::write(
+                r.repo.join(".adlc/config.json"),
+                json!({"humanGates": gates}).to_string(),
+            )
+            .unwrap();
+            r.commit_all();
+        }
+        let started = r.call(&["start", "Edit .github/workflows/ci.yml"]);
+        let id = started["run"].as_str().unwrap();
+        for question in started["questions"].as_array().into_iter().flatten() {
+            let question = question["id"].as_str().unwrap();
+            assert_eq!(r.call(&["answer", question, "continue"])["ok"], true);
+        }
+        support::planning::write_plan(&r.repo, id);
+        let id_folder = adlc_evidence::run_folder::name(id, None);
+        let path = r
+            .repo
+            .join(format!(".adlc/changes/{id_folder}/ticket.json"));
+        let mut ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        ticket["signals"] = json!([]);
+        std::fs::write(&path, ticket.to_string()).unwrap();
+        let ids = |reply: &Value, prefix: &str| -> Vec<String> {
+            reply["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|q| q["id"].as_str())
+                .filter(|id| id.starts_with(prefix))
+                .map(str::to_owned)
+                .collect()
+        };
+        let request = r.call(&["done"]);
+        assert_eq!(request["step"], "plan-approval", "{label}: {request}");
+        assert_eq!(
+            !ids(&request, "not-run-").is_empty(),
+            with_request,
+            "{label}: {request}"
+        );
+        for question in ids(&request, "not-run-") {
+            assert_eq!(r.call(&["answer", &question, "continue"])["ok"], true);
+        }
+        r.call(&["answer", &ids(&request, "approval-")[0], "approve"]);
+        let approved = r.call(&["done"]);
+        assert_eq!(approved["ok"], true, "{label}: {approved}");
+        assert_eq!(
+            ids(&approved, "not-run-").is_empty(),
+            with_request,
+            "{label}: {approved}"
+        );
+    }
+}
+#[test]
 fn approval_revision_keeps_new_planner_signals_and_questions() {
     if signing_fixture::isolated(
         "signals::approval_revision_keeps_new_planner_signals_and_questions",
@@ -2334,14 +2400,23 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     std::fs::write(&path, ticket.to_string()).unwrap();
     let approval = r.call(&["done"]);
     assert_eq!(approval["step"], "plan-approval");
-    let change = r.call(&[
-        "answer",
-        approval["questions"][0]["id"].as_str().unwrap(),
-        "change",
-    ]);
+    // The steps that this run cannot do are asked in the same turn as the approval request.
+    let open = |reply: &Value, prefix: &str| -> Vec<String> {
+        reply["questions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|q| q["id"].as_str())
+            .filter(|id| id.starts_with(prefix))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(open(&approval, "approval-").len(), 1, "{approval}");
+    assert!(!open(&approval, "not-run-").is_empty(), "{approval}");
+    let change = r.call(&["answer", &open(&approval, "approval-")[0], "change"]);
     r.call(&[
         "answer",
-        change["questions"][0]["id"].as_str().unwrap(),
+        &open(&change, "change-")[0],
         "Add a security review.",
     ]);
     ticket = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -2373,13 +2448,18 @@ fn approval_revision_keeps_new_planner_signals_and_questions() {
     std::fs::write(&path, ticket.to_string()).unwrap();
     let request = r.call(&["done"]);
     assert_eq!(request["ok"], true, "{request}");
-    r.call(&[
-        "answer",
-        request["questions"][0]["id"].as_str().unwrap(),
-        "approve",
-    ]);
+    // The steps that the run still cannot do come with the new request too.
+    assert!(!open(&request, "not-run-").is_empty(), "{request}");
+    for id in open(&request, "not-run-") {
+        assert_eq!(r.call(&["answer", &id, "continue"])["ok"], true);
+    }
+    r.call(&["answer", &open(&request, "approval-")[0], "approve"]);
     let passed = r.call(&["done"]);
     assert_eq!(passed["ok"], true, "{passed}");
+    // The revision's signal adds review, which reopens the request. The review question,
+    // for a step this run cannot do, comes in the same turn.
+    assert_eq!(passed["step"], "plan-approval", "{passed}");
+    assert_eq!(open(&passed, "not-run-"), ["not-run-review"], "{passed}");
     let saved = r.saved(id);
     let ticket: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     for value in [&saved, &ticket] {
@@ -4143,7 +4223,10 @@ fn late_sensitive_build_fixture() -> (Run, String) {
         approval["questions"][0]["id"].as_str().unwrap(),
         "approve",
     ]);
-    assert_eq!(r.call(&["done"])["step"], "build");
+    let built = r.call(&["done"]);
+    assert_eq!(built["step"], "build", "{built}");
+    // The not-run questions came with the reopened request, so nothing waits after approval.
+    assert_eq!(built["questions"], Value::Null, "{built}");
     (r, id.to_owned())
 }
 
