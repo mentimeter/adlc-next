@@ -643,6 +643,14 @@ impl Engine {
             } else {
                 String::new()
             };
+            // The agent's context of the chat, when the run has one (contract §7.2, "The start
+            // context").
+            let start_context =
+                if matches!(step.as_str(), Some("plan" | "questions")) && d.role == "planner" {
+                    crate::start_context::brief_context(&state_dir)
+                } else {
+                    ""
+                };
             let brief = if step.as_str() == Some("plan")
                 && d.role == "planner"
                 && st.named_issue.as_ref().is_some_and(|issue| !issue.linear)
@@ -674,11 +682,14 @@ impl Engine {
                     &shape,
                     crate::steps::BriefText {
                         template: &template,
-                        context: &crate::planning::eval_issue_context(&reference.label()),
+                        context: &format!(
+                            "{}{start_context}",
+                            crate::planning::eval_issue_context(&reference.label())
+                        ),
                         rules: &team_rules,
                     },
                 )
-            } else if !links.is_empty() {
+            } else if !links.is_empty() || !start_context.is_empty() {
                 crate::planning::brief_with_issue_context(
                     d,
                     &st.run,
@@ -688,7 +699,7 @@ impl Engine {
                     &shape,
                     crate::steps::BriefText {
                         template: &template,
-                        context: &links,
+                        context: &format!("{links}{start_context}"),
                         rules: &team_rules,
                     },
                 )

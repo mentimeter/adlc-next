@@ -459,6 +459,9 @@ impl Engine {
                 ));
             }
         };
+        // The agent's summary of the chat, kept apart from the owner's words (contract §7.2,
+        // "The start context").
+        let context = crate::start_context::parse(obj.get(crate::start_context::FIELD))?;
         let Some(branch) = &repo.branch else {
             return Err(Refusal::new(
                 "detached-head",
@@ -836,6 +839,9 @@ impl Engine {
                             let mut start = Map::new();
                             start.insert("request".into(), json!(text));
                             start.insert("capabilities".into(), json!(capabilities));
+                            if let Some(context) = &context {
+                                start.insert(crate::start_context::FIELD.into(), json!(context));
+                            }
                             if let Some(message) = &start_message {
                                 start.insert("startMessage".into(), json!(message));
                             }
@@ -978,6 +984,15 @@ impl Engine {
             })
         };
         check_start_git_deadline(phased).map_err(&report_repair)?;
+        // A request that only says to begin names no change. The agent has the chat that agreed
+        // the plan, so the agent sends it as context; the owner is not asked again.
+        if context.is_none()
+            && self.eval.is_none()
+            && existing_work.is_none()
+            && crate::start_context::go_ahead(&request)
+        {
+            return Err(report_repair(crate::start_context::missing()));
+        }
         let (run, dir) = new_run_dir(&repo.common_dir, &repo.top).map_err(&report_repair)?;
         // This fresh ticket's folder was created exclusively by this start, so its
         // new refs belong to it. Refs already present in the snapshot are never touched.
@@ -1089,6 +1104,10 @@ impl Engine {
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 let path = dir.join("request.txt");
                 std::fs::write(&path, st.request.as_bytes()).map_err(|e| state_io(&path, &e))?;
+            }
+            if let Some(context) = &context {
+                crate::start_context::save(&dir, context)
+                    .map_err(|e| state_io(&dir.join(crate::start_context::FILE), &e))?;
             }
             check_start_git_deadline(phased)?;
             let mut issue_budget = false;

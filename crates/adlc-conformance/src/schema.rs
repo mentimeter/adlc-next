@@ -1119,6 +1119,41 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "planning/start-context.jsonl",
+        id_prefix: "start-context.",
+        fields: &[
+            req("request", Ty::NonEmptyStr),
+            // `{secret}` in the context stands for a secret-shaped value that the test builds.
+            opt("context", Ty::NonEmptyStr),
+            // A context of this many bytes, built by the test.
+            opt("contextBytes", Ty::Count),
+            opt("route", Ty::OneOf(&["serve", "cli"])),
+            // A harness judge answers the start judgment.
+            opt("judge", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let packet = [
+                opt("questions", Ty::StrList),
+                opt("dispatch", Ty::OneOf(&["none", "planner"])),
+                opt("briefIncludes", Ty::StrList),
+            ];
+            let mut fields = packet.to_vec();
+            fields.extend([
+                opt("code", Ty::NonEmptyStr),
+                opt("contextIncludes", Ty::StrList),
+                opt("contextExcludesSecret", Ty::Bool),
+                opt("signalsExclude", Ty::StrList),
+                opt("judgeIncludes", Ty::StrList),
+            ]);
+            check_fields(&v["expect"], &fields, "expect")?;
+            if v["context"].is_string() && v["contextBytes"].is_u64() {
+                return Err("use context or contextBytes, not both".into());
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "planning/start-ignore.jsonl",
         id_prefix: "start-ignore.",
         fields: &[
