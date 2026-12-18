@@ -1667,12 +1667,16 @@ impl Engine {
         {
             return;
         }
-        if st.waiting_for != WaitingFor::Agent {
-            return;
-        }
         let Some(step) = self.open_step(st, repo) else {
             return;
         };
+        // The questions about steps that the run cannot do share the turn of the approval
+        // request. They do not hold back the request or the owner's change request.
+        let beside_approval =
+            step.id == "plan-approval" && st.questions.iter().all(|q| q.id.starts_with("not-run-"));
+        if st.waiting_for != WaitingFor::Agent && !beside_approval {
+            return;
+        }
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
         let ctx = CheckCtx {
             eval: self.eval.as_ref(),
@@ -1692,11 +1696,19 @@ impl Engine {
             return;
         }
         if let Outcome::Ask { questions } = (step.check)(&ctx) {
-            self.apply_questions(st, questions);
+            self.apply_questions(st, repo, questions);
         }
     }
 
-    fn apply_questions(&self, st: &mut RunState, questions: Vec<Question>) {
+    fn apply_questions(&self, st: &mut RunState, repo: &Repo, mut questions: Vec<Question>) {
+        if questions.iter().any(|q| q.id.starts_with("approval-")) {
+            questions.extend(crate::signals::not_run_at_approval(
+                repo,
+                st,
+                &self.table,
+                self.eval.is_some(),
+            ));
+        }
         for question in questions {
             if question.recommended.is_some()
                 && question.id != crate::test_command::QUESTION

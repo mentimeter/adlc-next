@@ -578,11 +578,7 @@ fn check(ctx: &CheckCtx, stage: Stage) -> Outcome {
         )
         .unwrap_or_default();
         match crate::links::no_mcp(ctx.state_dir, &spec, ctx.answers) {
-            Some(Ok(question)) => {
-                return Outcome::Ask {
-                    questions: vec![question],
-                };
-            }
+            Some(Ok(questions)) => return Outcome::Ask { questions },
             Some(Err((message, next))) => return Outcome::NotReady { message, next },
             None => {}
         }

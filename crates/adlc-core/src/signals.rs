@@ -2427,23 +2427,55 @@ fn missing(
         if planning && not_run.step != "second-opinion" {
             continue;
         }
-        let id = format!("not-run-{}", not_run.step);
-        if !st.answers.iter().any(|a| a.question == id) && !st.questions.iter().any(|q| q.id == id)
-        {
-            st.questions.push(Question {
-                id,
-                text: format!("{}. Continue without it, or stop the run?", not_run.reason),
-                options: vec!["continue".into(), "stop".into()],
-                recommended: None,
-                reason: None,
-                ..Default::default()
-            });
+        if let Some(question) = not_run_question(st, not_run) {
+            st.questions.push(question);
         }
     }
     if !st.questions.is_empty() {
         st.waiting_for = WaitingFor::Owner;
     }
     Ok(())
+}
+/// The owner question for a step that this run cannot do, unless it is already open or
+/// answered.
+fn not_run_question(st: &RunState, not_run: &adlc_signals::steps::NotRun) -> Option<Question> {
+    let id = format!("not-run-{}", not_run.step);
+    if st.answers.iter().any(|a| a.question == id) || st.questions.iter().any(|q| q.id == id) {
+        return None;
+    }
+    Some(Question {
+        id,
+        text: format!("{}. Continue without it, or stop the run?", not_run.reason),
+        options: vec!["continue".into(), "stop".into()],
+        recommended: None,
+        reason: None,
+        ..Default::default()
+    })
+}
+/// The questions about execution checks that this run cannot do, asked in the same turn as
+/// the plan approval request, so the owner is not asked again right after approval
+/// (contract §5, "Signals"). A run that the human gate policy or eval mode
+/// settles keeps them until after approval: the policy decides them as decisions after the
+/// plan.
+pub(crate) fn not_run_at_approval(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    eval: bool,
+) -> Vec<Question> {
+    if eval || st.eval || crate::human_gates::Policy::of_run(repo, st).is_some() {
+        return Vec::new();
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    let Ok(Some(run)) = load_for_table(&dir, table) else {
+        return Vec::new();
+    };
+    run.derived
+        .not_run
+        .iter()
+        .filter(|not_run| not_run.step != "premortem")
+        .filter_map(|not_run| not_run_question(st, not_run))
+        .collect()
 }
 pub fn after(
     repo: &Repo,
