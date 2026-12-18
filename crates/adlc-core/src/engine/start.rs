@@ -776,6 +776,11 @@ impl Engine {
                 merged_here = true;
             }
         }
+        // A go-ahead request names no work. On a branch with unchecked commits it acts as a start
+        // with no request: the start context, not its words, says what the work is for.
+        let go_ahead = request
+            .as_deref()
+            .is_some_and(crate::start_context::go_ahead);
         if let Some(text) = request.as_deref().filter(|_| !merged_here) {
             match work {
                 Ok(work) => {
@@ -799,10 +804,14 @@ impl Engine {
                     } else if pr_head.is_some() || crate::worktree::carried(repo, text) {
                         // The pull request names this branch, or the owner already chose it.
                         crate::retroactive::relation::Relation::Related
+                    } else if go_ahead && context.is_none() {
+                        // A go-ahead with nothing agreed in the chat can only mean these commits.
+                        crate::retroactive::relation::Relation::Related
                     } else {
                         crate::retroactive::relation::classify(
                             repo,
                             text,
+                            context.as_deref().filter(|_| go_ahead),
                             &work,
                             harness_judge.as_ref(),
                         )?
@@ -963,6 +972,7 @@ impl Engine {
             }
         }
         if request.is_some()
+            && !go_ahead
             && let Some(work) = &mut retroactive
         {
             work["intent"] = json!({"source":"request"});
