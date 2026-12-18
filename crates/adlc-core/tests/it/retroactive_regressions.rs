@@ -1,38 +1,48 @@
 use crate::existing_steps;
 use crate::fixture;
 
-// Adapted from the review's hollow-extra-test reproduction.
+// Adapted from the review's hollow-extra-test reproduction. A request that plans no extra work
+// only certifies the commits, so the same passing test joins their proof without a restart.
 #[test]
-fn extra_work_tests_that_pass_at_head_are_refused() {
-    if fixture::isolated("retroactive_regressions::extra_work_tests_that_pass_at_head_are_refused")
-    {
+fn tests_that_pass_at_head_are_refused_only_for_extra_work() {
+    if fixture::isolated(
+        "retroactive_regressions::tests_that_pass_at_head_are_refused_only_for_extra_work",
+    ) {
         return;
     }
-    let run = existing_steps::Run::open_with_request(
-        true,
-        false,
-        false,
-        false,
-        Some("Also return seven from an extra answer"),
-    );
-    run.repo
-        .commit("tests/extra.rs", "#[test]\nfn extra() { assert!(true); }\n");
-    let reply = run.call(&["done"]);
-    assert_eq!(
-        reply["refusal"]["code"], "base-proof-passes-at-head",
-        "{reply}"
-    );
-    assert_eq!(
-        reply["refusal"]["message"],
-        "These new tests already pass, so they prove nothing about the extra work."
-    );
-    assert_eq!(
-        reply["refusal"]["next"],
-        "If the request asks for more than the commits do, make a test fail until `build` writes the code, then call done. If it does not, ask the owner to stop this run with the `confirm` action, kind `stop`, commit these tests, and start again."
-    );
-    assert!(run.dir().join("output/base-proof/run-c1.log").exists());
-    assert!(run.dir().join("output/base-proof/run-c2.log").exists());
-    assert!(!run.dir().join("frozen.json").exists());
+    for (request, extra_work) in [
+        ("Also return seven from an extra answer", true),
+        ("Certify the commits on this branch", false),
+    ] {
+        let run = existing_steps::Run::open_with_request(true, false, false, false, Some(request));
+        run.repo
+            .commit("tests/extra.rs", "#[test]\nfn extra() { assert!(true); }\n");
+        let reply = run.call(&["done"]);
+        if !extra_work {
+            assert_eq!(reply["step"], "build", "{reply}");
+            assert!(
+                run.evidence("base-proof", "base-proof")["runC"].is_null(),
+                "{reply}"
+            );
+            assert!(!run.dir().join("output/base-proof/run-c1.log").exists());
+            continue;
+        }
+        assert_eq!(
+            reply["refusal"]["code"], "base-proof-passes-at-head",
+            "{reply}"
+        );
+        assert_eq!(
+            reply["refusal"]["message"],
+            "These new tests already pass, so they prove nothing about the extra work."
+        );
+        assert_eq!(
+            reply["refusal"]["next"],
+            "The approved spec marks extra work `Not built yet:`. Make a test for that work fail until `build` writes the code, then call done."
+        );
+        assert!(run.dir().join("output/base-proof/run-c1.log").exists());
+        assert!(run.dir().join("output/base-proof/run-c2.log").exists());
+        assert!(!run.dir().join("frozen.json").exists());
+    }
 }
 
 #[test]

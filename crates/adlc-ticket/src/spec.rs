@@ -555,6 +555,26 @@ pub fn added_by_planner(item: &str) -> Option<String> {
     Some(text.trim().to_string())
 }
 
+/// The mark that starts a `## Done when` outcome of a retroactive run that the owner's request
+/// asks for and the commits do not do yet (contract §4, "The spec of a retroactive run").
+pub const NOT_BUILT_YET: &str = "Not built yet:";
+
+/// Whether a `## Done when` item starts with [`NOT_BUILT_YET`], after an optional list marker.
+pub fn not_built_yet(item: &str) -> bool {
+    let text = item.trim_start();
+    let text = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|marker| text.strip_prefix(marker))
+        .or_else(|| {
+            let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            (digits > 0)
+                .then(|| text[digits..].strip_prefix(". "))
+                .flatten()
+        })
+        .unwrap_or(text);
+    text.trim_start().starts_with(NOT_BUILT_YET)
+}
+
 /// Items with their zero-based starting line offsets. Indented lines continue
 /// the item above, even across blank lines; item text keeps markers but joins whitespace.
 pub fn items(text: &str) -> Vec<(usize, String)> {
@@ -841,6 +861,13 @@ impl Spec {
             message.into(),
             "Update spec.md, then call done.".into(),
         )]
+    }
+    /// Whether a `## Done when` outcome is marked [`NOT_BUILT_YET`]: the spec plans extra work.
+    /// The caller must separately verify that this spec has the owner's approval.
+    pub fn plans_extra_work(&self) -> bool {
+        self.done_when()
+            .iter()
+            .any(|line| not_built_yet(&line.text))
     }
     pub fn done_when(&self) -> Vec<DoneLine> {
         items(self.section(Section::DoneWhen).unwrap_or_default())

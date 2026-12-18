@@ -30,6 +30,9 @@ pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
 pub struct Retroactive {
     pub head: String,
     pub intent_source: String,
+    /// The approved spec marks extra work `Not built yet:`, so tests changed after `head` must
+    /// fail at `head` (contract §6, "`base-proof`: Run C"). True when the core cannot tell.
+    pub extra_work: bool,
 }
 pub struct Ctx<'a> {
     pub top: &'a Path,

@@ -168,8 +168,12 @@ impl Run {
         std::fs::write(path, ticket.to_string()).unwrap();
         std::fs::write(
             folder.join("spec.md"),
-            if request.is_some() {
-                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nAn extra answer returns seven; this is not built yet.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
+            // A request that names an extra answer plans it as extra work; any other request
+            // only certifies the commits.
+            if request.is_some_and(|text| text.contains("extra")) {
+                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\nNot built yet: an extra answer returns seven.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\nCheck 2: `cargo test --offline --test extra`\n".into()
+            } else if request.is_some() {
+                "# Answers\n\n## Intent\nProvide the requested answers.\n\n## Done when\nThe existing answer returns forty-two.\n\n## Out of scope\n- Other answers.\n\n---\n\n## Appendix\n\n### Checks\nCheck 1: `cargo test --offline --test expected`\n".into()
             } else {
                 support::planning::SPEC.replace("cargo test", "git version")
             }.replace("\n---", "\n## Known gaps\nNone.\n\n---")
