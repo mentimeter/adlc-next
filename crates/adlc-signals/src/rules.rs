@@ -8,6 +8,7 @@ pub(crate) mod non_production;
 mod outside;
 mod removal;
 mod test_setup;
+mod translations;
 mod wide;
 pub use removal::{Removed, RemovedName, code_file, definitions, removed, test_like};
 pub use wide::{manifest_dirs, wide_change};
@@ -892,6 +893,9 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
         return Behavior::None;
     }
     if non_production::ignore_list_only(file) {
+        return Behavior::None;
+    }
+    if translations::translation_only(file, repo) {
         return Behavior::None;
     }
     if let Some(added) = added_text(file)

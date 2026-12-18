@@ -1760,6 +1760,7 @@ them as below. Other signals, such as `trust-root-change`, still apply to them.
 | A pack test file that is added or edited, where no added line holds a focus or skip marker | None |
 | A pack test file that is deleted or renamed, or whose added lines hold a focus or skip marker | Raised |
 | A formatter or linter ignore list | None |
+| A translation file whose change keeps every placeholder | None |
 | An edit to a path that the repository lists under `signals.behavior-change.judgePaths` | The judge decides |
 | An image swap: a `png`, `jpg`, `jpeg`, `gif`, `webp`, `ico` or `avif` file | The judge decides |
 | An SVG file whose text cannot run code on either side | The judge decides |
@@ -1809,6 +1810,29 @@ Ignore lists:
   and they are equal without their top-level `ignorePatterns` lists. The TypeScript pack sets `.oxfmtrc.json`,
   `.oxlintrc.json` and `.eslintrc.json`. Any other change raises the signal.
 
+Translation files:
+
+- A **translation file** is a JSON file in a locale layout, or a path that the repository lists under
+  `signals.behavior-change.translations`. That list follows the rules of the other listed paths above.
+- In a **locale layout**, the file name or a folder name is a locale tag, and a folder above it is a locale folder.
+  - A locale tag is a two-letter lowercase language, then up to three parts of 2 to 8 letters or digits after `-` or
+    `_`. Examples: `en`, `pt-BR`, `sv_SE` and `zh-Hant-TW`.
+  - A locale folder name holds `i18n`, `l10n`, `locale` or `translation` in any letter case, or is `lang`, `langs`,
+    `languages` or `messages`.
+  - Examples: `src/locales/sv.json`, `apps/web/messages/pt-BR.json` and `public/locales/en/common.json`.
+- The change raises no signal only when all of these hold. Otherwise the file follows the normal rules.
+  - The file is added or modified. A deletion, a rename, a link, a mode change or a binary file does not count.
+  - Each side is a JSON object, and every leaf in it is a string.
+  - Each key on both sides keeps its kind: a string stays a string, and an object stays an object. Added and removed
+    keys count.
+  - Each string on both sides keeps its placeholders. The count of each placeholder must stay the same. Their order
+    and the text around them may change.
+- These are placeholders: an ICU argument in braces, such as `{name}` or `{n, plural, one {# item} other {# items}}`,
+  with its selectors and the `#` sign; a `{{name}}` form; a printf form, such as `%s`, `%1$d` or `%(name)s`; a tag,
+  such as `<bold>` or `</bold>`; a `$t(key)` nesting; a linked key, such as `@:key`; and a `:name` at the start of a
+  word. The text inside a plural or select branch may change. Tags also keep their order.
+- Other formats, such as gettext `.po` files, follow the normal rules.
+
 The judge:
 
 - The diff judgment asks whether the changes alter behavior rather than only copy, formatting or styling.
@@ -1828,8 +1852,9 @@ Images and YAML:
 - A **block scalar** is a YAML value that starts with `|` or `>`. Its text is the lines below that are deeper than its
   key. A change to a key, to the indicator or to any other line still raises the signal.
 
-These rules hold for every path of a rename. A mode change still raises the signal. For an image or an SVG file, a link
-and a binary SVG file raise it too. The `signals.np.*`, `signals.img.*` and `signals.yaml.*` vectors in
+These rules hold for every path of a rename, except that a renamed translation file follows the normal rules. A mode
+change still raises the signal. For an image or an SVG file, a link
+and a binary SVG file raise it too. The `signals.np.*`, `signals.tr.*`, `signals.img.*` and `signals.yaml.*` vectors in
 [`rules.jsonl`](../conformance/vectors/signals/rules.jsonl) pin these rules.
 
 #### Run fields during planning
@@ -2586,7 +2611,8 @@ not count:
 - a file whose inline test modules alone changed (§11.1);
 - a file in the run's own folder.
 
-A story, a test support file and a path that the repository lists under `nonProduction` raise no `behavior-change`
+A story, a test support file, a path that the repository lists under `nonProduction` and a translation file whose
+change keeps its placeholders raise no `behavior-change`
 (§5, "Paths that change no behavior"), so they do not count either. So docs, tests, stories and the plan alone are no production code. [`production_change`](../crates/adlc-core/src/signals.rs)
 holds the rule.
 
@@ -23528,9 +23554,9 @@ branch after `done` (§9.1, "The run branch at done").
 `signals` may also hold `"wide-change": {"lines": 500, "files": 20, "modules": 3}`. Each value is optional. Each is
 an integer from 1 to 100000. The lowest of the base, working and built-in values applies.
 
-`signals` may also hold `"behavior-change": {"nonProduction": [], "judgePaths": []}`. Both keys are optional. Each is
-a list of path globs. A path counts only when the lists of the base and working configs both match it (§5, "Paths that
-change no behavior"). Other keys refuse `config`.
+`signals` may also hold `"behavior-change": {"nonProduction": [], "judgePaths": [], "translations": []}`. Each key is
+optional. Each is a list of path globs. A path counts only when the lists of the base and working configs both match it
+(§5, "Paths that change no behavior"). Other keys refuse `config`.
 
 #### Repository `advisories`
 
