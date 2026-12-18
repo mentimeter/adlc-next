@@ -9,7 +9,8 @@ pub enum Action {
     None,
     Quit,
     Open(Box<Row>),
-    Stop(Box<Row>),
+    /// Stop these runs, in order. The owner confirmed them in one answer.
+    Stop(Vec<Row>),
 }
 
 #[derive(Debug)]
@@ -18,7 +19,7 @@ enum Mode {
     Search,
     /// `retry` is set after an answer that was neither yes nor no.
     ConfirmStop {
-        row: Box<Row>,
+        rows: Vec<Row>,
         retry: bool,
     },
 }
@@ -43,6 +44,8 @@ pub struct View {
     selected: Option<(PathBuf, String)>,
     /// Rows that show their full request and folder below their line.
     expanded: BTreeSet<(PathBuf, String)>,
+    /// Rows the owner marked for one action on many runs.
+    marked: BTreeSet<(PathBuf, String)>,
     /// OpenCode session names by session id, for the Session column.
     titles: BTreeMap<String, String>,
     mode: Mode,
@@ -66,6 +69,7 @@ impl View {
             numbered_rows: Vec::new(),
             selected,
             expanded: BTreeSet::new(),
+            marked: BTreeSet::new(),
             titles: BTreeMap::new(),
             mode: Mode::Normal,
             message: String::new(),
@@ -89,27 +93,67 @@ impl View {
         self.expanded.contains(&identity(row))
     }
 
+    pub fn is_marked(&self, row: &Row) -> bool {
+        self.marked.contains(&identity(row))
+    }
+
+    /// The runs that `x` asks about: the visible marked runs, or else the selected run.
+    fn stop_targets(&self) -> Result<Vec<Row>, String> {
+        if self.marked.is_empty() {
+            let Some(row) = self.selected() else {
+                return Ok(vec![]);
+            };
+            return if row.status == RunStatus::Open {
+                Ok(vec![row.clone()])
+            } else {
+                Err(format!(
+                    "Run #{} is not open, so there is nothing to stop.",
+                    row.n
+                ))
+            };
+        }
+        let rows: Vec<Row> = self
+            .visible()
+            .into_iter()
+            .filter(|row| self.is_marked(row) && row.status == RunStatus::Open)
+            .cloned()
+            .collect();
+        if rows.is_empty() {
+            Err("No visible marked run is open, so there is nothing to stop. Clear the filter or mark an open run.".into())
+        } else {
+            Ok(rows)
+        }
+    }
+
     pub fn refresh(&mut self, mut dashboard: Dashboard) {
         let previous: Vec<_> = self.dashboard.runs.iter().map(Row::key).collect();
         dashboard.runs = order(&previous, dashboard.runs);
         self.dashboard = dashboard;
         let present: BTreeSet<_> = self.dashboard.runs.iter().map(identity).collect();
         self.expanded.retain(|id| present.contains(id));
+        self.marked.retain(|id| present.contains(id));
         self.ensure_selection();
-        if let Mode::ConfirmStop { row, .. } = &mut self.mode {
-            // Ask about the run as it is now, or stop asking once it can no longer be stopped.
-            match self
-                .dashboard
-                .runs
+        if let Mode::ConfirmStop { rows, .. } = &mut self.mode {
+            // Ask about the runs as they are now. Drop the runs that can no longer be stopped.
+            let asked = rows.len();
+            *rows = rows
                 .iter()
-                .find(|r| identity(r) == identity(row))
-            {
-                Some(current) if current.status == RunStatus::Open => **row = current.clone(),
-                _ => {
-                    self.mode = Mode::Normal;
-                    self.input.clear();
-                    self.message = "The run is no longer open, so nothing was stopped.".into();
-                }
+                .filter_map(|row| {
+                    self.dashboard
+                        .runs
+                        .iter()
+                        .find(|r| identity(r) == identity(row) && r.status == RunStatus::Open)
+                        .cloned()
+                })
+                .collect();
+            if rows.is_empty() {
+                self.mode = Mode::Normal;
+                self.input.clear();
+                self.message = if asked == 1 {
+                    "The run is no longer open, so nothing was stopped.".into()
+                } else {
+                    "The marked runs are no longer open, so nothing was stopped.".into()
+                };
             }
         }
     }
@@ -194,23 +238,29 @@ impl View {
                 self.ensure_selection();
                 return Action::None;
             }
-            Mode::ConfirmStop { row, retry } => {
+            Mode::ConfirmStop { rows, retry } => {
                 self.message.clear();
                 match key {
                     Key::Escape => self.input.clear(),
                     Key::Enter => match stop_answer(&std::mem::take(&mut self.input)) {
-                        Some(true) => return Action::Stop(row),
-                        Some(false) => {
-                            self.message = format!(
-                                "Kept the run on {}.",
-                                row.branch.as_deref().unwrap_or("(detached)")
-                            );
+                        Some(true) => {
+                            self.marked.clear();
+                            return Action::Stop(rows);
                         }
-                        None => self.mode = Mode::ConfirmStop { row, retry: true },
+                        Some(false) => {
+                            self.message = match rows.as_slice() {
+                                [row] => format!(
+                                    "Kept the run on {}.",
+                                    row.branch.as_deref().unwrap_or("(detached)")
+                                ),
+                                _ => format!("Kept {} runs.", rows.len()),
+                            };
+                        }
+                        None => self.mode = Mode::ConfirmStop { rows, retry: true },
                     },
                     _ => {
                         self.edit_input(&key);
-                        self.mode = Mode::ConfirmStop { row, retry };
+                        self.mode = Mode::ConfirmStop { rows, retry };
                     }
                 }
                 return Action::None;
@@ -330,23 +380,37 @@ impl View {
                 self.input = self.query.clone();
                 self.clear_number();
             }
-            Key::Char('x') => {
-                if let Some(row) = self.selected() {
-                    if row.status == RunStatus::Open {
-                        self.mode = Mode::ConfirmStop {
-                            row: Box::new(row.clone()),
-                            retry: false,
-                        };
-                        self.input.clear();
-                    } else {
-                        self.message =
-                            format!("Run #{} is not open, so there is nothing to stop.", row.n);
+            Key::Char(' ') => {
+                if let Some(id) = self.selected.clone() {
+                    if !self.marked.remove(&id) {
+                        self.marked.insert(id);
+                    }
+                    let rows = self.visible();
+                    if let Some(index) = rows
+                        .iter()
+                        .position(|row| Some(identity(row)) == self.selected)
+                        && let Some(next) = rows.get(index + 1)
+                    {
+                        self.selected = Some(identity(next));
                     }
                 }
                 self.clear_number();
             }
+            Key::Char('x') => {
+                match self.stop_targets() {
+                    Ok(rows) if rows.is_empty() => {}
+                    Ok(rows) => {
+                        self.mode = Mode::ConfirmStop { rows, retry: false };
+                        self.input.clear();
+                    }
+                    Err(message) => self.message = message,
+                }
+                self.clear_number();
+            }
             Key::Escape => {
-                if self.number.is_empty() {
+                if self.number.is_empty() && !self.marked.is_empty() {
+                    self.marked.clear();
+                } else if self.number.is_empty() {
                     self.waiting_only = false;
                     self.query.clear();
                     self.ensure_selection();
@@ -471,23 +535,35 @@ impl View {
             .collect();
         let prompt = match &self.mode {
             Mode::Search => format!("Search: {}", self.input),
-            Mode::ConfirmStop { row, retry } => {
-                // Shorten the run's name, never the typed answer.
-                let head = format!(
-                    "{}Stop #{} ",
-                    if *retry {
-                        "Type y or n, then press Enter. "
-                    } else {
-                        ""
-                    },
-                    row.n
-                );
+            Mode::ConfirmStop { rows, retry } => {
+                // Shorten the runs' names, never the typed answer.
+                let again = if *retry {
+                    "Type y or n, then press Enter. "
+                } else {
+                    ""
+                };
+                let (head, target) = match rows.as_slice() {
+                    [row] => (
+                        format!("{again}Stop #{} ", row.n),
+                        format!(
+                            "in {} on {}",
+                            row.repo,
+                            row.branch.as_deref().unwrap_or("(detached)")
+                        ),
+                    ),
+                    _ => (
+                        format!("{again}Stop {} marked runs ", rows.len()),
+                        format!(
+                            "({})",
+                            rows.iter()
+                                .map(|row| format!("#{}", row.n))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ),
+                };
                 let tail = format!("? y/n: {}", width::clean(&self.input));
-                let target = width::clean(&format!(
-                    "in {} on {}",
-                    row.repo,
-                    row.branch.as_deref().unwrap_or("(detached)")
-                ));
+                let target = width::clean(&target);
                 let room =
                     cols.saturating_sub(width::display_width(&head) + width::display_width(&tail));
                 format!("{head}{}{tail}", width::cut_middle(&target, room))
@@ -531,6 +607,7 @@ impl View {
         // An expanded row keeps its line, group title and column header on screen.
         let extra = render::Extra {
             expanded: &self.expanded,
+            marked: &self.marked,
             titles: &self.titles,
             max_lines: height.saturating_sub(controls + 3).max(1),
         };
@@ -758,6 +835,7 @@ impl View {
                 .map(|(path, run)| (path.as_path(), run.as_str()));
             let extra = render::Extra {
                 expanded: &self.expanded,
+                marked: &self.marked,
                 titles: &self.titles,
                 max_lines: height.saturating_sub(controls + 3).max(1),
             };
@@ -807,13 +885,24 @@ impl View {
         if controls > 0 {
             let footer = if controls == 1 && asking {
                 prompt
-            } else if self.filtered() {
+            } else if self.filtered() || !self.marked.is_empty() {
+                let count = if self.filtered() {
+                    format!("{visible_count} of {} runs", self.dashboard.runs.len())
+                } else {
+                    format!("{visible_count} runs")
+                };
+                let marked = if self.marked.is_empty() {
+                    String::new()
+                } else {
+                    format!(", {} marked", self.marked.len())
+                };
                 format!(
-                    "{visible_count} of {} runs | o open | w wait | / find | Esc clear | a all | x stop | q quit",
-                    self.dashboard.runs.len()
+                    "{count}{marked} | o open | w wait | / find | Esc clear | a all | space mark | x stop | q quit"
                 )
             } else {
-                format!("{visible_count} runs | o open | w wait | / find | a all | x stop | q quit")
+                format!(
+                    "{visible_count} runs | o open | w wait | / find | a all | space mark | x stop | q quit"
+                )
             };
             lines.push(width::cut_end_with(&width::clean(&footer), cols, ellipsis));
         }

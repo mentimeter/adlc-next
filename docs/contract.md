@@ -9303,14 +9303,17 @@ it scrolls, waiting runs stay at the top when space permits.
   never ends on a title or a header without a row below it.
 - The live view ends with these lines, from top to bottom:
   1. A prompt line: a question, a typed row number, the last result, a warning or the active filter. It can be empty.
-  2. The keys: `<N> runs | o open | w wait | / find | a all | x stop | q quit`.
+  2. The keys: `<N> runs | o open | w wait | / find | a all | space mark | x stop | q quit`. While a filter is active
+     or a row is marked, the count reads `<N> of <M> runs` or `<N> runs, <K> marked`, and `Esc clear` follows
+     `/ find`.
 - A blank line always comes before the keys. An empty prompt line is that blank line. When the prompt has text and the
   screen has at least five rows, a blank line comes above the prompt and another below it.
 - A screen of two rows keeps only the keys. A screen of one row shows only the table. While a question is open, a screen
   of two rows or fewer shows only the question.
 
 **Expanded rows.** Each live row takes one line and starts with a mark: `▸` when collapsed, `▾` when expanded. In
-ASCII mode the marks are `>` and `v`. Only the selected row's mark is highlighted. The rest of the row and its
+ASCII mode the marks are `>` and `v`. A marked row shows `✓` (`+` in ASCII mode) right after this mark. Only the
+selected row's mark is highlighted. The rest of the row and its
 expanded content keep their normal styling.
 
 - An expanded row shows sections below its line. Each section has a title, dimmed on a capable terminal, then its
@@ -9347,17 +9350,23 @@ expanded content keep their normal styling.
 | A number, then Enter or `o` | Opens that numbered row. |
 | `w` | Filters to runs waiting for a person. |
 | `/` | Filters the repository, branch, request and session name as the owner types. Enter keeps the filter. Escape clears it and the waiting filter. |
-| Escape | Clears a typed row number. Without one, it clears the search and waiting filters. The footer shows `Esc clear` while a filter is active. |
+| Space | Marks or unmarks the selected row, then selects the next visible row. |
+| Escape | Clears a typed row number. Without one, it clears the marks. Without marks, it clears the search and waiting filters. |
 | `a` | Shows all runs. |
-| `x` | Asks below the table to stop the selected open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
+| `x` | Asks below the table to stop the visible marked open runs. Without marks, it asks about the selected open run. The owner types `y` or `yes` to stop, or `n` or `no` to cancel, in any case, then Enter. Escape cancels. Any other answer asks again. |
 | `q` or Ctrl-C | Exits and restores the terminal. |
 
-The stop question names the run's number, repository and branch. It shortens them, never the typed answer, to fit.
-When a refresh renumbers the run, the question uses the new number. When the run closes or leaves the list, the
-question ends and nothing is stopped.
+The stop question names the run's number, repository and branch. For two or more runs, it names their count and
+numbers instead. It shortens them, never the typed answer, to fit. When a refresh renumbers a run, the question uses
+the new number. A run that closes or leaves the list drops out of the question. When no run is left, the question ends
+and nothing is stopped.
 
-A confirmed stop uses the core's stop path without leaving the view. The line below the table then names the stopped
-or kept run's branch. It does not repeat the stop notice of `adlc-next stop`. The next key clears it. When another
+Marks stay across refreshes and filters. A mark goes away when its run leaves the list. `x` never stops a marked run
+that a filter hides or that is not open. A confirmed stop clears all marks. An `n` answer keeps them.
+
+A confirmed stop uses the core's stop path for each run in order, without leaving the view. The line below the table
+then names the stopped or kept run's branch. For many runs, it names the stopped branches and the first failure, or
+the count of kept runs. It does not repeat the stop notice of `adlc-next stop`. The next key clears it. When another
 operation holds the run, the stop is refused at once instead of waiting, and the line says so.
 
 **Away answers and team review.**

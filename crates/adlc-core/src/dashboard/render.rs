@@ -667,6 +667,8 @@ pub(crate) struct SelectedTable {
 /// What the live view adds to its rows: expanded rows and session names.
 pub(crate) struct Extra<'a> {
     pub expanded: &'a BTreeSet<(PathBuf, String)>,
+    /// Rows marked for one action on many runs.
+    pub marked: &'a BTreeSet<(PathBuf, String)>,
     /// Session names by session id.
     pub titles: &'a BTreeMap<String, String>,
     /// The most lines an expanded row adds below its own line.
@@ -951,7 +953,17 @@ fn table_inner(
                         (false, false) => '>',
                         (true, false) => 'v',
                     };
-                    format!("{mark} {symbol}")
+                    let marked = extra.is_some_and(|extra| {
+                        extra
+                            .marked
+                            .contains(&(row.common_dir.clone(), row.run.clone()))
+                    });
+                    let tick = match (marked, style.emoji) {
+                        (false, _) => ' ',
+                        (true, true) => '✓',
+                        (true, false) => '+',
+                    };
+                    format!("{mark}{tick}{symbol}")
                 } else {
                     symbol.into()
                 },
