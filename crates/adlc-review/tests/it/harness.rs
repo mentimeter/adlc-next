@@ -1245,6 +1245,54 @@ fn tests_reviewer_packet_omits_mutation_tests_without_a_mutation_pass() {
 }
 
 #[test]
+fn tests_reviewer_reads_outside_states_only_when_the_run_reaches_an_outside_dependency() {
+    let rule = "Read `## Outside states` against the diff.";
+    let section =
+        "## Outside states\n- Live connection — offline: Show a retry. Test: `tests/new.rs`\n\n";
+    let quoted = "## Appendix\n### Changes\n```text\n## Outside states\n```\n";
+    let raised = r#"{"signals":[{"from":"diff","id":"outside-dependency","reason":"x"}]}"#;
+    let other = r#"{"signals":[{"from":"diff","id":"behavior-change","reason":"x"}]}"#;
+    // (ticket.json, section above `---`, text below `---`, the tests reviewer reads the rule)
+    for (ticket, above, below, reads) in [
+        (other, "", "", false),
+        (other, "", quoted, false),
+        ("{}", "", "", false),
+        ("not json", "", "", false),
+        (raised, "", "", true),
+        (other, section, "", true),
+        (raised, section, "", true),
+    ] {
+        let mut repo = Repo::default();
+        commit(&repo, "tests/base.rs", "base test\n");
+        commit(&repo, &format!(".adlc/changes/{RUN}/ticket.json"), ticket);
+        commit(
+            &repo,
+            &format!(".adlc/changes/{RUN}/spec.md"),
+            &format!("# Retry\n\n## Intent\nShow a retry.\n\n{above}---\n\n{below}"),
+        );
+        repo.base = support::git(&repo.top, &["rev-parse", "HEAD"]);
+        commit(&repo, "tests/new.rs", "new test\n");
+        pass_statement(&repo, "static-checks");
+        let config = ModelsConfig::builtin();
+        assert_eq!(
+            step::advance(&context(&repo, &config)).unwrap(),
+            Action::Continue
+        );
+        for id in ["correctness", "tests"] {
+            let packet =
+                std::fs::read_to_string(repo.dir.join(format!("review-packet-{id}.txt"))).unwrap();
+            let (instructions, _) = packet.split_once(adlc_review::packet::DATA_HEADER).unwrap();
+            let expected = reads && id == "tests";
+            assert_eq!(
+                instructions.contains(rule),
+                expected,
+                "{id} {ticket} {above:?} {below:?}: {instructions}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tests_reviewer_packet_names_tests_of_test_first_not_proven_at_build() {
     use adlc_evidence::*;
     let mut repo = Repo::default();
