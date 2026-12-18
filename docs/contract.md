@@ -7846,8 +7846,20 @@ The bundle goes into a public issue. So it has no field for the branch name, the
 because these can name private work in the repository of the run. The run id is a generated ticket id (§9.1), so it
 names no work.
 
-The refusal message and next action stay as recorded. They can name a branch, a run folder or a file path. The person
-who files the issue removes these.
+Each text field in the bundle, such as the refusal message and next action, shows `<private>` in place of these
+names:
+
+- the current branch and the run's branch;
+- the run's folder under `.adlc/changes/` when its name is not the run id, and the run's state folder;
+- the repository folder and its git folder;
+- the home folder (`HOME`, else `USERPROFILE`).
+
+The core matches a name only as a whole word: a letter, digit, `-` or `_` next to it makes it part of another word.
+A folder name can go on with a path separator, so a file in the folder shows as `<private>/file`. A branch name of
+letters only, such as `main`, is also a common word, so the core keeps it.
+
+The core replaces the names before it cuts a field to 2,000 characters and before it replaces runs of three or more
+backticks or tildes.
 
 It scrubs the whole bundle like evidence. It writes nothing.
 

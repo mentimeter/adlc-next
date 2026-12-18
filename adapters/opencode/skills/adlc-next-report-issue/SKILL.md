@@ -57,8 +57,9 @@ Write the body with the headings below, in order, without the drafting notes.
 This repository is public. Remove secrets, private code and customer data from the draft. Do not add the branch
 name, the run title or the request text; the bundle leaves them out, because they can name private work.
 
-The refusal text and the report text can still name a branch, a run folder or a file path. Replace each such name
-with `<private>`, also where this skill says to copy a block unchanged or word for word.
+The bundle already shows `<private>` for the branch names, the run folder and the local folders in its refusal text.
+The report text does not pass through the bundle. If it names a branch, a run folder or a file path, replace each such
+name with `<private>`, also where this skill says to copy the text word for word.
 
 Show the whole title and body, say that the repository is public, and ask with the question tool: `File it`,
 `Change something` or `Do not file`. File only on `File it`. On `Change something`, ask what to change, change it,

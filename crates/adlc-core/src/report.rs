@@ -1,7 +1,8 @@
 //! A read-only diagnostic bundle for a tester report.
 //!
 //! The bundle is filed in a public repository. So it holds no branch name, title or request text, which can name
-//! private work in the repository where the run happened.
+//! private work in the repository where the run happened. Each text field also replaces the branch names, the run
+//! folder and the local folders that it names with [`PRIVATE`].
 
 use crate::{
     git,
@@ -12,11 +13,12 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, BufReader, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const FIELD_LIMIT: usize = 2_000;
+const PRIVATE: &str = "<private>";
 const EVENT_LIMIT: usize = 5;
 const SECRET_ENV: [&str; 4] = [
     "GH_TOKEN",
@@ -34,9 +36,14 @@ pub(crate) fn bundle(cwd: &Path, run_id: Option<&str>) -> Result<String, String>
 }
 
 fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, String> {
-    let field = |text: &str, limit| field(text, limit, known);
     let repo = git::discover(cwd).ok();
     let branch = repo.as_ref().and_then(|repo| repo.branch.as_deref());
+    let mut hide = Hide::new(known);
+    hide.paths(adlc_paths::decide::home_folder());
+    if let Some(repo) = &repo {
+        hide.paths([repo.top.clone(), repo.common_dir.clone()]);
+    }
+    hide.branches(branch);
     let run = match run_id {
         Some(id) => {
             let run = repo
@@ -45,7 +52,7 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
                 .and_then(|repo| state::load(&repo.common_dir, id).ok())
                 .filter(|run| run.run == id);
             Some(run.ok_or_else(|| {
-                let id = field(id, FIELD_LIMIT);
+                let id = hide.field(id, FIELD_LIMIT);
                 format!(
                     "There is no run {id} in this repository. Omit --run to report this branch's run, or run adlc-next dashboard to list runs."
                 )
@@ -63,10 +70,15 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
         crate::version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
-        harness(known)
+        harness(&hide)
     );
     if let Some((repo, run)) = repo.as_ref().zip(run.as_ref()) {
         let dir = state::run_dir(&repo.common_dir, &run.run);
+        hide.paths([dir.clone()]);
+        hide.branches(run.branch.as_deref());
+        if run.folder() != run.run {
+            hide.names.push((run.folder().to_owned(), true));
+        }
         let step = state::step_id(&dir, run.open).unwrap_or_else(|| {
             if state::step_ids(&dir).is_some_and(|steps| run.open == steps.len()) {
                 "finished".into()
@@ -85,14 +97,14 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
             WaitingFor::Ci => "ci",
             WaitingFor::Engineer => "engineer",
         };
-        let step = field(&step, FIELD_LIMIT);
-        let (refusal, events) = read_log(&dir, known);
+        let step = hide.field(&step, FIELD_LIMIT);
+        let (refusal, events) = read_log(&dir, &hide);
         let refusal = refusal.or_else(|| {
             let counted = run.counted_refusal.as_ref()?;
             Some([
                 "unknown".into(),
-                field(&counted.message, FIELD_LIMIT),
-                field(&counted.next, FIELD_LIMIT),
+                hide.field(&counted.message, FIELD_LIMIT),
+                hide.field(&counted.next, FIELD_LIMIT),
             ])
         });
         writeln!(
@@ -124,8 +136,93 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
     Ok(text)
 }
 
-fn field(text: &str, limit: usize, known: &[&str]) -> String {
-    display_field(&adlc_evidence::scrub(text, known), limit)
+/// What a report field must not show: secrets, and the private names of the run and the machine.
+struct Hide<'a> {
+    known: &'a [&'a str],
+    /// Each name, and whether it names a folder. A folder match can go on with a path separator.
+    names: Vec<(String, bool)>,
+}
+
+impl<'a> Hide<'a> {
+    fn new(known: &'a [&'a str]) -> Self {
+        Self {
+            known,
+            names: Vec::new(),
+        }
+    }
+
+    /// Adds each folder in the forms a message can show it: as given, resolved, and with either path separator.
+    fn paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for path in paths {
+            // A file system root, such as `/`, is part of every path and names nothing.
+            if path.parent().is_none() {
+                continue;
+            }
+            let resolved = std::fs::canonicalize(&path).ok();
+            for path in std::iter::once(path).chain(resolved) {
+                let text = path.to_string_lossy().into_owned();
+                let slashes = text.replace('\\', "/");
+                // Only Windows reads `\` as a separator; elsewhere it is part of a file name.
+                let backslashes = cfg!(windows).then(|| text.replace('/', "\\"));
+                for text in [text, slashes].into_iter().chain(backslashes) {
+                    if !self.names.iter().any(|(name, _)| *name == text) {
+                        self.names.push((text, true));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Adds a branch name. A name of letters only, such as `main`, is also a common word: hiding it would
+    /// hide that word in the message text too.
+    fn branches(&mut self, branch: Option<&str>) {
+        if let Some(branch) = branch.filter(|b| !b.chars().all(|c| c.is_ascii_alphabetic())) {
+            self.names.push((branch.to_owned(), false));
+        }
+    }
+
+    fn field(&self, text: &str, limit: usize) -> String {
+        let mut text = adlc_evidence::scrub(text, self.known);
+        let mut names: Vec<_> = self.names.iter().collect();
+        // A longer name first, so that a run folder goes before the repository folder that holds it.
+        names.sort_by_key(|(name, _)| std::cmp::Reverse(name.len()));
+        for (name, folder) in names {
+            text = hide(&text, name, *folder);
+        }
+        display_field(&text, limit)
+    }
+}
+
+/// Replaces each whole occurrence of `name` in `text` with [`PRIVATE`]. An occurrence is whole when no name
+/// character joins it on either side. After a folder, a path separator starts a file in the folder.
+fn hide(text: &str, name: &str, folder: bool) -> String {
+    let joins = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let mut next = after.chars();
+        let joined_before = before
+            .chars()
+            .next_back()
+            .is_some_and(|c| joins(c) || c == '.');
+        let joined_after = match next.next() {
+            Some(c) if joins(c) => true,
+            // A sentence can end right after a name; a file name goes on after the dot.
+            Some('.') => next.next().is_some_and(joins),
+            Some('/') if !folder => next.next().is_some_and(joins),
+            _ => false,
+        };
+        out.push_str(before);
+        if joined_before || joined_after {
+            out.push_str(name);
+        } else {
+            out.push_str(PRIVATE);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 fn display_field(scrubbed: &str, limit: usize) -> String {
@@ -156,8 +253,8 @@ fn display_field(scrubbed: &str, limit: usize) -> String {
     text
 }
 
-fn read_log(dir: &Path, known: &[&str]) -> (Option<[String; 3]>, VecDeque<String>) {
-    let field = |text: &str| field(text, FIELD_LIMIT, known);
+fn read_log(dir: &Path, hide: &Hide) -> (Option<[String; 3]>, VecDeque<String>) {
+    let field = |text: &str| hide.field(text, FIELD_LIMIT);
     let mut last_refusal = None;
     let mut events = VecDeque::with_capacity(EVENT_LIMIT);
     let Ok(log) = crate::state::read_log_tail(dir) else {
@@ -206,7 +303,7 @@ fn read_log(dir: &Path, known: &[&str]) -> (Option<[String; 3]>, VecDeque<String
     (last_refusal, events)
 }
 
-fn harness(known: &[&str]) -> String {
+fn harness(hide: &Hide) -> String {
     let present = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
     let name = if present("OPENCHAMBER_RUNTIME") {
         "OpenChamber"
@@ -215,7 +312,7 @@ fn harness(known: &[&str]) -> String {
     } else {
         return "unknown".into();
     };
-    let version = opencode_version().map(|version| field(&version, FIELD_LIMIT, known));
+    let version = opencode_version().map(|version| hide.field(&version, FIELD_LIMIT));
     match version.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
         Some(version) => format!("{name} (opencode {version})"),
         None => format!("{name} (version unknown)"),

@@ -187,5 +187,5 @@ You can also open an issue yourself. Run `adlc-next report` on the run's branch 
 It lists the run id, the step, the refusal and the versions, with secrets removed.
 
 The output leaves out the branch name, the run title and the request text, because these can name private work.
-The refusal text can still name a branch or a file. Do not paste secrets, private code or private names in a public
-issue.
+In the refusal text, it shows `<private>` for the branch, the run folder, the repository folder and your home
+folder. Do not paste secrets, private code or private names in a public issue.
