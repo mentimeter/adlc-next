@@ -803,36 +803,6 @@ pub(crate) fn blob_url(top: &Path, commit: &str, path: &str) -> Option<String> {
     ))
 }
 
-/// The web URL that shows the repository file or folder `path` at `commit`, for a reader: a
-/// rendered file such as Markdown gets `?plain=1`, so its lines show, and a folder gets its
-/// tree view. `None` when origin names no host or `commit` holds no such path.
-pub(crate) fn view_url(top: &Path, commit: &str, path: &str) -> Option<String> {
-    if !valid_commit(commit) {
-        return None;
-    }
-    let kind = adlc_evidence::git_read_command(top)
-        .ok()
-        .and_then(|mut command| {
-            let output = command
-                .args(["cat-file", "-t", &format!("{commit}:{path}")])
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output()
-                .ok()?;
-            output
-                .status
-                .success()
-                .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        })?;
-    let blob = blob_url(top, commit, path)?;
-    match kind.as_str() {
-        "tree" => Some(blob.replacen("/blob/", "/tree/", 1)),
-        "blob" if follow_ups::rendered(path) => Some(format!("{blob}?plain=1")),
-        "blob" => Some(blob),
-        _ => None,
-    }
-}
-
 fn has_skip_marker(text: &str, configured: &[String]) -> bool {
     const BUILTIN: &[&str] = &[
         "[skip ci]",
@@ -1253,39 +1223,6 @@ mod tests {
         assert_eq!(pulls.len(), 1);
         assert_eq!(pulls[0].number, 7);
     }
-    #[test]
-    fn view_urls_show_files_folders_and_plain_markdown() {
-        let repo = crate::testutil::temp_repo("view-urls");
-        git(
-            &repo,
-            &["remote", "add", "origin", "https://github.com/acme/app.git"],
-        )
-        .unwrap();
-        std::fs::create_dir_all(repo.join("src")).unwrap();
-        std::fs::write(repo.join("src/a.rs"), "fn a() {}\n").unwrap();
-        std::fs::write(repo.join("README.md"), "# App\n").unwrap();
-        git(&repo, &["add", "--", "src/a.rs", "README.md"]).unwrap();
-        git(&repo, &["commit", "--no-gpg-sign", "-m", "Synthetic base"]).unwrap();
-        let sha = git(&repo, &["rev-parse", "HEAD"])
-            .unwrap()
-            .trim()
-            .to_owned();
-        let at = |path: &str| format!("https://github.com/acme/app/{path}");
-        let cases = [
-            ("src/a.rs", Some(at(&format!("blob/{sha}/src/a.rs")))),
-            (
-                "README.md",
-                Some(at(&format!("blob/{sha}/README.md?plain=1"))),
-            ),
-            ("src", Some(at(&format!("tree/{sha}/src")))),
-            ("src/new.rs", None),
-        ];
-        for (path, expected) in cases {
-            assert_eq!(view_url(&repo, &sha, path), expected, "{path}");
-        }
-        assert_eq!(view_url(&repo, "not-a-commit", "src/a.rs"), None);
-    }
-
     #[test]
     fn draft_open_pr_passes_and_repository_comparison_ignores_case() {
         let repo = crate::testutil::temp_repo("draft-pull-request");

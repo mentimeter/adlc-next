@@ -13108,18 +13108,13 @@ Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{
      because the owner signs this plan.
   4. `Added by the planning agent, not in your request:` and each outcome that ends with `(added by the planning agent)` (§4,
      "Outcomes the planner adds"), without the mark. Only when the plan has one. These outcomes are not in part 3.
-  5. `What changes:` and each entry of the ticket's `scope`, one bullet each. Only when the scope has an entry.
-     - An entry that the run base holds is a link to its view on origin's host (§4, "File links in the spec"). A
-       glob or a new file is a code span. The entry `.` reads `the whole repository`.
-     - Tests, stories, snapshots, mocks and fixtures are left out, so the owner sees the change itself. They are the
-       packs' test files and paths with common test or story names. A last bullet counts them:
-       `and <n> test or support file entries, not listed`.
-     - The list is never cut.
-  6. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
+  5. One line for the signals that the plan's `scope` raised (§5, "When signals are computed"), only when the approval
      records one. It names the planned files and says what each is, such as
      ``This plan edits `AGENTS.md`, a trust-root path. Approving covers that.`` It lists at most three files for a
      signal, then counts the rest.
-  7. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+  6. `[See full spec](<path>)`. The path is the absolute path of the run's `spec.md`.
+- The first approval's question does not list the changed files. The spec lists them under `### Changes` in the
+  Appendix, so a large change does not make the prompt long.
 - The question of a repeat approval has a plain paragraph, bullets and links. It starts with
   `Approve again?`, then `The plan did not change.` when the covered digest equals the digest of the latest passing
   plan approval, or `The plan changed since the last approval.`, then one sentence that says why it reopened, such as
