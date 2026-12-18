@@ -20305,6 +20305,9 @@ URL credentials:
 - Scrubbing happens before the diff-copy check and before hashing. The content address names the scrubbed bytes,
   never the original text.
 - Existing `[redacted]` markers stay unchanged.
+- Scrubbed JSON stays valid JSON. When the text rules would make a JSON object or array invalid, the core scrubs each
+  of its strings on its own instead, keys included. The value of a key that names a secret becomes a marker string, and
+  all other bytes stay unchanged.
 - Review packets use the same rules. Their markers name what they replaced, for example `<redacted:token>`,
   `<redacted:assignment>`, `<redacted:bearer>`, `<redacted:private-key>` or `<redacted:gateway-key>`. Markers of both
   forms stay unchanged.

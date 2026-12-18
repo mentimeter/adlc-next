@@ -2,6 +2,8 @@
 //! Evidence and review packets share these rules. Only the marker text differs.
 use std::borrow::Cow;
 
+mod json;
+
 const MARKER: &str = "[redacted]";
 const KIND_MARKER: &str = "<redacted:";
 
@@ -112,9 +114,19 @@ fn scrub_inner(text: &str, known: &[(&str, &str)], style: Style) -> String {
             .then_with(|| a.0.cmp(b.0))
     });
     known.dedup_by(|a, b| a.1 == b.1);
+    let scrubbed = scrub_text(text, &known, style);
+    // The text rules do not know JSON strings: a header value runs to a real line break.
+    // When they break a JSON record, scrub the record by its structure instead.
+    if scrubbed == text || !json::is_container(text) || json::is_container(&scrubbed) {
+        return scrubbed;
+    }
+    json::scrub(text, &|part: &str| scrub_text(part, &known, style))
+}
+
+fn scrub_text(text: &str, known: &[(&str, &str)], style: Style) -> String {
     let mut text = text.to_string();
     loop {
-        let next = patterns(&known_and_split_tokens(&text, &known, style), style);
+        let next = patterns(&known_and_split_tokens(&text, known, style), style);
         if next == text {
             return next;
         }

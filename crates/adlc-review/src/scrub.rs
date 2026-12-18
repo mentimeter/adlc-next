@@ -3,7 +3,7 @@
 //! `<redacted:token>`. This module only binds the scrubber to the environment.
 
 /// Names the scrub rules in each packet manifest. Change it when the rules change.
-pub const SCRUB_VERSION: &str = "adlc.scrub/3";
+pub const SCRUB_VERSION: &str = "adlc.scrub/4";
 
 /// Redacts known credential values and common secret forms (contract §9.4).
 pub fn scrub(text: &str) -> String {
