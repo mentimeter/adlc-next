@@ -1574,6 +1574,16 @@ const STATED_REVIEWERS: &[(&str, &[&str])] = &[
         "steps.dependency-change-with-lint-ignore-plans",
         &["correctness", "security"],
     ),
+    ("steps.existing-test-change-stays-minimal", &["tests"]),
+    (
+        "steps.existing-test-change-with-dependency-change",
+        &["tests"],
+    ),
+    ("steps.existing-test-change-review-not-built", &["tests"]),
+    (
+        "steps.existing-test-change-with-test-setup-plans",
+        &["tests"],
+    ),
 ];
 
 #[test]

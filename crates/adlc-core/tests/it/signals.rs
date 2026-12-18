@@ -3582,6 +3582,85 @@ fn version_only_dependency_bump_takes_the_minimal_path() {
 }
 
 #[test]
+fn test_fix_stays_minimal_and_gets_the_tests_reviewer() {
+    if signing_fixture::isolated("signals::test_fix_stays_minimal_and_gets_the_tests_reviewer") {
+        return;
+    }
+    let mut r = Run::new("signals-test-fix");
+    r.table = "builtin";
+    let test = |text: &str| {
+        format!("it('greets the reader', () => {{\n  expect(read()).toContain('{text}');\n}});\n")
+    };
+    std::fs::create_dir_all(r.repo.join("src")).unwrap();
+    std::fs::write(r.repo.join("src/greeting.test.ts"), test("Hello there")).unwrap();
+    std::fs::create_dir_all(r.repo.join(".adlc")).unwrap();
+    std::fs::write(
+        r.repo.join(".adlc/config.json"),
+        json!({"staticChecks": {"typescript/typecheck": "true"}}).to_string(),
+    )
+    .unwrap();
+    r.commit_all();
+    let started = r.call(&["start", "Update the greeting test to the new text"]);
+    assert_eq!(started["step"], "minimal", "{started}");
+    let id = started["run"].as_str().unwrap();
+    std::fs::write(r.repo.join("src/greeting.test.ts"), test("Hello again")).unwrap();
+    r.commit_all();
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let saved = r.saved(id);
+    let ids: Vec<_> = saved["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["existing-test-change"], "{saved}");
+    let steps = saved["steps"].as_array().unwrap();
+    for step in ["minimal", "review"] {
+        assert!(steps.contains(&json!(step)), "{saved}");
+    }
+    for step in ["plan", "build", "test-first", "mutation"] {
+        assert!(!steps.contains(&json!(step)), "{saved}");
+    }
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["step"], "review", "{reply}");
+    // Only the tests reviewer reads the change. A run without a plan reviews the diff alone.
+    let reply = r.call(&["done"]);
+    assert_eq!(reply["dispatch"]["role"], "reviewer.tests", "{reply}");
+    let answer = r.repo.join(reply["mayWrite"][0].as_str().unwrap());
+    std::fs::create_dir_all(answer.parent().unwrap()).unwrap();
+    std::fs::write(
+        answer,
+        json!({"findings": [], "complete": true}).to_string(),
+    )
+    .unwrap();
+    r.commit_all();
+    let mut reply = r.call(&["done"]);
+    for _ in 0..3 {
+        if reply["step"].is_null() {
+            break;
+        }
+        reply = r.call(&["done"]);
+    }
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(reply["step"].is_null(), "{reply}");
+    let written: Vec<_> = r
+        .chain(id)
+        .iter()
+        .map(|s| s["predicate"]["step"].clone())
+        .collect();
+    assert_eq!(
+        written,
+        [
+            json!("static-checks"),
+            json!("review"),
+            json!("certificate")
+        ]
+    );
+}
+
+#[test]
 fn generated_files_need_a_companion_change_to_stay_minimal() {
     if signing_fixture::isolated("signals::generated_files_need_a_companion_change_to_stay_minimal")
     {

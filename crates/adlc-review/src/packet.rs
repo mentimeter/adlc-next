@@ -11,6 +11,10 @@ use std::{
     path::Path,
 };
 
+/// The spec text of a run on the `minimal` path, which has no plan: a test fix that changed an
+/// existing test (contract §11).
+const NO_PLAN_SPEC: &str = "This run took the minimal path, so it has no plan and no spec. Review the diff on its own: the change must not weaken a test or a check.";
+
 pub const MAX_PACKET_BYTES: usize = 512 * 1024;
 pub const MAX_EARLIER_DIFF_BYTES: usize = 128 * 1024;
 /// The review marker that replaces a gateway key value (`AI_GATEWAY_API_KEY` or
@@ -957,17 +961,25 @@ impl Packet {
         rules
             .notices
             .extend(crate::rules::freshness(top, base, &governing, &rules)?);
-        let document = |name| -> Result<String> {
+        let document = |name| -> Result<Option<String>> {
             let path = format!(".adlc/changes/{folder}/{name}");
-            let text = match base_text(top, base, &path)? {
-                Some(text) => text,
-                None => base_text(top, documents_from, &path)?.ok_or_else(|| {
-                    format!(
-                        "Cannot read {path} for review. Restore the run document and retry done."
-                    )
-                })?,
-            };
-            Ok(scrub(&text))
+            Ok(match base_text(top, base, &path)? {
+                Some(text) => Some(text),
+                None => base_text(top, documents_from, &path)?,
+            }
+            .map(|text| scrub(&text)))
+        };
+        let missing = |name: &str| {
+            format!(
+                "Cannot read .adlc/changes/{folder}/{name} for review. Restore the run document and retry done."
+            )
+        };
+        // A run on the `minimal` path has no plan, so it has neither document (contract §11).
+        let (spec, ticket) = match (document("spec.md")?, document("ticket.json")?) {
+            (Some(spec), Some(ticket)) => (spec, ticket),
+            (None, None) => (NO_PLAN_SPEC.to_string(), "{}".to_string()),
+            (None, Some(_)) => return Err(missing("spec.md")),
+            (Some(_), None) => return Err(missing("ticket.json")),
         };
         let team =
             adlc_packs::team_lint::for_paths(top, base, &guide_paths).map_err(|e| e.to_string())?;
@@ -997,8 +1009,8 @@ impl Packet {
             visual_changes: visual_changes(top, run),
             changed_checks: vec![],
             large_files: crate::large_files::advisory(top, base, from, to),
-            spec: document("spec.md")?,
-            ticket: document("ticket.json")?,
+            spec,
+            ticket,
             guides: rules.guides,
             rule_notices: rules.notices,
             rules_from: (base != from).then(|| base.to_string()),

@@ -413,9 +413,10 @@ impl Run {
                         .commit("src/lib.rs", "pub fn answer() -> u32 { 42 }\n");
                 }
                 Start::TestsOnly => {
+                    // A test edit alone stays minimal. One that ignores a test leaves it.
                     run.repo.commit(
                         "tests/expected.rs",
-                        "#[test]\nfn expected() { assert_eq!(synthetic_answer::answer(), 0); }\n",
+                        "#[test]\n#[ignore]\nfn expected() { assert_eq!(synthetic_answer::answer(), 0); }\n",
                     );
                 }
                 Start::RepoRule => {

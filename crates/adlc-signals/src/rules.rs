@@ -372,13 +372,18 @@ pub fn scope_path_signals(entries: &[String], repo: &RepoRules) -> Vec<(String, 
         .collect()
 }
 
+/// The request judgment for `behavior-change`. Each kind of change it names keeps the `minimal`
+/// path (contract §5, "Paths that change no behavior").
+const REQUEST_BEHAVIOR_QUESTION: &str = "Does the request change behavior rather than only docs, formatting, copy, styling, tests or dependency versions? Styling is CSS classes or values, such as colors, sizes, spacing and layering. A test change that skips or deletes a test changes behavior. Adding a feature flag that no code reads yet, and adding or editing a literal property value of an existing analytics call, do not change behavior. A request to bump, pin or override a dependency version only changes versions.";
+/// The diff judgment for `behavior-change`.
+const DIFF_BEHAVIOR_QUESTION: &str = "Do these changes alter behavior rather than only copy, formatting or styling? Styling is CSS classes or values, such as colors, sizes, spacing and layering; a class that hides, shows or disables an element alters behavior. A new feature flag entry that no changed code reads, and an added or edited literal property value of an existing analytics call, do not alter behavior. A change to an analytics schema, or a new value that code computes, does.";
 pub fn request_rules(text: &str, repo: &RepoRules) -> RuleOutcome {
     let mut outcome = RuleOutcome {
         raised: text_path_signals(text.split_whitespace(), repo, |_| false),
         undecided: vec![
             Undecided {
                 id: SignalId::BehaviorChange,
-                question: "Does the request change behavior rather than only docs, formatting, copy or dependency versions? A request to bump, pin or override a dependency version only changes versions.",
+                question: REQUEST_BEHAVIOR_QUESTION,
                 files: vec![],
             },
             Undecided {
@@ -677,6 +682,23 @@ fn mask(text: &str, apostrophe_strings: bool) -> String {
         .map(|line| mask_line(line, apostrophe_strings))
         .collect()
 }
+/// UI component files, where a list of class strings sets styling.
+fn component_file(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| {
+        ["tsx", "jsx", "vue", "svelte", "html"].contains(&ext.to_ascii_lowercase().as_str())
+    })
+}
+/// Masked text without the lines that hold only one string and an optional trailing comma.
+fn without_string_lines(masked: &str) -> String {
+    masked
+        .split_inclusive('\n')
+        .filter(|line| {
+            let line = line.trim();
+            let line = line.strip_suffix(',').unwrap_or(line);
+            !["\"\"", "''", "``"].contains(&line)
+        })
+        .collect()
+}
 /// File types where `'` opens a string. Elsewhere `'` is a digit separator, a
 /// lifetime, a prime or a quote with no closing mark, so it masks only a
 /// character literal such as `'x'` or `'\n'`.
@@ -765,6 +787,7 @@ fn mask_line(line: &str, apostrophe_strings: bool) -> String {
     }
     if quote.is_some() { line.into() } else { out }
 }
+#[derive(PartialEq)]
 enum Behavior {
     None,
     Add,
@@ -843,12 +866,37 @@ fn carriage_returns(text: &str) -> Vec<(usize, usize)> {
         })
         .collect()
 }
+/// The text that a change adds: a new file whole, or the changed lines of the new side.
+fn added_text(file: &FileChange) -> Option<String> {
+    let new = file.new.as_deref()?;
+    let Some(old) = file.old.as_deref() else {
+        return Some(new.to_owned());
+    };
+    let old: Vec<_> = old.split('\n').collect();
+    let new: Vec<_> = new.split('\n').collect();
+    let prefix = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let suffix = old[prefix..]
+        .iter()
+        .rev()
+        .zip(new[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    Some(new[prefix..new.len() - suffix].join("\n"))
+}
 fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
     if file.mode_changed || file.status == Status::ModeOnly {
         return Behavior::Add;
     }
     let paths = || std::iter::once(file.path.as_str()).chain(file.status.renamed_from());
     if paths().all(|path| non_production::non_production(path, repo)) {
+        return Behavior::None;
+    }
+    if non_production::ignore_list_only(file) {
+        return Behavior::None;
+    }
+    if let Some(added) = added_text(file)
+        && non_production::test_only(file, &added)
+    {
         return Behavior::None;
     }
     if non_production::image_asset(file) {
@@ -875,6 +923,11 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
         return Behavior::None;
     }
     if file.path.ends_with(".mdx") {
+        return Behavior::Judge;
+    }
+    // A path that the repository lists under `judgePaths`, such as a flag registry, goes to the
+    // judge (contract §5, "Paths that change no behavior").
+    if file.status == Status::Modified && !file.binary && repo.is_judge_path(&file.path) {
         return Behavior::Judge;
     }
     if file.binary || file.status != Status::Modified {
@@ -923,6 +976,13 @@ fn behavior(file: &FileChange, repo: &RepoRules) -> Behavior {
     }
     let strings = apostrophe_strings(&file.path);
     if mask(old, strings) == mask(new, strings) {
+        return Behavior::Judge;
+    }
+    // In a component file, an added or removed line that holds only a string, such as a class
+    // name in a `clsx` list, is for the judge too (contract §5, "Paths that change no behavior").
+    if component_file(&file.path)
+        && without_string_lines(&mask(old, strings)) == without_string_lines(&mask(new, strings))
+    {
         return Behavior::Judge;
     }
     // A YAML edit confined to the text of block scalars, such as prompt text, is for the judge.
@@ -1043,7 +1103,16 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
         if ignored(&f.path) {
             candidate.path = old_path.unwrap().into();
         }
-        match behavior(&candidate, repo) {
+        let mut found = behavior(&candidate, repo);
+        // A test edit that changes which tests run, such as a dropped `mod` line, still counts.
+        if found == Behavior::None
+            && !ignored(&f.path)
+            && non_production::test_file(&f.path)
+            && test_setup::reason(diff, f).is_some()
+        {
+            found = Behavior::Add;
+        }
+        match found {
             Behavior::None => {}
             Behavior::Add => {
                 set.merge([signal(
@@ -1090,7 +1159,7 @@ pub fn diff_rules(diff: &Diff, repo: &RepoRules) -> RuleOutcome {
     let undecided = if !set.contains(SignalId::BehaviorChange) && !pending.is_empty() {
         vec![Undecided {
             id: SignalId::BehaviorChange,
-            question: "Do these changes alter behavior rather than only copy or formatting?",
+            question: DIFF_BEHAVIOR_QUESTION,
             files: pending,
         }]
     } else {

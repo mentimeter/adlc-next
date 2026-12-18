@@ -2925,6 +2925,15 @@ mod tests {
             }]);
             set
         };
+        let test_fix = {
+            let mut set = SignalSet::default();
+            set.merge([Signal {
+                id: SignalId::ExistingTestChange,
+                from: Source::Diff,
+                reason: "The committed diff changes an existing test file.".into(),
+            }]);
+            set
+        };
         let planned =
             serde_json::json!({"steps": ["plan", "plan-approval", "build", "static-checks"]});
         for (name, signals, ticket, needs, never) in [
@@ -2948,6 +2957,13 @@ mod tests {
                 Value::Null,
                 &["static-checks", "certificate"][..],
                 &["minimal", "plan", "build", "test-first", "advisory-check"][..],
+            ),
+            (
+                "a test fix stays on the minimal path and closes with review and a certificate",
+                test_fix,
+                Value::Null,
+                &["static-checks", "review", "certificate"][..],
+                &["minimal", "plan", "build", "test-first", "mutation"][..],
             ),
             (
                 "a diff signal adds its steps to the planned ones",
