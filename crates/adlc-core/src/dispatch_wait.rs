@@ -90,8 +90,16 @@ fn remove(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Records a packet's dispatch offer. An active offer or wait keeps its record, so one
-/// offer has one wait window. A returned or expired record is replaced by the new offer.
+/// Whether `issued` is at or before `now` and still inside the wait limit.
+/// A call time later than `now` is outside the window.
+fn within_window(issued: u64, now: u64) -> bool {
+    now.checked_sub(issued)
+        .is_some_and(|elapsed| elapsed < WAIT_LIMIT_MS)
+}
+
+/// Records a packet's dispatch offer. The same offer keeps its record, so one
+/// offer has one wait window. For a `fixer`, a returned, expired, or future-dated
+/// record is replaced by the new offer so a replacement fixer is also guarded.
 pub(crate) fn record_offer(
     dir: &Path,
     run: &str,
@@ -126,10 +134,11 @@ fn record_offer_at(
             && old.step == step
             && old.role == role
             && old.holder == holder
-            && !old.returned
-            && old
-                .issued_at
-                .is_none_or(|issued| now.saturating_sub(issued) < WAIT_LIMIT_MS)
+            && (role != "fixer"
+                || (!old.returned
+                    && old
+                        .issued_at
+                        .is_none_or(|issued| within_window(issued, now))))
     }) {
         return Ok(());
     }
@@ -157,9 +166,10 @@ pub(crate) fn clear_for_open(dir: &Path, open: usize) -> io::Result<()> {
     Ok(())
 }
 
-/// The holder's allowed subagent call issues the offered dispatch. While a wait window is
-/// active, later calls do not extend it. A call after a return or past the wait limit starts
-/// a new window. Returns the step and the role of the holder's offer, for each such call.
+/// The holder's allowed subagent call issues the offered dispatch. Only the
+/// first call starts the wait window; for a `fixer`, a call after a return,
+/// past the wait limit, or after a future-dated call time starts a new window.
+/// Returns the step and the role of the holder's offer, for each such call.
 pub(crate) fn record_issue(
     dir: &Path,
     session: &str,
@@ -173,10 +183,12 @@ pub(crate) fn record_issue(
         return Ok(None);
     }
     let offer = (wait.step.clone(), wait.role.clone());
-    let expired = wait
-        .issued_at
-        .is_some_and(|issued| now.saturating_sub(issued) >= WAIT_LIMIT_MS);
-    if wait.issued_at.is_none() || wait.returned || expired {
+    let rearm_fixer = wait.role == "fixer"
+        && (wait.returned
+            || wait
+                .issued_at
+                .is_some_and(|issued| !within_window(issued, now)));
+    if wait.issued_at.is_none() || rearm_fixer {
         wait.issued_at = Some(now);
         wait.returned = false;
         wait.told = false;
@@ -291,8 +303,7 @@ pub(crate) fn outstanding(
             && !wait.returned
             && wait
                 .issued_at
-                .and_then(|issued| now.checked_sub(issued))
-                .is_some_and(|elapsed| elapsed < WAIT_LIMIT_MS)
+                .is_some_and(|issued| within_window(issued, now))
             && !wait
                 .output
                 .as_deref()
