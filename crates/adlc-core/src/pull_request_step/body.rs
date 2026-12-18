@@ -1171,7 +1171,7 @@ mod tests {
             (
                 "the core's sections skip every length and link rule and name the ids",
                 format!(
-                    "{}\n\n---\n\n## ADLC: not fixed\n\n- **R1** (low) [src/a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3): {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n\n<small>To act on a follow-up, ask your agent to \"fix R1\".</small>\n\n## ADLC follow-ups\n\n- **S1** (low) src/b.rs:1: {}\n- **S2** (low) src/c.rs:1: {}\n",
+                    "{}\n\n---\n\n## ADLC: not fixed\n\n- **R1** (low) [src/a.rs:3](https://github.com/example/project/blob/4f1c2d3/src/a.rs#L3): {} `pnpm test x` [b](rel/path) save.test.ts a.test.ts b.test.ts\n  {}\n\n<sub>To act on a follow-up, ask your agent to \"fix R1\".</sub>\n\n## ADLC follow-ups\n\n- **S1** (low) src/b.rs:1: {}\n- **S2** (low) src/c.rs:1: {}\n",
                     good(),
                     words(60, "x"),
                     words(60, "y"),

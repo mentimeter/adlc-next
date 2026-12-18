@@ -6161,7 +6161,7 @@ line:
 
 - **R1** (🟡 low) [src/a.rs:120](https://github.com/example/project/blob/<commit>/src/a.rs#L120): The text of the finding.
 
-<small>To act on a follow-up, ask your agent to "fix R1".</small>
+<sub>To act on a follow-up, ask your agent to "fix R1".</sub>
 ```
 
 - The severity has its label from "Review: findings the run does not fix".
@@ -6174,7 +6174,7 @@ line:
   `Reason:` and the check that the fix failed.
 - The text and the reason are a reviewer's. Each entry is one line of at most 300 characters. The core escapes Markdown
   and HTML in them, and writes a backtick as an apostrophe.
-- The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
+- The hint is exactly `<sub>To act on a follow-up, ask your agent to "fix <id>".</sub>`, with the first id of its section.
   The entries, not the hint, name every id.
 - Without a certified commit or a host, an entry has no link.
 
