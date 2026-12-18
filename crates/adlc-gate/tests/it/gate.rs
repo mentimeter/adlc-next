@@ -2700,25 +2700,55 @@ fn visual_check_statements_are_accepted_but_never_required() {
     let r = f.report(Mode::Enforce);
     assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
 
-    // A not-run visual-check statement, recorded after static-checks, also passes.
-    let f = Fixture::standard();
+    // A not-run visual-check statement, recorded after static-checks, also passes. The
+    // status comment names it, and names a valid waiver of it instead.
     let mut steps: Vec<_> = STEPS.to_vec();
     let at = steps
         .iter()
         .position(|s| *s == "static-checks")
         .map_or(steps.len() - 1, |i| i + 1);
     steps.insert(at, "visual-check");
-    f.chain_steps(&steps, true, |_, st| {
-        if st.predicate.step == "visual-check" {
-            st.predicate.result = StepResult::NotRun {
-                reason:
-                    "packs.visual-check sets no capture command: no stories command and no preview."
-                        .into(),
-            };
-        }
-    });
-    let r = f.report(Mode::Enforce);
-    assert_eq!(r.verdict, Verdict::Pass, "{}", r.text);
+    let mut waived = steps.clone();
+    waived.insert(at + 1, WAIVER_STEP);
+    let reason = "The capture command exited with code 3 on the head side.";
+    for (name, steps, line) in [
+        (
+            "not waived",
+            &steps,
+            format!("Step `visual-check` did not run, and no one waived it. Reason: `{reason}`"),
+        ),
+        (
+            "waived by a person",
+            &waived,
+            format!("Step `visual-check` did not run; a person waived it. Reason: `{reason}`"),
+        ),
+    ] {
+        let f = Fixture::standard();
+        f.chain_steps(steps, true, |_, st| {
+            if st.predicate.step == "visual-check" {
+                st.predicate.result = StepResult::NotRun {
+                    reason: reason.into(),
+                };
+            }
+            if st.predicate.step == WAIVER_STEP {
+                st.predicate.evidence = vec![
+                    waiver_target(&f.repo.0, ID, "visual-check")
+                        .unwrap()
+                        .expect("a not-run visual-check to waive")
+                        .evidence,
+                ];
+            }
+        });
+        let r = f.report(Mode::Enforce);
+        assert_eq!(r.verdict, Verdict::Pass, "{name}: {}", r.text);
+        assert!(r.text.contains(&line), "{name}: {}", r.text);
+        assert_eq!(
+            r.text.matches("`visual-check` did not run").count(),
+            1,
+            "{name}: {}",
+            r.text
+        );
+    }
 
     // A stable difference is a finding for the reviewer and the owner, not a gate failure.
     let f = Fixture::standard();

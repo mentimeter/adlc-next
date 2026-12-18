@@ -185,6 +185,7 @@ the screenshots as PNG files; the core compares the pixels and stores the files 
 - `preview` captures pages of a running preview. `masks` hides animated areas from the comparison.
 - A shot that differs between its own retakes is flaky. It gives a warning, not a failure.
 - When no capture applies, the run records that the check did not run, with the reason. It asks no person.
+- When a capture applies but fails, the run asks the owner: `retry`, `continue` without the check, or `stop`.
 - The core runs the command for the run base and for the change, once for each retake. It sets the variables in the
   table below.
 - The pull request description links the images of each changed shot.

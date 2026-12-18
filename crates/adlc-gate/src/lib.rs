@@ -207,6 +207,7 @@ fn verify_scoped(
         reviews,
         checks_not_frozen,
         waived,
+        visual_not_run,
         violations,
         gate_record,
         grant,
@@ -364,6 +365,13 @@ fn verify_scoped(
             "Step {} did not run; {by} waived it. Reason: {}\n",
             report::name(&waiver.step),
             report::quoted(&input.secret.scrub(&waiver.reason), 200)
+        ));
+    }
+    if let Some(reason) = &visual_not_run {
+        text.push_str(&format!(
+            "Step {} did not run, and no one waived it. Reason: {}\n",
+            report::name("visual-check"),
+            report::quoted(&input.secret.scrub(reason), 200)
         ));
     }
     if checks_not_frozen {
