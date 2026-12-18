@@ -115,7 +115,7 @@ pub struct ApprovalEvidence<'a> {
     pub remote: Option<&'a str>,
 }
 
-/// The evidence name of a remote approval's run record.
+/// The evidence name of a remote approval's decision record.
 pub const REMOTE_DECISION_EVIDENCE: &str = "remote-decision";
 
 /// The evidence name of the owner's answer to the settle question.

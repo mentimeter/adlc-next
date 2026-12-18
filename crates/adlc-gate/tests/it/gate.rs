@@ -7449,7 +7449,7 @@ fn a_forged_replayed_or_misbound_remote_reopen_fails_contract() {
             1,
             Box::new(|_, _| None),
             &RepoHost,
-            "holds no remote run record",
+            "holds no remote decision record",
         ),
         (
             "person",
@@ -8486,7 +8486,7 @@ fn the_fixed_floor_holds_when_only_the_organisation_policy_opens_trust_root() {
     }
 }
 
-/// The owner's `delegate` run record (contract §7.2, "Remote decisions"): `key`
+/// The owner's `delegate` decision record (contract §7.2, "Remote decisions"): `key`
 /// signs a decision for `repository` and `run` that delegates `signer` from `issued`
 /// until `until`. The decision itself also expires at `until`.
 fn delegate_record(

@@ -10667,7 +10667,7 @@ Review decisions (kind `review-handover`, §6 "Review: rounds"):
 - Only the page confirms. The agent cannot relay a chat go-ahead for this kind.
 - The click refuses `confirmation-stale` when the run state or the step's review state changed after the page was
   shown.
-- A confirmed run records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
+- A confirmed decision records the answer `accept` or `restart` to `handover-<step>`, with `by: owner`. It closes the
   question and appends `{"op":"confirm","kind":"review-handover","step":…,"answer":…}` to the log.
 
 Core installs (kind `update-core`, §7.1 "Update the core"):
