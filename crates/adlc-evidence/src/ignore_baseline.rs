@@ -276,7 +276,90 @@ fn local_sources(
     Ok(out)
 }
 
+/// New untracked ignore files that the owner may accept into a run's baseline, with the
+/// hash of each, and the hash of each file that they hide.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Candidates {
+    pub ignore_files: BTreeMap<String, String>,
+    pub hidden: BTreeMap<String, String>,
+}
+
+/// Reads the untracked ignore files `paths` at `top` and the files that they hide.
+pub fn candidates(top: &Path, paths: &[String]) -> Result<Candidates, Error> {
+    let reader = GitReader::open(top).map_err(failure)?;
+    let mut ignore_files = BTreeMap::new();
+    for path in paths {
+        if !is_ignore_file(path) || is_run_file(path) {
+            return Err(Error::new(
+                "uncommitted-changes",
+                format!("{path} is not an ignore file that a baseline can accept."),
+                "Commit or remove the file, then retry.",
+            ));
+        }
+        ignore_files.insert(path.clone(), digest(top, path)?);
+    }
+    let sources: BTreeSet<String> = ignore_files.keys().cloned().collect();
+    let hidden = hidden(&reader, top, &sources, LIMITS)?;
+    if hidden.len() > LIMITS.files {
+        return Err(Error::new(
+            "uncommitted-changes",
+            format!(
+                "Ignore sources hide more than {} untracked files, too many to check: {}.",
+                LIMITS.files,
+                sources.into_iter().collect::<Vec<_>>().join(", ")
+            ),
+            LIMIT_NEXT,
+        ));
+    }
+    Ok(Candidates {
+        ignore_files,
+        hidden,
+    })
+}
+
 impl Baseline {
+    /// A baseline that saves nothing, for a run whose `start` found nothing to save.
+    pub fn empty() -> Self {
+        Self {
+            schema: SCHEMA.to_owned(),
+            ignore_files: BTreeMap::new(),
+            hidden: BTreeMap::new(),
+            local_ignored: BTreeMap::new(),
+            refused_local: BTreeMap::new(),
+        }
+    }
+
+    /// Adds `accepted` when the files at `top` still match it byte for byte: the same
+    /// ignore files, and the same hidden files. Any difference refuses and adds nothing.
+    pub fn accept(&mut self, top: &Path, accepted: &Candidates) -> Result<(), Error> {
+        let paths: Vec<String> = accepted.ignore_files.keys().cloned().collect();
+        if candidates(top, &paths)? != *accepted {
+            return Err(Error::new(
+                "uncommitted-changes",
+                format!(
+                    "The ignore files or the files they hide changed after the owner was asked: {}.",
+                    paths.join(", ")
+                ),
+                "Call done again, so that the core asks the owner about the current files.",
+            ));
+        }
+        if self.hidden.len() + self.local_ignored.len() + accepted.hidden.len() > LIMITS.files {
+            return Err(Error::new(
+                "uncommitted-changes",
+                format!(
+                    "Ignore sources hide more than {} untracked files, too many to check: {}.",
+                    LIMITS.files,
+                    paths.join(", ")
+                ),
+                LIMIT_NEXT,
+            ));
+        }
+        self.ignore_files.extend(accepted.ignore_files.clone());
+        self.hidden.extend(accepted.hidden.clone());
+        Ok(())
+    }
+
     /// True when no untracked ignore file and no locally hidden path was saved.
     pub fn is_empty(&self) -> bool {
         self.ignore_files.is_empty() && self.local_ignored.is_empty()
@@ -865,6 +948,61 @@ mod tests {
         write(top, ".opencode/deps/a/lib.txt", "a\n");
         write(top, "debug.log", "committed rules hide this\n");
         tmp
+    }
+
+    #[test]
+    fn accepted_ignore_files_bind_to_the_bytes_the_owner_was_asked_about() {
+        /// A change to the files after the owner was asked.
+        type Change = fn(&Path);
+        // (case, change after the question, accepted)
+        let cases: [(&str, Change, bool); 4] = [
+            ("unchanged", |_| {}, true),
+            (
+                "ignore file changed",
+                |top| write(top, ".hooks/_/.gitignore", "*\n!h\n"),
+                false,
+            ),
+            (
+                "hidden file changed",
+                |top| write(top, ".hooks/_/h", "changed\n"),
+                false,
+            ),
+            (
+                "hidden file added",
+                |top| write(top, ".hooks/_/pre-push", "new\n"),
+                false,
+            ),
+        ];
+        for (case, change, accepted) in cases {
+            let tmp = repo();
+            let top: &Path = &tmp;
+            write(top, ".hooks/_/.gitignore", "*\n");
+            write(top, ".hooks/_/h", "synthetic hook\n");
+            let asked = candidates(top, &[".hooks/_/.gitignore".to_owned()]).unwrap();
+            assert_eq!(
+                asked.hidden.keys().collect::<Vec<_>>(),
+                [".hooks/_/h"],
+                "{case}"
+            );
+            change(top);
+            let mut baseline = Baseline::empty();
+            let result = baseline.accept(top, &asked);
+            assert_eq!(result.is_ok(), accepted, "{case}: {result:?}");
+            if accepted {
+                let reader = GitReader::open(top).unwrap();
+                let mut untracked = reader.untracked().unwrap();
+                let mut changed = Vec::new();
+                baseline
+                    .apply(&reader, top, &mut untracked, &mut changed)
+                    .unwrap();
+                assert!(
+                    !untracked.iter().any(|path| path.starts_with(".hooks/")) && changed.is_empty(),
+                    "{case}: {untracked:?} {changed:?}"
+                );
+            } else {
+                assert!(baseline.is_empty(), "{case}");
+            }
+        }
     }
 
     #[test]

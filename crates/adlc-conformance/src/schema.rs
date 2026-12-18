@@ -1202,6 +1202,10 @@ pub const SPECS: &[Spec] = &[
             // self-ignoring ignore file that a tool writes after start.
             opt("before", Ty::NonEmptyStr),
             opt("after", Ty::NonEmptyStr),
+            // `ignore-file-new`: the owner's answer to the question that the first `done`
+            // opens, and a file that the accepted ignore file hides, written after the answer.
+            opt("answer", Ty::OneOf(&["accept"])),
+            opt("later", Ty::NonEmptyStr),
             req("expect", Ty::Obj),
         ],
         check: |v| match v["kind"].as_str() {
@@ -1219,6 +1223,19 @@ pub const SPECS: &[Spec] = &[
             Some("ignore-file-new") if v["after"].is_null() => {
                 Err("ignore-file-new vectors need after".into())
             }
+            Some("ignore-file-new") if v["answer"].is_null() != v["later"].is_null() => {
+                Err("ignore-file-new vectors need answer and later together".into())
+            }
+            Some("ignore-file-new") if !v["answer"].is_null() => check_fields(
+                &v["expect"],
+                &[
+                    req("code", Ty::NonEmptyStr),
+                    req("messageIncludes", Ty::NonEmptyStr),
+                    req("nextIncludes", Ty::NonEmptyStr),
+                    req("laterMessageIncludes", Ty::NonEmptyStr),
+                ],
+                "expect",
+            ),
             Some("local-nested-unexcluded" | "ignore-file-new") => check_fields(
                 &v["expect"],
                 &[

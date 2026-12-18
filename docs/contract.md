@@ -14039,6 +14039,7 @@ driver named by clone config. Clone config includes included files and worktree 
 |---|---|---|
 | Clean check | [`statements.rs`](../crates/adlc-core/src/statements.rs) | The working-tree status before a statement |
 | Ignore baseline | [`ignore_baseline.rs`](../crates/adlc-core/src/ignore_baseline.rs) | Files that ignore rules hide |
+| Ignore files written after start | [`tool_ignore.rs`](../crates/adlc-core/src/tool_ignore.rs) | New untracked ignore files and the files they hide |
 | Signal diff | [`diff.rs`](../crates/adlc-signals/src/diff.rs) | The change since the run base |
 | Evidence readers | [`git.rs`](../crates/adlc-evidence/src/git.rs), [`flagged.rs`](../crates/adlc-evidence/src/flagged.rs) | Untracked files and flagged paths |
 | Review snapshot | [`snapshot.rs`](../crates/adlc-review/src/snapshot.rs) | All working-tree files, through `git add -A` into a temporary index |
@@ -19258,13 +19259,14 @@ What counts as a change:
 - Files under `.adlc/changes/<run>/` are not exempt.
 - Only committed `.gitignore` files in the superproject exempt ignored files from changes.
 - Clone-local `.git/info/exclude`, `core.excludesFile`, `core.ignoreCase` and untracked `.gitignore` files cannot exempt
-  changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, while their bytes
-  stay the same.
+  changes. The ignore baseline below is the only exception: it exempts files that existed at `start`, or that the owner
+  accepted later, while their bytes stay the same.
 - An untracked `.gitignore` in a non-ignored directory is itself a change, even when it ignores itself.
-- When the listed changes hold an ignore file, the next action names it. It tells the agent to commit an ignore file
-  that it wrote for the change. For one that a tool wrote, such as a hook manager during a package install, it tells
-  the agent not to delete the file or its folder, and to ask the owner to choose: a committed `.gitignore` rule for the
-  folder, or a new run, whose `start` saves the file in the [ignore baseline](#the-ignore-baseline).
+- When the only changes are new untracked ignore files outside the step's write list, the core asks the owner. See
+  [ignore files written after start](#ignore-files-written-after-start).
+- When the listed changes hold an ignore file and other changes, the next action names the ignore file. It tells the
+  agent to commit an ignore file that it wrote for the change. For one that a tool wrote, it tells the agent not to
+  delete the file or its folder.
 - The core matches ignore file names case-insensitively. An untracked ignore file under any case is a change.
 - The core does not read ignore files inside ignored directories.
 - Submodule changes count, whatever the configured ignore settings.
@@ -19352,6 +19354,30 @@ Limits of one baseline read:
 - A run without the baseline file, or with an unreadable one, exempts nothing. A core that does not know a field of the
   file cannot read it, so it uses the strict rule.
 - Submodules keep the strict rule.
+
+#### Ignore files written after start
+
+A tool can write a self-ignoring ignore file after `start`, for example a hook manager during a package install. The
+baseline does not hold it, so it counts as a change. The core asks the owner about it instead of the agent.
+
+The core asks when all of these hold at `done`:
+
+- every change is an untracked ignore file in the top-level repository;
+- no such file matches the step's write list, so the agent could not commit it at this step;
+- no such file is under `.adlc/changes/`.
+
+Then `done` refuses `uncommitted-changes`, adds no try, and opens a handover with the options `accept` and `stop`:
+
+| Part | Rule |
+|---|---|
+| Question | Names the ignore files and the files they hide, at most five of each. |
+| Saved files | The core saves a hash of each ignore file and each hidden file in the run folder as `ignore-accept.json`. |
+| `accept` | The core hashes the files again. When every hash matches, it adds the files to `ignore-baseline.json` and resets the step's tries. Otherwise it refuses `uncommitted-changes`, and the next `done` asks again. |
+| Who answers | The owner, through a relayed answer, the native prompt or the owner's terminal. An away or proxy answer cannot accept. |
+| `stop` | Stops the run, as in any handover. |
+
+After `accept`, the accepted files follow the baseline rules above: a changed accepted file, or a new or changed file
+that it hides, counts.
 
 Known limit: any file that exists before `start` and that an ignore file or a clone-local source hides passes. This
 includes a file or a rule that an agent wrote before the run began.

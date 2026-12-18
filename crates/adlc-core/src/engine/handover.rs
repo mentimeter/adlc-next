@@ -68,8 +68,13 @@ fn longest_backtick_run(text: &str) -> usize {
 /// The agent's next action for an open handover. It holds the owner's text
 /// unchanged, apart from the agent's own instruction.
 pub(crate) fn agent_next(id: &str, owner_text: &str) -> String {
+    agent_next_with(id, owner_text, "retry or stop")
+}
+
+/// [`agent_next`] for a handover whose options are `options`, such as `accept or stop`.
+pub(crate) fn agent_next_with(id: &str, owner_text: &str, options: &str) -> String {
     format!(
-        "Show the owner the text below, word for word. Then submit their reply (retry or stop) with: answer {id} <text>.\n\n{owner_text}"
+        "Show the owner the text below, word for word. Then submit their reply ({options}) with: answer {id} <text>.\n\n{owner_text}"
     )
 }
 

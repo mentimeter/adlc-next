@@ -311,6 +311,9 @@ pub(crate) fn require_clean_in_scope(
     if !hidden.is_empty() {
         return clean_paths(step, hidden, changed, DONE_CLEAN_NEXT, baseline.as_ref());
     }
+    if let Some(refusal) = crate::tool_ignore::check(repo, step, &changed, may_write)? {
+        return Err(refusal);
+    }
     let outside: Vec<_> = changed
         .iter()
         .filter(|path| {
@@ -388,6 +391,11 @@ fn check_clean_with_baseline(
         None
     };
     let next = (nested_next.as_deref().unwrap_or(next.0), next.1);
+    if hidden.is_empty()
+        && let Some(refusal) = crate::tool_ignore::check(repo, step, &changed, &[])?
+    {
+        return Err(refusal);
+    }
     clean_paths(step, hidden, changed, next, baseline.as_ref())?;
     Ok(baseline)
 }

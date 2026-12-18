@@ -615,7 +615,7 @@ impl Engine {
             if matches!(open.id, "test-first" | "mutation") {
                 Some(self.scoped_clean_result(st, repo, open.id, result, false)?)
             } else {
-                Some(result?)
+                Some(self.tool_ignore_result(st, repo, open.id, result)?)
             }
         } else {
             None
@@ -797,7 +797,7 @@ impl Engine {
             let clean = if matches!(open.id, "test-first" | "mutation") {
                 self.scoped_clean_result(st, repo, open.id, result, true)?
             } else {
-                result?
+                self.tool_ignore_result(st, repo, open.id, result)?
             };
             if clean.head() != head {
                 return Err(Refusal::new(
