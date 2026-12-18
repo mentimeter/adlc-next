@@ -18187,6 +18187,7 @@ The signing check accepts these limits. The limit vectors live in
 
 `gh` changes GitHub, not the worktree. So `gh` passes in every step, with these exceptions:
 
+- In `plan`, only the GitHub reads pass ("`gh` while planning").
 - A form that writes local files stays unknown: `gh repo clone`, `fork`, `sync`, `set-default` and `create`,
   `gh pr checkout`, `gh issue develop`, `gh run download`, `gh release download`, `gh attestation download`,
   `gh gist clone`, every `gh codespace`, `auth`, `config`, `alias` and `extension` command, and a leading option.
@@ -18199,6 +18200,39 @@ The signing check accepts these limits. The limit vectors live in
 - Redirects still get the normal path checks.
 - `--body-file` only reads its file. The `pull-request` step names the run's body file, which the core writes inside the
   run folder (§6, "`pull-request`: the body file"). An agent write to that file is a write inside `.git`, and is denied.
+
+#### `gh` while planning
+
+The owner has not approved the plan in `plan`. So in `plan`, a `gh` command passes only when it reads GitHub. These
+forms read, when each word of the command is literal:
+
+- `gh issue view`, `list` and `status`;
+- `gh pr view`, `list`, `diff`, `checks` and `status`;
+- `gh repo view`;
+- `gh run view` and `list`;
+- `gh api` with one endpoint, when the method is `GET`.
+
+`gh api` reads only in this form:
+
+- The method is `GET`. Without `-X` or `--method`, `gh` sends `GET`. A field option (`-f`, `-F`, `--field` or
+  `--raw-field`) or `--input` makes it send `POST`. So with one of these, the method must be an explicit `-X GET` or
+  `--method GET`.
+- The endpoint is not GraphQL: its last path part, without a query, is not `graphql` in any case. A GraphQL call can
+  hold a mutation.
+- The other options are only `--paginate`, `--slurp`, `-i`, `--include`, `--silent`, `--verbose`, `-q`, `--jq`, `-t`,
+  `--template`, `--cache`, `--hostname`, `-p`, `--preview`, `-H` and `--header`. A header whose name holds `method`,
+  such as `X-HTTP-Method-Override`, is refused.
+
+Every other `gh` form is denied in `plan`, such as `gh issue comment`, `gh gist create` or `gh api -X POST`:
+
+- The reason names the step and the form.
+- The next action lists the read forms and says to put the GitHub change in the plan.
+- Each `gh` command of a command list gets this check, also after an environment assignment.
+- The program is `gh` when its file name is `gh` or `gh.exe` in any case, in any folder.
+- The other `gh` rules still apply to the read forms.
+
+The `tool-before.gh-plan-*` vectors in [tool-before.jsonl](../conformance/vectors/path-rules/tool-before.jsonl) pin
+this rule.
 
 #### Broad steps
 

@@ -5942,6 +5942,152 @@ fn program_targets(words: &[Word]) -> Result<Vec<String>, String> {
     }
 }
 
+/// The first `gh` command on the line that is not a GitHub read, as `gh` and its first two
+/// words, such as `gh issue comment`, or `gh api` (contract section 8, "`gh` while
+/// planning"). `None` when every `gh` command on the line only reads GitHub, or the line
+/// runs no `gh`. A line that the reader cannot read gives `None`: the step's rule for
+/// unknown lines judges it.
+pub(crate) fn gh_github_write(command: &str) -> Option<String> {
+    let commands = tokenise(command).and_then(split_commands).ok()?;
+    commands.iter().find_map(|cmd| {
+        let [program, args @ ..] = skip_assignments(&cmd.words) else {
+            return None;
+        };
+        if !gh_program(program) || gh_reads_github(args) {
+            return None;
+        }
+        let shown = if args.first().is_some_and(|word| word.text == "api") {
+            1
+        } else {
+            2
+        };
+        let form = std::iter::once("gh")
+            .chain(args.iter().take(shown).map(|word| word.text.as_str()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(form)
+    })
+}
+
+/// Whether the literal program word runs `gh`: its file name, in any folder and in any
+/// case, is `gh` or `gh.exe`. A case-insensitive file system runs `GH` as `gh`.
+fn gh_program(word: &Word) -> bool {
+    let Ok(text) = word.literal() else {
+        return false;
+    };
+    let name = text.rsplit(['/', '\\']).next().unwrap_or(text);
+    name.eq_ignore_ascii_case("gh") || name.eq_ignore_ascii_case("gh.exe")
+}
+
+/// Whether `gh` with the words `args` only reads GitHub: `issue view|list|status`,
+/// `pr view|list|diff|checks|status`, `repo view`, `run view|list`, or `api` with the
+/// method `GET` ([`gh_api_reads`]). Every word is literal.
+fn gh_reads_github(args: &[Word]) -> bool {
+    if args
+        .iter()
+        .any(|word| word.literal().is_err() || word.ansi_escape)
+    {
+        return false;
+    }
+    match args {
+        [group, rest @ ..] if group.text == "api" => gh_api_reads(rest),
+        [group, command, ..] => matches!(
+            (group.text.as_str(), command.text.as_str()),
+            ("issue", "view" | "list" | "status")
+                | ("pr", "view" | "list" | "diff" | "checks" | "status")
+                | ("repo", "view")
+                | ("run", "view" | "list")
+        ),
+        _ => false,
+    }
+}
+
+/// `gh api` with one endpoint other than `graphql`, and only the options below. A field
+/// option (`-f`, `-F`, `--field`, `--raw-field`) or `--input` makes `gh` send `POST`, so
+/// it reads only with an explicit `-X GET` or `--method GET`. A header that overrides the
+/// method is refused.
+fn gh_api_reads(args: &[Word]) -> bool {
+    let mut methods = Vec::new();
+    let mut fields = false;
+    let mut endpoints = Vec::new();
+    let mut words = args.iter().map(|word| word.text.as_str());
+    let mut options_end = false;
+    while let Some(text) = words.next() {
+        if options_end || text == "-" || !text.starts_with('-') {
+            endpoints.push(text);
+            continue;
+        }
+        if text == "--" {
+            options_end = true;
+            continue;
+        }
+        // The option name and the value written in the same word, if any.
+        let (name, inline) = if let Some(long) = text.strip_prefix("--") {
+            match long.split_once('=') {
+                Some((name, value)) => (format!("--{name}"), Some(value)),
+                None => (text.to_string(), None),
+            }
+        } else {
+            let (name, value) =
+                text.split_at(text.char_indices().nth(2).map_or(text.len(), |(at, _)| at));
+            // `gh` reads `-X=GET` as `-X GET`.
+            let value = value.strip_prefix('=').unwrap_or(value);
+            (name.to_string(), (!value.is_empty()).then_some(value))
+        };
+        let valued = match name.as_str() {
+            "--paginate" | "--slurp" | "--include" | "-i" | "--silent" | "--verbose" => false,
+            "-X" | "--method" | "-f" | "-F" | "--field" | "--raw-field" | "--input" | "-q"
+            | "--jq" | "-t" | "--template" | "--cache" | "--hostname" | "-H" | "--header"
+            | "-p" | "--preview" => true,
+            _ => return false,
+        };
+        let value = match (valued, inline) {
+            (false, Some(_)) => return false,
+            (false, None) => continue,
+            (true, Some(value)) => value,
+            (true, None) => match words.next() {
+                Some(value) => value,
+                None => return false,
+            },
+        };
+        match name.as_str() {
+            "-X" | "--method" => methods.push(value),
+            "-f" | "-F" | "--field" | "--raw-field" | "--input" => fields = true,
+            "-H" | "--header"
+                if value
+                    .split(':')
+                    .next()
+                    .unwrap_or(value)
+                    .to_ascii_lowercase()
+                    .contains("method") =>
+            {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    let get = if methods.is_empty() {
+        !fields
+    } else {
+        methods
+            .iter()
+            .all(|method| method.eq_ignore_ascii_case("GET"))
+    };
+    get && matches!(endpoints.as_slice(), [endpoint] if !gh_api_graphql(endpoint))
+}
+
+/// Whether the `gh api` endpoint is GraphQL: its path without a query and a trailing `/`
+/// ends in `graphql`, in any case, also as a full URL.
+fn gh_api_graphql(endpoint: &str) -> bool {
+    let path = endpoint.split('?').next().unwrap_or(endpoint);
+    let last = path
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(path);
+    last.eq_ignore_ascii_case("graphql")
+}
+
 /// `gh` changes GitHub, not the worktree, so most commands write no local file. The forms
 /// that write a local file, run an editor or a browser, or change git state stay unknown
 /// (contract section 8, "`gh`"). `gh pr merge` has its own denial.
