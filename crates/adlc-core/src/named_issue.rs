@@ -445,11 +445,16 @@ struct Author {
 /// The bot that posts for the repository's own workflows. GitHub gives it no association.
 const WORKFLOW_BOT: &str = "github-actions[bot]";
 
+/// Whether GitHub's `author_association` names a person inside the repository: `OWNER`,
+/// `MEMBER` or `COLLABORATOR`. A missing or other association counts as outside.
+pub(crate) fn inside_association(association: Option<&str>) -> bool {
+    matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
+}
+
 /// Whether a comment comes from inside the repository. Anyone can comment on a public issue, so
 /// only these comments reach the planner. A missing association counts as outside.
 fn inside(author: Option<&Author>, association: Option<&str>) -> bool {
-    matches!(association, Some("OWNER" | "MEMBER" | "COLLABORATOR"))
-        || author.is_some_and(|a| a.login == WORKFLOW_BOT)
+    inside_association(association) || author.is_some_and(|a| a.login == WORKFLOW_BOT)
 }
 
 /// Read the issue and its first comments over REST. `gh issue view` uses GraphQL, which some

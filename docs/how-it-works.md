@@ -152,8 +152,8 @@ The architecture tour appears only when the judge says that the reviewer needs i
 [artifacts](contract.md#pull-request-artifacts).
 
 After `pull-request`, `adlc-next feedback` lists the CI failures, review comments and bot findings on the pull
-request. It also lists the run's own review findings that the run did not fix, by id, such as `R3`. It drafts replies
-for the person to post, and changes nothing.
+request. It also lists the run's own review findings that the run did not fix, by id, such as `R3`. Comments from
+people outside the repository are in a separate group. It drafts replies for the person to post, and changes nothing.
 
 To fix some of those items, the person says in the chat which items to address, such as "fix R3 and S1", and the agent
 relays their words. This opens a **feedback round** in the same run. A picked finding needs no verifier: the person's

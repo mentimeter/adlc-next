@@ -202,7 +202,7 @@ fn stub_feedback(server: &pull_server::Server, head: &str) {
     server.respond_path(
         &format!("{base}/pulls/7/comments?per_page=100&page=1"),
         200,
-        json!([{"id":61,"user":{"login":"reader","type":"User"},"body":"This branch is never taken.","path":"src/lib.rs","line":3,"html_url":"https://github.com/example/project/pull/7#discussion_r61"}]),
+        json!([{"id":61,"user":{"login":"reader","type":"User"},"author_association":"MEMBER","body":"This branch is never taken.","path":"src/lib.rs","line":3,"html_url":"https://github.com/example/project/pull/7#discussion_r61"}]),
     );
     server.respond_path(
         &format!("{base}/issues/7/comments?per_page=100&page=1"),
@@ -215,7 +215,7 @@ fn stub_feedback(server: &pull_server::Server, head: &str) {
     server.respond_path(
         &format!("{base}/pulls/7/reviews?per_page=100&page=1"),
         200,
-        json!([{"id":51,"user":{"login":"reader","type":"User"},"state":"CHANGES_REQUESTED","body":"Please add a test.","html_url":"https://github.com/example/project/pull/7#pullrequestreview-51"}]),
+        json!([{"id":51,"user":{"login":"reader","type":"User"},"author_association":"MEMBER","state":"CHANGES_REQUESTED","body":"Please add a test.","html_url":"https://github.com/example/project/pull/7#pullrequestreview-51"}]),
     );
     server.respond_path(
         &format!("{base}/commits/{head}/check-runs?per_page=100"),
@@ -249,7 +249,10 @@ fn lists_feedback_from_the_stub_host_and_changes_nothing() {
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["run"], fx.run.as_str());
     assert_eq!(reply["pullRequest"]["headMoved"], false);
-    assert_eq!(reply["counts"], json!({"ci":1,"review":2,"bot":1,"run":0}));
+    assert_eq!(
+        reply["counts"],
+        json!({"ci":1,"review":2,"bot":1,"run":0,"outside":0})
+    );
     let ids: Vec<_> = reply["items"]
         .as_array()
         .unwrap()
