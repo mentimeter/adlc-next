@@ -185,9 +185,15 @@ fn git_gpg_signs_verifies_without_overriding_user_config() {
 }
 
 #[test]
-fn failed_git_signing_leaves_both_fixes_to_the_owner() {
-    if isolated("sign::failed_git_signing_leaves_both_fixes_to_the_owner") {
+fn failed_git_signing_writes_the_rest_of_the_run_unsigned() {
+    if isolated("sign::failed_git_signing_writes_the_rest_of_the_run_unsigned") {
         return;
+    }
+    struct PanicHost;
+    impl HostVerifier for PanicHost {
+        fn verify(&self, _: &str) -> Result<HostVerification, Error> {
+            panic!("unsigned statements must not call the API")
+        }
     }
     // Each row is a signing setup that cannot sign on this machine.
     let rows: [&[(&str, &str)]; 2] = [
@@ -206,22 +212,42 @@ fn failed_git_signing_leaves_both_fixes_to_the_owner() {
             git(&repo.0, &["config", key, value]);
         }
         let config = std::fs::read(repo.0.join(".git/config")).unwrap();
-        let error = append(&repo.0, TICKET, statement(&repo.0, "build"), &Signer::Git)
-            .expect_err("signing must fail");
-        let next = &error.next;
-        assert!(next.contains("Ask the owner"), "{row:?}: {next}");
+        take_signing_fallback();
+        let approval = append_express(
+            &repo.0,
+            TICKET,
+            statement(&repo.0, "plan-approval"),
+            &Signer::Git,
+        )
+        .unwrap_or_else(|error| panic!("{row:?}: the approval falls back: {error}"));
+        assert!(take_signing_fallback(), "{row:?}: the failure is reported");
+        let message = git(&repo.0, &["show", "-s", "--format=%B", &approval]);
         assert!(
-            next.contains("user.signingkey") && next.contains("signing.mode"),
-            "{row:?}: both fixes: {next}"
+            message.contains("Adlc-Signer: unsigned"),
+            "{row:?}: {message}"
         );
-        assert!(
-            next.contains("every worktree") && next.contains("every run"),
-            "{row:?}: the reach of each fix: {next}"
-        );
-        assert!(
-            !next.contains("git config --"),
-            "{row:?}: no command for the agent: {next}"
-        );
+        assert!(signing_fell_back(&repo.0, &approval).unwrap(), "{row:?}");
+        assert!(!has_signature(&repo.0, &approval).unwrap(), "{row:?}");
+        for step in ["build", "certificate"] {
+            let commit = append(&repo.0, TICKET, statement(&repo.0, step), &Signer::Git)
+                .unwrap_or_else(|error| panic!("{row:?} {step}: {error}"));
+            assert!(
+                signing_fell_back(&repo.0, &commit).unwrap(),
+                "{row:?} {step}"
+            );
+            assert!(
+                !take_signing_fallback(),
+                "{row:?} {step}: a later statement does not try git again"
+            );
+        }
+        let report = check_chain_with_express(
+            &repo.0,
+            TICKET,
+            &Verify::Host(&PanicHost, &Domain::parse("example.org").unwrap()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(report.signatures.summary, "unsigned", "{row:?}");
         assert_eq!(
             std::fs::read(repo.0.join(".git/config")).unwrap(),
             config,

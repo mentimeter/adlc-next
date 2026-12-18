@@ -118,9 +118,44 @@ impl Approver {
     }
 }
 
-/// The next action when the person's own git signer fails (contract §12, "Signing").
-/// Both fixes change settings beyond this run, so the owner chooses; the agent changes neither.
+/// The next action when the person's own git signer fails on a write that cannot fall back
+/// to unsigned, such as a grant (contract §12, "Signing"). Both fixes change settings beyond
+/// this run, so the owner chooses; the agent changes neither.
 const GIT_SIGNING_NEXT: &str = "Git signing failed. Do not change git config or .adlc/config.json yourself. Ask the owner to choose one fix, then retry: (1) The owner sets user.signingkey and gpg.format for a GPG or SSH key that can sign on this machine. In the global git config this affects all of the owner's repositories. In the clone's git config it affects every worktree of the clone, because linked worktrees share one config. (2) The owner sets signing.mode to unsigned in .adlc/config.json and commits it. This affects every run of every person in the repository, and the gate reports unsigned statements as unsigned, never certified.";
+
+/// The trailer of a statement that the core wrote unsigned because git could not sign it
+/// (contract §12, "Signing").
+const FALLBACK_TRAILER: &str = "Adlc-Signing-Fallback: git";
+
+thread_local! {
+    /// Whether a git signing failure made the core write a statement unsigned in this request.
+    static FELL_BACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a statement of this request fell back to unsigned because git could not sign it.
+/// Clears the mark, so the caller tells the owner once.
+pub fn take_signing_fallback() -> bool {
+    FELL_BACK.with(|cell| cell.replace(false))
+}
+
+/// Whether `commit` is a statement that the core wrote unsigned because git could not sign.
+pub fn signing_fell_back(repo: &Path, commit: &str) -> Result<bool, Error> {
+    let message = match crate::memo::message(repo, commit) {
+        Some(Ok(Some(message))) => message,
+        Some(Err(error)) => return Err(error),
+        _ => git::uncached(repo, &["show", "-s", "--format=%B", commit], &[])?,
+    };
+    Ok(String::from_utf8_lossy(&message)
+        .lines()
+        .any(|line| line == FALLBACK_TRAILER))
+}
+
+/// Whether `commit` carries the signature that git signing gives, or fell back to unsigned
+/// because git could not sign. Local checks of git-signed approvals accept both; the gate
+/// reports the second as `unsigned`.
+pub fn signed_or_fell_back(repo: &Path, commit: &str) -> Result<bool, Error> {
+    Ok(signature_shaped(repo, commit)? || signing_fell_back(repo, commit)?)
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn commit(
@@ -132,6 +167,68 @@ pub(crate) fn commit(
     actor: &str,
     source: Option<ApprovalSource>,
     approver: Option<Approver>,
+) -> Result<String, Error> {
+    write(
+        repo, tree, parent, message, signer, actor, source, approver, false,
+    )
+}
+
+/// Writes a statement commit like [`commit`]. When git cannot sign with the person's own
+/// signer, it writes the commit unsigned with the fallback trailer. With `fell_back` set,
+/// an earlier statement of the chain fell back already, so it writes unsigned at once
+/// (contract §12, "Signing").
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_or_unsigned(
+    repo: &Path,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+    signer: &Signer,
+    actor: &str,
+    source: Option<ApprovalSource>,
+    approver: Option<Approver>,
+    fell_back: bool,
+) -> Result<String, Error> {
+    if !matches!(signer, Signer::Git) {
+        return commit(repo, tree, parent, message, signer, actor, source, approver);
+    }
+    let unsigned = || {
+        write(
+            repo,
+            tree,
+            parent,
+            message,
+            &Signer::Unsigned,
+            actor,
+            source,
+            approver,
+            true,
+        )
+    };
+    if fell_back {
+        return unsigned();
+    }
+    match commit(repo, tree, parent, message, signer, actor, source, approver) {
+        Err(error) if error.next == GIT_SIGNING_NEXT => {
+            let commit = unsigned()?;
+            FELL_BACK.with(|cell| cell.set(true));
+            Ok(commit)
+        }
+        other => other,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write(
+    repo: &Path,
+    tree: &str,
+    parent: Option<&str>,
+    message: &str,
+    signer: &Signer,
+    actor: &str,
+    source: Option<ApprovalSource>,
+    approver: Option<Approver>,
+    fallback: bool,
 ) -> Result<String, Error> {
     let mode = match signer {
         Signer::Unsigned => "unsigned",
@@ -202,7 +299,13 @@ pub(crate) fn commit(
     if matches!(signer, Signer::Git) {
         crate::program::signing_programs(repo)?;
     }
-    let message = format!("{message}\n\nAdlc-Actor: {actor}\n{source}Adlc-Signer: {mode}\n");
+    let fallback = if fallback {
+        format!("{FALLBACK_TRAILER}\n")
+    } else {
+        String::new()
+    };
+    let message =
+        format!("{message}\n\nAdlc-Actor: {actor}\n{source}Adlc-Signer: {mode}\n{fallback}");
     args.extend(["-F", "-"]);
     git::text(repo, &args, message.as_bytes()).map_err(|error| {
         let missing_identity = [

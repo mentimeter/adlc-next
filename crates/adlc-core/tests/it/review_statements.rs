@@ -1114,13 +1114,18 @@ fn owner_statement_signing_failure_remains_retryable_before_questions() {
     state.owner_reason = Some("Synthetic handover. Ask the owner to inspect it.".into());
     state.to = adlc_review::snapshot::tree(&run.repo.top).unwrap();
     adlc_review::state::save(&run.dir(), &state).unwrap();
-    let key = git(&run.repo.top, &["config", "user.signingkey"]);
+    // A clone-local signing program path is refused before git runs. A key that git cannot
+    // use falls back to unsigned instead, so it does not fail the write.
     git(
         &run.repo.top,
         &[
             "config",
-            "user.signingkey",
-            run.repo.top.join("missing-key").to_str().unwrap(),
+            "gpg.program",
+            run.repo
+                .top
+                .join("missing-signing-program")
+                .to_str()
+                .unwrap(),
         ],
     );
     let refused = run.call("done");
@@ -1132,7 +1137,7 @@ fn owner_statement_signing_failure_remains_retryable_before_questions() {
         next["questions"].is_null(),
         "no owner question before recording succeeds: {next}"
     );
-    git(&run.repo.top, &["config", "user.signingkey", &key]);
+    git(&run.repo.top, &["config", "--unset", "gpg.program"]);
     let reply = run.call("done");
     assert_eq!(reply["waitingFor"], "owner", "{reply}");
     assert!(!reply["questions"].as_array().unwrap().is_empty());

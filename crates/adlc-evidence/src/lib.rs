@@ -122,7 +122,8 @@ pub use sha::lower_hex;
 pub use sha::shard;
 pub use sign::{
     ApprovalSource, Approver, actor, approval_source, approver, eval_public_key, has_signature,
-    signature_header, signature_shaped, validate_eval_key, windows_path,
+    signature_header, signature_shaped, signed_or_fell_back, signing_fell_back,
+    take_signing_fallback, validate_eval_key, windows_path,
 };
 pub use signer::{
     Delegation, MAX_SIGNER_DELEGATIONS, SIGNER_DELEGATIONS_EVIDENCE, SIGNER_FILE, delegable,

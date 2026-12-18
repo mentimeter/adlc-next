@@ -391,6 +391,8 @@ impl Engine {
         req: &Value,
         announce: &mut dyn FnMut(ReplyBudget),
     ) -> Value {
+        // A signing fallback of an earlier request on this thread is not this request's.
+        adlc_evidence::take_signing_fallback();
         // One request reads each statement object once, by full object id.
         // Without replace objects or grafts, those bytes cannot change.
         // A ref's answer is kept until the read phase ends: a ref change by this
