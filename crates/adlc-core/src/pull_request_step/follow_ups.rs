@@ -5,11 +5,12 @@
 //! with the markup escaped. The description check does not count these sections against any
 //! length rule.
 
+use super::footer_summary::Shortened;
 use adlc_review::{
     findings::Severity,
     state::{Group, Unfixed},
 };
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 
 /// The most characters of a finding's path in a link label.
 const MAX_PATH_CHARS: usize = 120;
@@ -248,7 +249,13 @@ fn permalink(top: &Path, commit: &str, path: &str, line: Option<u32>) -> Option<
 }
 
 /// One entry: `- **R1** (🟡 low) [path:line](permalink): text`.
-fn entry_line(top: &Path, certified: Option<&str>, group: Group, entry: &Unfixed) -> String {
+fn entry_line(
+    top: &Path,
+    certified: Option<&str>,
+    group: Group,
+    entry: &Unfixed,
+    summary: Option<&Shortened>,
+) -> String {
     let finding = &entry.finding;
     let severity = crate::review_findings::severity_label(finding.severity);
     let shown = one_line(&finding.path, MAX_PATH_CHARS);
@@ -276,7 +283,11 @@ fn entry_line(top: &Path, certified: Option<&str>, group: Group, entry: &Unfixed
         ),
         None => format!("{}:{}", plain(&shown), finding.line),
     };
-    let reason = entry.reason.as_deref().map_or_else(String::new, |reason| {
+    let (text, reason) = summary.map_or(
+        (finding.text.as_str(), entry.reason.as_deref()),
+        |summary| (summary.text.as_str(), summary.reason.as_deref()),
+    );
+    let reason = reason.map_or_else(String::new, |reason| {
         let name = if group == Group::Disputed {
             "Verifier reason"
         } else {
@@ -287,16 +298,21 @@ fn entry_line(top: &Path, certified: Option<&str>, group: Group, entry: &Unfixed
     format!(
         "- **{}** ({severity}) {at}: {}{reason}",
         entry.id,
-        plain(&full_line(&finding.text))
+        plain(&full_line(text))
     )
 }
 
 /// The sections for the run's findings, each as `## title`, its entries and a hint line, with a
 /// blank line between sections. Empty when the run has no such finding. `certified` is the
 /// certified commit that the links point at.
-pub(crate) fn sections(top: &Path, dir: &Path, certified: Option<&str>) -> String {
+pub(crate) fn sections(
+    top: &Path,
+    groups: &[(Group, Vec<(&'static str, Unfixed)>)],
+    certified: Option<&str>,
+    compact: Option<(&str, &BTreeMap<String, Shortened>)>,
+) -> String {
     let mut sections = Vec::new();
-    for (group, entries) in crate::review_findings::grouped(dir) {
+    for (group, entries) in groups {
         let Some((_, first)) = entries.first() else {
             continue;
         };
@@ -317,12 +333,32 @@ pub(crate) fn sections(top: &Path, dir: &Path, certified: Option<&str>) -> Strin
             .collect::<Vec<_>>()
             .join(", ");
         let prefix = if sections.is_empty() { "🧭 " } else { "" };
-        let heading = title(group);
+        let heading = title(*group);
         let mut section =
             format!("## {prefix}{heading}\n\n<details><summary>{heading} ({counts})</summary>\n\n");
-        for (_, entry) in &entries {
-            section.push_str(&entry_line(top, certified, group, entry));
+        let mut omitted = false;
+        let mut shortened = false;
+        for (_, entry) in entries {
+            if compact.is_some() && entry.finding.severity == Severity::Low {
+                section.push_str(&format!("- **{}** (🟡 low)\n", entry.id));
+                omitted = true;
+                continue;
+            }
+            let summary = compact.and_then(|(_, summaries)| summaries.get(&entry.id));
+            shortened |= summary.is_some();
+            section.push_str(&entry_line(top, certified, *group, entry, summary));
             section.push('\n');
+        }
+        if let Some((record, _)) = compact {
+            let notice = match (omitted, shortened) {
+                (true, true) => "Low finding text is omitted. Other findings are shortened.",
+                (true, false) => "Low finding text is omitted.",
+                (false, true) => "Findings are shortened.",
+                (false, false) => "",
+            };
+            if !notice.is_empty() {
+                section.push_str(&format!("\n{notice} See {record} for the full text.\n"));
+            }
         }
         section.push_str(&format!(
             "\n</details>\n\n<small>To act on a follow-up, ask your agent to \"fix {}\".</small>\n",
@@ -430,6 +466,11 @@ pub(crate) fn apply(body: &str, footer: &str) -> String {
     } else {
         format!("{text}\n\n{block}")
     }
+}
+
+/// Count the bytes of a generated footer block, including its closing newline.
+pub(crate) fn footer_bytes(body: &str) -> usize {
+    footer_range(body).map_or(0, |(start, end)| end - start + 1)
 }
 
 /// Whether two descriptions are the same, apart from line ends and white space at the end.
@@ -621,11 +662,12 @@ mod tests {
             hint("R2"),
             hint("R1"),
         );
-        assert_eq!(sections(top, &dir, Some(&certified)), want);
+        let groups = crate::review_findings::grouped(&dir);
+        assert_eq!(sections(top, &groups, Some(&certified), None), want);
 
         // The sections pass the description check and add nothing to its word budgets.
         let text = "A reader asked for retries.\n\n- Retry three times.\n";
-        let full = apply(text, &sections(top, &dir, Some(&certified)));
+        let full = apply(text, &want);
         assert!(full.starts_with(
             "A reader asked for retries.\n\n- Retry three times.\n\n<!-- adlc-next:footer -->\n\n---\n\n## 🧭 ADLC: not fixed\n"
         ));
@@ -644,7 +686,7 @@ mod tests {
         );
         assert_eq!(apply(text, ""), text);
         // Without a certified commit, an entry is plain text.
-        let plain_text = sections(top, &dir, None);
+        let plain_text = sections(top, &groups, None, None);
         assert!(
             plain_text.contains("- **R1** (🟡 low) src/a.rs:8: Name the \\*limit\\*.\n"),
             "{plain_text}"
@@ -695,7 +737,12 @@ mod tests {
             .collect();
         let dir = crate::testutil::temp_dir("follow-up-long");
         crate::review_findings::tests::write_state(&dir, "review", &entries);
-        let footer = sections(Path::new("."), &dir, None);
+        let footer = sections(
+            Path::new("."),
+            &crate::review_findings::grouped(&dir),
+            None,
+            None,
+        );
         assert!(footer.contains("<summary>ADLC: disputed (🔴 2 critical, 🔴 1 high, 🟠 1 medium, 🟡 1 low)</summary>"), "{footer}");
         assert_eq!(footer.matches(&expected_text).count(), 6);
         assert_eq!(
@@ -724,7 +771,7 @@ mod tests {
 
     #[test]
     fn the_footer_block_is_appended_or_replaced_and_the_author_text_stays() {
-        let footer = "## ADLC follow-ups\n\n- **R1** (🟡 low) src/a.rs:3: Name the limit.\n";
+        let footer = "## 🧭 ADLC follow-ups\n\n<details><summary>ADLC follow-ups (🟡 1 low)</summary>\n\n- **R1** (🟡 low) src/a.rs:3: Name the limit.\n\n</details>\n";
         let block =
             |text: &str| format!("{FOOTER_START}\n\n---\n\n{}\n\n{FOOTER_END}\n", text.trim());
         let new_block = block(footer);

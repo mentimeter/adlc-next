@@ -1126,10 +1126,20 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
         "{own}"
     );
 
-    // A full finding can exceed the host's body limit. Refuse rather than clip it or
-    // overwrite the last valid description.
-    let saved_body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
+    // Low text is omitted first. IDs, the other prose and the author text stay.
     review["unfixed"][0]["finding"]["text"] = json!("Long finding. ".repeat(6000));
+    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let compact = done(text);
+    assert_eq!(compact["ok"], true, "{compact}");
+    let saved_body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
+    assert!(saved_body.starts_with(text));
+    assert!(saved_body.contains("- **R1** (🟡 low)\n"));
+    assert!(saved_body.contains("Low finding text is omitted."));
+    assert!(saved_body.contains("Verifier reason: Locked."));
+    assert!(!saved_body.contains("Long finding."));
+
+    // Without a summary-capable harness, refuse rather than overwrite the saved body.
+    review["unfixed"][0]["finding"]["severity"] = json!("high");
     std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
     let oversized = done(text);
     assert_eq!(
@@ -1142,6 +1152,76 @@ fn done_with_text_adds_the_core_sections_for_the_findings_the_run_did_not_fix() 
     assert_eq!(
         std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
         saved_body
+    );
+}
+
+#[test]
+fn an_oversized_footer_takes_one_checked_cheap_summary_and_reuses_it() {
+    use adlc_core::{engine::Engine, git::discover, state, steps::StepTable};
+    use serde_json::json;
+    let repo = Repo::new();
+    commit_file(&repo, ".github/pull_request_template.md", "## Why\n");
+    let engine = Engine::new(
+        repo.0.clone(),
+        StepTable::new(vec![adlc_core::pull_request_step::step()]).unwrap(),
+    );
+    let start = engine.handle(
+        &json!({"session":"summary","op":"start","request":"Synthetic change",
+        "capabilities":{"judgeDispatch":true,"modelPerDispatch":true}}),
+    );
+    let run = start["run"].as_str().unwrap();
+    let dir = state::run_dir(&discover(&repo.0).unwrap().common_dir, run);
+    let long = "Long finding. ".repeat(3000);
+    let finding = |id: &str| json!({"id": id, "reviewer": "review", "severity": "high", "path": "src/lib.rs", "line": 3, "text": long});
+    let review = json!({
+        "schema": "adlc.review/1", "round": 1, "phase": "passed", "from": "a", "to": "b",
+        "documents_from": "b", "reviewers": ["review"], "may_write": [], "frozen": [],
+        "results": [], "history": [], "verdicts": [], "follow_ups": [], "confirmed": [],
+        "evidence": [], "last_id": 2,
+        "unfixed": [
+            {"id": "R1", "group": "follow-up", "finding": finding("F-1")},
+            {"id": "R2", "group": "disputed", "finding": finding("F-2"), "reason": "Locked."},
+        ],
+    });
+    std::fs::write(dir.join("review.json"), review.to_string()).unwrap();
+    let text = "## Why\n\nSynthetic change for a reader.\n";
+    let done = |replies: serde_json::Value| {
+        engine.handle(&json!({"session":"summary","op":"done","text":text,"judgeReplies":replies}))
+    };
+
+    let asked = done(json!({}));
+    assert_eq!(asked["refusal"]["code"], "judge-dispatch", "{asked}");
+    let brief = asked["refusal"]["dispatch"]["brief"].as_str().unwrap();
+    let path = brief
+        .split_once("Read the file ")
+        .and_then(|(_, rest)| rest.split_once(" and follow it."))
+        .map(|(path, _)| std::path::PathBuf::from(path))
+        .expect("the brief names the packet file");
+    let packet = std::fs::read_to_string(&path).unwrap();
+    assert!(packet.contains("Long finding."), "{packet}");
+    let id = path.file_stem().unwrap().to_str().unwrap().to_owned();
+    let reply = json!({"findings": {
+        "R1": {"text": "Name the limit."},
+        "R2": {"text": "Keep the lock.", "reason": "Locked."},
+    }})
+    .to_string();
+    let saved = done(json!({ id: reply }));
+    assert_eq!(saved["ok"], true, "{saved}");
+    let body = std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap();
+    assert!(body.starts_with(text), "{body}");
+    assert!(
+        body.contains("Name the limit.") && body.contains("Keep the lock."),
+        "{body}"
+    );
+    assert!(body.contains("Findings are shortened."), "{body}");
+    assert!(!body.contains("Long finding."), "{body}");
+
+    // The checked summary stays in use while the findings stay the same.
+    let again = done(json!({}));
+    assert_eq!(again["ok"], true, "{again}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("pull-request-body.md")).unwrap(),
+        body
     );
 }
 

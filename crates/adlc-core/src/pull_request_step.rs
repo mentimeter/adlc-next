@@ -15,6 +15,7 @@ pub(crate) mod artifacts;
 pub(crate) mod body;
 mod feedback_host;
 pub(crate) mod follow_ups;
+pub(crate) mod footer_summary;
 pub(crate) mod guide;
 pub(crate) mod issue_comment;
 mod planning_host;
@@ -1052,8 +1053,17 @@ pub fn check_with(ctx: &CheckCtx, host: &dyn PullRequests, settings: &Settings) 
         // The core owns the footer block at the end of the description. It replaces only that
         // block, and never asks, also when the run keeps the authors' text (contract §6,
         // "`pull-request`: the footer block").
-        let footer = guide::core_footer(ctx.top, ctx.state_dir, ctx.run, Some(certified));
-        let wanted = follow_ups::apply(&pr.body, &footer);
+        let wanted = match guide::body_with_footer(
+            ctx.top,
+            ctx.state_dir,
+            ctx.run,
+            Some(certified),
+            &pr.body,
+            kept,
+        ) {
+            Ok(body) => body,
+            Err(refusal) => return Ok(Outcome::Refused(refusal)),
+        };
         if !follow_ups::same_body(&wanted, &pr.body) {
             let file = ctx.state_dir.join(guide::BODY_FILE);
             std::fs::write(&file, &wanted)
@@ -1745,6 +1755,87 @@ mod tests {
                     expected == "pass",
                     "{name}: {text}"
                 );
+            }
+        }
+
+        let author = "Authors wrote this description.\n\n---\n\nThey kept this paragraph.";
+        let previous = follow_ups::apply(
+            author,
+            "## ADLC follow-ups\n\n- **R1** (low) Earlier excerpt.\n",
+        );
+        let long = "Finding detail. ".repeat(5000);
+        for (name, setting, severity, fits) in [
+            ("drop low text in a kept description", Keep, "low", true),
+            (
+                "drop low text in a run-written description",
+                Update,
+                "low",
+                true,
+            ),
+            (
+                "do not write high overflow in a kept description",
+                Keep,
+                "high",
+                false,
+            ),
+            (
+                "do not write high overflow in a run-written description",
+                Update,
+                "high",
+                false,
+            ),
+        ] {
+            let pull = PullRun::new(None, "{}", "Update", &previous);
+            std::fs::write(
+                pull.dir.join("state.json"),
+                json!({"branch":"main","retroactive":{"owner":{"kind":"runner","pullRequest":{"number":7}}}}).to_string(),
+            ).unwrap();
+            crate::review_findings::tests::write_state(
+                &pull.dir,
+                "review",
+                &[("R1", "follow-up", severity, &long, None)],
+            );
+            let file = pull.dir.join(guide::BODY_FILE);
+            std::fs::write(&file, &previous).unwrap();
+            let result = pull.check_with_settings(
+                &[],
+                &Settings {
+                    pull_request_description: Some(setting),
+                    ..Settings::default()
+                },
+            );
+            let saved = std::fs::read_to_string(&file).unwrap();
+            if fits {
+                assert!(
+                    matches!(result, Outcome::NotReady { next, .. } if next.contains("gh pr edit")),
+                    "{name}"
+                );
+                assert!(saved.len() <= guide::MAX_DESCRIPTION_BYTES, "{name}");
+                assert_eq!(follow_ups::strip(&saved).trim_end(), author, "{name}");
+                assert!(
+                    saved.contains("- **R1** (🟡 low)\n") && !saved.contains("Finding detail"),
+                    "{name}"
+                );
+                assert!(
+                    body::check(
+                        &saved,
+                        &guide::Facts::read(&pull.repo, &pull.dir, PullRun::RUN).rules()
+                    )
+                    .refusals
+                    .is_empty(),
+                    "{name}"
+                );
+            } else {
+                let Outcome::Refused(refusal) = result else {
+                    panic!("{name}: {result:?}")
+                };
+                assert!(
+                    refusal.message.contains("`description-size`")
+                        && refusal.message.contains("footer alone"),
+                    "{name}: {refusal:?}"
+                );
+                assert!(!refusal.next.contains("gh pr edit"), "{name}");
+                assert_eq!(saved, previous, "{name}");
             }
         }
     }

@@ -362,13 +362,103 @@ fn join_footer(sections: &str, stats: &str) -> String {
     }
 }
 
-/// The contents of the core's footer block: the follow-up sections for the review findings
-/// that the run does not fix, then the run stats block. Empty when the run has neither.
-pub(crate) fn core_footer(top: &Path, dir: &Path, run: &str, certified: Option<&str>) -> String {
-    join_footer(
-        &super::follow_ups::sections(top, dir, certified),
-        &run_stats_block(top, dir, run),
-    )
+/// Add the core's footer without changing the author's text or exceeding the host's limit.
+pub(crate) fn body_with_footer(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    certified: Option<&str>,
+    author: &str,
+    kept: bool,
+) -> Result<String, Refusal> {
+    use super::{follow_ups, footer_summary};
+    use adlc_review::findings::Severity;
+    use std::collections::BTreeMap;
+
+    let groups = crate::review_findings::grouped(dir);
+    let stats = run_stats_block(top, dir, run);
+    let with_footer = |sections: &str| follow_ups::apply(author, &join_footer(sections, &stats));
+    let full = with_footer(&follow_ups::sections(top, &groups, certified, None));
+    if full.len() <= MAX_DESCRIPTION_BYTES {
+        return Ok(full);
+    }
+
+    let record_path = crate::run_record::path(&crate::state::folder_in_dir(dir, run));
+    let record = certified
+        .and_then(|commit| super::view_url(top, commit, &record_path))
+        .map_or_else(
+            || "the run's review records".into(),
+            |url| format!("[the run record]({url})"),
+        );
+    let compact = |summaries: &BTreeMap<String, footer_summary::Shortened>| {
+        with_footer(&follow_ups::sections(
+            top,
+            &groups,
+            certified,
+            Some((&record, summaries)),
+        ))
+    };
+    let without_low = compact(&BTreeMap::new());
+    if without_low.len() <= MAX_DESCRIPTION_BYTES {
+        return Ok(without_low);
+    }
+
+    let entries: Vec<_> = groups
+        .iter()
+        .flat_map(|(_, entries)| entries)
+        .filter(|(_, entry)| entry.finding.severity != Severity::Low)
+        .map(|(_, entry)| entry.clone())
+        .collect();
+    let refusal = |code, body: &str| {
+        let footer_bytes = follow_ups::footer_bytes(body);
+        let detail = if footer_bytes > MAX_DESCRIPTION_BYTES {
+            format!("The core's footer alone is {footer_bytes} bytes.")
+        } else {
+            format!(
+                "With the core's footer, the description is {} bytes.",
+                body.len()
+            )
+        };
+        Refusal::new(
+            code,
+            format!(
+                "`description-size`: {detail} The limit is {MAX_DESCRIPTION_BYTES} bytes. The full findings remain in the run's review records."
+            ),
+            if kept || footer_bytes > MAX_DESCRIPTION_BYTES {
+                "Ask the owner how to proceed."
+            } else {
+                "Shorten the author text if possible and call done again. Otherwise ask the owner how to proceed."
+            },
+        )
+    };
+    if let Some(summaries) = footer_summary::read(dir, &entries) {
+        let shortened = compact(&summaries);
+        return if shortened.len() <= MAX_DESCRIPTION_BYTES {
+            Ok(shortened)
+        } else {
+            Err(refusal("pull-request-description", &shortened))
+        };
+    }
+    // Count all fixed parts, including the labels that say the remaining text is shortened.
+    // The renderer still measures the escaped reply before it accepts a body file.
+    let empty = entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.id.clone(),
+                footer_summary::Shortened {
+                    text: String::new(),
+                    reason: entry.reason.as_ref().map(|_| String::new()),
+                },
+            )
+        })
+        .collect();
+    let prose_budget = MAX_DESCRIPTION_BYTES.saturating_sub(compact(&empty).len());
+    if entries.is_empty() || prose_budget == 0 {
+        return Err(refusal("pull-request-description", &without_low));
+    }
+    footer_summary::request(dir, &entries, prose_budget)?;
+    Err(refusal("footer-summary-needed", &without_low))
 }
 
 /// Check `text` and, when no rule refuses, save it as the body file. Returns the notice for
@@ -385,31 +475,10 @@ pub(crate) fn save_description(
     // An agent that starts from the open description may copy the core's footer block. The
     // core drops it and writes its own.
     let text = &super::follow_ups::strip(text);
-    let sections = super::follow_ups::sections(top, dir, facts.certified.as_deref());
-    let stats = run_stats_block(top, dir, run);
-    let core = join_footer(&sections, &stats);
-    let full = super::follow_ups::apply(text, &core);
+    let full = body_with_footer(top, dir, run, facts.certified.as_deref(), text, false)?;
     let mut report = body::check(&full, &facts.rules());
     if let Some(problem) = body::core_sections_problem(text) {
         report.refusals.insert(0, problem);
-    }
-    if full.len() > MAX_DESCRIPTION_BYTES {
-        let footer_bytes = super::follow_ups::apply("", &core).len();
-        let fix = if footer_bytes > MAX_DESCRIPTION_BYTES {
-            format!(
-                "The core's footer alone is {footer_bytes} bytes, over the {MAX_DESCRIPTION_BYTES}-byte limit. The full findings remain in the run's review records. Ask the owner how to proceed."
-            )
-        } else {
-            format!(
-                "With the core's footer block, the description is {} bytes. Shorten your text so that the whole stays under {MAX_DESCRIPTION_BYTES} bytes.",
-                full.len()
-            )
-        };
-        report.refusals.push(body::Problem {
-            rule: "description-size",
-            line: None,
-            fix,
-        });
     }
     if !report.refusals.is_empty() {
         return Err(Refusal::new(
@@ -436,12 +505,12 @@ pub(crate) fn save_description(
             body::list(&report.notices)
         )
     };
-    if !sections.is_empty() {
+    if !crate::review_findings::grouped(dir).is_empty() {
         notices.push_str(
             " The core added the sections for the review findings that the run did not fix.",
         );
     }
-    if !stats.is_empty() {
+    if !run_stats_block(top, dir, run).is_empty() {
         notices.push_str(" The core added the folded block \"ADLC run stats\".");
     }
     let branch = saved_state(dir)["branch"]

@@ -6,6 +6,7 @@ use super::{
     done_reply_budget, now_millis, state_io,
 };
 use crate::git::Repo;
+use crate::pull_request_step::footer_summary;
 use crate::refusal::Refusal;
 use crate::state::{self, RunState, RunStatus, WaitingFor};
 use crate::steps::{CheckCtx, Outcome};
@@ -143,6 +144,30 @@ impl Engine {
         )
         .map_err(|e| state_io(dir, &e))?;
         Ok(made)
+    }
+
+    /// Settle the run's footer summary request once, after a `footer-summary-needed` refusal at
+    /// `pull-request`. The cheap judge answers through the harness, with this done's judge
+    /// replies. `Ok(true)` means the caller repeats its save or check once.
+    fn settle_footer_summary(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        dir: &Path,
+        obj: &Map<String, Value>,
+    ) -> Result<bool, Refusal> {
+        use crate::signals::harness_judge;
+        let replies = harness_judge::replies(obj.get(harness_judge::REPLIES_FIELD))?;
+        let judge = harness_judge::for_point(
+            harness_judge::Point::Done("pull-request"),
+            &st.session,
+            &repo.common_dir,
+            &repo.top,
+            &st.capabilities,
+            adapter::parse_harness(st.harness.as_ref())?,
+            replies,
+        );
+        footer_summary::settle(dir, judge.as_ref())
     }
 
     pub(super) fn done(
@@ -533,9 +558,29 @@ impl Engine {
             let open_pull = crate::team_review::stored(&dir)
                 .and_then(|review| review.draft)
                 .map(|pull| pull.number);
-            let notice = crate::pull_request_step::guide::save_description(
-                &repo.top, &dir, &st.run, text, open_pull,
-            )?;
+            let save = || {
+                crate::pull_request_step::guide::save_description(
+                    &repo.top, &dir, &st.run, text, open_pull,
+                )
+            };
+            let notice = match save() {
+                Err(refusal) if refusal.code == footer_summary::NEEDED => {
+                    match self.settle_footer_summary(st, repo, &dir, obj) {
+                        Ok(true) => save().map_err(footer_summary::unsettled)?,
+                        Ok(false) => return Err(footer_summary::unsettled(refusal)),
+                        // The repeat after the dispatch must carry the description again.
+                        Err(mut dispatch) => {
+                            if dispatch.code == "judge-dispatch" {
+                                dispatch
+                                    .next
+                                    .push_str(" Pass the same description in `text` again.");
+                            }
+                            return Err(dispatch);
+                        }
+                    }
+                }
+                saved => saved?,
+            };
             let mut packet = self.packet(st, repo)?;
             packet["notice"] = json!(notice);
             return Ok(packet);
@@ -770,9 +815,28 @@ impl Engine {
                         .map_err(|error| state_io(&dir, &error))?,
                     );
                 }
-                timing::phase("check", || {
-                    adlc_evidence::check_boundary(|| (open.check)(&ctx))
-                })
+                let check = || {
+                    timing::phase("check", || {
+                        adlc_evidence::check_boundary(|| (open.check)(&ctx))
+                    })
+                };
+                // A footer that may fit with a summary: settle it once, then check once more,
+                // so the check gives its usual body-file guidance.
+                match check() {
+                    Outcome::Refused(refusal) if refusal.code == footer_summary::NEEDED => {
+                        if self.settle_footer_summary(st, repo, &dir, obj)? {
+                            match check() {
+                                Outcome::Refused(again) => {
+                                    Outcome::Refused(footer_summary::unsettled(again))
+                                }
+                                other => other,
+                            }
+                        } else {
+                            Outcome::Refused(footer_summary::unsettled(refusal))
+                        }
+                    }
+                    other => other,
+                }
             }
             Err(error) => {
                 if let Some(cause) = error.cause {
