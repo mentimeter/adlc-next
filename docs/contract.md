@@ -17469,7 +17469,15 @@ model call itself. So the core pins them.
 | `ADLC_NEXT_NOTIFIER` | The program that shows owner notifications. | SHA-256 |
 
 The core holds a set variable as the SHA-256 of its value, or as `true` for a secret. It never holds a key or a token.
-An unset or empty variable is left out, so a variable that was unset at start must stay unset. The home folder is
+An unset or empty variable is left out, so a variable that was unset at start must stay unset.
+
+A **secret** is a variable held as presence: a key or a token. A secret is a credential. It proves who calls, and the
+other route variables choose where the call goes. So a run does not pin secrets:
+
+- `start` leaves them out of the run's pin. The core ignores them in a run pin from an older core.
+- The owner can add, remove or replace a key or a token during a run. Review and `second-opinion` take the harness
+  route, so a gateway key does not move them.
+- The session-start record under Claude Code still holds their presence ("The launch environment under Claude Code"). The home folder is
 pinned but is not a launch variable: the startup-file guard of "The launch environment under Claude Code" does not
 read it, because shell files name it for many reasons.
 
@@ -17517,7 +17525,7 @@ The core never starts curl by a bare name, because the agent's shell can change 
 - Under Claude Code, the session-start record holds the launch environment's route variables ("The launch environment
   under Claude Code").
 - `start` holds the route variables of its process in the run state, under `routes`. It leaves out
-  `ADLC_NEXT_STEP_TABLE`, because the run already binds its step table.
+  `ADLC_NEXT_STEP_TABLE`, because the run already binds its step table, and the secrets.
 - `next`, `done`, `answer` and `approve` refuse `route-changed` for the owner when a route variable differs from run
   start. The refusal names the variables. For a proxy address, it names the parts that changed, such as
   `HTTPS_PROXY (port)`. A variable that is set on one side only is named with `(added)` or `(removed)`. The refusal
@@ -17547,8 +17555,8 @@ these hold:
 - the pin holds `curl-program`, so it comes from this core;
 - the run is open and real, not eval.
 
-Any other change refuses as before, with no offer. The CA variables, `curl-program`, the gateway variables and all other
-route variables stay pinned for the whole run. A re-pin cannot add a proxy, drop one, or change what is not an address.
+Any other change refuses as before, with no offer. The CA variables, `curl-program`, the gateway base and privacy variables
+and all other route variables except secrets stay pinned for the whole run. A re-pin cannot add a proxy, drop one, or change what is not an address.
 
 - The **re-pin digest** is the SHA-256 of `["adlc.route-repin/1", <pin>, <new values>]` as compact JSON, written as
   `sha256:` and 64 hex digits. The **re-pin question** is `routes-` and digits 8 to 19 of the digest.

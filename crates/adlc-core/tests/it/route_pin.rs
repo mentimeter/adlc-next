@@ -37,6 +37,11 @@ fn a_run_refuses_route_variables_that_changed_after_start() {
     )
     .unwrap();
     assert!(!state.contains(&key), "the run state must not hold the key");
+    let held: Value = serde_json::from_str(&state).unwrap();
+    assert!(
+        held["routes"].get("AI_GATEWAY_API_KEY").is_none(),
+        "the run pin leaves out secrets: {held}"
+    );
 
     let own_curl = repo.join("own-curl");
     let own_curl = own_curl.to_str().unwrap();
@@ -57,8 +62,6 @@ fn a_run_refuses_route_variables_that_changed_after_start() {
             ],
             "ADLC_AI_GATEWAY_URL",
         ),
-        // A dropped key, which would move review to the harness route.
-        (vec![], "AI_GATEWAY_API_KEY"),
         // Programs that were unset at start stay unset.
         (
             vec![
@@ -156,10 +159,12 @@ fn a_run_refuses_a_curl_proxy_ca_or_gh_login_that_changed_after_start() {
 }
 
 #[test]
-fn a_run_survives_new_proxy_credentials_and_refuses_a_new_proxy_address() {
+fn a_run_survives_new_credentials_and_refuses_a_new_proxy_address() {
     let repo = scratch_repo("route-pin-proxy");
+    // Keys, tokens and proxy credentials are built at run time, so no file holds a
+    // credential-shaped string.
     let key = ["synthetic", "gateway", "key"].join("-");
-    // The token is built at run time, so no file holds a credential-shaped string.
+    let token = ["synthetic", "github", "token"].join("-");
     let proxy = |token: &str, address: &str| {
         format!(
             "http://agent:{}@{address}",
@@ -170,27 +175,43 @@ fn a_run_survives_new_proxy_credentials_and_refuses_a_new_proxy_address() {
     let (code, reply) = run(
         &repo,
         &["start", "Export rows"],
-        &[("AI_GATEWAY_API_KEY", &key), ("HTTPS_PROXY", &started)],
+        &[("HTTPS_PROXY", &started)],
     );
     assert_eq!(code, 0, "{reply}");
-    let state = std::fs::read_to_string(
-        repo.join(".git/adlc-next/runs")
-            .join(reply["run"].as_str().unwrap())
-            .join("state.json"),
-    )
-    .unwrap();
+    let state_path = repo
+        .join(".git/adlc-next/runs")
+        .join(reply["run"].as_str().unwrap())
+        .join("state.json");
+    let state = std::fs::read_to_string(&state_path).unwrap();
     assert!(
         !state.contains("synthetic-proxy"),
         "the run state must not hold the proxy token"
     );
 
-    // The platform rotates the proxy credentials during a wait.
+    // The owner or the platform changes credentials during a wait. A credential proves who
+    // calls; it does not choose where the call goes.
     let rotated = proxy("two", "127.0.0.1:9");
-    let (_, reply) = run(
-        &repo,
-        &["next"],
-        &[("AI_GATEWAY_API_KEY", &key), ("HTTPS_PROXY", &rotated)],
-    );
+    for env in [
+        vec![("HTTPS_PROXY", rotated.as_str())],
+        vec![("HTTPS_PROXY", &started), ("AI_GATEWAY_API_KEY", &key)],
+        vec![("HTTPS_PROXY", &started), ("ADLC_JUDGE_API_KEY", &key)],
+        vec![("HTTPS_PROXY", &started), ("GH_TOKEN", &token)],
+        vec![("HTTPS_PROXY", &started), ("GITHUB_TOKEN", &token)],
+    ] {
+        let (_, reply) = run(&repo, &["next"], &env);
+        assert_ne!(
+            reply["refusal"]["code"], "route-changed",
+            "{env:?}: {reply}"
+        );
+    }
+
+    // A pin from an older core holds the presence of secrets. Their removal does not refuse.
+    let mut held: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).unwrap()).unwrap();
+    held["routes"]["AI_GATEWAY_API_KEY"] = Value::Bool(true);
+    held["routes"]["GH_TOKEN"] = Value::Bool(true);
+    std::fs::write(&state_path, held.to_string()).unwrap();
+    let (_, reply) = run(&repo, &["next"], &[("HTTPS_PROXY", &started)]);
     assert_ne!(reply["refusal"]["code"], "route-changed", "{reply}");
 
     for (address, part) in [

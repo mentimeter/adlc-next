@@ -158,12 +158,36 @@ pub fn from_env() -> Snapshot {
     snapshot(|name| std::env::var_os(name))
 }
 
-/// The snapshot that a run pins at start: [`from_env`] without `ADLC_NEXT_STEP_TABLE`. The run
-/// already binds its step table, and `next` and `done` refuse another one.
+/// The snapshot that a run pins at start: [`from_env`] without `ADLC_NEXT_STEP_TABLE` and
+/// without secrets. The run already binds its step table, and `next` and `done` refuse another
+/// one. A secret is a credential: it proves who calls, and the other variables choose where
+/// the call goes. So the owner can add, remove or replace a key or a token during a run.
 pub fn for_run() -> Snapshot {
-    let mut held = from_env();
+    let mut held = without_secrets(from_env());
     held.remove("ADLC_NEXT_STEP_TABLE");
     held
+}
+
+/// Whether `name` is a secret, which the core holds only as presence.
+pub fn secret(name: &str) -> bool {
+    VARIABLES
+        .iter()
+        .any(|(known, pin)| *known == name && *pin == Pin::Presence)
+}
+
+/// `held` without its secrets. A run pin from an older core holds them, and a run ignores them.
+pub fn without_secrets(mut held: Snapshot) -> Snapshot {
+    held.retain(|name, _| !secret(name));
+    held
+}
+
+/// Reads a run's pinned routes without the secrets that an older core held in them.
+pub fn deserialize_run_pin<'de, D>(deserializer: D) -> Result<Option<Snapshot>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let held: Option<Snapshot> = serde::Deserialize::deserialize(deserializer)?;
+    Ok(held.map(without_secrets))
 }
 
 /// Set in a test build to pin a run's route variables. Only tests that check the pin set it.
@@ -360,7 +384,7 @@ pub fn changed(pinned: &Snapshot, now: &Snapshot, name: &str) -> Option<String> 
 }
 
 /// Checks the route variables of this process against the snapshot that run `run` took at
-/// its start. A run from before the pin has none, and passes.
+/// its start. A run from before the pin has none, and passes. Secrets are not checked.
 pub fn check_run(run: &str, pinned: Option<&Snapshot>, now: &Snapshot) -> Result<(), Refusal> {
     check_run_with(run, pinned, now, |name| std::env::var_os(name))
 }
@@ -376,6 +400,10 @@ pub fn check_run_with(
     let Some(pinned) = pinned else {
         return Ok(());
     };
+    let (pinned, now) = (
+        &without_secrets(pinned.clone()),
+        &without_secrets(now.clone()),
+    );
     let changed = differences(pinned, now);
     if changed.is_empty() {
         return Ok(());
