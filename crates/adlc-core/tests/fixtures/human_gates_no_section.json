@@ -17,13 +17,18 @@
       "run": "<run>",
       "sessionTitle": "P4 Build · Edit policy/org.json",
       "step": "minimal",
+      "stepPhase": {
+        "label": "P4 Build",
+        "name": "Build",
+        "number": 4
+      },
       "waitingFor": "agent"
     },
     {
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
-      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. End your turn with this line, word for word: Next step for not-run-test-first: reply `continue` or `stop`. Then 3 more questions.",
+      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step for not-run-test-first: reply `continue` or `stop`. Then 3 more questions.",
       "mayWrite": [
         ".adlc/changes/<folder>/**"
       ],
@@ -82,13 +87,18 @@
       "run": "<run>",
       "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Edit policy/org.json",
       "step": "plan",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
       "waitingFor": "owner"
     },
     {
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
-      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. End your turn with this line, word for word: Next step for not-run-build: reply `continue` or `stop`. Then 2 more questions.",
+      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step for not-run-build: reply `continue` or `stop`. Then 2 more questions.",
       "mayWrite": [
         ".adlc/changes/<folder>/**"
       ],
@@ -136,13 +146,18 @@
       "run": "<run>",
       "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Export rows",
       "step": "plan",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
       "waitingFor": "owner"
     },
     {
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
-      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. End your turn with this line, word for word: Next step for not-run-mutation: reply `continue` or `stop`. Then 1 more question.",
+      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step for not-run-mutation: reply `continue` or `stop`. Then 1 more question.",
       "mayWrite": [
         ".adlc/changes/<folder>/**"
       ],
@@ -179,13 +194,18 @@
       "run": "<run>",
       "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Export rows",
       "step": "plan",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
       "waitingFor": "owner"
     },
     {
       "dispatch": null,
       "folder": "<folder>",
       "handle": "<folder>",
-      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. End your turn with this line, word for word: Next step: reply `continue` or `stop`.",
+      "instruction": "Dispatch the planner to write .adlc/changes/<folder>/ticket.json and spec.md, with a runnable check for each Done-when outcome. The planner commits and calls done itself. When it returns, call next. If the step is still plan, do not dispatch again: commit the run folder from the repository root, then call done. For the whole run folder, that command is `git add -- .adlc/changes/<folder> && git commit -m \"chore(plan): update plan files\" -- .adlc/changes/<folder>`. After any other refusal, fix the plan files, commit them the same way and call done again. On uncommitted-changes, run its command from the repository root, then call done again. If you asked the owner a plan question yourself, outside the core's questions, do not record their choice as a decision. Add it to questions.json with its original options, without marks such as (Recommended), and askedByAgent: true. recommended is your own advice. Put their choice in earlierAnswer: one label, or a list of labels with multiple: true. Commit it with the plan files. The core records it as the agent's answer, or asks the owner to confirm it. If you use a child session to relay one question, pass that question's dispatch.title as the subagent tool's description. Never answer for the owner. Every line you write in the chat reaches the owner. Write only what the packet asks you to tell them. End your turn with this line, word for word: Next step: reply `continue` or `stop`.",
       "mayWrite": [
         ".adlc/changes/<folder>/**"
       ],
@@ -211,6 +231,11 @@
       "run": "<run>",
       "sessionTitle": "⏳ P1 Plan · Waiting for your answer · Export rows",
       "step": "plan",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
       "waitingFor": "owner"
     },
     {
@@ -251,6 +276,11 @@
       "run": "<run>",
       "sessionTitle": "P1 Plan · Export rows",
       "step": "plan",
+      "stepPhase": {
+        "label": "P1 Plan",
+        "name": "Plan",
+        "number": 1
+      },
       "waitingFor": "agent"
     },
     {
@@ -268,6 +298,7 @@
       "run": "<run>",
       "sessionTitle": "Finished · Export rows",
       "step": null,
+      "stepPhase": null,
       "waitingFor": "owner"
     }
   ],
