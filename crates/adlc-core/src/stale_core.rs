@@ -199,9 +199,9 @@ pub(crate) fn unknown_key(message: &str) -> Option<&str> {
 /// The routes to a newer core. The agent updates the core itself.
 pub(crate) fn update_routes(claude_code: bool) -> &'static str {
     if claude_code {
-        "Update the core. Run adlc-next update in the shell, with a release tag such as v1.2.3 or a branch such as main. It needs no terminal and has no time limit. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
+        "Update the core. Run adlc-next update in the shell with --yes and a release tag such as v1.2.3 or a branch such as main. It has no time limit. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
     } else {
-        "Update the core. Run adlc-next update in the shell, with a release tag such as v1.2.3 or a branch such as main. It needs no terminal and has no time limit."
+        "Update the core. Run adlc-next update in the shell with --yes and a release tag such as v1.2.3 or a branch such as main. It has no time limit."
     }
 }
 
@@ -324,11 +324,12 @@ pub(crate) fn build_base_notice_with(
 /// The supported way to get a core built for a run's base. `start` bases a run on the newest main,
 /// so the owner updates the core from main just before `start`. The run itself never rebuilds or
 /// replaces its own core.
-pub(crate) fn base_route(claude_code: bool) -> String {
-    format!(
-        "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main. {}",
-        update_routes(claude_code)
-    )
+pub(crate) fn base_route(claude_code: bool) -> &'static str {
+    if claude_code {
+        "To match the base, run adlc-next update main --yes in the shell just before the next start. Or start a new session in an environment that builds from main. A cloud environment can reuse a container, so change its setup script to force a fresh build."
+    } else {
+        "To match the base, run adlc-next update main --yes in the shell just before the next start."
+    }
 }
 
 /// Doctor's `core` line when the checkout proves that this core is older.

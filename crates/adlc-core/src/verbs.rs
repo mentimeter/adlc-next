@@ -550,6 +550,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         // The remote form is the owner's, in their own clone.
         flags: &[
+            flag("--yes"),
             owner(flag("--remote")),
             owner(valued("--run", Values::Free)),
             owner(valued("--target", Values::Fixed(&adlc_signals::remote::TARGETS))),
@@ -557,8 +558,8 @@ pub const VERBS: &[Verb] = &[
             owner(valued("--key", Values::Free)),
         ],
         args: &[Values::Free],
-        help: "  update [v<version> | <branch>]
-                          install a release, or build a branch; without a terminal it asks nothing
+        help: "  update [v<version> | <branch>] [--yes]
+                          install a release, or build a branch; without a terminal or with --yes it asks nothing
   update --remote --run ID --target TARGET v<version> [--downgrade] [--key PATH]
                           sign a release install for a run's machine elsewhere, in a person's terminal",
     },

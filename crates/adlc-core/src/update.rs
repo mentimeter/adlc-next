@@ -20,8 +20,7 @@ use std::process::{Command, Stdio};
 /// How many releases the picker shows.
 const PICKER_RELEASES: usize = 3;
 
-const USAGE: &str =
-    "Use adlc-next update, adlc-next update v<version> or adlc-next update <branch>.";
+const USAGE: &str = "Use adlc-next update [--yes], adlc-next update v<version> [--yes] or adlc-next update <branch> [--yes].";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -58,9 +57,9 @@ impl Failure {
 }
 
 /// Runs `update` and returns the exit code, or a usage message.
-pub fn main(args: &[String]) -> Result<i32, &'static str> {
+pub fn main(args: &[String], yes: bool) -> Result<i32, &'static str> {
     let target = parse(args)?;
-    Ok(match run(target) {
+    Ok(match run(target, yes) {
         Ok(code) => code,
         Err(failure) => {
             let code = failure
@@ -176,7 +175,7 @@ pub(crate) fn npm_next(target: &Target) -> String {
     }
 }
 
-fn run(target: Target) -> Result<i32, Failure> {
+fn run(target: Target, yes: bool) -> Result<i32, Failure> {
     // An eval measures the core that it started with, so nothing replaces it during the eval.
     if crate::eval::process_env().is_some() {
         return Err(Failure::new(
@@ -203,8 +202,8 @@ fn run(target: Target) -> Result<i32, Failure> {
     }
     // Without a terminal, such as in the agent's shell, the command asks nothing: the target that it names is
     // the decision. A branch build installs too, without a time limit. A core older than the running one
-    // refuses instead (`refuse_older`).
-    let terminal = io::stdin().is_terminal() && io::stdout().is_terminal();
+    // refuses instead (`refuse_older`). With `--yes`, a terminal counts as absent.
+    let terminal = !yes && io::stdin().is_terminal() && io::stdout().is_terminal();
     if !started_as_core() {
         return Err(Failure::new(
             "adlc-next update runs only under the name adlc-next. Nothing changed.",
@@ -212,7 +211,7 @@ fn run(target: Target) -> Result<i32, Failure> {
         ));
     }
     match target {
-        Target::Branch(branch) => install_branch(&installed, &branch, terminal),
+        Target::Branch(branch) => install_branch(&installed, &branch, terminal, yes),
         Target::Release(tag) => {
             let release = release_by_tag(&tag)?;
             // The installed release asks its own question below.
@@ -245,7 +244,7 @@ fn run(target: Target) -> Result<i32, Failure> {
             let shown = &releases[..releases.len().min(PICKER_RELEASES)];
             match pick(shown, &installed)? {
                 Pick::Release(index) => install_release(&installed, &shown[index], terminal),
-                Pick::Branch(branch) => install_branch(&installed, &branch, terminal),
+                Pick::Branch(branch) => install_branch(&installed, &branch, terminal, false),
                 Pick::Cancel => {
                     println!("Cancelled. Nothing changed.");
                     Ok(0)
@@ -865,7 +864,12 @@ pub(crate) fn ask(
     }
 }
 
-fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result<i32, Failure> {
+fn install_branch(
+    installed: &Installed,
+    branch: &str,
+    terminal: bool,
+    yes: bool,
+) -> Result<i32, Failure> {
     cargo_ready()?;
     let commit = branch_commit(branch)?;
     let time = build_info::local_time(commit.time, &build_info::local_zone());
@@ -903,9 +907,10 @@ fn install_branch(installed: &Installed, branch: &str, terminal: bool) -> Result
     } else {
         format!("branch {branch}")
     };
+    // Only `main --yes` steps back to an older build without a person's answer.
     refuse_older(
         &new,
-        terminal,
+        terminal || (yes && branch == "main"),
         &format!(
             "The build of branch {branch} at {} ({time}), adlc-next {version},",
             &commit.sha[..8]

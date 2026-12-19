@@ -396,7 +396,12 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             ));
         }
         // Update replaces the binary; it needs no repository, run or eval settings.
-        return crate::update::main(&rest).map_err(usage);
+        let yes = rest.iter().filter(|arg| *arg == "--yes").count();
+        if yes > 1 {
+            return Err(usage("update takes --yes once."));
+        }
+        let rest: Vec<String> = rest.into_iter().filter(|arg| arg != "--yes").collect();
+        return crate::update::main(&rest, yes == 1).map_err(usage);
     }
     if matches!(verb.as_str(), "setup" | "disable" | "uninstall") {
         let usage_text = "Use adlc-next setup [claude-code] [opencode] [--project] [--detect], adlc-next disable [claude-code] [opencode] or adlc-next uninstall, without --session or --run. --project needs Claude Code, and --detect takes nothing else.";
