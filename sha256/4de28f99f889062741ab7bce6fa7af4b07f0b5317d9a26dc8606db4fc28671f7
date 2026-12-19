@@ -1,0 +1,1 @@
+{"schema":"adlc.unproven-tests/1","step":"static-checks","tree":"9f739737918714b99229c9d041d0c86bc4d523e3","files":["crates/adlc-core/tests/it/lifecycle.rs"],"commands":["cargo test --offline -p adlc-core --test it -- lifecycle::"]}
