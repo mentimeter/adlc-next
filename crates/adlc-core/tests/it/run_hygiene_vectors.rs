@@ -401,6 +401,15 @@ fn check_line_vectors_run_at_planning_stages() {
             spec = spec.replace(written, &format!("### Changes\n{changes}\n"));
         }
         fs::write(dir.join("spec.md"), spec).unwrap();
+        if let Some(signals) = case.value.get("signals").and_then(Value::as_array) {
+            let path = dir.join("ticket.json");
+            let mut ticket: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            ticket["signals"] = signals
+                .iter()
+                .map(|id| json!({"id": id, "from": "request", "reason": "Synthetic signal"}))
+                .collect();
+            fs::write(path, ticket.to_string()).unwrap();
+        }
         if let Some(ignore) = case.value.get("ignore").and_then(Value::as_str) {
             fs::write(repo.0.join(".gitignore"), ignore).unwrap();
             if let Some(path) = case.value.get("tracked").and_then(Value::as_str) {
@@ -415,6 +424,7 @@ fn check_line_vectors_run_at_planning_stages() {
             "missing" => format!("Done-when line {k} ("),
             "repeated" => format!("Check {k} runs the same command as Check "),
             "ignored" => format!("### Changes names `{}`, but git ignores", case.str("path")),
+            "evidence-only" => "Every check is a pull-request evidence check.".into(),
             _ => format!("### Changes names `{}`,", case.str("path")),
         };
         // The reason that the refusal names for a near-miss check line.
@@ -442,6 +452,9 @@ fn check_line_vectors_run_at_planning_stages() {
             let outcome = case.value.get("outcome").and_then(Value::as_u64);
             let passed = match (case.str("expect"), outcome, &result) {
                 ("accept", _, Ok(_)) => true,
+                ("evidence-only", _, Err(CheckError::Problems(problems))) => {
+                    problems.iter().any(|p| p.message.starts_with(&expected(0)))
+                }
                 ("ignored", _, Err(CheckError::Problems(problems))) => {
                     problems.iter().any(|p| p.message.starts_with(&expected(0)))
                 }

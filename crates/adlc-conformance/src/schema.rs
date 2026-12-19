@@ -405,9 +405,18 @@ pub const SPECS: &[Spec] = &[
             opt("ignore", Ty::Str),
             // A planned file that git tracks, so its ignore rule does not count.
             opt("tracked", Ty::NonEmptyStr),
+            // The ticket's signal ids. Without it, the ticket names `behavior-change`.
+            opt("signals", Ty::StrList),
             req(
                 "expect",
-                Ty::OneOf(&["accept", "missing", "repeated", "uncovered", "ignored"]),
+                Ty::OneOf(&[
+                    "accept",
+                    "missing",
+                    "repeated",
+                    "uncovered",
+                    "ignored",
+                    "evidence-only",
+                ]),
             ),
             // The outcome that has no usable check line, or the check that repeats a command.
             opt("outcome", Ty::Count),
@@ -420,6 +429,7 @@ pub const SPECS: &[Spec] = &[
                     "text-after-command",
                     "inner-backtick",
                     "no-backticks",
+                    "no-record",
                     "lowercase",
                     "no-colon",
                     "other-marker",
@@ -436,8 +446,8 @@ pub const SPECS: &[Spec] = &[
             match (expect, outcome, path) {
                 ("missing" | "repeated", Some(1 | 2), false)
                 | ("uncovered" | "ignored", None, true)
-                | ("accept", None, false) => Ok(()),
-                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered or ignored file names its path; an acceptance names neither".into()),
+                | ("accept" | "evidence-only", None, false) => Ok(()),
+                _ => Err("a missing or repeated check names outcome 1 or 2; an uncovered or ignored file names its path; an acceptance or an evidence-only refusal names neither".into()),
             }
         },
     },
@@ -2743,6 +2753,8 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req("schema", Ty::OneOf(&["adlc.approval/2", "adlc.approval/3"])),
             opt("tests", Ty::Obj),
+            // What the description records for each evidence check, for outcomes 1, 2 and on.
+            opt("evidence", Ty::StrList),
             req("expect", Ty::NonEmptyStr),
         ],
         check: |v| {

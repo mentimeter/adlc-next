@@ -28,3 +28,9 @@
 {"id":"check-lines.changed-code-is-not-a-file","section":"4","changes":"- Call `Rows::write()` from the `--export` flag in `self.rows`.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
 {"id":"check-lines.changed-file-ignored","section":"4","issue":1991,"ignore":"build/\n","changes":"- `build/rows.txt`: write the export. No check: a generated file.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"ignored","path":"build/rows.txt"}
 {"id":"check-lines.changed-file-ignored-but-tracked","section":"4","issue":1991,"ignore":"build/\n","tracked":"build/rows.txt","changes":"- `build/rows.txt`: write the export. No check: a generated file.","checks":"Check 1: `cargo test`\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"accept"}
+{"id":"check-lines.evidence","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 2: pull-request: Cold and warm build times, before and after","expect":"accept"}
+{"id":"check-lines.evidence-list-marker","section":"4","issue":2131,"checks":"- Check 1: `cargo test`\n- Check 2:   pull-request:   Cold and warm build times","expect":"accept"}
+{"id":"check-lines.evidence-no-record","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 2: pull-request:","expect":"missing","outcome":2,"near":"no-record"}
+{"id":"check-lines.evidence-and-command","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 1: pull-request: Cold build time\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
+{"id":"check-lines.evidence-only-behavior-change","section":"4","issue":2131,"checks":"Check 1: pull-request: Rows in the export\nCheck 2: pull-request: Empty export","expect":"evidence-only"}
+{"id":"check-lines.evidence-only-without-behavior-change","section":"4","issue":2131,"signals":[],"checks":"Check 1: pull-request: Rows in the export\nCheck 2: pull-request: Empty export","expect":"accept"}

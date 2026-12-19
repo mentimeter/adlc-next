@@ -139,6 +139,7 @@ fn hash_is_pinned() {
         retroactive: None,
         tests: None,
         retractions: Vec::new(),
+        evidence: Vec::new(),
     };
     assert_eq!(
         value.hash_v2(),
@@ -246,6 +247,37 @@ fn approval_freezes_the_appendix_checks() {
         problems[0].next,
         "Restore Check 2: `EMPTY_INPUT=1 cargo test` under ### Checks in the Appendix, then call done."
     );
+
+    // A swap to an evidence check changes both digests: the approval shows the evidence.
+    let swapped = spec::parse(&SPEC.replace(
+        "Check 2: `EMPTY_INPUT=1 cargo test`",
+        "Check 2: pull-request: Rows of an empty export",
+    ))
+    .unwrap();
+    assert_ne!(
+        approval::checks_hash(&swapped),
+        approval::checks_hash(&approved)
+    );
+    assert_ne!(
+        approval::covered(&swapped, &[]).hash(),
+        approval::covered(&approved, &[]).hash()
+    );
+    let reworded = spec::parse(&SPEC.replace(
+        "Check 2: `EMPTY_INPUT=1 cargo test`",
+        "Check 2: pull-request: Rows of an export with no input",
+    ))
+    .unwrap();
+    assert_ne!(
+        approval::checks_hash(&swapped),
+        approval::checks_hash(&reworded)
+    );
+    assert_ne!(
+        approval::covered(&swapped, &[]).hash(),
+        approval::covered(&reworded, &[]).hash()
+    );
+    assert!(approval::covered(&swapped, &[]).text().contains(
+        "## Checked in the pull request, not by a command\n- Done when 2: Rows of an empty export"
+    ),);
 
     let removed = spec::parse(&SPEC.replace("Check 2: `EMPTY_INPUT=1 cargo test`\n", "")).unwrap();
     let problems = approval::changed_checks(&approved, &removed);
@@ -383,6 +415,13 @@ fn approval_digest_vectors_contract() {
             retroactive: None,
             tests: base.tests,
             retractions: Vec::new(),
+            evidence: case["evidence"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(|(n, record)| (n + 1, record.as_str().unwrap().to_owned()))
+                .collect(),
         };
         let digest = match case["schema"].as_str().unwrap() {
             approval::SCHEMA => value.hash(),
@@ -392,7 +431,7 @@ fn approval_digest_vectors_contract() {
         assert_eq!(digest, case["expect"].as_str().unwrap(), "{}", case["id"]);
         seen += 1;
     }
-    assert_eq!(seen, 5);
+    assert_eq!(seen, 7);
 }
 
 /// Each case in the approval evidence vectors: an evidence shape, old or new,
@@ -416,6 +455,7 @@ fn approval_evidence_vectors_contract() {
             skip_reason: None,
         }),
         retractions: Vec::new(),
+        evidence: Vec::new(),
     };
     assert_ne!(covered.hash(), covered.hash_v2());
     let mut seen = 0;

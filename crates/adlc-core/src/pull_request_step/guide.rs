@@ -38,6 +38,9 @@ pub(crate) struct Facts {
     pub screenshot: Option<super::screenshots::Screenshot>,
     /// The stable id of each review finding that the run does not fix.
     pub finding_ids: Vec<String>,
+    /// What the description records for each evidence check of the certified spec, in
+    /// outcome order (contract §4, "Evidence checks").
+    pub evidence: Vec<String>,
     pub notices: Vec<String>,
 }
 
@@ -81,6 +84,12 @@ impl Facts {
             let spec = spec_path(&crate::state::folder_in_dir(dir, run));
             if super::commit_has(top, certified, &spec) {
                 facts.spec_url = super::blob_url(top, certified, &spec);
+                match evidence_at(top, certified, &spec) {
+                    Some(evidence) => facts.evidence = evidence,
+                    None => facts.notices.push(format!(
+                        "The core could not read `{spec}` at the certified commit, so it checks no evidence outcome."
+                    )),
+                }
                 facts.spec = Some(spec);
             }
         }
@@ -98,8 +107,30 @@ impl Facts {
             spec: self.spec.clone(),
             spec_url: self.spec_url.clone(),
             finding_ids: self.finding_ids.clone(),
+            evidence: self.evidence.clone(),
         }
     }
+}
+
+/// What the description records for each evidence check of the spec at `path` in `commit`,
+/// in outcome order. `None` when git cannot read it or the spec does not parse.
+fn evidence_at(top: &Path, commit: &str, path: &str) -> Option<Vec<String>> {
+    let mut command = adlc_evidence::git_read_command(top).ok()?;
+    command.args(["cat-file", "blob", &format!("{commit}:{path}")]);
+    let output = adlc_evidence::git_output(&mut command, &[]).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let spec = adlc_ticket::spec::parse(&String::from_utf8(output.stdout).ok()?).ok()?;
+    Some(evidence_records(&spec))
+}
+
+/// What the description records for each evidence check of `spec`, in outcome order.
+pub(crate) fn evidence_records(spec: &adlc_ticket::spec::Spec) -> Vec<String> {
+    adlc_ticket::approval::evidence_of(spec)
+        .into_iter()
+        .map(|(_, record)| record)
+        .collect()
 }
 
 /// The run's saved state, or null when it cannot be read.
@@ -315,6 +346,9 @@ pub(crate) fn write(
     }
     if let Some(fact) = facts.screenshot.as_ref().and_then(|s| s.fact()) {
         out.push_str(&fact);
+    }
+    if let Some(sentence) = body::evidence_sentence(&facts.evidence) {
+        out.push_str(&format!("- Evidence:{sentence}\n"));
     }
     out.push_str("\n## Caveats this run recorded\n\n");
     if caveats.is_empty() {
@@ -630,6 +664,7 @@ mod tests {
             screenshot: Some(super::super::screenshots::Screenshot::Comment(
                 "[take shots]".into(),
             )),
+            evidence: vec!["Cold and warm build times".into()],
             ..Facts::default()
         };
         let path = write(&dir, &facts, &caveats, "Lead with the user").unwrap();
@@ -642,6 +677,8 @@ mod tests {
             "````markdown\n## Why\n\n```md\nfenced\n```\n````\n",
             "\n> Lead with the user\n",
             "the core comments `[take shots]` on the pull request",
+            "- Evidence: The approved spec checks these outcomes in the pull request",
+            "1. \"Cold and warm build times\".",
         ] {
             assert!(guide.contains(wanted), "{wanted}: {guide}");
         }
@@ -649,5 +686,30 @@ mod tests {
             facts.rules().template.map(|(_, headings)| headings),
             Some(vec!["Why".to_owned()])
         );
+        assert_eq!(facts.rules().evidence, facts.evidence);
+
+        // The evidence checks come from the spec at the certified commit, in outcome order.
+        let spec = spec_path("T-1");
+        std::fs::create_dir_all(repo.join(".adlc/changes/T-1")).unwrap();
+        std::fs::write(
+            repo.join(&spec),
+            "# Faster builds\n\n## Intent\nBuild faster.\n\n## Done when\nBuilds pass.\nTimes are known.\nSizes are known.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 3: pull-request: Binary sizes\nCheck 1: `cargo build`\nCheck 2: pull-request: Cold and warm build times\n",
+        )
+        .unwrap();
+        crate::testutil::git(&repo, &["add", "--", &spec]).unwrap();
+        crate::testutil::git(
+            &repo,
+            &["commit", "--quiet", "--no-gpg-sign", "-m", "Synthetic spec"],
+        )
+        .unwrap();
+        let head = crate::testutil::git(&repo, &["rev-parse", "HEAD"]).unwrap();
+        assert_eq!(
+            evidence_at(&repo, head.trim(), &spec),
+            Some(vec![
+                "Cold and warm build times".to_owned(),
+                "Binary sizes".to_owned()
+            ])
+        );
+        assert_eq!(evidence_at(&repo, head.trim(), "missing/spec.md"), None);
     }
 }

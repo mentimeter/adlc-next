@@ -200,6 +200,7 @@ fn draft(
             if errors.is_empty() {
                 problems.extend(spec.check(lookup));
                 problems.extend(spec.check_retroactive(retroactive));
+                problems.extend(spec.check_evidence_only(behavior_change(ticket.as_ref())));
                 problems.extend(spec.check_absence_only());
                 problems.extend(spec.check_repeated());
                 problems.extend(spec.check_changed_files());
@@ -234,6 +235,18 @@ fn draft(
             retroactive,
         })),
     }
+}
+
+/// Whether the ticket names the `behavior-change` signal. A ticket that cannot be read
+/// counts as one, so the stricter rule applies.
+fn behavior_change(ticket: Option<&Value>) -> bool {
+    ticket.is_none_or(|ticket| {
+        ticket["signals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|signal| signal["id"] == "behavior-change")
+    })
 }
 
 /// Refuses a file under `### Changes` that git ignores and does not track (contract §4,

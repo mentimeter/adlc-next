@@ -592,6 +592,7 @@ if [ -f "shots/retake-$ADLC_VISUAL_RETAKE/noise.png" ]; then cp "shots/retake-$A
             &run_dir(&repo, &run),
             "Open the pull request.".into(),
             false,
+            &[],
         );
         assert!(instruction.contains("Visual changes"), "{instruction}");
         assert!(!sentence.contains("footer"), "{sentence}");

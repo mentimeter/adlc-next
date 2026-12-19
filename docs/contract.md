@@ -292,7 +292,7 @@ A spec is Markdown prose with no ids in it. A `---` line splits it into two part
 | `### Changes` | Optional. The files touched and the mechanism | No |
 | `### Implementation choices` | Optional. One line per choice that only the code shows | No |
 | `### Test plan` | Optional. The tests to write, with each new test file as ``Test: `<path>` `` (see New test files). The CI step that installs each outside tool. A skip when the tool is missing outside CI, and a failure when it is missing in CI. The edge values that filters must reject | No |
-| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line | No |
+| `### Checks` | Last. One ``Check N: `<command>` `` or ``- Check N: `<command>` `` line for each done-when line. An evidence check, `Check N: pull-request: <record>`, can take the place of the command (see [Evidence checks](#evidence-checks)) | No |
 
 #### Checks that repeat the test command
 
@@ -466,6 +466,7 @@ number, after an optional list marker. The refusal gives one reason for each suc
 | No command in backticks after the `:` | the command is not in one pair of backticks |
 | A backtick inside the command | the command holds a backtick |
 | Text after the closing backtick | text follows the closing backtick |
+| `pull-request:` with no text after it | `pull-request:` names nothing for the description to record |
 
 The core gives the first reason of the table that applies. [`NearMissKind`](../crates/adlc-ticket/src/spec.rs) holds the
 reasons.
@@ -473,6 +474,25 @@ reasons.
 Check lines may come in any order, and prose may sit between them. An outcome whose check line is missing or
 repeated is refused, as [The shape of a spec](#the-shape-of-a-spec) says.
 [`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) holds the cases.
+
+#### Evidence checks
+
+Some outcomes are a measurement or a report, such as build times before and after the change. No command proves
+them. An evidence check ties such an outcome to the pull request description instead.
+
+- The form is `Check N: pull-request: <record>`, with an optional `- ` before it. `<record>` says what the
+  description records. It is not in backticks.
+- An evidence check counts as the one check of outcome N. An outcome with a command check and an evidence check has
+  two checks, and is refused.
+- `plan`, `questions` and `plan-approval` refuse a spec whose checks are all evidence checks when the ticket names
+  the `behavior-change` signal. A change of behavior needs at least one check that runs a command.
+- No step runs an evidence check. `build`, mutation and the related preflight read only the command checks.
+- The approval covers each evidence check (see [What the approval covers](#what-the-approval-covers)).
+- The `pull-request` step checks that the description records each one (§6, "`pull-request`: the description
+  check").
+
+[`EvidenceCheck`](../crates/adlc-ticket/src/spec.rs) holds an evidence check. The `check-lines.evidence` vectors in
+[`check-lines.jsonl`](../conformance/vectors/planning/check-lines.jsonl) hold the cases.
 
 #### Readability of the approved text
 
@@ -607,18 +627,25 @@ An approval covers:
 - the text of every section above the line, including `Known gaps` for a retroactive run;
 - the answers in the ticket's `decisions`;
 - the ticket's `tests.required` and `tests.skipReason`;
-- the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal").
+- the ticket's `retractions`, each id with its reason (§5, "Retracting a judgment signal");
+- each evidence check of the Appendix, with its outcome number and its record (see
+  [Evidence checks](#evidence-checks)).
 
 Only a non-empty `retractions` list adds its part to the digest. Other approval digests stay unchanged. A change to a
 retraction after approval voids the approval.
 
+Only a spec with evidence checks adds their part to the digest. The approval request lists them under
+`Checked in the pull request, not by a command`, as `- Done when N: <record>`. A change to an evidence check after
+approval voids the approval.
+
 Rules for the approval:
 
-- An edit in the Appendix or the title does not void the approval. An edit to a covered section voids it.
+- An edit in the Appendix or the title does not void the approval. An edit to a covered section or to an evidence
+  check voids it.
 - After such an edit, the next approval request shows only what changed.
 - The request ends with `Not shown here: Appendix, Tests.`
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
-- The approval digest does not cover the checks. The approval records them instead
+- The approval digest does not cover the command checks. The approval records them instead
   ([Appendix checks at build](#appendix-checks-at-build)).
 
 For a retroactive run, the approval also covers:
@@ -696,6 +723,8 @@ How the tool treats an approval with a schema 2 digest:
   that names a missing commit or a commit without the run's `spec.md`, and approval state that the core cannot read.
 - Each approval statement also binds the approved checks as `approved-checks` evidence (§9.3). The pull request gate
   compares it with the checks in the head `spec.md` and notes a difference in its status comment (§10).
+- The `approved-checks` digest covers each command check, by number and command. A spec with evidence checks adds
+  each one, by number and record. So a later swap between a command check and an evidence check changes it.
 
 A check **runs a file** when its program word is a path, such as `./scripts/check.sh`. It also runs the script operand
 of a known interpreter, such as `sh scripts/check.sh`, and a file that an interpreter option loads. The scan is in
@@ -2251,6 +2280,10 @@ The check of a step is the core's own run. It is not a command that the agent ru
 
 Naming an issue does not add steps by itself. The planner reads `issue.md` from the run folder as quoted data, not as
 instructions. The core skips the request-text judgment for `unclear-request` only after a successful issue read.
+
+The planner brief tells the planner where each `## Done when` item of the issue goes. It goes to a spec Done-when
+outcome, with a command check or an evidence check (§4, "Evidence checks"), or to `## Out of scope` with a reason. It
+never goes to `## Behavior choices`.
 
 The start judge reads the issue text too (§7.2, "The start context"):
 
@@ -6161,7 +6194,8 @@ reply names each process that listens on a TCP port and whose working directory 
 is true. Eval runs use the `pullRequest` policy instead (§7.5). The core silently omits an unavailable tail step.
 
 The agent reads the guide file, writes the title and the description, checks the description with `done`, and opens
-the pull request with the body file. The step writes no file in the worktree. The step's read-only check requires an
+the pull request with the body file. When the spec has evidence checks, the instruction names the record of each one,
+and asks for a heading with its words and the result under it. The step writes no file in the worktree. The step's read-only check requires an
 open pull request that meets all of these. A draft counts.
 
 - Its head repository matches the selected repository, ignoring case.
@@ -6247,8 +6281,8 @@ The guide holds these parts, in this order:
 1. The body guide that ships with the core, [guide.md](../crates/adlc-core/src/pull_request_step/guide.md): the shape,
    the title, plain words, artifacts, what leaves the body and the rules of the check.
 2. The facts to cite: the body file, the certified commit, the spec's blob URL at that commit, the repository's
-   `pullRequest.titlePattern`, and the comment that starts the repository's screenshot tool, when the run posts one
-   (see "`pull-request`: screenshots").
+   `pullRequest.titlePattern`, the comment that starts the repository's screenshot tool, when the run posts one
+   (see "`pull-request`: screenshots"), and the record of each evidence check of the spec at that commit.
 3. The caveats that the run recorded, one plain line each. The guide asks for each one under Unknowns or Evidence,
    outside a folded block.
 4. The repository's pull request template.
@@ -6324,6 +6358,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `unclosed-details` | A `<details>` block never closes. |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
+| `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading with the words of its record has text under it. Headings match as above. Text in a folded block under the heading counts; a comment does not. The refusal names each missing record. |
 | `review-findings` | The run has a review finding that it did not fix, and no visible line or entry in a core follow-up section names its id as a whole word. A run with no such finding needs no group. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 

@@ -142,7 +142,24 @@ pub(crate) fn description_question(
     })
 }
 
-pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+/// What the description records for each evidence check of the run's spec in the working
+/// tree, in outcome order. Empty when the spec cannot be read.
+pub(crate) fn evidence_records(top: &Path, folder: &str) -> Vec<String> {
+    std::fs::read_to_string(top.join(guide::spec_path(folder)))
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
+        .map(|spec| guide::evidence_records(&spec))
+        .unwrap_or_default()
+}
+
+/// The `pull-request` instruction. `evidence` names what the description records for each
+/// evidence check of the spec (contract §4, "Evidence checks").
+pub(crate) fn instruction(
+    dir: &Path,
+    fallback: String,
+    draft: bool,
+    evidence: &[String],
+) -> String {
     if let Some(state) = std::fs::read(dir.join("state.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
@@ -158,6 +175,9 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
         }
     }
     let mut text = brief(dir, fallback, draft);
+    if let Some(sentence) = body::evidence_sentence(evidence) {
+        text.push_str(&sentence);
+    }
     if let Some(sentence) = follow_ups::instruction(dir) {
         text.push_str(&sentence);
     }
@@ -1675,7 +1695,7 @@ mod tests {
     #[test]
     fn instruction_names_the_unfixed_review_findings_that_the_core_adds() {
         let dir = crate::testutil::temp_dir("pull-request-findings");
-        assert_eq!(instruction(&dir, "Open it.".into(), false), "Open it.");
+        assert_eq!(instruction(&dir, "Open it.".into(), false, &[]), "Open it.");
         crate::review_findings::tests::write_state(
             &dir,
             "review",
@@ -1691,7 +1711,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false),
+            instruction(&dir, "Open it.".into(), false, &[]),
             "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
     }
@@ -1706,7 +1726,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false),
+            instruction(&dir, "Open it.".into(), false, &[]),
             "Open it. In the description, add a section that lists each of these surviving mutants, which the run explained and did not kill with a test: 1. `src/a.rs:4` (`<` to `<=`): The bound is never equal."
         );
     }
@@ -1849,7 +1869,7 @@ mod tests {
             assert_eq!(got, expected, "{name}: {outcome:?}");
             // The instruction reads the personal settings file, which tests leave unset.
             if setting.is_none() {
-                let text = instruction(&pull.dir, "Write the description.".into(), false);
+                let text = instruction(&pull.dir, "Write the description.".into(), false, &[]);
                 assert_eq!(
                     text == KEPT_DESCRIPTION,
                     expected == "pass",

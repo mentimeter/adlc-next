@@ -222,6 +222,13 @@ pub fn prompt_body(covered: &Covered) -> String {
     if let Some(tests) = &covered.tests {
         blocks.push(format!("#### Tests\n{}", listed(&tests.text(), false)));
     }
+    if !covered.evidence.is_empty() {
+        blocks.push(format!(
+            "#### {}\n{}",
+            approval::EVIDENCE,
+            covered.evidence_text()
+        ));
+    }
     if !covered.retractions.is_empty() {
         blocks.push(format!(
             "#### {}\n{}",

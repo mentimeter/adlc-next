@@ -184,6 +184,7 @@ impl Engine {
                 &state_dir,
                 instruction,
                 settings.pull_request_draft,
+                &crate::pull_request_step::evidence_records(&repo.top, st.folder()),
             );
             if crate::reopen::round_tail(&state_dir, st.open) {
                 instruction = format!("{} {instruction}", crate::reopen::PULL_REQUEST_NOTE);

@@ -76,6 +76,26 @@ pub struct Check {
     pub line: usize,
     pub command: String,
 }
+
+/// What one check line holds.
+enum CheckBody {
+    Command(String),
+    Evidence(String),
+}
+
+/// The word after `Check N:` that marks an evidence check (contract §4, "Evidence checks").
+pub const EVIDENCE_MARK: &str = "pull-request:";
+
+/// A `Check N: pull-request: <record>` line under `### Checks`. It names what the pull
+/// request description records for outcome N. No command runs it: the `pull-request` step
+/// checks the description instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceCheck {
+    pub number: usize,
+    pub line: usize,
+    /// What the description records, as the planner wrote it.
+    pub record: String,
+}
 /// A line under `### Checks` that starts like a check line but is prose (contract §4,
 /// "Check lines").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,16 +111,18 @@ pub enum NearMissKind {
     TextAfterCommand,
     InnerBacktick,
     NoBackticks,
+    NoRecord,
     Lowercase,
     NoColon,
     OtherMarker,
 }
 
 impl NearMissKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::TextAfterCommand,
         Self::InnerBacktick,
         Self::NoBackticks,
+        Self::NoRecord,
         Self::Lowercase,
         Self::NoColon,
         Self::OtherMarker,
@@ -112,6 +134,7 @@ impl NearMissKind {
             Self::TextAfterCommand => "text-after-command",
             Self::InnerBacktick => "inner-backtick",
             Self::NoBackticks => "no-backticks",
+            Self::NoRecord => "no-record",
             Self::Lowercase => "lowercase",
             Self::NoColon => "no-colon",
             Self::OtherMarker => "other-marker",
@@ -123,6 +146,7 @@ impl NearMissKind {
             Self::TextAfterCommand => "text follows the closing backtick",
             Self::InnerBacktick => "the command holds a backtick",
             Self::NoBackticks => "the command is not in one pair of backticks",
+            Self::NoRecord => "`pull-request:` names nothing for the description to record",
             Self::Lowercase => "`Check` needs a capital C",
             Self::NoColon => "a `:` must follow the number",
             Self::OtherMarker => "the only list marker allowed is `- `",
@@ -908,8 +932,39 @@ impl Spec {
             })
             .collect()
     }
-    /// The `Check N:` lines under `### Checks`. Check lines elsewhere are prose.
+    /// The `Check N:` lines under `### Checks` that run a command. Check lines elsewhere
+    /// are prose. Evidence checks are not here: see [`Spec::evidence_checks`].
     pub fn checks(&self) -> Vec<Check> {
+        self.check_lines()
+            .into_iter()
+            .filter_map(|(line, number, body)| match body {
+                CheckBody::Command(command) => Some(Check {
+                    number,
+                    line,
+                    command,
+                }),
+                CheckBody::Evidence(_) => None,
+            })
+            .collect()
+    }
+    /// The `Check N: pull-request: <record>` lines under `### Checks` (contract §4,
+    /// "Evidence checks"). No command runs them.
+    pub fn evidence_checks(&self) -> Vec<EvidenceCheck> {
+        self.check_lines()
+            .into_iter()
+            .filter_map(|(line, number, body)| match body {
+                CheckBody::Evidence(record) => Some(EvidenceCheck {
+                    number,
+                    line,
+                    record,
+                }),
+                CheckBody::Command(_) => None,
+            })
+            .collect()
+    }
+    /// Each check line under `### Checks`, outside a fence: its spec line, its number and
+    /// its body.
+    fn check_lines(&self) -> Vec<(usize, usize, CheckBody)> {
         let mut fence: Option<(char, usize)> = None;
         self.checks
             .lines()
@@ -922,21 +977,27 @@ impl Spec {
                     return None;
                 }
                 let line = line.strip_prefix("- ").unwrap_or(line);
-                let (number, command) = line.strip_prefix("Check ")?.split_once(':')?;
+                let (number, rest) = line.strip_prefix("Check ")?.split_once(':')?;
                 // The number is digits only: `parse` alone also reads `+1`.
                 if !number.bytes().all(|b| b.is_ascii_digit()) {
                     return None;
                 }
                 let number = number.parse().ok()?;
-                let command = command.trim().strip_prefix('`')?.strip_suffix('`')?;
-                if command.contains('`') {
-                    return None;
-                }
-                Some(Check {
-                    number,
-                    line: self.checks_start + offset,
-                    command: command.into(),
-                })
+                let rest = rest.trim();
+                let body = match rest.strip_prefix(EVIDENCE_MARK) {
+                    Some(record) if !record.trim().is_empty() => {
+                        CheckBody::Evidence(record.trim().into())
+                    }
+                    Some(_) => return None,
+                    None => {
+                        let command = rest.strip_prefix('`')?.strip_suffix('`')?;
+                        if command.contains('`') {
+                            return None;
+                        }
+                        CheckBody::Command(command.into())
+                    }
+                };
+                Some((self.checks_start + offset, number, body))
             })
             .collect()
     }
@@ -964,6 +1025,7 @@ impl Spec {
     }
     pub fn check(&self, lookup: &program::Lookup) -> Vec<Problem> {
         let checks = self.checks();
+        let evidence = self.evidence_checks();
         let near_misses = self.near_misses();
         let mut problems = Vec::new();
         let outcomes = self.done_when();
@@ -976,16 +1038,17 @@ impl Spec {
             ));
         }
         for outcome in outcomes {
-            let matches: Vec<_> = checks
-                .iter()
-                .filter(|c| c.number == outcome.number)
-                .collect();
-            if matches.len() != 1 {
+            let matches = checks.iter().filter(|c| c.number == outcome.number).count()
+                + evidence
+                    .iter()
+                    .filter(|c| c.number == outcome.number)
+                    .count();
+            if matches != 1 {
                 let mut message = format!(
-                    "Done-when line {} (`{}`) needs exactly one check. Under ### Checks, use Check {}: `<command>`.",
-                    outcome.number, outcome.text, outcome.number
+                    "Done-when line {} (`{}`) needs exactly one check. Under ### Checks, use Check {}: `<command>`, or Check {}: {EVIDENCE_MARK} <what the description records> for a measurement or a report.",
+                    outcome.number, outcome.text, outcome.number, outcome.number
                 );
-                if matches.is_empty() {
+                if matches == 0 {
                     for miss in near_misses.iter().filter(|m| m.number == outcome.number) {
                         message.push_str(&format!(
                             " Line {} under ### Checks is not a check line: {}.",
@@ -998,7 +1061,7 @@ impl Spec {
                     Some(outcome.line),
                     message,
                     format!(
-                        "Add or keep exactly one Check {}: `<command>` under ### Checks in the Appendix, then call done.",
+                        "Add or keep exactly one Check {0}: `<command>` or Check {0}: {EVIDENCE_MARK} <record> under ### Checks in the Appendix, then call done.",
                         outcome.number
                     ),
                 ));
@@ -1034,6 +1097,20 @@ impl Spec {
             problems.push(problem(Some(check.line), message, next));
         }
         problems
+    }
+
+    /// Refuses a behavior change whose every check is an evidence check (contract §4,
+    /// "Evidence checks"). A change of behavior needs at least one check that runs it.
+    pub(crate) fn check_evidence_only(&self, behavior_change: bool) -> Vec<Problem> {
+        let evidence = self.evidence_checks();
+        if !behavior_change || evidence.is_empty() || !self.checks().is_empty() {
+            return Vec::new();
+        }
+        vec![problem(
+            Some(evidence[0].line),
+            "Every check is a pull-request evidence check. A change of behavior needs at least one check that runs a command.".into(),
+            "Give the outcome that the change makes visible a Check N: `<command>` that runs it, then call done.".into(),
+        )]
     }
 
     pub(crate) fn check_absence_only(&self) -> Vec<Problem> {
@@ -1146,7 +1223,11 @@ fn near_miss(line: &str) -> Option<(usize, NearMissKind)> {
         Some(command) => {
             let command = command.trim();
             match command.strip_prefix('`') {
-                None => Some(NearMissKind::NoBackticks),
+                None => match command.strip_prefix(EVIDENCE_MARK) {
+                    Some(record) if record.trim().is_empty() => Some(NearMissKind::NoRecord),
+                    Some(_) => None,
+                    None => Some(NearMissKind::NoBackticks),
+                },
                 Some(inner) => match inner.strip_suffix('`') {
                     Some(inner) if inner.contains('`') => Some(NearMissKind::InnerBacktick),
                     Some(_) => None,

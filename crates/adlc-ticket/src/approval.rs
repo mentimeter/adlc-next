@@ -29,6 +29,9 @@ pub struct Covered {
     /// The planner's retractions of judgment signals, as (signal id, reason) pairs. Only a
     /// non-empty list enters the digest, so other approval digests stay unchanged.
     pub retractions: Vec<(String, String)>,
+    /// The spec's evidence checks, as (outcome number, what the description records). Only a
+    /// non-empty list enters the digest, so other approval digests stay unchanged.
+    pub evidence: Vec<(usize, String)>,
 }
 
 /// The ticket's `tests.required` and `tests.skipReason`, as the owner approves them.
@@ -62,6 +65,9 @@ impl Tests {
 
 /// The heading of the retractions in an approval request.
 pub const RETRACTED: &str = "Retracted signals";
+
+/// The heading of the evidence checks in an approval request.
+pub const EVIDENCE: &str = "Checked in the pull request, not by a command";
 
 /// The approval schema that `Covered::hash` writes. Version 3 adds the
 /// ticket's `tests` field to the digest.
@@ -329,7 +335,30 @@ pub fn checks_hash(spec: &Spec) -> String {
             hash.update(text.as_bytes());
         }
     }
+    // Only a spec with evidence checks adds this part, so other digests stay unchanged.
+    let evidence = evidence_of(spec);
+    if !evidence.is_empty() {
+        hash.update(b"evidence:");
+        hash.update(format!("{}:", evidence.len()).as_bytes());
+        for (number, record) in &evidence {
+            for text in [number.to_string().as_str(), record.as_str()] {
+                hash.update(format!("{}:", text.len()).as_bytes());
+                hash.update(text.as_bytes());
+            }
+        }
+    }
     format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
+}
+
+/// The evidence checks of `spec`, as (outcome number, record), in number order.
+pub fn evidence_of(spec: &Spec) -> Vec<(usize, String)> {
+    let mut evidence: Vec<_> = spec
+        .evidence_checks()
+        .into_iter()
+        .map(|check| (check.number, check.record))
+        .collect();
+    evidence.sort();
+    evidence
 }
 
 /// Each Appendix check in `current` that differs from the checks in the
@@ -414,6 +443,7 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
         retroactive: None,
         tests: None,
         retractions: Vec::new(),
+        evidence: evidence_of(spec),
     }
     .normalized()
 }
@@ -473,7 +503,25 @@ impl Covered {
                 retractions.sort();
                 retractions
             },
+            evidence: {
+                let mut evidence: Vec<_> = self
+                    .evidence
+                    .iter()
+                    .map(|(number, record)| (*number, canonical(record)))
+                    .collect();
+                evidence.sort();
+                evidence
+            },
         }
+    }
+    /// The evidence checks as the owner reads them, one per line.
+    pub fn evidence_text(&self) -> String {
+        self.normalized()
+            .evidence
+            .iter()
+            .map(|(number, record)| format!("- Done when {number}: {record}"))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
     /// The retractions as the owner reads them, one per line.
     pub fn retractions_text(&self) -> String {
@@ -542,6 +590,9 @@ impl Covered {
         if let Some(tests) = &now.tests {
             text.push_str(&format!("## Tests\n{}\n\n", tests.text()));
         }
+        if !now.evidence.is_empty() {
+            text.push_str(&format!("## {EVIDENCE}\n{}\n\n", now.evidence_text()));
+        }
         if !now.retractions.is_empty() {
             text.push_str(&format!("## {RETRACTED}\n{}\n\n", now.retractions_text()));
         }
@@ -575,6 +626,9 @@ impl Covered {
                 .map(|(_, answer)| format!("- {answer}"))
                 .collect();
             blocks.push(format!("## Decisions\n{}", answers.join("\n")));
+        }
+        if !now.evidence.is_empty() {
+            blocks.push(format!("## {EVIDENCE}\n{}", now.evidence_text()));
         }
         if !now.retractions.is_empty() {
             blocks.push(format!("## {RETRACTED}\n{}", now.retractions_text()));
@@ -667,6 +721,15 @@ impl Covered {
                 field(reason);
             }
         }
+        // Only a spec with evidence checks adds this part (contract §4, "Evidence checks").
+        if schema != SCHEMA_V2 && !normalized.evidence.is_empty() {
+            field("evidence");
+            field(&normalized.evidence.len().to_string());
+            for (number, record) in &normalized.evidence {
+                field(&number.to_string());
+                field(record);
+            }
+        }
         format!("sha256:{}", adlc_evidence::lower_hex(&hash.finalize()))
     }
     fn json(&self) -> Value {
@@ -688,6 +751,9 @@ impl Covered {
         }
         if !self.retractions.is_empty() {
             value["retractions"] = json!(self.retractions);
+        }
+        if !self.evidence.is_empty() {
+            value["evidence"] = json!(self.evidence);
         }
         value
     }
@@ -754,6 +820,27 @@ impl Covered {
                             .ok_or_else(invalid)?;
                         Ok((
                             pair[0].as_str().ok_or_else(invalid)?.into(),
+                            pair[1].as_str().ok_or_else(invalid)?.into(),
+                        ))
+                    })
+                    .collect::<io::Result<_>>()?,
+            },
+            evidence: match value.get("evidence") {
+                None => Vec::new(),
+                Some(list) => list
+                    .as_array()
+                    .ok_or_else(invalid)?
+                    .iter()
+                    .map(|entry| {
+                        let pair = entry
+                            .as_array()
+                            .filter(|p| p.len() == 2)
+                            .ok_or_else(invalid)?;
+                        Ok((
+                            pair[0]
+                                .as_u64()
+                                .and_then(|n| usize::try_from(n).ok())
+                                .ok_or_else(invalid)?,
                             pair[1].as_str().ok_or_else(invalid)?.into(),
                         ))
                     })
