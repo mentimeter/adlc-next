@@ -265,6 +265,41 @@ pub(crate) fn pending(repo: &Repo, session: &str) -> bool {
     }
 }
 
+/// Whether `session` or one of its recorded ancestors has a readable confirmation that has not
+/// expired and that no newer request replaced. The owner then has a decision open, so a turn
+/// end of the agent gets no reminder (contract §8, "Turn ended and nudges"). A damaged record
+/// does not count: it can never be confirmed.
+pub(crate) fn open_in_tree(repo: &Repo, session: &str) -> bool {
+    let Ok(dir) = folder(repo) else {
+        return false;
+    };
+    let now = crate::engine::now_millis();
+    let open = |session: &str| {
+        let Ok(Some(bytes)) = read_regular(&dir.join(name(session))) else {
+            return false;
+        };
+        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+            return false;
+        };
+        let Some((_, generation, time)) = pending_fields(&record) else {
+            return false;
+        };
+        !expired(time, now)
+            && !matches!(read_generation(&dir, session), Ok(Some(current)) if current > generation)
+    };
+    let mut current = Some(session.to_owned());
+    for _ in 0..=32 {
+        let Some(session) = current else {
+            return false;
+        };
+        if open(&session) {
+            return true;
+        }
+        current = state::parent_of(&repo.common_dir, &session);
+    }
+    false
+}
+
 fn read_regular(path: &Path) -> Result<Option<Vec<u8>>, Refusal> {
     let Some(before) = regular_file(path)? else {
         return Ok(None);
@@ -732,6 +767,21 @@ fn checked_run_id<'a>(
 }
 
 /// Save one current confirmation for this session. Nothing is acted on here.
+/// The line of a stop confirmation that names the `done` check that the stop ends.
+fn running_check_line(dir: &Path) -> Option<String> {
+    if !crate::done_running::lock_busy(dir) || !crate::done_running::has_active_marker(dir) {
+        return None;
+    }
+    let marker = crate::done_running::marker(dir)?;
+    let step = marker["step"].as_str().filter(|step| !step.is_empty())?;
+    let minutes = marker["startedAt"].as_u64().map_or(0, |since| {
+        crate::engine::now_millis().saturating_sub(since) / 60_000
+    });
+    Some(format!(
+        "This ends the running check `{step}`, running for {minutes} min."
+    ))
+}
+
 pub(crate) fn request(
     repo: &Repo,
     obj: &serde_json::Map<String, Value>,
@@ -956,13 +1006,18 @@ pub(crate) fn request(
             }
             let dir = state::run_dir(&repo.common_dir, &st.run);
             let step = state::step_id(&dir, st.open).unwrap_or_else(|| "unknown".into());
-            let detail = format!(
+            let mut detail = format!(
                 "Run: {}\nStep: {}\nStopping clears pending questions. It keeps commits and the run folder, and certifies nothing.\nBranch: {}\nRequest: {}\nReason: {shown_reason}",
                 st.run,
                 step,
                 one_line(st.branch.as_deref().unwrap_or("detached")),
                 one_line(&st.request),
             );
+            // A confirmed stop ends a running check (contract §7.1, "Stop a run").
+            if let Some(check) = running_check_line(&dir) {
+                detail.push('\n');
+                detail.push_str(&check);
+            }
             run = Some(st.run.clone());
             snapshot = Some(state_digest(&st));
             (detail, STOP, KEEP)
@@ -1955,6 +2010,15 @@ fn consume(repo: &Repo, answerer: &str, answer: Answer<'_>) -> Result<Value, Ref
         if !crate::forward::matches(pending["forwardHash"].as_str(), request) {
             return Ok(json!({"ok":true,"text":crate::forward::REFUSAL}));
         }
+    }
+    // Only a stop ends a running `done`. Every other confirmed action would wait behind it, so
+    // it refuses at once and keeps the confirmation for a later answer.
+    if pending["kind"] != "stop"
+        && let Ok(Some(run)) = pending_run(&pending)
+        && let Some(refusal) =
+            crate::done_running::busy_refusal(&state::run_dir(&repo.common_dir, run))
+    {
+        return Err(refusal);
     }
     remove_confirmation(&dir, &path, identity, &paths)?;
     state::sync_dir(&dir);

@@ -161,6 +161,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         ["next", "next-snapshot", "status-snapshot"].includes(r.op))) reply.request = r;
   if (mode === "capture" && r.op === "start") reply.capabilities = r.capabilities;
   if (mode === "capture" && ["confirm", "approve"].includes(r.op)) reply.request = r;
+  // A stop names the subagents that still work, so the adapter ends them.
+  if (mode === "slow-done-capture" && r.op === "confirm") reply.endChildren = ["child-a", "", 7];
   if (mode === "capture" && r.op === "command") reply.text = JSON.stringify(r);
   if (mode === "forward-test" && ["next", "confirm"].includes(r.op)) reply.forward = `forward-${r.id}`;
   if (mode === "refuse-usage" && r.op === "usage") reply = { id: r.id, ok: false, refusal: { code: "usage-run-not-found" } };

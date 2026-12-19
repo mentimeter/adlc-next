@@ -66,6 +66,8 @@ test("separate plugins deliver one nudge per shared turn event", { timeout: 3000
     };
     assertNudge(await broadcast("event-a", 1));
     assert.equal(await count(), 1);
+    // The agent acts between its turns, so the next turn end is not a quick repeat of the reminder.
+    assert.equal((await fakes[0].drive({ args: { action: "next" } })).result.ok, true);
     assertNudge(await broadcast("event-b", 2));
     assert.equal(await count(), 2);
     assert.deepEqual(await broadcast("event-a", 1), []);

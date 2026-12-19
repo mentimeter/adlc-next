@@ -169,7 +169,22 @@ pub(crate) fn stop_confirmed(
 ) -> Result<Value, Refusal> {
     // Never hold the lock while the person reads. Reload under the engine's
     // lock so a concurrent operation cannot be overwritten by stale state.
-    let _lock = match state::try_lock(dir) {
+    // A confirmed stop ends a running `done` first, with its check commands, whoever started
+    // it. The check can run for many minutes (contract §7.1, "Stop a run").
+    let mut ended_check = None;
+    let first = match state::try_lock(dir) {
+        Err(error) if error.code == "run-busy" && crate::done_running::has_active_marker(dir) => {
+            match end_running_done(dir)? {
+                Some((check, lock)) => {
+                    ended_check = Some(check);
+                    Ok(lock)
+                }
+                None => Err(error),
+            }
+        }
+        other => other,
+    };
+    let _lock = match first {
         Ok(lock) => lock,
         Err(error) if error.code == "run-busy" && matches!(source, StopSource::Dashboard) => {
             return Err(Refusal::new(
@@ -255,6 +270,7 @@ pub(crate) fn stop_confirmed(
     let restored = crate::mutant_leftover::recover_for_stop(repo, &st, dir)?;
     let step = state::step_id(dir, st.open);
     let sessions = st.session_members(&mut |session| state::parent_of(&repo.common_dir, session));
+    let children = end_children(dir, &st, session);
     st.status = RunStatus::Stopped;
     st.mark_stopped(step.clone());
     st.stopped = Some(
@@ -266,6 +282,12 @@ pub(crate) fn stop_confirmed(
     if let Some(file) = restored {
         reply["restoredMutant"] = json!(file);
     }
+    if let Some(check) = ended_check {
+        reply["endedCheck"] = check;
+    }
+    // The adapter aborts these sessions where the harness allows it (contract §8,
+    // "Capabilities").
+    reply["endChildren"] = json!(children);
     let mut request = json!({"op":"stop","session":session,"run":st.run,"source":source});
     if matches!(source, "remote-page" | "remote-signed") {
         request["holder"] = json!(st.session);
@@ -303,6 +325,41 @@ pub(crate) fn stop_confirmed(
     }
     crate::run_record::after_stop(repo, &mut st);
     Ok(reply)
+}
+
+/// Ends the `done` that holds the run lock, and returns what it ended with the run lock. `None`
+/// when no process of a `done` can be ended from here: the caller then waits or refuses.
+fn end_running_done(dir: &std::path::Path) -> Result<Option<(Value, state::RunLock)>, Refusal> {
+    let step =
+        crate::done_running::marker(dir).map_or(Value::Null, |marker| marker["step"].clone());
+    let cancelled = crate::done_cancel::end_for_stop(dir)?;
+    let groups = match &cancelled {
+        crate::done_cancel::Cancelled::Ended { groups, .. } => groups.clone(),
+        crate::done_cancel::Cancelled::Nothing(_) => return Ok(None),
+    };
+    let lock = cancelled.into_lock().expect("an ended done holds the lock");
+    Ok(Some((json!({"step": step, "endedGroups": groups}), lock)))
+}
+
+/// The subagent sessions that work for the run and that the stop leaves running: the bound
+/// child of a planner or builder dispatch, and a builder or planner that holds the run. Never
+/// the root session or the session that stops the run.
+fn end_children(dir: &std::path::Path, st: &RunState, stopper: &str) -> Vec<String> {
+    let mut children: Vec<String> = Vec::new();
+    let candidates = crate::dispatch_state::snapshot(dir)
+        .and_then(|record| record.child)
+        .into_iter()
+        .chain(st.builder.clone())
+        .chain(st.planner.clone());
+    for session in candidates {
+        if st.root_session.as_deref() != Some(session.as_str())
+            && session != stopper
+            && !children.contains(&session)
+        {
+            children.push(session);
+        }
+    }
+    children
 }
 
 pub(crate) fn require_open(st: &RunState) -> Result<(), Refusal> {

@@ -1,9 +1,10 @@
 //! Adapter requests and capability names (contract 8).
 use super::*;
 
-pub const ADAPTER_OPS: [&str; 6] = [
+pub const ADAPTER_OPS: [&str; 7] = [
     "command",
     "turn-ended",
+    "tool-after",
     "usage",
     "session-reverted",
     "next-snapshot",
@@ -14,6 +15,11 @@ pub const NUDGE_LIMIT: u32 = 3;
 /// the owner handover opens. A verifier is not tracked, so this bounds the
 /// wait by turns without progress instead.
 pub const REVIEW_TURN_LIMIT: u32 = 10;
+/// A turn end this soon after a reminder, with no request from the session between, gets no
+/// reminder. A wake at the end of this time handles it as a turn end instead.
+pub const NUDGE_SPACING_MS: u64 = 60_000;
+/// The sentence that every reminder after the first adds.
+pub const OWN_QUESTION: &str = "A question that you ask the owner in your own words does not pause the run. Only the core's questions and confirmations wait for the owner.";
 pub const CAPABILITIES: [&str; 13] = [
     "toolHook",
     "subagents",
@@ -651,6 +657,7 @@ impl Engine {
             }),
             "usage" => Some(self.usage(session, obj)),
             "session-reverted" => Some(self.session_reverted(session, obj)),
+            "tool-after" => Some(self.tool_after(session, obj)),
             _ => None,
         }
     }
@@ -1286,6 +1293,35 @@ impl Engine {
         }
     }
 
+    /// The end of a tool call that `tool-before` named with `callId`. A planner or builder whose
+    /// one call runs long stays running until the call ends (contract §7.2, "Running planners
+    /// and builders"). It changes no run state and never waits for the run lock.
+    fn tool_after(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
+        let Some(call) = obj
+            .get("callId")
+            .and_then(Value::as_str)
+            .filter(|call| !call.trim().is_empty())
+        else {
+            return Err(bad_request(
+                "`tool-after` needs a non-empty `callId`.",
+                "Pass the id of the tool call that ended, as `tool-before` named it.",
+            ));
+        };
+        let Ok(repo) = git::discover(&self.cwd) else {
+            return Ok(json!({"ok": true}));
+        };
+        if let Ok(entries) = std::fs::read_dir(state::runs_dir(&repo.common_dir)) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir())
+                    && crate::ids::is_ticket_id(&entry.file_name().to_string_lossy())
+                {
+                    let _ = crate::dispatch_state::record_call_end(&entry.path(), session, call);
+                }
+            }
+        }
+        Ok(json!({"ok": true}))
+    }
+
     fn turn_ended(&self, session: &str, obj: &Map<String, Value>) -> Result<Value, Refusal> {
         let silent = json!({"ok":true,"nudge":null});
         let repo = match git::discover(&self.cwd) {
@@ -1298,6 +1334,17 @@ impl Engine {
             .get("parentSession")
             .and_then(Value::as_str)
             .filter(|parent| !parent.trim().is_empty() && *parent != session);
+        // A harness that runs subagents in the background ends the holder's turn right after
+        // its dispatch call. Claude Code runs its subagents within the holder's turn.
+        let background =
+            obj.get("harness").and_then(Value::as_str) != Some(crate::claude_code::HARNESS);
+        // The harness aborted the session, or it failed (contract §8, "Turn ended and nudges").
+        let aborted = obj.get("aborted").and_then(Value::as_bool) == Some(true);
+        let recorded_parent = if parent.is_none() {
+            state::parent_of(&repo.common_dir, session)
+        } else {
+            None
+        };
         let record_dispatch_turn_end = || {
             if obj.get("wake").and_then(Value::as_bool) != Some(true) {
                 // A child can return without adopting the run.
@@ -1319,19 +1366,26 @@ impl Engine {
                             session,
                             parent,
                         );
-                        let _ = if turn_id.is_some() {
-                            crate::dispatch_state::record_turn_end_with_id(
-                                &entry.path(),
-                                session,
-                                turn_id,
-                            )
-                        } else {
-                            crate::dispatch_state::record_turn_end(&entry.path(), session)
-                        };
+                        let _ = crate::dispatch_state::record_turn_end_as(
+                            &entry.path(),
+                            session,
+                            turn_id,
+                            crate::dispatch_state::TurnEnd {
+                                background,
+                                parent: parent.or(recorded_parent.as_deref()),
+                                common_dir: Some(&repo.common_dir),
+                            },
+                        );
                     }
                 }
             }
         };
+        // An aborted or failed session gets no reminder: the person or the harness stopped it.
+        // Its end still ends a dispatch that it served.
+        if aborted {
+            record_dispatch_turn_end();
+            return Ok(silent);
+        }
         let titled = |st: &RunState, mut reply, settings: Option<&Result<Settings, Refusal>>| {
             self.add_session_title(&mut reply, st, &repo, session, settings);
             reply
@@ -1602,6 +1656,28 @@ impl Engine {
             personal.is_some_and(|settings| settings.notify_waiting),
         );
         let scheduled = obj.get("wake").and_then(Value::as_bool) == Some(true);
+        // The owner has a decision open: a pending confirmation in this session tree, a refusal
+        // that waits for the owner, or a `done` that a cancel or stop ended. The agent rightly
+        // waits, so its turn end spends no reminder and opens no handover.
+        if crate::confirm::open_in_tree(repo, session)
+            || handover::owner_refusal_open(dir)
+            || crate::done_running::cancelled_at(dir)
+                .is_some_and(|since| !handover::answered_since(dir, since))
+        {
+            return Ok(titled_open(st, silent));
+        }
+        // A quick repeat waits for a wake that the adapter tracks by turn identity. Claude Code
+        // sets no wakes, and an older adapter sends no `turnId`: both keep the plain rules.
+        let spaced_wakes = obj
+            .get("turnId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+            && obj.get("harness").and_then(Value::as_str) != Some(crate::claude_code::HARNESS);
+        let since_nudge = spaced_wakes
+            .then(|| handover::since_last_nudge(dir, session, now_millis()))
+            .flatten();
+        // The adapter sends the wake when the spacing ends. That wake is the turn end.
+        let spacing_due = scheduled && since_nudge.is_some();
         let mut taken = Vec::new();
         let away = (|| {
             let Some(_) = self.away_wake(st, repo)? else {
@@ -1721,7 +1797,7 @@ impl Engine {
         };
         // A wake past the wait limit is handled as an unscheduled turn end.
         let expired_wait = scheduled && wait == crate::dispatch_wait::State::Expired;
-        if scheduled && !expired_child && !expired_wait {
+        if scheduled && !expired_child && !expired_wait && !spacing_due {
             let mut reply = silent;
             // #569: a child's tool call can refresh the expiry after the wake
             // was set. The early wake spends nothing and sends no nudge. It only
@@ -1878,6 +1954,18 @@ impl Engine {
                 fingerprint_changed = true;
             }
         }
+        // A quick repeat after a reminder gets none. A wake at the end of the spacing handles
+        // it as a turn end, so an agent that never acts still reaches the handover.
+        if !scheduled && let Some(ms) = since_nudge.filter(|ms| *ms < NUDGE_SPACING_MS) {
+            let mut reply = titled_open(st, silent);
+            reply["wakeAfterMs"] = json!(NUDGE_SPACING_MS - ms + 1_000);
+            if fingerprint_changed {
+                stage_turn_reply(st, session, commit, &mut reply);
+                persist(dir, st, &Value::Object(obj.clone()), &reply, None)?;
+                finish_turn_reply(dir, st, session, commit)?;
+            }
+            return Ok(reply);
+        }
         // A live record of this session for the open step holds the handover
         // back. Another session's record does not: no wake reaches it.
         let running_here = running && held.is_some_and(|flight| flight.step == step.id);
@@ -1957,6 +2045,7 @@ impl Engine {
         let signed_approval = self.plan_approval_signed(st, repo);
         let count = st.nudges.entry(step.id.to_string()).or_default();
         *count += 1;
+        let later = *count > 1;
         if signed_approval {
             // The step's instruction would ask for the approval again. `next` closes it
             // (contract §7.1, "Plan approval in the chat").
@@ -1991,6 +2080,10 @@ impl Engine {
             "The open step is `{}`.{expired_warning} {instruction} Call adlc_next with action done when its work is ready, or next to see the packet again.",
             step.id
         );
+        if later {
+            nudge.push(' ');
+            nudge.push_str(OWN_QUESTION);
+        }
         if let Some(text) = hook_order_text(step.id) {
             nudge.push(' ');
             nudge.push_str(&text);

@@ -30,6 +30,16 @@ pub(crate) enum Cancelled {
 /// Ends the running `done` of `session` in the run folder `dir`. It ends only a process that
 /// its marker names, for the same session, that is not this process and still runs.
 pub(crate) fn end(dir: &Path, session: &str) -> Result<Cancelled, Refusal> {
+    end_for(dir, Some(session))
+}
+
+/// Ends the running `done` of any session, for a confirmed stop (contract §7.1, "Stop a run").
+/// The owner's stop ends the check, whoever started it.
+pub(crate) fn end_for_stop(dir: &Path) -> Result<Cancelled, Refusal> {
+    end_for(dir, None)
+}
+
+fn end_for(dir: &Path, session: Option<&str>) -> Result<Cancelled, Refusal> {
     if !done_running::lock_busy(dir) {
         return Ok(Cancelled::Nothing("No done call runs for this run."));
     }
@@ -38,7 +48,7 @@ pub(crate) fn end(dir: &Path, session: &str) -> Result<Cancelled, Refusal> {
             "Another operation holds the run lock, not a done call.",
         ));
     };
-    if marker["session"].as_str() != Some(session) {
+    if session.is_some_and(|session| marker["session"].as_str() != Some(session)) {
         return Ok(Cancelled::Nothing(
             "The running done call belongs to another session.",
         ));
@@ -81,20 +91,32 @@ pub(crate) fn end(dir: &Path, session: &str) -> Result<Cancelled, Refusal> {
     }
     // The watchdogs end the groups when the process ends. A group that is left ends here.
     let groups = adlc_packs::command::end_recorded_groups(dir);
-    done_running::clear_stale(dir).map_err(|error| {
-        Refusal::new(
-            "state-io",
-            format!(
-                "Cannot update the done marker at {}: {error}.",
-                dir.display()
-            ),
-            "Check that the run folder is writable, then retry.",
-        )
-    })?;
+    done_running::clear_stale(dir)
+        .and_then(|()| done_running::mark_cancelled(dir))
+        .map_err(|error| {
+            Refusal::new(
+                "state-io",
+                format!(
+                    "Cannot update the done marker at {}: {error}.",
+                    dir.display()
+                ),
+                "Check that the run folder is writable, then retry.",
+            )
+        })?;
     Ok(Cancelled::Ended {
         groups,
         _lock: lock,
     })
+}
+
+impl Cancelled {
+    /// The run lock that the cancel took after the `done` process ended.
+    pub(crate) fn into_lock(self) -> Option<state::RunLock> {
+        match self {
+            Self::Nothing(_) => None,
+            Self::Ended { _lock, .. } => Some(_lock),
+        }
+    }
 }
 
 /// The reply to `cancel`. `restored` is the file that the mutant restore gave back, and
@@ -253,5 +275,59 @@ mod tests {
         assert_eq!(kept["restored"], Value::Null, "{kept}");
         drop(cancelled);
         assert!(matches!(end(&dir, "s-1").unwrap(), Cancelled::Nothing(_)));
+    }
+
+    /// While a `done` of another process runs: the owner's verbs refuse at once with
+    /// `run-busy`, `why` answers, and a confirmed stop ends the `done` and its check commands
+    /// within seconds. The dashboard's stop takes the same route (contract §7.1, "Stop a run").
+    #[test]
+    fn a_confirmed_stop_ends_a_running_done_and_other_verbs_do_not_wait() {
+        let top = crate::testutil::temp_repo("stop-running-done");
+        let engine = crate::engine::Engine::new(top.to_path_buf(), crate::steps::stubs());
+        let ask =
+            |request: Value| adlc_models::stub::without_provider_env(|| engine.handle(&request));
+        let started = ask(json!({"op":"start","session":"s-1","request":"Add a note"}));
+        let run = started["run"].as_str().expect("a run").to_owned();
+        let repo = crate::git::discover(&top).unwrap();
+        let dir = state::run_dir(&repo.common_dir, &run);
+        let mut child = holder(&dir, "builder");
+        let groups = recorded_groups(&dir);
+        let reaped = std::thread::spawn(move || child.wait());
+        for op in ["answer", "approve", "rebase"] {
+            let asked = Instant::now();
+            let reply = ask(json!({"op":op,"session":"s-1","question":"q-1","reply":"yes"}));
+            assert!(asked.elapsed() < Duration::from_secs(10), "{op}: {reply}");
+            assert_eq!(reply["refusal"]["code"], "run-busy", "{op}: {reply}");
+            assert!(
+                reply["refusal"]["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("`mutation`")),
+                "{op}: {reply}"
+            );
+        }
+        let why = ask(json!({"op":"why","session":"s-1"}));
+        assert_eq!(why["ok"], true, "{why}");
+        let asked = Instant::now();
+        let reply = crate::stop::stop_from_dashboard(&repo, &run, &mut Yes, None).unwrap();
+        assert!(asked.elapsed() < Duration::from_secs(10), "{reply}");
+        assert_eq!(reply["status"], "stopped", "{reply}");
+        assert_eq!(reply["endedCheck"]["step"], "mutation", "{reply}");
+        assert!(reaped.join().unwrap().is_ok());
+        let waited = Instant::now();
+        while groups.iter().any(|&pgid| group_lives(pgid)) {
+            assert!(waited.elapsed() < Duration::from_secs(10), "{groups:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done_running::cancelled_at(&dir).is_some());
+        let saved = state::load(&repo.common_dir, &run).unwrap();
+        assert_eq!(saved.status, state::RunStatus::Stopped);
+    }
+
+    struct Yes;
+
+    impl crate::stop::Confirm for Yes {
+        fn confirm(&mut self, _: &str) -> bool {
+            true
+        }
     }
 }

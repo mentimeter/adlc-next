@@ -91,7 +91,9 @@ export function plugin(ctx, url, shared = {}) {
   const titles = sessionTitles(ctx, abort.signal);
   const tasks = taskNames();
   const undo = undoReports(ctx, core.ask, titles, undoEvents);
-  const guarded = guard(ctx, { core, look, calls, undo, notices, snapshotCalls });
+  // Each session's parent, as the guard read it. A subagent's tool calls report their end.
+  const parents = new Map();
+  const guarded = guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents });
   // The nonces issued before each prompt call started. A prompt shown earlier cannot hold a
   // nonce of a later reply, so an old prompt cannot pass for a newer one with the same text.
   const before = e => {
@@ -104,6 +106,9 @@ export function plugin(ctx, url, shared = {}) {
   const after = async e => {
     const dispatch = calls.get(e)?.dispatch;
     calls.finish(e);
+    if (typeof parents.get(e.sessionID) === "string" && typeof e.id === "string" && e.id) {
+      void core.ask(e.sessionID, "tool-after", { callId: e.id }).catch(() => {});
+    }
     if (e.tool === "adlc_next") snapshotCalls.delete(callKey(e));
     const { result, sessionID } = e;
     const child = e.tool === "subagent" && (result?.output?.sessionID ?? result?.metadata?.sessionID);
@@ -112,6 +117,7 @@ export function plugin(ctx, url, shared = {}) {
     asked.delete(e.id);
     if (e.status !== "completed" || !result || (e.tool !== "question" && !RENDER.test(e.tool))) return;
     const r = await chat({ ...result.output, ...result, session: sessionID, tool: e.tool, input: e.input, nonces: shown });
+    endChildren(ctx, r);
     if (r?.text) result.content = [...(e.tool === "question" ? [] : result.content ?? []), { type: "text", text: r.text }];
   };
   // The capabilities that start reports. approvalPage depends on the tools of the moment.
@@ -163,8 +169,11 @@ const FIRST_ANSWER = 60000;
 
 // Keep usage, turn ends, and other workflow calls on the main process. A quick check goes to a second process
 // while the main process holds a done, a turn end or a request that announced an extended limit, so a long done
-// cannot hold up the tool checks of parallel subagents, even before done announces its limit.
-const quickCheck = (op, args = {}) => op === "tool-before" || op === "status" || op === "cancel" || (op === "session-reverted" && args.event === false);
+// cannot hold up the tool checks of parallel subagents, even before done announces its limit. The owner's verbs go
+// there too: the core answers them at once while a done holds the run, and a confirmed stop ends that done.
+// An undo event stays in order behind the main process.
+const QUICK = new Set(["tool-before", "tool-after", "status", "cancel", "confirm", "rebase", "answer", "approve", "why"]);
+const quickCheck = (op, args = {}) => QUICK.has(op) || (op === "session-reverted" && args.event === false);
 function coreRouter(bin, opts, wakes, notices, signal, undoPending, doneCalls) {
   const main = coreConnection(bin, opts, notices, signal, wakes);
   let quick, snapshot, status, serial = 0;
@@ -444,10 +453,14 @@ function toolCalls(calls) {
 // The `execute.before` hook: the core allows or denies every tool call. While the core is down, every tool
 // works and the session gets one warning, except the adlc_next tool and eval runs (contract section 8). An
 // allow with a `warning`, from a core older than the run, shows that warning once per session.
-function guard(ctx, { core, look, calls, undo, notices, snapshotCalls }) {
+function guard(ctx, { core, look, calls, undo, notices, snapshotCalls, parents }) {
   const notify = (sessionID, text) =>
     void Promise.resolve().then(() => ctx.session.synthetic({ sessionID, text, resume: false })).catch(() => {});
-  const warned = new Set(), parents = new Map(), evalMode = !!process.env.ADLC_NEXT_EVAL;
+  const warned = new Set(), evalMode = !!process.env.ADLC_NEXT_EVAL;
+  const childCall = e => typeof parents.get(e.sessionID) === "string" && typeof e.id === "string" && e.id ? { callId: e.id } : {};
+  const toolAfter = e => {
+    if (childCall(e).callId) void core.ask(e.sessionID, "tool-after", { callId: e.id }).catch(() => {});
+  };
   const isRead = tool => ["read", "glob", "grep", "list"].includes(tool);
   return async e => {
     calls.prune();
@@ -471,7 +484,8 @@ function guard(ctx, { core, look, calls, undo, notices, snapshotCalls }) {
       if (!parents.has(sessionID)) parents.set(sessionID, (await look(sessionID)).parentID ?? null);
       // A work frame or undo event can arrive while the guard reads the session.
       c = await core.connection("tool-before", toolRequest, rememberSnapshot());
-      const r = await core.ask(sessionID, "tool-before", { ...toolRequest, parentSession: parents.get(sessionID) }, c,
+      // A subagent's call id lets the core keep its planner or builder running through one long call.
+      const r = await core.ask(sessionID, "tool-before", { ...toolRequest, parentSession: parents.get(sessionID), ...childCall(e) }, c,
         undefined, false, rememberSnapshot());
       if (r.ok !== true || r.decision !== "allow") {
         throw new Error([
@@ -489,6 +503,7 @@ function guard(ctx, { core, look, calls, undo, notices, snapshotCalls }) {
       const read = isRead(tool) && !evalMode;
       if (!down || evalMode || tool === "adlc_next") {
         calls.finish(e);
+        toolAfter(e);
         throw error;
       }
       if (!read && !notices.has(sessionID)) {
@@ -572,6 +587,14 @@ function chatCommand(bin, opts) {
   });
 }
 
+// A stop names the subagent sessions that still work for the run. End each one where the harness can.
+function endChildren(ctx, r) {
+  if (!Array.isArray(r?.endChildren) || typeof ctx.session.abort !== "function") return;
+  for (const sessionID of r.endChildren) {
+    if (typeof sessionID === "string" && sessionID) void Promise.resolve().then(() => ctx.session.abort({ sessionID })).catch(() => {});
+  }
+}
+
 // The `adlc_next` tool. It forwards each action to the core with the facts that only OpenCode knows: the
 // request of a `/adlc-next` command, the session's model provider, the capabilities and the start message.
 function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, tasks, requests, nonces, capabilities, snapshotCalls, openSpec }) {
@@ -618,6 +641,7 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         stopPolling();
       }
       delete r.forward;
+      endChildren(ctx, r);
       if (action !== "why") {
         titles.apply(sessionID, r.sessionTitle, r.run);
         tasks.apply(sessionID, r.taskName);
@@ -787,6 +811,12 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
       // The next write reports recovery.
     }
   };
+  // An aborted or failed session: the core ends a dispatch that it served, and sends no nudge.
+  wake.aborted = async id => {
+    clearTimeout(wakes.get(id));
+    wakes.delete(id);
+    await ask(id, "turn-ended", { aborted: true }).catch(() => {});
+  };
   return wake;
 }
 
@@ -794,11 +824,13 @@ function turnEnded(ctx, ask, wakes, titles, tasks, undo) {
 export function observe(ctx, signal, wake, reportTurn, undo) {
   void (async () => {
     for await (const event of ctx.event.subscribe({
-      types: ["session.execution.succeeded", "session.revert.staged", "session.revert.committed"], signal,
+      types: ["session.execution.succeeded", "session.execution.interrupted", "session.execution.failed", "session.revert.staged", "session.revert.committed"], signal,
     })) {
       if (event.type === "session.execution.succeeded") {
         await wake(event.data.sessionID, false, event.id);
         reportTurn(event.data.sessionID);
+      } else if (event.type === "session.execution.interrupted" || event.type === "session.execution.failed") {
+        await wake.aborted?.(event.data.sessionID);
       } else void undo.event(event).catch(() => {});
     }
   })().catch(() => {});

@@ -255,6 +255,48 @@ pub(crate) fn interrupted(dir: &Path) -> io::Result<Option<Value>> {
     Ok(Some(value))
 }
 
+/// Marks the interrupted record as ended by a cancel or a stop. The caller holds the run lock
+/// and has moved the marker aside with [`clear_stale`]. While the mark stays, the holder's turn
+/// ends get no reminder (contract §8, "Turn ended and nudges").
+pub(crate) fn mark_cancelled(dir: &Path) -> io::Result<()> {
+    let saved = dir.join(INTERRUPTED_FILE);
+    let Some(mut marker) = interrupted(dir)? else {
+        return Ok(());
+    };
+    marker["cancelledAt"] = json!(crate::engine::now_millis());
+    adlc_evidence::write_atomic(&saved, marker.to_string().as_bytes())
+}
+
+/// The time of the cancel that ended the last `done`, while its interrupted record is left.
+pub(crate) fn cancelled_at(dir: &Path) -> Option<u64> {
+    let bytes = read_bounded(&dir.join(INTERRUPTED_FILE), MARKER_READ_LIMIT)?;
+    let marker: Value = serde_json::from_slice(&bytes).ok()?;
+    marker["cancelledAt"].as_u64()
+}
+
+/// The `run-busy` refusal of a request that would wait behind a running `done` (contract §8,
+/// "Cancel a running done"). `None` when no `done` holds the run lock.
+pub(crate) fn busy_refusal(dir: &Path) -> Option<crate::refusal::Refusal> {
+    if !lock_busy(dir) || !has_active_marker(dir) {
+        return None;
+    }
+    let marker = marker(dir).unwrap_or(Value::Null);
+    let step = marker["step"]
+        .as_str()
+        .filter(|step| !step.is_empty())
+        .map_or_else(String::new, |step| format!(" at step `{step}`"));
+    let minutes = marker["startedAt"].as_u64().map_or(0, |since| {
+        crate::engine::now_millis().saturating_sub(since) / 60_000
+    });
+    Some(crate::refusal::Refusal::new(
+        "run-busy",
+        format!(
+            "A done call{step} has run for {minutes} min and holds the run, so the core does not take this request now."
+        ),
+        "Wait for the done call to return, then send this request again. To end the check now, ask the owner to stop the run: call confirm with kind stop. A confirmed stop ends the running check.",
+    ))
+}
+
 /// A positive busy result is needed before reporting a running check.
 pub(crate) fn lock_busy(dir: &Path) -> bool {
     matches!(probe_run_lock(dir), Ok(true))

@@ -124,7 +124,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
     assert_eq!(
         reply,
-        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"notice":format!("Stopping keeps run {run}'s commits and its folder `.adlc/changes/{run_folder}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
+        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("Stopping keeps run {run}'s commits and its folder `.adlc/changes/{run_folder}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
     );
     let mut expected = before;
     expected.status = RunStatus::Stopped;

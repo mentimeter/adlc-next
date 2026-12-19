@@ -309,19 +309,26 @@ fn denied_holder_task_does_not_start_an_offer() {
 }
 
 #[test]
-fn holder_turn_end_clears_only_a_started_offer_without_a_child() {
+fn holder_turn_end_keeps_a_started_offer_unless_its_subagents_end_with_the_turn() {
+    // A harness that runs subagents in the background ends the holder's turn right after
+    // the dispatch call. The record stays, and the turn end spends no reminder.
     let (f, _) = Fixture::new("planner");
     f.tool("holder", None, "task");
+    let quiet = f.ask("holder", "turn-ended", json!({"turnId":"turn-a"}));
+    assert!(quiet["nudge"].is_null(), "{quiet}");
+    assert!(quiet["wakeAfterMs"].as_u64().is_some(), "{quiet}");
     f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    f.tool("child", Some("holder"), "read");
     f.ask("holder", "turn-ended", json!({}));
+    f.waiting(&f.ask("holder", "next", json!({})), "planner");
+    // A Claude Code subagent runs within the holder's turn, so that turn end is its return.
+    let (f, _) = Fixture::new("planner");
+    f.tool("holder", None, "task");
+    f.ask("holder", "turn-ended", json!({"harness":"claude-code"}));
     assert_eq!(
         f.ask("holder", "next", json!({}))["dispatch"]["role"],
         "planner"
     );
-    f.tool("holder", None, "task");
-    f.tool("child", Some("holder"), "read");
-    f.ask("holder", "turn-ended", json!({}));
-    f.waiting(&f.ask("holder", "next", json!({})), "planner");
 }
 
 #[test]
@@ -1429,5 +1436,38 @@ fn only_the_bound_child_renews_an_expired_record() {
                 "{case}: {reply}"
             );
         }
+    }
+}
+
+/// The adapter reports each child call's end with `tool-after`, so a long check keeps the
+/// record live. An aborted turn end of the child ends the record without a reminder.
+#[test]
+fn child_calls_and_an_aborted_child_end_the_record_through_the_engine() {
+    for role in ["planner", "builder"] {
+        let (f, _) = Fixture::new(role);
+        f.tool("holder", None, "subagent");
+        let call = f.ask(
+            "child",
+            "tool-before",
+            json!({"parentSession":"holder","tool":"bash","callId":"c-1","args":{"command":"true"}}),
+        );
+        assert_ne!(call["allow"], false, "{call}");
+        f.age(TIMEOUT_MS + FIVE_MIN);
+        f.waiting(&f.ask("holder", "next", json!({})), role);
+        let refused = f.ask("child", "tool-after", json!({}));
+        assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+        let after = f.ask("child", "tool-after", json!({"callId":"c-1"}));
+        assert_eq!(after, json!({"ok":true}));
+        assert!(
+            f.last_seen() + 60_000 > now_ms(),
+            "tool-after renews lastSeen"
+        );
+        f.waiting(&f.ask("holder", "next", json!({})), role);
+        let aborted = f.ask("child", "turn-ended", json!({"aborted":true}));
+        assert!(aborted["nudge"].is_null(), "{aborted}");
+        assert!(!f.dir.join("dispatch.json").exists());
+        assert_eq!(f.ask("holder", "next", json!({}))["dispatch"]["role"], role);
+        let holder = f.ask("holder", "turn-ended", json!({"aborted":true}));
+        assert!(holder["nudge"].is_null(), "{holder}");
     }
 }

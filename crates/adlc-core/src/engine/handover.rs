@@ -97,6 +97,86 @@ pub(crate) fn latest_done_refusal(dir: &Path, step: &str) -> Option<(String, Str
     None
 }
 
+/// Refusal causes that wait for a decision that only the owner can make, such as a rebase that
+/// came too late or a base whose own tests fail. While the latest verb at the step refused with
+/// one, the agent's turn ends get no reminder (contract §8, "Turn ended and nudges").
+pub(crate) const OWNER_DECISIONS: [&str; 5] = [
+    "rebase-too-late",
+    "rebase-approved",
+    "base-proof-base-red",
+    "move-step",
+    "rebase-rules-changed",
+];
+
+/// The verbs whose refusal can open an owner decision, and whose acceptance closes it.
+const DECIDING_VERBS: [&str; 5] = ["done", "answer", "approve", "rebase", "start"];
+
+/// Whether the latest deciding verb in the run log refused with a cause of
+/// [`OWNER_DECISIONS`]. The next accepted verb closes it.
+pub(crate) fn owner_refusal_open(dir: &Path) -> bool {
+    let Ok(log) = crate::state::read_log_tail(dir) else {
+        return false;
+    };
+    for line in log.lines().rev() {
+        let Ok(line) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(op) = line["request"]["op"].as_str() else {
+            continue;
+        };
+        if !DECIDING_VERBS.contains(&op) {
+            continue;
+        }
+        return line["reply"]["ok"] == false
+            && line["cause"]
+                .as_str()
+                .is_some_and(|cause| OWNER_DECISIONS.contains(&cause));
+    }
+    false
+}
+
+/// Whether an accepted `answer` reached the run log after `since`.
+pub(crate) fn answered_since(dir: &Path, since: u64) -> bool {
+    let Ok(log) = crate::state::read_log_tail(dir) else {
+        return false;
+    };
+    for line in log.lines().rev() {
+        let Ok(line) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if line["ts"].as_u64().is_some_and(|ts| ts <= since) {
+            return false;
+        }
+        if line["request"]["op"] == "answer" && line["reply"]["ok"] == true {
+            return true;
+        }
+    }
+    false
+}
+
+/// The time since the last reminder to `session`, when the run log holds no request of
+/// `session` after it. `None` when the session made a request after its last reminder, or got
+/// none.
+pub(crate) fn since_last_nudge(dir: &Path, session: &str, now: u64) -> Option<u64> {
+    let log = crate::state::read_log_tail(dir).ok()?;
+    for line in log.lines().rev() {
+        let Ok(line) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let request = &line["request"];
+        if request["session"].as_str() != Some(session) {
+            continue;
+        }
+        if request["op"] != "turn-ended" {
+            return None;
+        }
+        if line["reply"]["nudge"].is_string() {
+            return Some(now.saturating_sub(line["ts"].as_u64()?));
+        }
+    }
+    None
+}
+
 /// `text` in a fenced text block that no backtick run inside it can close.
 pub(crate) fn text_block(text: &str) -> String {
     let fence = "`".repeat(longest_backtick_run(text).max(2) + 1);
