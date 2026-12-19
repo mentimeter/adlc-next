@@ -1,7 +1,7 @@
 //! Installs and removes the Claude Code adapter for `setup`, `disable` and `uninstall`.
 //!
 //! The adapter is `hook.mjs`, the `/adlc-next` and `/adlc-next-update` commands, the
-//! `adlc-next-report-issue` and `adlc-next-user-config` skills, the hooks of the adapter's
+//! `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills, the hooks of the adapter's
 //! `settings.json` and the MCP server of its `mcp.json`. A Claude Code settings file belongs
 //! to the user. So only the adapter's exact hook entries and server entry are added or
 //! removed. Every other key and entry stays.
@@ -28,13 +28,21 @@ const OWNED_FILES: [(&str, &str); 3] = [
 /// on the running core, so `setup` builds it.
 const REPORT_SKILL_FILE: &str = "skills/adlc-next-report-issue/SKILL.md";
 const SETTINGS_SKILL_FILE: &str = "skills/adlc-next-user-config/SKILL.md";
-const SKILL_FILES: [&str; 2] = [REPORT_SKILL_FILE, SETTINGS_SKILL_FILE];
+const SKILL_FILES: [&str; 4] = [
+    REPORT_SKILL_FILE,
+    SETTINGS_SKILL_FILE,
+    crate::doctor::PR_ARTIFACT_SKILL[0].0,
+    crate::doctor::PR_ARTIFACT_SKILL[1].0,
+];
 /// `skills` itself is not checked: a user can keep it as a link to their own folder.
-const OWNED_DIRS: [&str; 4] = [
+/// A folder comes before its parent, so that removal empties the parent first.
+const OWNED_DIRS: [&str; 6] = [
     "adlc-next",
     "commands",
     "skills/adlc-next-report-issue",
     "skills/adlc-next-user-config",
+    "skills/adlc-pr-artifact/assets",
+    "skills/adlc-pr-artifact",
 ];
 /// Where the report skill finds the pin, relative to its folder, under OpenCode and here.
 const OPENCODE_SKILL_PIN: &str = "../../plugins/adlc-next/binary.json";
@@ -524,10 +532,13 @@ pub fn enable(
         return Ok(false);
     }
     check_owned_paths(&target.dir)?;
-    let skills = [
+    let mut skills = vec![
         (REPORT_SKILL_FILE, report_skill()),
         (SETTINGS_SKILL_FILE, crate::doctor::settings_skill(pin)),
     ];
+    skills.extend(
+        crate::doctor::PR_ARTIFACT_SKILL.map(|(name, content)| (name, content.to_string())),
+    );
     let pin = crate::doctor::encode_pin(pin)?;
     let mut changed = false;
     // The hook file must exist before a hook names it.
@@ -698,6 +709,8 @@ pub fn remove_all(
         "adlc-next",
         "skills/adlc-next-report-issue",
         "skills/adlc-next-user-config",
+        "skills/adlc-pr-artifact/assets",
+        "skills/adlc-pr-artifact",
     ] {
         let _ = std::fs::remove_dir(target.dir.join(name));
     }

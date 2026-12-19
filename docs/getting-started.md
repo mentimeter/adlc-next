@@ -241,9 +241,9 @@ adlc-next setup --detect              # prints what setup finds, and changes not
 
 - **OpenCode.** Setup installs the plugin and its skills. Restart OpenCode once.
 - **Claude Code.** Setup installs the hooks, the `/adlc-next` command, the `adlc_next` MCP tool, and the
-  `adlc-next-report-issue` and `adlc-next-user-config` skills. Claude Code loads hooks only when a session starts,
-  so run setup in a terminal before you start the session. For a cloud session, which you cannot restart, see
-  [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
+  `adlc-next-report-issue`, `adlc-next-user-config` and `adlc-pr-artifact` skills. Claude Code loads hooks only
+  when a session starts, so run setup in a terminal before you start the session. For a cloud session, which you
+  cannot restart, see [cloud sessions](../adapters/claude-code/README.md#cloud-sessions).
 
 Setup records each harness in your personal settings file. Doctor and `adlc-next update` then keep exactly those
 harnesses current. `setup` sets up the machine; `adlc-next init` sets up a repository.

@@ -18,6 +18,7 @@ after `adlc-next disable`. See
 | [`index.ts`](index.ts), [`undo.mjs`](undo.mjs), [`package.json`](package.json), `binary.json` | `<config>/plugins/adlc-next/` |
 | [Report skill](skills/adlc-next-report-issue/SKILL.md) | `<config>/skills/adlc-next-report-issue/` |
 | Personal settings skill | `<config>/skills/adlc-next-user-config/` |
+| [Pull request artifact skill](skills/adlc-pr-artifact/SKILL.md) and its [starter page](skills/adlc-pr-artifact/assets/starter.html) | `<config>/skills/adlc-pr-artifact/` |
 
 `<config>` is `$XDG_CONFIG_HOME/opencode`, or `~/.config/opencode`.
 OpenCode loads plugins from that folder automatically. The repository needs no OpenCode config.

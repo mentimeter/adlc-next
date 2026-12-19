@@ -125,7 +125,20 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
     for command in ["adlc-next.md", "adlc-next-update.md"] {
         assert!(bed.home.join(".claude/commands").join(command).is_file());
     }
-    // Both skills are installed, and each one reaches the pinned core.
+    for name in [
+        "adlc-pr-artifact/SKILL.md",
+        "adlc-pr-artifact/assets/starter.html",
+    ] {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../adapters/opencode/skills")
+            .join(name);
+        assert_eq!(
+            fs::read(bed.home.join(".claude/skills").join(name)).unwrap(),
+            fs::read(source).unwrap(),
+            "{name}"
+        );
+    }
+    // Both pinned skills are installed, and each one reaches the pinned core.
     let skills = bed.home.join(".claude/skills");
     let report = fs::read_to_string(skills.join("adlc-next-report-issue/SKILL.md")).unwrap();
     let relative = report
@@ -157,6 +170,7 @@ fn setup_merges_with_the_users_hooks_and_disable_restores_them() {
     }
     assert!(!skills.join("adlc-next-report-issue").exists());
     assert!(!skills.join("adlc-next-user-config").exists());
+    assert!(!skills.join("adlc-pr-artifact").exists());
     let output = bed.ok(&["disable"]);
     assert!(!output.contains("Restart Claude Code"), "{output}");
 

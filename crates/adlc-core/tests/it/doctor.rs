@@ -557,31 +557,47 @@ fn doctor_installs_then_reports_ok() {
 }
 
 #[test]
-fn doctor_installs_and_updates_the_report_skill() {
-    let root = scratch_repo("doctor-report-skill");
-    set_up_opencode(&root);
-    let skill = root.join("config/opencode/skills/adlc-next-report-issue/SKILL.md");
-    let run = |expected: &str, ok: bool| {
-        let output = doctor(&root, true, binary_dir());
-        assert!(output.status.success(), "{output:?}");
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut lines = text.lines();
-        assert!(lines.any(|line| line.starts_with("plugin:")), "{text}");
-        let expected_line = format!("skill: {expected} ({})", skill.display());
-        assert!(lines.any(|line| line == expected_line), "{text}");
-        assert!(
-            lines.any(|line| line.starts_with("signing: note:")),
-            "{text}"
-        );
-        assert_eq!(text.lines().last() == Some("OK"), ok, "{text}");
-    };
-    run("installed", false);
-    let source = std::fs::read_to_string(report_skill_source()).unwrap();
-    assert_eq!(std::fs::read_to_string(&skill).unwrap(), source);
-    run("up to date", true);
-    std::fs::write(&skill, "stale").unwrap();
-    run("updated", false);
-    assert_eq!(std::fs::read_to_string(&skill).unwrap(), source);
+fn doctor_installs_and_updates_the_static_skill_files() {
+    // Each row: the doctor line label, and the skill file relative to the adapters folder.
+    let rows = [
+        ("skill", "skills/adlc-next-report-issue/SKILL.md"),
+        ("pr-artifact-skill", "skills/adlc-pr-artifact/SKILL.md"),
+        (
+            "pr-artifact-skill",
+            "skills/adlc-pr-artifact/assets/starter.html",
+        ),
+    ];
+    for (label, name) in rows {
+        let root = scratch_repo("doctor-static-skill");
+        set_up_opencode(&root);
+        let skill = root.join("config/opencode").join(name);
+        let run = |expected: &str, ok: bool| {
+            let output = doctor(&root, true, binary_dir());
+            assert!(output.status.success(), "{name}: {output:?}");
+            let text = String::from_utf8_lossy(&output.stdout);
+            let mut lines = text.lines();
+            assert!(lines.any(|line| line.starts_with("plugin:")), "{text}");
+            let expected_line = format!("{label}: {expected} ({})", skill.display());
+            assert!(lines.any(|line| line == expected_line), "{name}: {text}");
+            assert!(
+                lines.any(|line| line.starts_with("signing: note:")),
+                "{text}"
+            );
+            assert_eq!(text.lines().last() == Some("OK"), ok, "{name}: {text}");
+        };
+        run("installed", false);
+        let source = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../adapters/opencode")
+                .join(name),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), source, "{name}");
+        run("up to date", true);
+        std::fs::write(&skill, "stale").unwrap();
+        run("updated", false);
+        assert_eq!(std::fs::read_to_string(&skill).unwrap(), source, "{name}");
+    }
 }
 
 #[test]

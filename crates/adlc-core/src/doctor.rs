@@ -4,6 +4,17 @@ pub const OPENCODE_UNDO: &str = include_str!("../../../adapters/opencode/undo.mj
 pub const OPENCODE_LIFECYCLE: &str = include_str!("../../../adapters/opencode/lifecycle.mjs");
 pub const REPORT_SKILL: &str =
     include_str!("../../../adapters/opencode/skills/adlc-next-report-issue/SKILL.md");
+/// The files of the pull request artifact skill, relative to a harness config folder.
+pub const PR_ARTIFACT_SKILL: [(&str, &str); 2] = [
+    (
+        "skills/adlc-pr-artifact/SKILL.md",
+        include_str!("../../../adapters/opencode/skills/adlc-pr-artifact/SKILL.md"),
+    ),
+    (
+        "skills/adlc-pr-artifact/assets/starter.html",
+        include_str!("../../../adapters/opencode/skills/adlc-pr-artifact/assets/starter.html"),
+    ),
+];
 /// How a proxy answer is sent where the repository allows proxy answers (contract §12,
 /// "Proxy answers").
 pub const PROXY_ANSWERS_NOTE: &str = "human-gates proxyAnswers: note: only the Claude Code adlc_next tool can send a proxy answer, with action answer and the proxy's name as proxy, for an open planner question. The shell answer verb and the OpenCode tool cannot. A proxy answer never approves, stops, grants, waives or delegates.";
@@ -1268,15 +1279,20 @@ fn install_plugin_files_ordered(
 }
 
 fn install_report_skill(target: &Path) -> io::Result<PluginState> {
+    install_skill_file(target, REPORT_SKILL)
+}
+
+/// Writes the skill file `content` at `target` unless it already holds it.
+fn install_skill_file(target: &Path, content: &str) -> io::Result<PluginState> {
     if !safe_config(target) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, CONFIG_ACTION));
     }
-    if std::fs::read(target).is_ok_and(|bytes| bytes == REPORT_SKILL.as_bytes()) {
+    if std::fs::read(target).is_ok_and(|bytes| bytes == content.as_bytes()) {
         return Ok(PluginState::UpToDate);
     }
     let existed = target.exists();
     std::fs::create_dir_all(target.parent().expect("skill folder"))?;
-    write_plugin_file(target, REPORT_SKILL, &temp_name(target))?;
+    write_plugin_file(target, content, &temp_name(target))?;
     Ok(if existed {
         PluginState::Updated
     } else {
@@ -1434,10 +1450,26 @@ fn install_integration(config: &Path, pin: &Path, out: &mut impl Write) -> io::R
         state.label(),
         skill.display()
     )?;
+    for (name, content) in PR_ARTIFACT_SKILL {
+        let file = config.join(name);
+        let state = install_skill_file(&file, content).map_err(|e| {
+            io::Error::other(format!(
+                "Cannot install the pull request artifact skill at {}: {e}. Check that its folder is writable",
+                file.display()
+            ))
+        })?;
+        current &= state == PluginState::UpToDate;
+        writeln!(
+            out,
+            "pr-artifact-skill: {} ({})",
+            state.label(),
+            file.display()
+        )?;
+    }
     Ok(current)
 }
 
-const INTEGRATION_FILES: [&str; 7] = [
+const INTEGRATION_FILES: [&str; 9] = [
     "plugins/adlc-next/index.ts",
     "plugins/adlc-next/lifecycle.mjs",
     "plugins/adlc-next/undo.mjs",
@@ -1445,11 +1477,16 @@ const INTEGRATION_FILES: [&str; 7] = [
     "plugins/adlc-next/binary.json",
     "skills/adlc-next-report-issue/SKILL.md",
     "skills/adlc-next-user-config/SKILL.md",
+    PR_ARTIFACT_SKILL[0].0,
+    PR_ARTIFACT_SKILL[1].0,
 ];
-const INTEGRATION_DIRS: [&str; 3] = [
+/// A folder comes before its parent, so that removal empties the parent first.
+const INTEGRATION_DIRS: [&str; 5] = [
     "plugins/adlc-next",
     "skills/adlc-next-report-issue",
     "skills/adlc-next-user-config",
+    "skills/adlc-pr-artifact/assets",
+    "skills/adlc-pr-artifact",
 ];
 
 // Only touch the files doctor owns. Never traverse a symlink in an integration folder.
@@ -1460,6 +1497,8 @@ pub(crate) fn check_integration_paths(config: &Path) -> io::Result<()> {
         "skills",
         "skills/adlc-next-report-issue",
         "skills/adlc-next-user-config",
+        "skills/adlc-pr-artifact",
+        "skills/adlc-pr-artifact/assets",
     ] {
         let path = config.join(name);
         match std::fs::symlink_metadata(&path) {
@@ -1564,7 +1603,7 @@ pub(crate) fn opencode_detected(config: &Path) -> bool {
     opencode_on_path(std::env::var_os("PATH")) || config.is_dir()
 }
 
-/// `setup` for OpenCode: both skills first, then the plugin, so OpenCode never loads a plugin
+/// `setup` for OpenCode: the skills first, then the plugin, so OpenCode never loads a plugin
 /// whose skills are missing.
 pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) -> io::Result<()> {
     check_integration_paths(config)?;
@@ -1572,6 +1611,9 @@ pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) ->
     remove_if_present(&config.join("adlc-next.disabled"))?;
     install_report_skill(&config.join("skills/adlc-next-report-issue/SKILL.md"))?;
     install_settings_skill(&config.join("skills/adlc-next-user-config/SKILL.md"), pin)?;
+    for (name, content) in PR_ARTIFACT_SKILL {
+        install_skill_file(&config.join(name), content)?;
+    }
     let state = install_plugin_files_ordered(config, &encode_pin(pin)?, temp_name, true)?;
     writeln!(
         out,
@@ -1583,7 +1625,7 @@ pub(crate) fn setup_opencode(config: &Path, pin: &Path, out: &mut impl Write) ->
     Ok(())
 }
 
-/// `disable` and `uninstall` for OpenCode: removes the plugin and both skills.
+/// `disable` and `uninstall` for OpenCode: removes the plugin and the skills.
 pub(crate) fn remove_opencode(config: &Path) -> io::Result<bool> {
     check_integration_paths(config)?;
     let present = INTEGRATION_FILES

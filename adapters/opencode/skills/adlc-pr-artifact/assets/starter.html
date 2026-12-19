@@ -1,0 +1,659 @@
+<!doctype html>
+<!-- Starter page of the adlc-pr-artifact skill, which ships with adlc-next:
+     https://github.com/mentimeter/adlc-next -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>PR artifact starter</title>
+    <style>
+      /* Mentimeter's look: warm neutrals, brand blue, flat depth, no shadows.
+         The Menti fonts load only when they are installed; the page embeds no font files. */
+      :root {
+        color-scheme: light dark;
+        --font-body: MentiText, Arial, sans-serif;
+        --font-display: MentiDisplay, Arial, sans-serif;
+        --font-hero: MentiDisplayCompressed, "Arial Narrow", Arial, sans-serif;
+        --bg: #ffffff;
+        --ink: #171717;
+        --muted: #404040;
+        --faint: #737373;
+        --sunken: #f2f1f0;
+        --line: #dedcd9;
+        --accent: #5769e7;
+        --brand: #5769e7;
+        --on-brand: #ffffff;
+        --brand-weakest: #e5e9ff;
+        --hero-bg: #5769e7;
+        --hero-ink: #ffffff;
+        --neutral-bg: #f2f1f0;
+        --neutral-fg: #302e2c;
+        --info-bg: #eeeffd;
+        --info-fg: #101010;
+        --positive-bg: #cae8ce;
+        --positive-fg: #101010;
+        --notice-bg: #ffe39b;
+        --notice-fg: #101010;
+        --reverse-bg: #ffffff;
+        --reverse-fg: #101010;
+                              }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #181310;
+          --ink: #f3f0ec;
+          --muted: #c9c2bc;
+          --faint: #b2aaa3;
+          --sunken: #26211e;
+          --line: #47413c;
+          --accent: #89a0fa;
+          --brand: #5769e7;
+          --on-brand: #ffffff;
+          --brand-weakest: #20263a;
+          --hero-bg: #20263a;
+          --hero-ink: #ffffff;
+          --neutral-bg: #322d2a;
+          --neutral-fg: #f3f0ec;
+          --info-bg: #242430;
+          --info-fg: #b9b6f2;
+          --positive-bg: #29402e;
+          --positive-fg: #abd4b9;
+          --notice-bg: #423615;
+          --notice-fg: #ffe194;
+          --reverse-bg: #ffffff;
+          --reverse-fg: #101010;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 400 16px/1.4 var(--font-body);
+      }
+      a {
+        color: var(--accent);
+        text-underline-offset: 3px;
+      }
+      :focus-visible {
+        outline: 3px solid var(--accent);
+        outline-offset: 3px;
+      }
+      main {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 24px 24px 64px;
+      }
+      .hero {
+        padding: 40px 40px 32px;
+        border-radius: 24px;
+        background: var(--hero-bg);
+        color: var(--hero-ink);
+      }
+      .hero a {
+        color: var(--hero-ink);
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 4px 14px;
+        border-radius: 9999px;
+        background: var(--neutral-bg);
+        color: var(--neutral-fg);
+        font-size: 13px;
+        font-weight: 600;
+        line-height: 1.4;
+        white-space: nowrap;
+      }
+      .pill.reverse {
+        background: var(--reverse-bg);
+        color: var(--reverse-fg);
+      }
+      .pill.brand {
+        background: var(--brand);
+        color: var(--on-brand);
+      }
+      .pill.info {
+        background: var(--info-bg);
+        color: var(--info-fg);
+      }
+      .pill.positive {
+        background: var(--positive-bg);
+        color: var(--positive-fg);
+      }
+      .pill.notice {
+        background: var(--notice-bg);
+        color: var(--notice-fg);
+      }
+      h1,
+      h2 {
+        font-weight: 400;
+        margin: 0;
+      }
+      h1 {
+        max-width: 18ch;
+        margin: 20px 0 12px;
+        font-family: var(--font-hero);
+        font-size: clamp(44px, 6vw, 72px);
+        line-height: 0.95;
+      }
+      h2 {
+        margin: 12px 0 8px;
+        font-family: var(--font-display);
+        font-size: 28px;
+        line-height: 1.1;
+      }
+      h3 {
+        margin: 0 0 6px;
+        font-size: 17px;
+        font-weight: 600;
+      }
+      p {
+        margin: 0 0 12px;
+      }
+      .lede {
+        max-width: 62ch;
+        font-size: 17px;
+      }
+      .links {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 20px;
+        margin-top: 20px;
+        font-weight: 600;
+      }
+      .stats {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 4px 16px;
+        margin-top: 16px;
+        font-size: 13px;
+      }
+      .stat strong {
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        margin-right: 4px;
+      }
+      .muted {
+        color: var(--muted);
+      }
+      section {
+        margin-top: 56px;
+      }
+      .section-head {
+        margin-bottom: 20px;
+      }
+      .section-head p {
+        max-width: 70ch;
+        color: var(--muted);
+      }
+      .well {
+        border-radius: 16px;
+        background: var(--sunken);
+      }
+      .well.highlight {
+        background: var(--brand-weakest);
+      }
+      .flow {
+        padding: 24px;
+      }
+      .flow svg {
+        display: block;
+        width: 100%;
+        height: auto;
+      }
+      .flow .node {
+        fill: var(--bg);
+        stroke: var(--line);
+        stroke-width: 1.5;
+      }
+      .flow .changed {
+        fill: var(--brand-weakest);
+        stroke: var(--accent);
+        stroke-width: 2;
+      }
+      .flow .edge {
+        fill: none;
+        stroke: var(--faint);
+        stroke-width: 2;
+        stroke-linecap: round;
+      }
+      .flow .arrowhead {
+        fill: var(--faint);
+      }
+      .flow text {
+        fill: var(--ink);
+        font: 600 15px var(--font-body);
+      }
+      .flow .detail {
+        fill: var(--muted);
+        font-size: 13px;
+        font-weight: 400;
+      }
+      .flow .vflow {
+        display: none;
+        max-width: 360px;
+        margin: 0 auto;
+      }
+      .legend {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 20px;
+        margin-top: 16px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .swatch {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        margin-right: 6px;
+        border: 1.5px solid var(--line);
+        border-radius: 4px;
+        background: var(--bg);
+        vertical-align: -1px;
+      }
+      .swatch.changed {
+        border-color: var(--accent);
+        background: var(--brand-weakest);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .tour {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 16px;
+      }
+      .card {
+        min-width: 0;
+        padding: 24px;
+      }
+      .card .pill {
+        margin-bottom: 14px;
+      }
+      .card .pill:not(.brand, .info, .positive, .notice, .reverse) {
+        background: var(--bg);
+      }
+      .card p:last-child {
+        margin-bottom: 0;
+      }
+      .number {
+        display: inline-grid;
+        place-items: center;
+        width: 32px;
+        height: 32px;
+        margin-bottom: 14px;
+        border-radius: 9999px;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font-display);
+        font-size: 16px;
+      }
+      .highlight .number {
+        background: var(--brand);
+        color: var(--on-brand);
+      }
+      .table-wrap {
+        overflow-x: auto;
+        margin-top: 16px;
+      }
+      table {
+        width: 100%;
+        min-width: 480px;
+        border-collapse: collapse;
+        text-align: left;
+      }
+      th,
+      td {
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: top;
+      }
+      th {
+        color: var(--muted);
+        font-size: 13px;
+        font-weight: 600;
+      }
+      tr:last-child td {
+        border-bottom: 0;
+      }
+      ul {
+        margin: 8px 0 0;
+        padding-left: 20px;
+      }
+      .checks {
+        display: grid;
+        gap: 8px;
+      }
+      .checks label {
+        display: flex;
+        gap: 8px;
+        align-items: baseline;
+      }
+      input {
+        accent-color: var(--accent);
+      }
+      details {
+        margin-top: 16px;
+        padding: 16px 24px;
+      }
+      summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 0.9em;
+        overflow-wrap: anywhere;
+      }
+      footer {
+        margin-top: 56px;
+        padding-top: 20px;
+        border-top: 1px solid var(--line);
+        color: var(--faint);
+        font-size: 13px;
+      }
+      @media (max-width: 720px) {
+        main {
+          padding: 16px 16px 48px;
+        }
+        .hero {
+          padding: 28px 24px 24px;
+          border-radius: 16px;
+        }
+          .grid,
+        .tour {
+          grid-template-columns: 1fr;
+        }
+        .flow .hflow {
+          display: none;
+        }
+        .flow .vflow {
+          display: block;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header class="hero">
+        <span class="pill reverse">Code tour</span>
+        <h1>Explain the change in one line</h1>
+        <p class="lede">
+          Replace this sample with an evidence-backed summary. Everything below
+          is a placeholder, not a finding or a completed review. Link known
+          references and format statistics with thousands separators.
+        </p>
+        <nav class="links" aria-label="Pull request references">
+          <a href="https://github.com/OWNER/REPO/pull/NUMBER" target="_blank" rel="noopener noreferrer"
+            >PR link placeholder</a
+          ><a href="https://github.com/OWNER/REPO/commit/HEAD_SHA" target="_blank" rel="noopener noreferrer"
+            >Head commit placeholder</a
+          ><a href="https://github.com/OWNER/REPO/issues/NUMBER" target="_blank" rel="noopener noreferrer"
+            >Issue link placeholder</a
+          >
+        </nav>
+        <div class="stats" aria-label="Change statistics">
+          <div class="stat"><strong>—</strong><span>changed files</span></div>
+          <div class="stat"><strong>—</strong><span>additions</span></div>
+          <div class="stat"><strong>—</strong><span>deletions</span></div>
+          <div class="stat">
+            <strong>—</strong><span>packages affected</span>
+          </div>
+        </div>
+      </header>
+
+      <section id="flow">
+        <div class="section-head">
+          <span class="pill">Change at a glance</span>
+          <h2>Follow the flow</h2>
+          <p>
+            Replace the example nodes and arrows with the actual path through
+            the change.
+          </p>
+        </div>
+        <div class="well flow">
+          <svg
+            class="hflow"
+            viewBox="0 0 920 180"
+            role="img"
+            aria-labelledby="flow-title flow-desc"
+          >
+            <title id="flow-title">Example flow, not actual behavior</title>
+            <desc id="flow-desc">
+              An input passes through a changed step to an outcome. Replace each
+              step with verified behavior.
+            </desc>
+            <defs>
+              <marker
+                id="arrow"
+                markerWidth="8"
+                markerHeight="8"
+                refX="7"
+                refY="4"
+                orient="auto"
+              >
+                <path class="arrowhead" d="M0 0 L8 4 L0 8 Z" />
+              </marker>
+            </defs>
+            <path class="edge" d="M260 90 H318" marker-end="url(#arrow)" />
+            <path class="edge" d="M590 90 H648" marker-end="url(#arrow)" />
+            <rect class="node" x="0" y="30" width="260" height="120" rx="16" />
+            <text x="24" y="78">01 · Input</text>
+            <text class="detail" x="24" y="104">What starts the flow?</text>
+            <rect
+              class="node changed"
+              x="330"
+              y="30"
+              width="260"
+              height="120"
+              rx="16"
+            />
+            <text x="354" y="78">02 · Changed step</text>
+            <text class="detail" x="354" y="104">What is different?</text>
+            <rect class="node" x="660" y="30" width="260" height="120" rx="16" />
+            <text x="684" y="78">03 · Outcome</text>
+            <text class="detail" x="684" y="104">What happens next?</text>
+          </svg>
+          <svg
+            class="vflow"
+            viewBox="-1 -1 302 402"
+            role="img"
+            aria-labelledby="vflow-title vflow-desc"
+          >
+            <title id="vflow-title">Example flow, not actual behavior</title>
+            <desc id="vflow-desc">
+              An input passes through a changed step to an outcome. Replace each
+              step with verified behavior.
+            </desc>
+            <defs>
+              <marker
+                id="varrow"
+                markerWidth="8"
+                markerHeight="8"
+                refX="7"
+                refY="4"
+                orient="auto"
+              >
+                <path class="arrowhead" d="M0 0 L8 4 L0 8 Z" />
+              </marker>
+            </defs>
+            <path class="edge" d="M150 100 V138" marker-end="url(#varrow)" />
+            <path class="edge" d="M150 250 V288" marker-end="url(#varrow)" />
+            <rect class="node" x="0" y="0" width="300" height="100" rx="16" />
+            <text x="24" y="44">01 · Input</text>
+            <text class="detail" x="24" y="70">What starts the flow?</text>
+            <rect
+              class="node changed"
+              x="0"
+              y="150"
+              width="300"
+              height="100"
+              rx="16"
+            />
+            <text x="24" y="194">02 · Changed step</text>
+            <text class="detail" x="24" y="220">What is different?</text>
+            <rect class="node" x="0" y="300" width="300" height="100" rx="16" />
+            <text x="24" y="344">03 · Outcome</text>
+            <text class="detail" x="24" y="370">What happens next?</text>
+          </svg>
+          <div class="legend" aria-label="Flow legend">
+            <span
+              ><i class="swatch changed" aria-hidden="true"></i>Changed
+              step</span
+            ><span><i class="swatch" aria-hidden="true"></i>Context</span
+            ><span>→ Direction of flow</span>
+          </div>
+        </div>
+      </section>
+
+      <section id="comparison">
+        <div class="section-head">
+          <span class="pill">Comparison</span>
+          <h2>Before and after</h2>
+          <p>
+            Use real screenshots when available; label conceptual drawings and
+            mockups.
+          </p>
+        </div>
+        <div class="grid">
+          <article class="well card">
+            <span class="pill">Before · placeholder</span>
+            <h3>Previous behavior</h3>
+            <p class="muted">
+              Describe the verified baseline or embed a screenshot.
+            </p>
+          </article>
+          <article class="well card highlight">
+            <span class="pill brand">After · placeholder</span>
+            <h3>Changed behavior</h3>
+            <p class="muted">
+              Describe the verified outcome or embed a screenshot.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section id="tour">
+        <div class="section-head">
+          <span class="pill">Code tour</span>
+          <h2>Where to look</h2>
+          <p>Link each stop to exact source lines at the inspected commit.</p>
+        </div>
+        <div class="tour">
+          <article class="well card">
+            <span class="number">1</span>
+            <h3>Entry point</h3>
+            <p class="muted">What begins here and why it matters.</p>
+            <a
+              href="https://github.com/OWNER/REPO/blob/HEAD_SHA/PATH#L1-L9" target="_blank" rel="noopener noreferrer"
+              >Source link placeholder →</a
+            >
+          </article>
+          <article class="well card highlight">
+            <span class="number">2</span>
+            <h3>Change</h3>
+            <p class="muted">The main behavior a reviewer should inspect.</p>
+            <a
+              href="https://github.com/OWNER/REPO/blob/HEAD_SHA/PATH#L1-L9" target="_blank" rel="noopener noreferrer"
+              >Source link placeholder →</a
+            >
+          </article>
+          <article class="well card">
+            <span class="number">3</span>
+            <h3>Outcome</h3>
+            <p class="muted">Where the result or error is handled.</p>
+            <a
+              href="https://github.com/OWNER/REPO/blob/HEAD_SHA/PATH#L1-L9" target="_blank" rel="noopener noreferrer"
+              >Source link placeholder →</a
+            >
+          </article>
+        </div>
+      </section>
+
+      <section id="validation">
+        <div class="section-head">
+          <span class="pill">Evidence</span>
+          <h2>Validation and review</h2>
+          <p>
+            Show only observed results; distinguish reviewer tasks from
+            completed checks.
+          </p>
+        </div>
+        <div class="grid">
+          <article class="well card">
+            <span class="pill notice">Not verified · example</span>
+            <h3>Validation overview</h3>
+            <p class="muted">
+              Replace with commands, CI links and results actually observed.
+            </p>
+          </article>
+          <article class="well card">
+            <span class="pill info">Reviewer checklist</span>
+            <h3>What to check</h3>
+            <div class="checks">
+              <label
+                ><input type="checkbox" aria-label="Review the main flow" />
+                Review the main flow</label
+              ><label
+                ><input type="checkbox" aria-label="Inspect the evidence" />
+                Inspect the evidence</label
+              >
+            </div>
+          </article>
+        </div>
+        <div
+          class="well table-wrap"
+          role="region"
+          tabindex="0"
+          aria-label="Test coverage matrix, scroll horizontally if needed"
+        >
+          <table>
+            <caption class="muted" style="padding: 16px 16px 0; text-align: left">
+              Test coverage matrix
+            </caption>
+            <thead>
+              <tr>
+                <th scope="col">Behavior</th>
+                <th scope="col">Evidence</th>
+                <th scope="col">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Example behavior</td>
+                <td>Replace with test or CI link</td>
+                <td><span class="pill notice">Not verified</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <details class="well">
+          <summary>Changed packages · placeholder</summary>
+          <ul>
+            <li>
+              <code>package-name</code> — describe the verified change. Flag new
+              packages and dependencies.
+            </li>
+          </ul>
+        </details>
+      </section>
+      <footer>
+        Starter only · Replace placeholders, remove inapplicable sections, and
+        verify links and evidence before publishing.
+      </footer>
+    </main>
+  </body>
+</html>
