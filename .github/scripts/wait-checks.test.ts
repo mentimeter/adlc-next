@@ -10,13 +10,16 @@ import type { TestContext } from "node:test";
 const script = fileURLToPath(new URL("../../scripts/wait-checks.sh", import.meta.url));
 const skip = process.platform === "win32" ? "wait-checks.sh needs bash and a POSIX executable on PATH" : false;
 const sha = "a".repeat(40);
-const blocked = "BLOCKED: main is red (#42): main: scripts failed at aaaaaaa. Fix or revert first, or set ADLC_MAIN_FIX=1 if this pull request is the fix.\n";
+const newSha = "b".repeat(40);
 const passed = "PASSED: all required checks on aaaaaaa\n";
+const timeout = "TIMEOUT after 1 min\n";
+const green = ["scripts\tcompleted\tsuccess", "rust (macos-latest)\tcompleted\tsuccess"];
 
-function check(t: TestContext, options: {
-  issues?: unknown[]; bypass?: string; queryFails?: boolean; checkFails?: boolean;
-  rulesFail?: boolean; noRequiredChecks?: boolean;
-} = {}) {
+type Options = { runs?: string[]; headMoves?: boolean; rulesFail?: boolean; noRequiredChecks?: boolean; env?: Record<string, string> };
+
+// A fake gh answers the required checks of main and the check runs of the PR head. Any other request,
+// such as a query for open issues on main, exits 93 so the script cannot depend on it.
+function check(t: TestContext, options: Options) {
   const dir = mkdtempSync(join(tmpdir(), "wait-checks-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const calls = join(dir, "calls.jsonl");
@@ -31,23 +34,24 @@ function check(t: TestContext, options: {
       ${options.rulesFail ? "process.exit(1);" : ""}
       ${options.noRequiredChecks ? "" : 'console.log("scripts\\nrust (macos-latest)");'}
     } else if (args[0] === "pr" && args[1] === "view" && args[2] === "7" && args[3] === "-R" && args[4] === "example/project") {
-      console.log(${JSON.stringify(sha)});
+      // With headMoves, a new commit is pushed after the first round.
+      const moved = ${options.headMoves ? "true" : "false"} && fs.readFileSync(${JSON.stringify(calls)}, "utf8").split('"view"').length > 2;
+      console.log(moved ? ${JSON.stringify(newSha)} : ${JSON.stringify(sha)});
     } else if (args[0] === "api" && args[1] === ${JSON.stringify(`repos/example/project/commits/${sha}/check-runs?per_page=100`)}) {
-      console.log("scripts\\tcompleted\\t${options.checkFails ? "failure" : "success"}\\nrust (macos-latest)\\tcompleted\\tsuccess");
-    } else if (args[0] === "api" && args[1] === "repos/example/project/issues?state=open&labels=main-red&per_page=100") {
-      ${options.queryFails ? "process.exit(1);" : ""}
-      // Apply the real jq filter, including dropping pull requests and taking the first issue.
-      if (!args[jq + 1].includes("pull_request")) process.exit(92);
-      const first = ${JSON.stringify(options.issues ?? [])}.filter((issue) => !issue.pull_request)[0];
-      if (first) console.log(first.number + "\\t" + first.title);
+      console.log(${JSON.stringify((options.runs ?? green).join("\n"))});
+    } else if (args[0] === "api" && args[1] === ${JSON.stringify(`repos/example/project/commits/${newSha}/check-runs?per_page=100`)}) {
+      console.log(${JSON.stringify(green.join("\n"))});
     } else {
       process.exit(93);
     }
   `);
   chmodSync(fake, 0o755);
+  // The poll loop sleeps between rounds. A fake sleep lets a pending or missing check reach the timeout at once.
+  writeFileSync(join(dir, "sleep"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(dir, "sleep"), 0o755);
   const result = spawnSync("bash", [script, "7", "1"], {
     encoding: "utf8", timeout: 5_000,
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ADLC_REPO: "example/project", ADLC_MAIN_FIX: options.bypass ?? "" },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ADLC_REPO: "example/project", ADLC_MAIN_FIX: "", ...options.env },
   });
   assert.ifError(result.error);
   assert.equal(result.stderr, "");
@@ -55,66 +59,25 @@ function check(t: TestContext, options: {
   return { ...result, requests };
 }
 
-test("wait-checks blocks with the first open main-red issue", { skip }, (t) => {
-  const result = check(t, { issues: [{ number: 42, title: "main: scripts failed at aaaaaaa" }, { number: 43, title: "other" }] });
-  assert.equal(result.status, 3);
-  assert.equal(result.stdout, blocked);
-});
+const cases: { name: string; options: Options; status: number; stdout: string; requests?: number }[] = [
+  { name: "passing required checks pass without a query on the state of main", options: {}, status: 0, stdout: passed },
+  { name: "ADLC_MAIN_FIX=1 does not change a failed check", options: { env: { ADLC_MAIN_FIX: "1" }, runs: ["scripts\tcompleted\tfailure", green[1]] }, status: 1, stdout: "FAILED: scripts (failure) on aaaaaaa\n" },
+  { name: "a new head commit is checked in the next round", options: { headMoves: true, runs: [green[0], "rust (macos-latest)\tqueued\tnull"] }, status: 0, stdout: "PASSED: all required checks on bbbbbbb\n" },
+  { name: "a failed required check fails", options: { runs: ["scripts\tcompleted\tfailure", green[1]] }, status: 1, stdout: "FAILED: scripts (failure) on aaaaaaa\n" },
+  { name: "a cancelled required check fails", options: { runs: [green[0], "rust (macos-latest)\tcompleted\tcancelled"] }, status: 1, stdout: "FAILED: rust (macos-latest) (cancelled) on aaaaaaa\n" },
+  { name: "a missing required check times out", options: { runs: [green[0]] }, status: 2, stdout: timeout },
+  { name: "a pending required check times out", options: { runs: [green[0], "rust (macos-latest)\tin_progress\tnull"] }, status: 2, stdout: timeout },
+  { name: "a failing required-check lookup fails fast with its cause", options: { rulesFail: true }, status: 4, stdout: "BLOCKED: could not read the required checks of main in example/project. Check gh auth and the repository name, then retry.\n", requests: 1 },
+  { name: "no required checks fails instead of passing at once", options: { noRequiredChecks: true }, status: 4, stdout: "BLOCKED: main in example/project has no required checks, so there is nothing to wait for. Check the branch rules and the repository name, then retry.\n", requests: 1 },
+];
 
-test("ADLC_MAIN_FIX=1 skips the main check for a fixing pull request", { skip }, (t) => {
-  const result = check(t, { bypass: "1", queryFails: true });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, passed);
-  assert.ok(result.requests.every((args) => !args[1]?.includes("/issues?")));
-});
-
-test("no open issue lets required checks pass", { skip }, (t) => {
-  const result = check(t);
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, passed);
-});
-
-test("a labelled pull request is ignored", { skip }, (t) => {
-  const result = check(t, { issues: [{ number: 41, title: "unrelated", pull_request: {} }] });
-  assert.equal(result.status, 0);
-  assert.equal(result.stdout, passed);
-});
-
-test("a labelled pull request does not hide a later issue", { skip }, (t) => {
-  const result = check(t, { issues: [{ number: 41, title: "unrelated", pull_request: {} }, { number: 42, title: "main: scripts failed at aaaaaaa" }] });
-  assert.equal(result.status, 3);
-  assert.equal(result.stdout, blocked);
-});
-
-test("a failed required check keeps the existing FAILED behaviour", { skip }, (t) => {
-  const result = check(t, { checkFails: true });
-  assert.equal(result.status, 1);
-  assert.equal(result.stdout, "FAILED: scripts (failure) on aaaaaaa\n");
-  assert.ok(result.requests.every((args) => !args[1]?.includes("/issues?")));
-});
-
-test("a failing issue query fails closed with a next action", { skip }, (t) => {
-  const result = check(t, { queryFails: true });
-  assert.equal(result.status, 3);
-  assert.equal(result.stdout, "BLOCKED: could not check whether main is red. Check gh auth and retry, or set ADLC_MAIN_FIX=1 if this pull request is the fix.\n");
-});
-
-test("only the exact bypass value 1 skips the main check", { skip }, (t) => {
-  const result = check(t, { bypass: "true", issues: [{ number: 42, title: "main: scripts failed at aaaaaaa" }] });
-  assert.equal(result.status, 3);
-  assert.equal(result.stdout, blocked);
-});
-
-test("a failing required-check lookup fails fast with its cause", { skip }, (t) => {
-  const result = check(t, { rulesFail: true });
-  assert.equal(result.status, 4);
-  assert.equal(result.stdout, "BLOCKED: could not read the required checks of main in example/project. Check gh auth and the repository name, then retry.\n");
-  assert.equal(result.requests.length, 1);
-});
-
-test("no required checks fails instead of passing at once", { skip }, (t) => {
-  const result = check(t, { noRequiredChecks: true });
-  assert.equal(result.status, 4);
-  assert.equal(result.stdout, "BLOCKED: main in example/project has no required checks, so there is nothing to wait for. Check the branch rules and the repository name, then retry.\n");
-  assert.equal(result.requests.length, 1);
-});
+for (const row of cases) {
+  test(`wait-checks: ${row.name}`, { skip }, (t) => {
+    const result = check(t, row.options);
+    assert.equal(result.status, row.status);
+    assert.equal(result.stdout, row.stdout);
+    if (row.requests !== undefined) assert.equal(result.requests.length, row.requests);
+    const known = (args: string[]) => args[0] === "pr" || args[1] === "repos/example/project/rules/branches/main" || args[1]?.includes("/check-runs?");
+    assert.ok(result.requests.every(known), `unexpected gh request: ${JSON.stringify(result.requests.find((args) => !known(args)))}`);
+  });
+}

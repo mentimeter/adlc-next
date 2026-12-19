@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Wait until every required check of a PR exists on its head commit and passed.
-# Then block on an open main-red issue unless ADLC_MAIN_FIX=1 (this PR fixes main).
-# Exit: 0 passed, 1 failed check, 2 timeout, 3 main red or its issue query failed,
-# 4 the required checks of main could not be read.
+# The state of main does not change the result; main watch reports failures on main.
+# Exit: 0 passed, 1 failed check, 2 timeout, 4 the required checks of main could not be read.
 # Usage: wait-checks.sh <pr> [minutes]
 set -u
 pr=$1; mins=${2:-60}; repo=${ADLC_REPO:-mentimeter/adlc-next}
@@ -25,17 +24,6 @@ for ((i=0; i<mins*2; i++)); do
     if [ "$co" != success ]; then echo "FAILED: $c ($co) on ${sha:0:7}"; exit 1; fi
   done <<< "$req"
   if [ $ok = 1 ]; then
-    if [ "${ADLC_MAIN_FIX:-}" != 1 ]; then
-      if ! red=$(gh api "repos/$repo/issues?state=open&labels=main-red&per_page=100" --jq '[.[] | select(has("pull_request") | not)] | .[0] | select(. != null) | "\(.number)\t\(.title)"'); then
-        echo "BLOCKED: could not check whether main is red. Check gh auth and retry, or set ADLC_MAIN_FIX=1 if this pull request is the fix."
-        exit 3
-      fi
-      if [ -n "$red" ]; then
-        number=${red%%$'\t'*}; title=${red#*$'\t'}
-        echo "BLOCKED: main is red (#$number): $title. Fix or revert first, or set ADLC_MAIN_FIX=1 if this pull request is the fix."
-        exit 3
-      fi
-    fi
     echo "PASSED: all required checks on ${sha:0:7}"; exit 0
   fi
   sleep 30
