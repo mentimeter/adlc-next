@@ -426,6 +426,25 @@ pub fn tokens_text(tokens: u64) -> String {
     out
 }
 
+/// The terminal tab title of the live view. A waiting, failed or stalled run puts its state
+/// symbol and the number of runs in that state first. Otherwise the title is `🧭 adlc`,
+/// or `adlc` without emoji.
+pub fn tab_title(runs: &[Row], style: Style) -> String {
+    const URGENT: [State; 3] = [State::Waiting, State::Failed, State::Stalled];
+    let urgent = URGENT
+        .into_iter()
+        .find(|state| runs.iter().any(|row| row.state == *state));
+    match urgent {
+        Some(state) => {
+            let count = runs.iter().filter(|row| row.state == state).count();
+            let symbol = state_symbol(state, style.emoji);
+            format!("{symbol} {count} {} adlc", style.separator())
+        }
+        None if style.emoji => "🧭 adlc".into(),
+        None => "adlc".into(),
+    }
+}
+
 pub fn state_symbol(state: State, emoji: bool) -> &'static str {
     match (state, emoji) {
         (State::Waiting, true) => "🙋",
