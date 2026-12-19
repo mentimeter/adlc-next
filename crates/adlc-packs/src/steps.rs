@@ -635,22 +635,25 @@ fn run_test_first_at_head(
         match ran.exit {
             Exit::Code(0) => {}
             Exit::Code(_) => {
-                let output = limits
+                let log = limits
                     .log
                     .as_deref()
                     .and_then(|log| std::fs::read(log).ok())
-                    .filter(|bytes| bytes.len() < command::LOG_BYTES)
-                    .map_or_else(
-                        || ran.tail.clone(),
-                        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
-                    );
-                if !has_data && let Some(error) = outside_run(ctx.top, run, tests, &output, command)
+                    .filter(|bytes| bytes.len() < command::LOG_BYTES);
+                let whole = log.is_some();
+                let output = log.map_or_else(
+                    || ran.tail.clone(),
+                    |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+                );
+                let read_as = configured.get(index).copied().unwrap_or(command);
+                if !has_data
+                    && let Some(error) =
+                        outside_run(ctx.top, run, tests, &output, whole, command, read_as)
                 {
                     return Err(error);
                 }
                 // The limit to the changed tests adds target and filter words that the
                 // reader of failed tests does not take; the output has the same shape.
-                let read_as = configured.get(index).copied().unwrap_or(command);
                 crate::test_failure::save_before(
                     ctx.run_dir,
                     &failed_before_change(ctx.top, read_as, &output, tests),
@@ -683,25 +686,47 @@ fn run_test_first_at_head(
 /// test is named by a function of the run's test files, or is in one of its standalone
 /// test modules. A changed Rust file under a `tests/` folder that is neither a target nor
 /// a standalone test module can hold any test, so then every failure is proof.
+///
+/// `whole` is true when `output` is the whole log. A cut tail can leave out the line of a
+/// failed run test, so it refuses only when its `failures:` lists are complete. When the
+/// output names the target of each failed test, read as `read_as`, a module test must be
+/// in the module's target too: a source module of the same name is not the module.
 fn outside_run(
     top: &Path,
     run: &setup::RunTests,
     tests: &[String],
     output: &str,
+    whole: bool,
     command: &str,
+    read_as: &str,
 ) -> Option<PackError> {
+    if !whole && !complete_named_failures(output, setup::failed_test_names(output).len()) {
+        return None;
+    }
     let mut modules = Vec::new();
     for path in tests.iter().filter(|path| unowned_test_file(path)) {
-        modules.push(standalone_test_module(top, path)?.module);
+        modules.push(standalone_test_module(top, path)?);
     }
+    let found = crate::test_targets::cargo_failed_tests(read_as, output);
     setup::outside_run_refusal(
         output,
         &format!("The test command `{command}`"),
         run,
         |name| {
-            modules
-                .iter()
-                .any(|module| name.starts_with(&format!("{module}::")))
+            modules.iter().any(|module| {
+                if !name.starts_with(&format!("{}::", module.module)) {
+                    return false;
+                }
+                let Some(found) = &found else {
+                    return true;
+                };
+                let named: Vec<_> = found
+                    .tests
+                    .iter()
+                    .filter(|test| test.name == name)
+                    .collect();
+                named.is_empty() || named.iter().any(|test| module.contains(test))
+            })
         },
     )
 }
@@ -2784,7 +2809,7 @@ pub fn unclassified_text(files: &[String]) -> String {
 
 /// The next action for a failed test command whose tests the core cannot sort (contract §6,
 /// "A test outside the change fails").
-pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while the core cannot tell which failed tests are the run's own. Read each failure in the log. Fix only a failure that the change causes, in the change or in a test that this run wrote or changed. Do not change a test that this run did not write or change: it is outside the approved plan. When such a test still fails, end your turn and name the test and why it fails, so that the owner can decide. Do not ask the owner to change their settings or machine so that tests pass.";
+pub const UNCLASSIFIED_NEXT: &str = " A report with `--test-report` cannot reach the owner while the core cannot tell which failed tests are the run's own. Read each failure in the log. Fix only a failure that the change causes, in the change or in a test that this run wrote or changed. Do not change a test that this run did not write or change: it is outside the approved plan. When such a test still fails, end your turn and name the test and why it fails in your turn-end report. Do not ask the owner to change their settings or machine so that tests pass.";
 
 /// The output of a failed check for its refusal (contract §6, "`build`: the failure text").
 /// A test command's output leaves out passing `test … ok` lines and says so, with the

@@ -415,30 +415,39 @@ impl RunTests {
 }
 
 impl RunTests {
-    /// Whether a part between `::` of the libtest name `name` is a function name of the
-    /// run. A test that a macro makes from a run function, such as `case::first`, counts.
+    /// Whether the last part of the libtest name `name` is a function name of the run, or
+    /// the part before it. A macro such as a test-case macro makes a module named after
+    /// the run function and puts its cases in it, as in `parses_flag::case_1`.
     fn named_in(&self, name: &str) -> bool {
         let name = name.split(" - ").next().unwrap_or(name);
-        name.split("::").any(|part| self.0.contains(part.trim()))
+        name.rsplit("::")
+            .take(2)
+            .any(|part| self.0.contains(part.trim()))
     }
+}
+
+/// The distinct names of the tests that libtest reports as `test <name> ... FAILED`.
+pub(crate) fn failed_test_names(text: &str) -> Vec<String> {
+    let mut names = failed_tests(text);
+    let mut seen = std::collections::BTreeSet::new();
+    names.retain(|name| seen.insert(name.clone()));
+    names
 }
 
 /// The `test-first` refusal for failing libtest output in which no run test failed
 /// (contract §6, "`test-first`: only a run test is proof"), or `None` when the output is
-/// proof. A failed test is a run test when [`RunTests`] names a part of it, or when `own`
-/// says so. Output that names no failed test, such as a compile error, is proof.
+/// proof. A failed test is a run test when [`RunTests`] names its last part or the part
+/// before it, or when `own` says so. Output that names no failed test, such as a compile error, is proof.
 pub(crate) fn outside_run_refusal(
     text: &str,
     label: &str,
     run: &RunTests,
     own: impl Fn(&str) -> bool,
 ) -> Option<PackError> {
-    let mut failed = failed_tests(text);
+    let failed = failed_test_names(text);
     if failed.is_empty() || failed.iter().any(|name| run.named_in(name) || own(name)) {
         return None;
     }
-    let mut seen = std::collections::BTreeSet::new();
-    failed.retain(|name| seen.insert(name.clone()));
     Some(
         PackError::new(
             format!(

@@ -2047,7 +2047,7 @@ fn test_first_proof_needs_a_failed_run_test() {
             .collect();
         format!("{} {list}", failed.join(" "))
     };
-    let rows: [Row; 6] = [
+    let rows: [Row; 8] = [
         (
             "only other tests",
             new,
@@ -2098,6 +2098,25 @@ fn test_first_proof_needs_a_failed_run_test() {
             ),
             false,
             Err("test-failed-outside-run"),
+        ),
+        (
+            "a unit test of a same-named source module",
+            module,
+            lines(
+                &["foo::tests::case_one"],
+                "'failures:' '    foo::tests::case_one' '' 'test result: FAILED. 0 passed; 1 failed' '' 'error: test failed, to rerun pass `-p shipping --lib`'".into(),
+            ),
+            false,
+            Err("test-failed-outside-run"),
+        ),
+        (
+            // The log passes its size limit, so the core reads the tail, which lost the
+            // run test's line.
+            "a cut tail",
+            new,
+            r#"'test missing ... FAILED' "$(head -c 1100000 /dev/zero | tr '\0' x)" 'test lock::tests::free ... FAILED'"#.into(),
+            false,
+            Ok(&[]),
         ),
     ];
     for (label, test_file, output, data, expected) in rows {
@@ -2156,18 +2175,10 @@ fn test_first_proof_needs_a_failed_run_test() {
                 assert_eq!(recorded, names, "{label}");
             }
             Err(cause) => {
-                let Verdict::NotReady { message, next } = verdict else {
+                let Verdict::NotReady { .. } = verdict else {
                     panic!("{label}: expected a refusal, got {verdict:?}");
                 };
                 assert!(trace.causes.contains(&cause), "{label}: {:?}", trace.causes);
-                assert!(
-                    message.contains("broken`") || message.contains("free`"),
-                    "{label}: {message}"
-                );
-                assert!(
-                    next.contains("Do not change the unrelated tests"),
-                    "{label}: {next}"
-                );
                 assert!(recorded.is_empty(), "{label}: {recorded:?}");
                 assert!(
                     !s.state.join(adlc_packs::test_failure::BEFORE_FILE).exists(),

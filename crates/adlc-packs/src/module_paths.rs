@@ -12,11 +12,13 @@ use std::path::{Component, Path, PathBuf};
 /// - a `mod <module>;` declaration is in a file whose folder holds the folder of `own`.
 ///   An inline module can move the declaration into a subfolder, so any such folder counts;
 /// - a `path = "…"` attribute, resolved against the folder of `file`, names `own` or a
-///   folder that holds it, or ends in the file name of `own`;
+///   folder that holds it, or ends in the file name of `own`. A value that is not a plain
+///   literal, such as a raw string or one with a backslash, counts too;
 /// - an `include!` with a literal path, resolved against the folder of `file`, names `own`;
 /// - an `include!` has an argument that is not a literal path. The core cannot tell where it
-///   points. The one exception is `concat!(env!("OUT_DIR"), "…")`: that file is in the build
-///   output folder, which holds no source file of the repository.
+///   points. The one exception is `concat!(env!("OUT_DIR"), "…")` with no `..` in the
+///   literal: that file is in the build output folder. A build script can still write
+///   code there that includes `own`; the core does not read generated code.
 pub(crate) fn rust_includes(file: &Path, text: &str, own: &Path, module: &str) -> bool {
     let Some(folder) = file.parent() else {
         return true;
@@ -27,6 +29,9 @@ pub(crate) fn rust_includes(file: &Path, text: &str, own: &Path, module: &str) -
         && declares_module(text, module);
     declared
         || path_values(text, true).iter().any(|value| {
+            let Some(value) = value else {
+                return true;
+            };
             let resolved = normalize(&folder.join(value));
             resolved == own
                 || own.starts_with(&resolved)
@@ -46,7 +51,7 @@ pub(crate) fn manifest_includes(manifest: &Path, text: &str, own: &Path) -> bool
     };
     path_values(text, false)
         .iter()
-        .any(|value| normalize(&folder.join(value)) == own)
+        .any(|value| value.is_none_or(|value| normalize(&folder.join(value)) == own))
 }
 
 /// `path` without `.` parts, and with each `..` part taking away the part before it.
@@ -105,10 +110,11 @@ fn literal<'a>(text: &'a str, quotes: &[char]) -> Option<(&'a str, &'a str)> {
     (!value.contains('\\')).then(|| (value, &rest[end + 1..]))
 }
 
-/// The values of each `path = "…"` in `text`. TOML also allows `'…'`. With `attribute`,
-/// only a `path` right after `[`, `(` or `,` counts, as in `#[path = "…"]` or
+/// The values of each `path = "…"` in `text`, or `None` for a value that is not a plain
+/// literal, such as `r"…"` or a value with a backslash. TOML also allows `'…'`. With
+/// `attribute`, only a `path` right after `[`, `(` or `,` counts, as in `#[path = "…"]` or
 /// `#[cfg_attr(…, path = "…")]`, and not a variable such as `let path = "…"`.
-fn path_values(text: &str, attribute: bool) -> Vec<&str> {
+fn path_values(text: &str, attribute: bool) -> Vec<Option<&str>> {
     words(text, "path")
         .filter(|end| {
             !attribute
@@ -118,7 +124,11 @@ fn path_values(text: &str, attribute: bool) -> Vec<&str> {
         })
         .filter_map(|end| {
             let rest = text[end..].trim_start().strip_prefix('=')?;
-            literal(rest, &['"', '\'']).map(|(value, _)| value)
+            // `path == x` compares; it sets no path.
+            if rest.starts_with('=') {
+                return None;
+            }
+            Some(literal(rest, &['"', '\'']).map(|(value, _)| value))
         })
         .collect()
 }
@@ -151,7 +161,12 @@ fn includes(text: &str) -> Vec<Include<'_>> {
             let build_output = compact
                 .strip_prefix("concat!(env!(\"OUT_DIR\"),")
                 .and_then(|rest| literal(rest, &['"']))
-                .is_some_and(|(_, after)| after.starts_with(&format!("){close}")));
+                .is_some_and(|(value, after)| {
+                    after.starts_with(&format!("){close}"))
+                        && !Path::new(value)
+                            .components()
+                            .any(|part| part == Component::ParentDir)
+                });
             Some(if build_output {
                 Include::BuildOutput
             } else {
@@ -240,6 +255,30 @@ mod tests {
                 "include of the build output",
                 "/repo/crate/src/a.rs",
                 "include!(concat!(env!(\"OUT_DIR\"), \"/gen.rs\"));\n",
+                false,
+            ),
+            (
+                "include that leaves the build output",
+                "/repo/crate/src/a.rs",
+                "include!(concat!(env!(\"OUT_DIR\"), \"/../../../../tests/it/doctor.rs\"));\n",
+                true,
+            ),
+            (
+                "raw string path",
+                "/repo/crate/src/a.rs",
+                "#[path = r\"../tests/it/doctor.rs\"]\nmod a;\n",
+                true,
+            ),
+            (
+                "path with a backslash",
+                "/repo/crate/src/a.rs",
+                "#[path = \"..\\\\tests\\\\it\\\\doctor.rs\"]\nmod a;\n",
+                true,
+            ),
+            (
+                "path comparison",
+                "/repo/crate/src/a.rs",
+                "fn f(path: &str) -> bool {\n    g(path == \"x\")\n}\n",
                 false,
             ),
             (
