@@ -39,7 +39,7 @@ Everyone can read every file, commit message, issue and pull request, and the wh
 - Stop merging unrelated changes while `main` is red. Fix or revert first.
 - If no fix merges within two hours, open a revert pull request for the commit that broke `main`. The owner merges with bypass.
 - Windows-only failures (`main-windows`) are a signal, not a block.
-- [wait-checks.sh](scripts/wait-checks.sh) checks only the required checks of the pull request. Check `main` yourself before you merge.
+- [wait-checks.sh](scripts/wait-checks.sh) waits only for the required checks on the head of the pull request. It does not check whether `main` is red.
 
 ## Rust
 

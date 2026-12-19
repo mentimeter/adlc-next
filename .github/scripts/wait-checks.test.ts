@@ -10,11 +10,12 @@ import type { TestContext } from "node:test";
 const script = fileURLToPath(new URL("../../scripts/wait-checks.sh", import.meta.url));
 const skip = process.platform === "win32" ? "wait-checks.sh needs bash and a POSIX executable on PATH" : false;
 const sha = "a".repeat(40);
+const newSha = "b".repeat(40);
 const passed = "PASSED: all required checks on aaaaaaa\n";
 const timeout = "TIMEOUT after 1 min\n";
 const green = ["scripts\tcompleted\tsuccess", "rust (macos-latest)\tcompleted\tsuccess"];
 
-type Options = { runs?: string[]; rulesFail?: boolean; noRequiredChecks?: boolean; env?: Record<string, string> };
+type Options = { runs?: string[]; headMoves?: boolean; rulesFail?: boolean; noRequiredChecks?: boolean; env?: Record<string, string> };
 
 // A fake gh answers the required checks of main and the check runs of the PR head. Any other request,
 // such as a query for open issues on main, exits 93 so the script cannot depend on it.
@@ -33,9 +34,13 @@ function check(t: TestContext, options: Options) {
       ${options.rulesFail ? "process.exit(1);" : ""}
       ${options.noRequiredChecks ? "" : 'console.log("scripts\\nrust (macos-latest)");'}
     } else if (args[0] === "pr" && args[1] === "view" && args[2] === "7" && args[3] === "-R" && args[4] === "example/project") {
-      console.log(${JSON.stringify(sha)});
+      // With headMoves, a new commit is pushed after the first round.
+      const moved = ${options.headMoves ? "true" : "false"} && fs.readFileSync(${JSON.stringify(calls)}, "utf8").split('"view"').length > 2;
+      console.log(moved ? ${JSON.stringify(newSha)} : ${JSON.stringify(sha)});
     } else if (args[0] === "api" && args[1] === ${JSON.stringify(`repos/example/project/commits/${sha}/check-runs?per_page=100`)}) {
       console.log(${JSON.stringify((options.runs ?? green).join("\n"))});
+    } else if (args[0] === "api" && args[1] === ${JSON.stringify(`repos/example/project/commits/${newSha}/check-runs?per_page=100`)}) {
+      console.log(${JSON.stringify(green.join("\n"))});
     } else {
       process.exit(93);
     }
@@ -46,7 +51,7 @@ function check(t: TestContext, options: Options) {
   chmodSync(join(dir, "sleep"), 0o755);
   const result = spawnSync("bash", [script, "7", "1"], {
     encoding: "utf8", timeout: 5_000,
-    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ADLC_REPO: "example/project", ...options.env },
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, ADLC_REPO: "example/project", ADLC_MAIN_FIX: "", ...options.env },
   });
   assert.ifError(result.error);
   assert.equal(result.stderr, "");
@@ -56,6 +61,8 @@ function check(t: TestContext, options: Options) {
 
 const cases: { name: string; options: Options; status: number; stdout: string; requests?: number }[] = [
   { name: "passing required checks pass without a query on the state of main", options: {}, status: 0, stdout: passed },
+  { name: "ADLC_MAIN_FIX=1 does not change a failed check", options: { env: { ADLC_MAIN_FIX: "1" }, runs: ["scripts\tcompleted\tfailure", green[1]] }, status: 1, stdout: "FAILED: scripts (failure) on aaaaaaa\n" },
+  { name: "a new head commit is checked in the next round", options: { headMoves: true, runs: [green[0], "rust (macos-latest)\tqueued\tnull"] }, status: 0, stdout: "PASSED: all required checks on bbbbbbb\n" },
   { name: "a failed required check fails", options: { runs: ["scripts\tcompleted\tfailure", green[1]] }, status: 1, stdout: "FAILED: scripts (failure) on aaaaaaa\n" },
   { name: "a cancelled required check fails", options: { runs: [green[0], "rust (macos-latest)\tcompleted\tcancelled"] }, status: 1, stdout: "FAILED: rust (macos-latest) (cancelled) on aaaaaaa\n" },
   { name: "a missing required check times out", options: { runs: [green[0]] }, status: 2, stdout: timeout },
