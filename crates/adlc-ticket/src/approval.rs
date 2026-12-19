@@ -21,6 +21,9 @@ pub struct Covered {
     pub changed_tests: Option<String>,
     pub outside_states: Option<String>,
     pub decisions: Vec<(String, String)>,
+    /// The question of each decision, as (decision id, question) pairs. The owner reads it next
+    /// to the answer. It is not in the digest, so it changes no approval.
+    pub questions: Vec<(String, String)>,
     /// Core-owned ticket record. Only its binding fields enter the digest.
     pub retroactive: Option<Value>,
     /// The ticket's `tests` field: whether a failing test is required, and why
@@ -153,7 +156,77 @@ pub const APPENDIX_NOTE: &str = "The Appendix, below the --- line in spec.md, sa
 
 /// Ends the approval reply text: the parts of the covered plan that the reply leaves out.
 /// The full spec, which the reply links, holds them.
-pub const NOT_SHOWN_NOTE: &str = "Not shown here: Appendix, Tests.";
+pub const NOT_SHOWN_NOTE: &str = "Not shown here: whether the change needs a failing test first, and the Appendix of the full spec, which says how the change is built. This approval does not cover the Appendix.";
+
+/// The heading of the `Done when` outcomes that the planner added beyond the request
+/// (contract §4, "Outcomes the planner adds").
+pub const ADDED_BY_PLANNER: &str = "Added by the planning agent, not in your request";
+
+/// The `Done when` outcomes split into the owner's outcomes and the outcomes that the
+/// planner added, each without the planner's mark or a list marker. `None` when no outcome
+/// has the mark, so the section shows as written.
+pub fn split_added(done_when: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let items = crate::spec::items(done_when);
+    if !items
+        .iter()
+        .any(|(_, text)| crate::spec::added_by_planner(text).is_some())
+    {
+        return None;
+    }
+    let mut asked = Vec::new();
+    let mut added = Vec::new();
+    for (_, text) in items {
+        match crate::spec::added_by_planner(&text) {
+            Some(text) => added.push(without_marker(&text).to_string()),
+            None => asked.push(without_marker(&text).to_string()),
+        }
+    }
+    Some((asked, added))
+}
+
+/// A list item's text without its `- `, `* `, `+ ` or `1. ` marker.
+fn without_marker(text: &str) -> &str {
+    let text = text.trim_start();
+    if let Some(rest) = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|marker| text.strip_prefix(marker))
+    {
+        return rest.trim_start();
+    }
+    let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits > 0
+        && let Some(rest) = text[digits..]
+            .strip_prefix(". ")
+            .or_else(|| text[digits..].strip_prefix(") "))
+    {
+        return rest.trim_start();
+    }
+    text
+}
+
+/// The `Done when` section as the owner reads it: the outcomes that the planner added come
+/// last, under [`ADDED_BY_PLANNER`], without the mark.
+pub fn done_when_text(done_when: &str) -> String {
+    match split_added(done_when) {
+        None => done_when.to_string(),
+        Some((asked, added)) => {
+            let mut parts = Vec::new();
+            if !asked.is_empty() {
+                parts.push(list(&asked));
+            }
+            parts.push(format!("{ADDED_BY_PLANNER}:\n{}", list(&added)));
+            parts.join("\n\n")
+        }
+    }
+}
+
+fn list(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| format!("- {item}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 pub fn change_id(now: &Covered) -> String {
     format!("change-{}", &now.hash()[7..19])
@@ -440,6 +513,11 @@ pub fn covered(spec: &Spec, decisions: &[Decision]) -> Covered {
             .iter()
             .map(|d| (d.id.clone(), d.answer.clone()))
             .collect(),
+        questions: decisions
+            .iter()
+            .filter(|d| !d.question.trim().is_empty())
+            .map(|d| (d.id.clone(), d.question.clone()))
+            .collect(),
         retroactive: None,
         tests: None,
         retractions: Vec::new(),
@@ -489,6 +567,15 @@ impl Covered {
             changed_tests: self.changed_tests.as_deref().map(canonical),
             outside_states: self.outside_states.as_deref().map(canonical),
             decisions,
+            questions: {
+                let mut questions: Vec<_> = self
+                    .questions
+                    .iter()
+                    .map(|(id, question)| (id.clone(), canonical(question)))
+                    .collect();
+                questions.sort_by(|a, b| a.0.cmp(&b.0));
+                questions
+            },
             retroactive: self.retroactive.clone(),
             tests: self.tests.as_ref().map(|tests| Tests {
                 required: tests.required,
@@ -522,6 +609,42 @@ impl Covered {
             .map(|(number, record)| format!("- Done when {number}: {record}"))
             .collect::<Vec<_>>()
             .join("\n")
+    }
+    /// The question of decision `id`, on one line, when the covered plan knows it.
+    pub fn question(&self, id: &str) -> Option<String> {
+        self.questions
+            .iter()
+            .find(|(question_id, _)| question_id == id)
+            .map(|(_, question)| question.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|question| !question.is_empty())
+    }
+    /// The decisions as the owner reads them, one list item each: the question, then the
+    /// answer in bold. An answer of more than one line follows the question on indented lines.
+    /// A decision without a known question shows its answer alone. No item shows an id.
+    pub fn decision_lines(&self) -> Vec<String> {
+        self.decisions
+            .iter()
+            .map(|(id, answer)| {
+                let answer = answer.trim();
+                let lines: Vec<&str> = answer
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                match (self.question(id), lines.as_slice()) {
+                    (Some(question), [one]) => format!("- {question}: **{one}**"),
+                    (Some(question), _) => format!(
+                        "- {question}:\n{}",
+                        lines
+                            .iter()
+                            .map(|line| format!("  **{line}**"))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                    (None, _) => format!("- {answer}"),
+                }
+            })
+            .collect()
     }
     /// The retractions as the owner reads them, one per line.
     pub fn retractions_text(&self) -> String {
@@ -615,17 +738,24 @@ impl Covered {
             blocks.push(existing);
         }
         for (name, body) in now.sections() {
-            if !body.trim().is_empty() {
-                blocks.push(format!("## {name}\n{}", body.trim()));
+            if body.trim().is_empty() {
+                continue;
+            }
+            match (name == Section::DoneWhen.name())
+                .then(|| split_added(body))
+                .flatten()
+            {
+                Some((asked, added)) => {
+                    if !asked.is_empty() {
+                        blocks.push(format!("## {name}\n{}", list(&asked)));
+                    }
+                    blocks.push(format!("## {ADDED_BY_PLANNER}\n{}", list(&added)));
+                }
+                None => blocks.push(format!("## {name}\n{}", body.trim())),
             }
         }
         if !now.decisions.is_empty() {
-            let answers: Vec<_> = now
-                .decisions
-                .iter()
-                .map(|(_, answer)| format!("- {answer}"))
-                .collect();
-            blocks.push(format!("## Decisions\n{}", answers.join("\n")));
+            blocks.push(format!("## Decisions\n{}", now.decision_lines().join("\n")));
         }
         if !now.evidence.is_empty() {
             blocks.push(format!("## {EVIDENCE}\n{}", now.evidence_text()));
@@ -755,6 +885,9 @@ impl Covered {
         if !self.evidence.is_empty() {
             value["evidence"] = json!(self.evidence);
         }
+        if !self.questions.is_empty() {
+            value["questions"] = json!(self.questions);
+        }
         value
     }
     fn from_json(value: &Value) -> io::Result<Self> {
@@ -796,6 +929,16 @@ impl Covered {
                     ))
                 })
                 .collect::<io::Result<_>>()?,
+            // Shown text only: a request saved without it still reads.
+            questions: value["questions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    let pair = entry.as_array().filter(|p| p.len() == 2)?;
+                    Some((pair[0].as_str()?.into(), pair[1].as_str()?.into()))
+                })
+                .collect(),
             retroactive: value.get("retroactive").cloned(),
             tests: match value.get("tests") {
                 None => None,

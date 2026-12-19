@@ -126,19 +126,17 @@ fn plan_summary(intent: &str, done_when: &str) -> Vec<String> {
     if !intent.is_empty() {
         parts.push(intent.to_string());
     }
-    let mut asked = Vec::new();
-    let mut added = Vec::new();
-    for (_, text) in adlc_ticket::spec::items(done_when) {
-        match adlc_ticket::spec::added_by_planner(&text) {
-            Some(text) => added.push(format!("- {text}")),
-            None => asked.push(format!("- {text}")),
-        }
-    }
-    for (heading, lines) in [
-        ("Done when:", asked),
-        ("Added by the planning agent, not in your request:", added),
-    ] {
-        if !lines.is_empty() {
+    let (asked, added) = adlc_ticket::approval::split_added(done_when).unwrap_or_else(|| {
+        let asked = adlc_ticket::spec::items(done_when)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        (asked, Vec::new())
+    });
+    let added_heading = format!("{}:", adlc_ticket::approval::ADDED_BY_PLANNER);
+    for (heading, items) in [("Done when:", asked), (added_heading.as_str(), added)] {
+        if !items.is_empty() {
+            let lines: Vec<_> = items.iter().map(|text| format!("- {text}")).collect();
             parts.push(format!("{heading}\n{}", lines.join("\n")));
         }
     }
@@ -689,6 +687,14 @@ mod tests {
                 "",
                 "(added by the planning agent) Rows are sorted.",
                 vec!["Added by the planning agent, not in your request:\n- Rows are sorted.".to_string()],
+            ),
+            (
+                "",
+                "1. Rows are exported.\n2. Rows are sorted. (added by the planning agent)",
+                vec![
+                    "Done when:\n- Rows are exported.".to_string(),
+                    "Added by the planning agent, not in your request:\n- Rows are sorted.".to_string(),
+                ],
             ),
         ];
         for (intent, done_when, expected) in cases {

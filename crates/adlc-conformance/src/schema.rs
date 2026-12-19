@@ -209,7 +209,12 @@ pub const SPECS: &[Spec] = &[
         fields: &[
             req(
                 "scenario",
-                Ty::OneOf(&["planner-questions", "eval-answered", "planner-running"]),
+                Ty::OneOf(&[
+                    "planner-questions",
+                    "questions-shown-again",
+                    "eval-answered",
+                    "planner-running",
+                ]),
             ),
             req("expect", Ty::Obj),
         ],
@@ -228,6 +233,8 @@ pub const SPECS: &[Spec] = &[
                     req("nextStep", Ty::NonEmptyStrOrNull),
                     // `planner-running` only: the wake before `next` has no nudge.
                     opt("silentWake", Ty::Bool),
+                    // The ids that the packet says the owner already has. Absent means none.
+                    opt("shown", Ty::StrList),
                 ],
                 "expect",
             )?;
@@ -1132,6 +1139,8 @@ pub const SPECS: &[Spec] = &[
         id_prefix: "scope-boundary.",
         fields: &[
             req("request", Ty::NonEmptyStr),
+            // The start context that the agent passes with the request.
+            opt("context", Ty::NonEmptyStr),
             // The first planner brief holds the first-version boundary rule.
             req("expect", Ty::Bool),
         ],
@@ -1369,6 +1378,7 @@ pub const SPECS: &[Spec] = &[
                     opt("headMoved", Ty::Bool),
                     opt("state", Ty::NonEmptyStr),
                     opt("merged", Ty::Bool),
+                    opt("draft", Ty::Bool),
                     opt("incomplete", Ty::StrList),
                     opt("omitted", Ty::Count),
                     opt("items", Ty::Obj),
@@ -1835,6 +1845,62 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "review/design-changes.jsonl",
+        id_prefix: "design-changes.",
+        fields: &[
+            req("spec", Ty::NonEmptyStr),
+            req("decisions", Ty::Obj),
+            req("verdicts", Ty::List),
+            opt("plan", Ty::Bool),
+            opt("planError", Ty::Bool),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            for verdict in v["verdicts"].as_array().unwrap() {
+                check_fields(
+                    verdict,
+                    &[
+                        req(
+                            "verdict",
+                            Ty::OneOf(&["confirmed", "dismissed", "design-change"]),
+                        ),
+                        opt("witness", Ty::Obj),
+                    ],
+                    "verdicts[]",
+                )?;
+            }
+            check_fields(
+                &v["expect"],
+                &[
+                    opt("fixer", Ty::Count),
+                    opt("decisions", Ty::Count),
+                    opt("needsPerson", Ty::Count),
+                    opt("notFixed", Ty::StrList),
+                    opt("ownerDecisions", Ty::Count),
+                    opt("error", Ty::NonEmptyStr),
+                ],
+                "expect",
+            )?;
+            let error = v["expect"].get("error").is_some();
+            let pass = [
+                "fixer",
+                "decisions",
+                "needsPerson",
+                "notFixed",
+                "ownerDecisions",
+            ]
+            .iter()
+            .all(|key| v["expect"].get(*key).is_some());
+            if error == pass {
+                return Err(
+                    "expect: give error, or fixer, decisions, needsPerson, notFixed and ownerDecisions, never both"
+                        .into(),
+                );
+            }
+            Ok(())
+        },
+    },
+    Spec {
         file: "review/large-files.jsonl",
         id_prefix: "large-files.",
         fields: &[
@@ -2021,6 +2087,32 @@ pub const SPECS: &[Spec] = &[
             if judged != v.get("expect").is_some() {
                 Err("runTests and expect go together".into())
             } else if texts && !refusal {
+                Err("refusal text needs an expect that refuses".into())
+            } else {
+                Ok(())
+            }
+        },
+    },
+    Spec {
+        file: "test-first/test-outside-run.jsonl",
+        id_prefix: "test-outside-run.",
+        fields: &[
+            req("output", Ty::StrList),
+            // The function names in the run's changed test files.
+            req("runTests", Ty::StrList),
+            // The names of the run's standalone test modules.
+            opt("modules", Ty::StrList),
+            // The `test-first` judgment: proof, or the cause of the refusal.
+            req("expect", Ty::OneOf(&["pass", "test-failed-outside-run"])),
+            // Text that the refusal message and next action include.
+            opt("messageIncludes", Ty::StrList),
+            opt("nextIncludes", Ty::StrList),
+        ],
+        check: |v| {
+            let texts = ["messageIncludes", "nextIncludes"]
+                .iter()
+                .any(|field| v.get(field).is_some());
+            if texts && v["expect"] == "pass" {
                 Err("refusal text needs an expect that refuses".into())
             } else {
                 Ok(())

@@ -63,39 +63,48 @@ pub fn not_approved(
     missing
 }
 
-/// The fixed phase number that people see for a step, whatever steps the run skips.
-/// People learn these numbers, so never renumber a phase. Phase 0 is the request and
-/// phase 6 the certificate; neither is a step.
+/// The one step-to-phase table: each step with the fixed phase number and name that people
+/// see, whatever steps the run skips. Session titles, the dashboard, pull request stats and
+/// packets all read it. People learn these numbers, so never renumber a phase. P0 (triage)
+/// and P2 (routing) have no step, because the core does both itself.
+pub const PHASES: &[(&str, u8, &str)] = &[
+    ("plan", 1, "Plan"),
+    ("questions", 1, "Plan"),
+    ("plan-approval", 1, "Plan"),
+    ("premortem", 1, "Plan"),
+    ("test-first", 3, "Test"),
+    ("base-proof", 3, "Test"),
+    ("minimal", 4, "Build"),
+    ("build", 4, "Build"),
+    ("static-checks", 4, "Build"),
+    ("removal-check", 4, "Build"),
+    ("advisory-check", 4, "Build"),
+    ("mutation", 4, "Build"),
+    ("review", 5, "Review"),
+    ("second-opinion", 5, "Review"),
+    ("pull-request", 5, "Review"),
+];
+
+/// The phase number of a step, from [`PHASES`]. `None` for a step with no phase.
 pub fn phase(step: &str) -> Option<u8> {
-    match step {
-        "plan" | "questions" => Some(1),
-        "plan-approval" => Some(2),
-        "premortem" | "test-first" | "base-proof" => Some(3),
-        "minimal" | "build" => Some(4),
-        "static-checks" | "removal-check" | "advisory-check" | "mutation" | "review"
-        | "second-opinion" => Some(5),
-        "pull-request" => Some(7),
-        _ => None,
-    }
+    PHASES
+        .iter()
+        .find(|(id, ..)| *id == step)
+        .map(|(_, number, _)| *number)
 }
 
-/// The short name that people see next to a phase number.
+/// The short name that people see next to a phase number, from [`PHASES`].
 pub fn phase_name(phase: u8) -> Option<&'static str> {
-    match phase {
-        1 => Some("Plan"),
-        2 => Some("Approval"),
-        3 => Some("Guardrails"),
-        4 => Some("Build"),
-        5 => Some("Review"),
-        7 => Some("PR"),
-        _ => None,
-    }
+    PHASES
+        .iter()
+        .find(|(_, number, _)| *number == phase)
+        .map(|(.., name)| *name)
 }
 
-/// The dashboard label for a step, such as `P4 (Build)`.
+/// The label of a step's phase on every surface, such as `P4 Build`.
 pub fn phase_label(step: &str) -> Option<String> {
     let number = phase(step)?;
-    Some(format!("P{number} ({})", phase_name(number)?))
+    Some(format!("P{number} {}", phase_name(number)?))
 }
 
 /// Only build and checks of the final code may occur more than once.

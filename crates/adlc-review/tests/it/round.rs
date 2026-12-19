@@ -75,6 +75,7 @@ fn try_advance(repo: &Repo, provider: &dyn adlc_models::Provider) -> adlc_review
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
         autofix: Default::default(),
+        covered: None,
     })
 }
 
@@ -94,6 +95,7 @@ fn reopen(repo: &Repo, provider: &StandIn) -> Action {
             config: &ModelsConfig::builtin(),
             provider: Some(provider),
             autofix: Default::default(),
+            covered: None,
         },
         step::Kind::Review,
         true,
@@ -171,6 +173,7 @@ fn approved_plan_adds_tests_reviewer_after_scoped_rerun_and_reopen() {
         config: &ModelsConfig::builtin(),
         provider: None,
         autofix: Default::default(),
+        covered: None,
     };
     let calls = Cell::new(0);
     let advance = || {
@@ -306,6 +309,7 @@ fn rereview_with_frozen(
         config: &config,
         provider: Some(&provider),
         autofix: Default::default(),
+        covered: None,
     };
     let reopen = || {
         step::advance_with_tests(&ctx, step::Kind::Review, true, &|_, _| {
@@ -464,6 +468,7 @@ fn one_round_fixes_once_and_proves_the_fix_by_checks() {
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
                     autofix: Default::default(),
+                    covered: None,
                 },
                 step::Kind::Review,
                 true,
@@ -570,6 +575,7 @@ fn fixer_reply_vectors_pass() {
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
                     autofix: Default::default(),
+                    covered: None,
                 },
                 step::Kind::Review,
                 true,
@@ -637,6 +643,192 @@ fn fixer_reply_vectors_pass() {
             v["expect"]["marked"] == true,
             "{id}"
         );
+    }
+}
+
+/// Contract §6, "Review: design changes": a `design-change` verdict never reaches the fixer.
+/// With a witness that quotes the approved plan, it is a decision for the owner and counts in
+/// `needsPerson`. With any other witness, it is only not fixed. Each row of
+/// `design-changes.jsonl` is one case. Finding N of the row cites line N of the change.
+#[test]
+fn design_change_vectors_pass() {
+    use serde_json::json;
+    let vectors = include_str!("../../../../conformance/vectors/review/design-changes.jsonl");
+    for line in vectors.lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let id = v["id"].as_str().unwrap();
+        let verdicts = v["verdicts"].as_array().unwrap();
+        let spec = adlc_ticket::spec::parse(v["spec"].as_str().unwrap()).unwrap();
+        let mut covered = adlc_ticket::approval::covered(&spec, &[]);
+        covered.decisions = v["decisions"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, answer)| (id.clone(), answer.as_str().unwrap().to_string()))
+            .collect();
+        let repo = Repo::default();
+        let lines: String = (1..=verdicts.len())
+            .map(|n| format!("change {n}\n"))
+            .collect();
+        repo.write("src/a.rs", &lines);
+        let findings: Vec<serde_json::Value> = (1..=verdicts.len())
+            .map(|n| json!({"severity":"high","path":"src/a.rs","line":n,"text":format!("Synthetic claim {n}")}))
+            .collect();
+        let provider = support::FixedReply(json!({ "findings": findings }));
+        let read = || match (&v["plan"], &v["planError"]) {
+            (_, serde_json::Value::Bool(true)) => Err("synthetic read error".to_string()),
+            (serde_json::Value::Bool(false), _) => Ok(None),
+            _ => Ok(Some(covered.clone())),
+        };
+        let advance = || {
+            step::advance_with_tests(
+                &Context {
+                    top: &repo.top,
+                    run_dir: &repo.dir,
+                    run: RUN,
+                    folder: RUN,
+                    base: &repo.base,
+                    reviewers: vec!["correctness".into()],
+                    may_write: vec!["src/**".into()],
+                    frozen: vec![],
+                    changed_checks: vec![],
+                    signals: vec![],
+                    config: &ModelsConfig::builtin(),
+                    provider: Some(&provider),
+                    autofix: Default::default(),
+                    covered: Some(&read),
+                },
+                step::Kind::Review,
+                true,
+                &|_, _| Ok(()),
+            )
+        };
+        assert_eq!(advance(), Ok(Action::Continue), "{id}");
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        let ids: Vec<String> = state
+            .verifier_findings()
+            .into_iter()
+            .map(|f| f.id)
+            .collect();
+        assert_eq!(ids.len(), verdicts.len(), "{id}");
+        let reply: Vec<serde_json::Value> = ids
+            .iter()
+            .zip(verdicts)
+            .map(|(finding, verdict)| {
+                let mut entry = json!({"id":finding,"reason":"Checked the synthetic behavior.","checked":{"paths":["src/a.rs"],"commands":[]}});
+                for (key, value) in verdict.as_object().unwrap() {
+                    entry[key] = value.clone();
+                }
+                entry
+            })
+            .collect();
+        repo.write(
+            &format!(".adlc/changes/{RUN}/review-verdicts.json"),
+            &json!({ "verdicts": reply }).to_string(),
+        );
+        let result = advance();
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        if let Some(error) = v["expect"]["error"].as_str() {
+            let message = result.unwrap_err();
+            assert!(message.contains(error), "{id}: {message}");
+            assert_eq!(
+                state.phase,
+                adlc_review::state::Phase::Verifying,
+                "{id}: a refused reply leaves the verifier open"
+            );
+            continue;
+        }
+        let fixer = v["expect"]["fixer"].as_u64().unwrap() as usize;
+        // A design change, valid or not, is never confirmed: the fixer gets only the others.
+        assert_eq!(state.confirmed.len(), fixer, "{id}");
+        if fixer > 0 {
+            assert_eq!(result, Ok(Action::Continue), "{id}");
+            assert_eq!(
+                step::dispatch(&repo.dir).unwrap().unwrap().role,
+                "fixer",
+                "{id}"
+            );
+            repo.write("src/a.rs", "fixed change\n");
+            assert_eq!(advance(), Ok(Action::Pass), "{id}");
+        } else {
+            assert_eq!(result, Ok(Action::Pass), "{id}");
+        }
+        let state = adlc_review::state::load(&repo.dir).unwrap().unwrap();
+        let not_fixed: Vec<&adlc_review::state::Unfixed> = state
+            .unfixed
+            .iter()
+            .filter(|u| u.group == adlc_review::state::Group::NotFixed)
+            .collect();
+        let reasons: Vec<String> = not_fixed
+            .iter()
+            .map(|u| u.reason.clone().unwrap_or_default())
+            .collect();
+        let expected: Vec<String> =
+            serde_json::from_value(v["expect"]["notFixed"].clone()).unwrap();
+        assert_eq!(reasons, expected, "{id}");
+        assert_eq!(
+            not_fixed.iter().filter(|u| u.decision.is_some()).count() as u64,
+            v["expect"]["decisions"].as_u64().unwrap(),
+            "{id}"
+        );
+        // A decision keeps the approved words as one line, so the owner reads the commitment.
+        for entry in not_fixed.iter().filter_map(|u| u.decision.as_ref()) {
+            assert!(
+                adlc_review::verify::quotes_covered(&covered, &entry.approved),
+                "{id}"
+            );
+        }
+        let statement = step::terminal(&repo.dir).unwrap().unwrap();
+        assert_eq!(statement.result, adlc_evidence::StepResult::Pass, "{id}");
+        assert_eq!(
+            statement
+                .reviewers
+                .iter()
+                .map(|r| u64::from(r.needs_person))
+                .sum::<u64>(),
+            v["expect"]["needsPerson"].as_u64().unwrap(),
+            "{id}"
+        );
+        // A second opinion gets each decision as known and left for the owner, not to fix.
+        let clean = StandIn::default();
+        let second = Context {
+            top: &repo.top,
+            run_dir: &repo.dir,
+            run: RUN,
+            folder: RUN,
+            base: &repo.base,
+            reviewers: vec!["correctness".into()],
+            may_write: vec!["src/**".into()],
+            frozen: vec![],
+            changed_checks: vec![],
+            signals: vec!["sensitive-code".into()],
+            config: &ModelsConfig::builtin(),
+            provider: Some(&clean),
+            autofix: Default::default(),
+            covered: Some(&read),
+        };
+        assert_eq!(
+            step::advance_kind(&second, step::Kind::SecondOpinion),
+            Ok(Action::Pass),
+            "{id}"
+        );
+        let requests = clean.requests.lock().unwrap();
+        let packet: serde_json::Value =
+            serde_json::from_str(requests[0].packet.split_once('\n').unwrap().1).unwrap();
+        let known = |key: &str| packet[key].as_array().map_or(0, Vec::len) as u64;
+        assert_eq!(
+            known("owner_decisions"),
+            v["expect"]["ownerDecisions"].as_u64().unwrap(),
+            "{id}"
+        );
+        let left = packet["owner_decisions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| d["status"] == "left for the owner")
+            .count() as u64;
+        assert_eq!(left, v["expect"]["decisions"].as_u64().unwrap(), "{id}");
+        assert_eq!(known("review_findings"), fixer as u64, "{id}");
     }
 }
 
@@ -796,6 +988,7 @@ fn autofix_level_decides_what_is_verified_fixed_or_kept_as_a_follow_up() {
                     config: &ModelsConfig::builtin(),
                     provider: Some(&provider),
                     autofix: level,
+                    covered: None,
                 },
                 step::Kind::Review,
                 true,
@@ -1056,6 +1249,7 @@ fn clean_fix_review_passes_and_evidence_never_contains_diff_copies() {
             config: &config,
             provider: Some(provider),
             autofix: Default::default(),
+            covered: None,
         })
         .unwrap()
     };
@@ -1135,6 +1329,7 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
         autofix: Default::default(),
+        covered: None,
     };
     assert!(
         step::advance(&context)
@@ -1148,8 +1343,12 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
     let checked = serde_json::json!({"paths":[findings[0].path],"commands":[{"command":"cargo test","exit":0}]});
     let verdict = serde_json::json!({"id":findings[0].id,"verdict":"confirmed","reason":"Synthetic check","checked":checked});
     assert!(
-        adlc_review::verify::parse_verdicts(&serde_json::json!({"verdicts":[verdict]}), &findings)
-            .is_ok()
+        adlc_review::verify::parse_verdicts(
+            &serde_json::json!({"verdicts":[verdict]}),
+            &findings,
+            adlc_review::verify::Plan::None
+        )
+        .is_ok()
     );
     for reply in [
         serde_json::json!({"verdicts":[]}),
@@ -1157,7 +1356,10 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
         serde_json::json!({"verdicts":[{"id":"invented","verdict":"dismissed","reason":"x","checked":checked}]}),
         serde_json::json!({"verdicts":[{"id":findings[0].id,"verdict":"confirmed","reason":"x","checked":checked,"extra":true}]}),
     ] {
-        assert!(adlc_review::verify::parse_verdicts(&reply, &findings).is_err());
+        assert!(
+            adlc_review::verify::parse_verdicts(&reply, &findings, adlc_review::verify::Plan::None)
+                .is_err()
+        );
     }
     // A verdict must say what the verifier read and ran, and cite the finding's path.
     for (reply, message) in [
@@ -1178,7 +1380,9 @@ fn verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict() {
             "checked object",
         ),
     ] {
-        let error = adlc_review::verify::parse_verdicts(&reply, &findings).unwrap_err();
+        let error =
+            adlc_review::verify::parse_verdicts(&reply, &findings, adlc_review::verify::Plan::None)
+                .unwrap_err();
         assert!(error.contains(message), "{error}");
     }
     assert_eq!(step::advance(&context).unwrap(), Action::Continue);
@@ -1242,6 +1446,7 @@ fn reviewers_overlap_and_no_partial_state_is_visible_before_join() {
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
         autofix: Default::default(),
+        covered: None,
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     assert_eq!(
@@ -1315,6 +1520,7 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
         config: &ModelsConfig::builtin(),
         provider: Some(&low),
         autofix: Default::default(),
+        covered: None,
     };
     assert_eq!(step::advance(&context).unwrap(), Action::Pass);
     let unfixed = adlc_review::state::unfixed(&repo.dir);
@@ -1345,6 +1551,7 @@ fn low_findings_become_follow_ups_and_malformed_replies_never_pass() {
             config: &ModelsConfig::builtin(),
             provider: Some(&provider),
             autofix: Default::default(),
+            covered: None,
         };
         assert_eq!(step::advance(&context).unwrap(), Action::Failed);
         assert!(
@@ -1382,6 +1589,7 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
         autofix: Default::default(),
+        covered: None,
     };
     let Action::Owner(message) = step::advance(&context).unwrap() else {
         panic!("a moved change needs the owner");
@@ -1409,6 +1617,7 @@ fn a_change_during_or_after_review_cannot_get_a_pass() {
         config: &ModelsConfig::builtin(),
         provider: Some(&clean),
         autofix: Default::default(),
+        covered: None,
     };
     let message = step::advance(&context).unwrap_err();
     assert!(
@@ -1497,7 +1706,7 @@ fn deletion_anchors_are_accepted_and_reach_the_verifier() {
 
 #[test]
 fn verifier_brief_requires_independent_code_and_command_checks() {
-    let brief = adlc_review::verify::BRIEF;
+    let brief = adlc_review::verify::brief(false);
     for required in [
         "claim to test",
         "cited code",

@@ -16,8 +16,8 @@ fn ask(engine: &Engine, op: &str) -> Value {
 }
 
 /// Plans with one planner question and returns the reply to the second
-/// `done`, after the plan files are committed.
-fn plan_with_a_question(label: &str, eval: bool) -> Value {
+/// `done`, after the plan files are committed, and the reply to a `next` after it.
+fn plan_with_a_question(label: &str, eval: bool) -> (Value, Value) {
     let repo = support::scratch_repo(label);
     let mut _folder: Option<Scratch> = None;
     let mut engine = Engine::new(repo.path.clone(), adlc_core::planning::table());
@@ -57,12 +57,19 @@ fn plan_with_a_question(label: &str, eval: bool) -> Value {
     let reply = ask(&engine, "done");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["step"], "questions", "{reply}");
-    // `next` must build the same packet as the reply to `done`.
+    // `next` must build the same packet as the reply to `done`. A question that the session
+    // already has only adds the sentence that says so.
     let next = ask(&engine, "next");
-    for field in ["waitingFor", "dispatch", "instruction"] {
+    for field in ["waitingFor", "dispatch"] {
         assert_eq!(reply[field], next[field], "{field}: {reply}");
     }
-    reply
+    let again = next["instruction"].as_str().unwrap().replacen(
+        "The owner already has D1 from an earlier message: show it again only if the owner asks. ",
+        "",
+        1,
+    );
+    assert_eq!(reply["instruction"], again, "{next}");
+    (reply, next)
 }
 
 fn check(case: &Case, reply: &Value) {
@@ -100,20 +107,33 @@ fn check(case: &Case, reply: &Value) {
     if let Some(line) = expect["nextStep"].as_str() {
         assert!(instruction.ends_with(line), "{}: {instruction}", case.at());
     }
+    assert_eq!(
+        reply.get("shown").cloned().unwrap_or(Value::Null),
+        expect.get("shown").cloned().unwrap_or(Value::Null),
+        "{}: {reply}",
+        case.at()
+    );
 }
 
 #[test]
 fn planner_questions_wait_for_the_owner_without_a_dispatch() {
-    let case = planning_hygiene_vectors::case(FILE, "planner-questions");
-    let reply = plan_with_a_question("owner-wait-questions", false);
+    let (reply, next) = plan_with_a_question("owner-wait-questions", false);
     assert_eq!(reply["questions"][0]["id"], "D1", "{reply}");
-    check(&case, &reply);
+    check(
+        &planning_hygiene_vectors::case(FILE, "planner-questions"),
+        &reply,
+    );
+    // The same session gets the same question again: the owner already has it.
+    check(
+        &planning_hygiene_vectors::case(FILE, "questions-shown-again"),
+        &next,
+    );
 }
 
 #[test]
 fn eval_answers_name_the_policy_and_dispatch_the_planner() {
     let case = planning_hygiene_vectors::case(FILE, "eval-answered");
-    let reply = plan_with_a_question("owner-wait-eval", true);
+    let (reply, _) = plan_with_a_question("owner-wait-eval", true);
     assert!(reply["questions"].is_null(), "{reply}");
     check(&case, &reply);
 }

@@ -163,6 +163,7 @@ fn with_context<T>(
     let may_write = vec!["**".into()];
     let signal_ids = signals.as_ref().map_or_else(Vec::new, |s| s.signals.ids());
     let plan = approved_plan(ctx.top, ctx.run, ctx.eval);
+    let covered = || covered_approved(ctx.top, ctx.run, ctx.eval);
     f(
         &Context {
             top: ctx.top,
@@ -178,6 +179,7 @@ fn with_context<T>(
             config: &config,
             provider,
             autofix: crate::second_opinion_step::run_autofix(ctx),
+            covered: Some(&covered),
         },
         signals.as_ref(),
         plan.as_ref(),
@@ -218,6 +220,28 @@ pub(crate) fn failed_reviewers(results: &[adlc_review::run::ReviewResult]) -> St
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+/// The covered plan, when the owner approved it as it stands: `None` when the run has no plan
+/// or no approval for it, and an error when the core cannot read either. A `design-change`
+/// witness must quote it (contract §6, "Review: design changes").
+pub(crate) fn covered_approved(
+    top: &std::path::Path,
+    run: &str,
+    mode: Option<&crate::eval::EvalMode>,
+) -> Result<Option<adlc_ticket::approval::Covered>, String> {
+    let folder = crate::state::folder_at(top, run);
+    let spec = top
+        .join(".adlc")
+        .join("changes")
+        .join(folder)
+        .join("spec.md");
+    if !spec.exists() {
+        return Ok(None);
+    }
+    let plan = crate::planning::covered_plan(top, run).map_err(|r| r.message)?;
+    let approved = crate::planning::has_approval_for_digest(top, run, mode, &plan.hash())
+        .map_err(|r| r.message)?;
+    Ok(approved.then_some(plan))
 }
 fn approved_plan(
     top: &std::path::Path,

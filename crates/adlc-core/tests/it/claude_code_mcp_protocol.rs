@@ -100,7 +100,8 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
     for required in schema["required"].as_array().unwrap() {
         assert!(properties.contains_key(required.as_str().unwrap()));
     }
-    // Each field is text, except the judge's replies: an object of text.
+    // Each field is text, except the judge's replies, an object of text, and the answers, a
+    // list of objects of text.
     for (field, property) in properties {
         if field == "judgeReplies" {
             assert_eq!(property["type"], "object", "{field}");
@@ -109,6 +110,12 @@ fn the_server_answers_initialize_list_and_call_as_the_spec_says() {
                 json!({"type": "string"}),
                 "{field}"
             );
+        } else if field == "answers" {
+            assert_eq!(property["type"], "array", "{field}");
+            let entry = &property["items"]["properties"];
+            for key in ["question", "text", "reply"] {
+                assert_eq!(entry[key]["type"], "string", "{field}.{key}");
+            }
         } else {
             assert_eq!(property["type"], "string", "{field}");
         }

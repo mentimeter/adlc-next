@@ -619,7 +619,7 @@ fn colour_only_on_terminal_and_no_color() {
         assert!(!out.stdout.contains(&27));
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("Phase") && text.contains("Started at"));
-        assert!(text.contains("P4 (Build)"));
+        assert!(text.contains("P4 Build"));
         assert!(text.contains("1h 20m"));
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
     }
@@ -661,7 +661,7 @@ fn colour_only_on_terminal_and_no_color() {
             assert!(out.status.success(), "{out:?}");
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(
-                text.contains("P4 (Build)") && text.contains("Started at"),
+                text.contains("P4 Build") && text.contains("Started at"),
                 "{text:?}"
             );
             assert_eq!(
@@ -1446,13 +1446,13 @@ fn an_added_run_does_not_hide_repo_when_other_columns_can_give_way() {
     view.runs[0].branch = Some(format!("feature/{}", "x".repeat(24)));
     for row in &mut view.runs {
         row.repo = "repo-one".into();
-        row.step.as_mut().unwrap().label = "P7 (PR)".into();
+        row.step.as_mut().unwrap().label = "P5 Review".into();
     }
     let mut failed = view.runs[1].clone();
     failed.n = 3;
     failed.state = State::Failed;
     failed.branch = Some("main".into());
-    failed.step.as_mut().unwrap().label = "P3 (Guardrails)".into();
+    failed.step.as_mut().unwrap().label = "P3 Test".into();
 
     for style in [
         PLAIN,

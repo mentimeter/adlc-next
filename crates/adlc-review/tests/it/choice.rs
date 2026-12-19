@@ -19,6 +19,7 @@ fn advance(repo: &Repo, provider: &dyn Provider, reviewers: &[&str]) -> Action {
         config: &ModelsConfig::builtin(),
         provider: Some(provider),
         autofix: Default::default(),
+        covered: None,
     })
     .unwrap()
 }
@@ -193,6 +194,7 @@ fn invalid_base_settings_refuse_before_any_provider_call() {
         config: &ModelsConfig::builtin(),
         provider: Some(&provider),
         autofix: Default::default(),
+        covered: None,
     })
     .unwrap_err();
     assert!(error.contains("review.reviewers.contract.files"), "{error}");

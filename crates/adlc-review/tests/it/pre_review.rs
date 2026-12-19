@@ -21,6 +21,7 @@ fn context<'a>(repo: &'a Repo, config: &'a ModelsConfig) -> Context<'a> {
         config,
         provider: None,
         autofix: Default::default(),
+        covered: None,
     }
 }
 

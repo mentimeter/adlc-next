@@ -199,7 +199,9 @@ The core splits the AI work into roles. It sends each role to a model of a set s
 
 - The **planner** writes the ticket and the spec.
 - The **builder** writes tests and code.
-- A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer.
+- A **verifier** checks each review finding against the code, so that invented findings do not reach the fixer. A
+  true finding whose fix would change an approved commitment is a design change. It skips the fixer, and the pull
+  request stays a draft until the owner decides it.
 - A **fixer** fixes the confirmed findings once. The core's checks prove the fix. A fix that still fails them is
   reverted, and its findings go to the pull request as not fixed.
 - The **main agent** talks to the owner and to the core. It writes code only on the `minimal` path. When pull request

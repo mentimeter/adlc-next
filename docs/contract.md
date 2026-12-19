@@ -644,7 +644,9 @@ Rules for the approval:
 - An edit in the Appendix or the title does not void the approval. An edit to a covered section or to an evidence
   check voids it.
 - After such an edit, the next approval request shows only what changed.
-- The request ends with `Not shown here: Appendix, Tests.`
+- The request ends with a note that names what it does not show: the `Tests` field and the Appendix. It says that
+  the approval does not cover the Appendix. The note is `NOT_SHOWN_NOTE` in
+  [`approval.rs`](../crates/adlc-ticket/src/approval.rs).
 - A decision's `specSection` names a section above the line. So the owner reads every answer in the part they approve.
 - The approval digest does not cover the command checks. The approval records them instead
   ([Appendix checks at build](#appendix-checks-at-build)).
@@ -809,8 +811,8 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
   - A name on a line without a test file finds every test file that holds it.
 - A name that more than 10 test files hold is too common to be a hint. It finds no file. A name that more than 100
   test files hold as text is too common too, and the core does not read them.
-  - When the step is refused, the next action names each such name.
-  - The plan approval request names each such name too, so the owner sees what the hint did not check.
+  - When the step is refused, for the hint or for any other plan rule, the next action names each such name.
+  - The owner's plan approval text does not name them. The note is for the planner.
 - It refuses the step when a found file is neither listed under `## Changed tests` nor kept under `### Test plan`.
   - A kept file has the form ``Unchanged: `<test file>`: <reason>``. A kept line needs a reason.
   - One line can keep several files: ``Unchanged: `<a>`, `<b>` and `<c>`: <reason>``. Commas, `and` or spaces
@@ -1000,8 +1002,13 @@ The first `plan` brief adds one rule when the request has at least
 - A list item is a line that starts with `- `, `* `, `+ `, or a number and `. ` or `) `, after spaces. Lines inside a
   code fence do not count.
 - A line states a limit when it holds `out of scope`, `out-of-scope`, `not in scope`, `non-goal` or `non goal`, in
-  any case.
+  any case. A line also states a limit when it starts with `scope:` or `in scope`, or when it is a heading named
+  `Scope`.
+- List items under a label or heading named `Decisions` or `Agreed decisions` do not count. The list ends at the next
+  line that is not indented and is not a list item.
 - The text of the request includes `issue.md`, when `start` read a named issue.
+- The start context (§7.2, "The start context") counts only for the lines that state a limit. Its list items are not
+  request items.
 - The rule asks the planner to ask one question about the first-version boundary: which items this run ships and
   which can wait. Until the owner answers, no single item is a hard requirement.
 
@@ -1022,7 +1029,9 @@ agent hands the question to the core instead:
 - The core does not verify the earlier answer.
 - It commits the file with the plan files and calls `done`.
 
-A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context").
+A decision that the start context lists with the owner's answer takes the same route (§7.2, "The start context"). A
+remark in the chat that the owner did not answer as a choice is not a decision. The planner puts it under
+`## Out of scope`, not in a question.
 
 A harness question tool can ask the agent to mark its advice in a label, such as `CSV (Recommended)`. On a question
 with `askedByAgent: true`, the core removes such markers from labels, `recommended` and `earlierAnswer` before it
@@ -2865,6 +2874,8 @@ The core refuses the step when:
 
 - the tree changes,
 - the changed tests change during a check (cause `tests-changed`),
+- the failed test command names failed tests and none of them is a run test (cause `test-failed-outside-run`, see
+  "`test-first`: only a run test is proof"),
 - the step budget runs out.
 
 A skipped `test-first` runs none of these checks.
@@ -2916,6 +2927,42 @@ The core finds these tests in the output of Rust's test harness, libtest.
 The pinning tests are `test_first_refuses_tests_that_timed_out_without_a_record` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and `a_test_that_timed_out_in_run_b_is_not_proof` in
 [`base_proof.rs`](../crates/adlc-packs/tests/it/base_proof.rs).
+
+#### `test-first`: only a run test is proof
+
+A wide test command, such as a whole shared test target, can fail in a test that already failed before the run. That
+failure proves nothing about the missing behavior. So at `test-first` in the working checkout, a failed test command
+is proof only when one of the run's tests failed, or when the output names no failed test.
+
+- The core reads the failed tests from libtest's `test <name> ... FAILED` lines of the full log. When the log is cut at
+  its size limit, it reads the output tail, and only when each `failures:` list of the tail has the count of its
+  `test result: FAILED` line and the lists name as many tests as the `FAILED` lines. A cut list can leave out a run
+  test.
+- A failed test is a run test when the last part of its name, or the part before it, is a function name from the run's
+  changed test files. A test-case macro makes a module named after the run function and puts its cases in it, so
+  such a case counts. A matrix macro nests more modules, so a name with more than two parts whose first part is a run
+  function counts too, unless its second part is `tests`: in `config::tests::parse`, `config` is a module, not the
+  function. A module with the same name as a run function can still make an unrelated test count. Text after ` - `, such as ` - should panic`, does not count.
+- A failed test is also a run test when its name starts with `<module>::` for a standalone test module of the run
+  ("A test outside the change fails"). When the output names the target of the test (§11.1, "Rerun of failed tests by
+  name"), read with the configured command, the target must be the module's target too. So a unit test of a source
+  module with the same name is no run test. When the output names no target, the name alone counts.
+- When the output names at least one failed test and none is a run test, the core refuses with cause
+  `test-failed-outside-run`. The refusal names the failed tests, at most 20. It writes no `failed-before-change.json`.
+  The next action tells the builder to make one of the run's tests fail for the missing behavior, and not to change
+  the unrelated tests.
+
+The failure is proof when:
+
+- the output names no failed test, such as a compile error for code that does not exist yet;
+- the test runner is not libtest, so no line has that shape;
+- the log is cut and the tail has no complete failure list;
+- a test of test-first is a test data file ([test data files](#test-data-files)), which no test name can match;
+- a test of test-first is a Rust file under a `tests/` folder that is neither a test target of its own nor a
+  standalone test module, so any test can use it.
+
+The [test-outside-run vectors](../conformance/vectors/test-first/test-outside-run.jsonl) pin which names count. The
+pinning test is `test_first_proof_needs_a_failed_run_test` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### The tests of test-first
 
@@ -3044,8 +3091,25 @@ hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs
   `name = "<target>"` and `path = "tests/<target>/main.rs"`.
 - The file holds no `macro_export`, `macro_use` or `include!`.
 - `<target>/main.rs` holds only blank lines, `//` comments, `mod <name>;` lines and `#[path = …]` lines.
-- No other Rust file of the repository names the module, and none uses `include!`. No other `Cargo.toml` names it.
-  The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
+- No other file of the repository can include the file by its path
+  ([`module_paths.rs`](../crates/adlc-packs/src/module_paths.rs)). A source module with the same name, such as
+  `pub mod <module>;` in `src/lib.rs`, does not include it. Another file includes it when it holds one of these:
+  - a `mod <module>;` line in a Rust file whose folder holds the folder of the file. An inline module can move the
+    line into a subfolder, so the core does not follow inline modules. The line `mod <module>;` in
+    `<target>/main.rs` is the module's own declaration and does not count;
+  - a `path = "…"` value in a Rust file, such as `#[path = "…"]`, that names the file or a folder that holds it, or
+    that ends in the file's name. The core resolves it against the folder of the Rust file. A value that is not a
+    plain literal, such as a raw string or a value with a backslash, counts too;
+  - an `include!` with a literal path that names the file, resolved against the folder of the Rust file;
+  - an `include!` whose argument is not a literal path, because the core cannot tell where it points. The one
+    exception is `include!(concat!(env!("OUT_DIR"), "…"))` with no `..` part in the literal: that file is in the build
+    output folder. A build script can still write code there that includes the file. The core does not read
+    generated code, so it does not see such an include;
+  - a `path = "…"` entry in a `Cargo.toml` that names the file, resolved against the folder of the `Cargo.toml`. A
+    `path` whose value is not a plain string, such as a table, names no file.
+- These rules read only code. Comments and the text of string and character literals do not count, so fixture code
+  in a test string includes nothing.
+- The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
@@ -3053,9 +3117,11 @@ hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs
 When the record has `unclassified`, the refusal of the failed test command says that the core cannot tell which
 failed tests are outside the change, names the files and says that the core reruns no failed test and calls none of
 them outside the change. Its next action says that a report cannot reach the owner while the core cannot tell. It
-tells the builder to read each failure, and to give a test that reads state of this machine, such as personal
-settings, the home folder or an environment variable, its own fixture. It says not to ask the owner to change their
-settings or machine so that tests pass. The text is `unclassified_text` and `UNCLASSIFIED_NEXT` in
+tells the builder to read each failure and to fix only a failure that the change causes, in the change or in a test
+that the run wrote or changed. It says not to change a test that the run did not write or change, because that test is
+outside the approved plan. When such a test still fails, the builder ends its turn and names the test and the cause
+in its turn-end report. It says not to ask the owner to change their settings or machine so that tests pass. The text
+is `unclassified_text` and `UNCLASSIFIED_NEXT` in
 [`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
 When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that they
@@ -3201,6 +3267,9 @@ The check still fails.
   target, or `null` for a library or binary target, at most 200 tests.
 - Each `test-first` check removes the old record first. A command whose failed tests the pack cannot name, and a
   base proof in an exported tree, record none.
+- A test of test-first that is a Rust file under a `tests/` folder and no test target of its own records none, unless
+  it is a standalone test module ("A test outside the change fails"). For a standalone test module, each `failures:`
+  list of the output must have the count of its `test result: FAILED` line.
 - The `build` instruction names the recorded tests. It says that they failed before the change and that the builder
   does not change or skip them.
 
@@ -3213,7 +3282,8 @@ rerun of "`build`: a failed test command", and all of these hold:
 - The pack names the failed tests by §11.1, "Rerun of failed tests by name". So a command with a test target, a name
   filter or `--`, such as a narrowed command of a related-test plan, does not qualify.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of
-  its own.
+  its own, other than a standalone test module ("A test outside the change fails"). With a standalone test module, the
+  command's report is complete, as that section says.
 
 Then the refusal has the cause `test-failed-before-change`, and:
 
@@ -3320,8 +3390,9 @@ The core reruns a failed test command only when all of these hold:
   change fails". A failure of the run's own tests is always a real failure.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its
   own, such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
-  This also holds for a standalone test module ("A test outside the change fails"): a rerun of its target could
-  turn its failure into a pass.
+- With a standalone test module ("A test outside the change fails"), the core never reruns failed test files: a rerun
+  of its target could turn its failure into a pass. It reruns the failed tests alone, by name, only when the report of
+  the command is complete, as that section says, and no failed test is in the module.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
 - The command is not from a related-test plan (§11.1, "Related test selection"). A failed command of such a plan is
@@ -5488,6 +5559,8 @@ fixes").
   `subagents`, the dismissal stands only when the dismissal check upholds it (see "Review: proof of reviewer answers
   and verdicts").
 - A dismissal that stands makes the finding disputed. The human reviewer of the pull request judges it.
+- A finding that the verifier marks `design-change` never goes to the fixer. The owner decides it on the pull request
+  (see "Review: design changes").
 
 The **autofix level** is the `review.autofix` setting (§12, "Personal settings"). It names the lowest severity that
 the verifier checks and the fixer fixes:
@@ -5550,26 +5623,30 @@ Each finding of the run that the run does not fix gets a stable id. The id is `R
 - A finding that has an id keeps it and its group.
 - A later round, such as after a feedback round, gives its new findings the next ids.
 - A finding that the owner picks for a feedback round leaves its group at the round's certificate (§6,
-  "`pull-request`: a feedback round"). The review records keep it, so its id is never given again.
+  "`pull-request`: a feedback round"). The review records keep it, so its id is never given again. A design change
+  never leaves this way (see "Review: design changes").
 
 Each finding is in one group:
 
 | Group | Name | Holds |
 | --- | --- | --- |
-| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner. |
+| `notFixed` | Not fixed | Confirmed findings that the run did not fix, also those that the fixer left for the owner, and design changes (see "Review: design changes"). |
 | `disputed` | Disputed | Findings that the verifier dismissed and whose dismissal stands, with the verifier's reason. |
 | `followUps` | Follow-ups | Findings below the run's autofix level. |
 
 Each entry has `id`, `step`, `severity`, `reviewer`, `path`, `line` and `text`. A disputed entry also has `reason`: the
 verifier's reason. A not-fixed entry whose fix the core reverted also has `reason`: the check that the fix failed (see
 "Review: a fix that fails its checks"). A not-fixed entry that the fixer left for the owner has `reason`
-`needs-owner: <detail>` (see "Review: fixes"). In each group, `review` comes first, then `second-opinion`, each in id order.
+`needs-owner: <detail>` (see "Review: fixes"). A not-fixed design change has `reason` `design-change: <verifier reason>`, or
+`design-change witness not accepted: <problem>`. Each design change has `designChange: true`. Only a design change
+with an accepted witness also has `decision`, with `approved`, `observed`, `remedy` and `consequence`. In each group, `review` comes first, then `second-opinion`, each in
+id order.
 
 | Where | What it shows |
 | --- | --- |
 | `status` | `reviewFindings`, an object with one list for each group that is not empty. Absent when the run has none. |
 | The `pull-request` instruction and guide file | The ids of the findings, and the fact that the core writes them into the description (§6, "`pull-request`: the follow-up sections"). The agent does not list them. |
-| The pull request description | One section for each group that is not empty, in the core's footer block. |
+| The pull request description | One section for the design changes with a decision, then one section for each other group that is not empty, in the core's footer block. |
 | The run record | `followUps` (§7.2, "The run record"). |
 | The finished packet | `reviewFindings`, and an instruction to list each entry for the owner by id and group. |
 | The review statement | A `followUps` count for each reviewer (§9.2). |
@@ -5624,18 +5701,108 @@ The verifier writes one verdict for each finding in `review-verdicts.json` (`sec
 | Field | Value |
 | --- | --- |
 | `id` | The finding's id. |
-| `verdict` | `confirmed` or `dismissed`. |
+| `verdict` | `confirmed`, `dismissed` or `design-change`. |
 | `reason` | What the verifier read and ran, and the result. Not empty. |
 | `checked.paths` | Each repository path the verifier read. It includes the finding's path, exactly as the finding gives it. |
 | `checked.commands` | Each command the verifier ran, as `{"command": ..., "exit": <exit code>}`. Empty when it ran none. |
+| `witness` | Only with `design-change`: `{"approved", "observed", "remedy", "consequence"}` (see "Review: design changes"). |
 
 The core adds `providerCheck` to the recorded verdict of each dismissal that the dismissal check checked. It holds
 `model`, `upheld` and `reason`. The verifier does not write this field.
 
 The core refuses a reply with a missing, repeated or unknown verdict, a verdict without `checked`, or an empty path or
-command. It also refuses a verdict whose `checked.paths` does not cite the finding's path. The refusal names each bad
-verdict or finding by its id, or by its place in the list when it has no id, with the reason for each. The pinning test is
+command. It also refuses a verdict whose `checked.paths` does not cite the finding's path, and a `witness` on a verdict
+other than `design-change`. The refusal names each bad verdict or finding by its id, or by its place in the list when it
+has no id, with the reason for each. A `design-change` verdict with a bad witness does not refuse (see "Review: design
+changes"). The pinning test is
 `verifier_cannot_change_code_or_omit_repeat_or_invent_a_verdict` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+
+#### Review: design changes
+
+A **design change** is a true finding that the run cannot fix inside the approved plan. The verifier gives it the
+verdict `design-change` when all of these hold:
+
+- The approved outcome, a Done-when line or a guarantee of the spec needs the fix.
+- No narrower fix inside the approved plan exists.
+- The fix adds or reverses a material commitment: stored state, a queue, a migration or recovery; a public API, a CLI
+  or a contract with another team; security, privacy or permissions; or a non-goal or behavior choice of the spec.
+
+The verifier uses `confirmed` for every other true finding. A narrow fix inside the plan, or a minor choice that the
+fixer can reverse, is confirmed. A better design that the plan does not need is a follow-up for a later change.
+
+The verdict holds a `witness` with four fields of text:
+
+| Field | Value |
+| --- | --- |
+| `approved` | The exact words of the spec above its `---` line that the finding breaks. |
+| `observed` | What the code does. |
+| `remedy` | The fix that the finding needs. |
+| `consequence` | What that fix commits the project to. |
+
+The core accepts the witness only when each of these holds:
+
+- Each field is text that is not blank, with at most 400 characters.
+- `approved` has at least 3 words that hold a letter or a digit. Marks such as `| --- |` are not words.
+- The run has a plan that the owner approved as it stands, and the core can read it. When the core cannot read the
+  plan or its approval, the reason says so, apart from a run that has no approved plan.
+- `approved` is in one section above the `---` line of that plan, or in one decision answer (§4, "What the approval
+  covers"). The quote starts and ends on whole words: any one place in the section where it does so counts. White
+  space counts as one space. The core compares Markdown
+  marks as written. The Appendix is not covered, so a quote from it never counts.
+
+When the round goes to the verifier, the verifier brief offers `design-change` unless the run has no approved plan.
+When the core cannot read the plan, the brief still offers it, and the witness check then does not accept the
+witness. Without an approved plan, the brief asks for `confirmed` or `dismissed` only.
+
+A design change never goes to the fixer, and its witness never makes it `confirmed`:
+
+| Witness | The finding |
+| --- | --- |
+| Accepted | Not fixed, with `decision`: the four fields, where the core scrubs `observed`, `remedy` and `consequence`. It counts in the reviewer's `needsPerson` (§9.2). |
+| Not accepted | Not fixed, with the reason `design-change witness not accepted: <problem>` and no `decision`. It counts in none of `confirmed`, `dismissed` and `needsPerson` (§9.2). |
+
+Each design change of `review` also has `design_change: true` in the review record, with an accepted witness or not.
+The `second-opinion` packet of round 1 holds the confirmed findings of `review` in `review_findings`, and each of its
+design changes in `owner_decisions`, as `finding` and `status`. `status` is `left for the owner` for an accepted
+witness, and `not fixed` for any other. The `second-opinion` prompt says not to fix them or raise them again.
+
+The run does not wait for the owner. The fixer fixes the confirmed findings of the round, and the run goes on to the
+later steps, `second-opinion` and the certificate as for any not-fixed finding. A round whose findings are all design
+changes passes with no fix.
+
+A not-fixed finding with `decision` is **open**. A feedback round never closes it, also when the round changes its
+code: it stays in its group until the owner marks the pull request ready, approves a revised plan or starts a new
+run. While one is open:
+
+- The `pull-request` instruction tells the agent to keep the pull request a draft, whatever the personal
+  `pullRequest.draft`. It never tells the agent to mark the pull request ready. Without an open pull request, it names
+  `gh pr create --draft`.
+- The `pull-request` check refuses an open pull request that is not a draft, and names `gh pr ready <number> --undo`.
+  It passes a pull request that is not a draft only when the round record of the latest feedback round has
+  `draftAtReopen: false` and its `decisionsAtReopen` holds the id of each open design change. Then the owner marked
+  the pull request ready before that round, with these design changes in view, to keep them as built. A round record
+  without these fields does not pass. In that case the instruction does not ask for a draft. It tells the agent not to
+  change the draft state of the pull request.
+- The footer block shows the design changes first, in the section `ADLC: needs your decision` (see "`pull-request`:
+  the follow-up sections").
+
+The owner decides on the pull request, after the run:
+
+| The owner wants | The owner does |
+| --- | --- |
+| The change as built | Marks the pull request ready. The pull request keeps the finding in its footer. |
+| A fix inside the approved plan | Picks the finding for a feedback round (§6, "`pull-request`: a feedback round"). Its item has `designChange: true`. The build instruction says that the pick does not approve the change of a commitment. The round may fix the code, but the design change stays listed, and the pull request stays a draft, until the owner marks it ready. |
+| A change of an approved commitment | Approves a revised plan, or starts a new run. A feedback round never changes the approved plan or its approval source. |
+
+`verify --mode enforce` can pass a certified draft pull request that holds a design change. The gate shows the
+reviewer's `needsPerson` count in its comment (§10, "Reviews and missing capabilities").
+
+The cases are the vectors in [`design-changes.jsonl`](../conformance/vectors/review/design-changes.jsonl), run by
+`design_change_vectors_pass` in [`round.rs`](../crates/adlc-review/tests/it/round.rs).
+`a_design_change_keeps_the_pull_request_a_draft` in
+[`pull_request_step.rs`](../crates/adlc-core/tests/it/pull_request_step.rs) pins the draft rule.
+`the_record_keeps_each_finding_and_leaves_out_the_pending_round_and_the_fixed` in
+[`review_findings.rs`](../crates/adlc-core/src/review_findings.rs) pins that a round never fixes a design change.
 
 #### Review: choosing reviewers
 
@@ -6247,7 +6414,8 @@ step's result. The `pull-request` step then opens the pull request with `gh pr c
 
 At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
 runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
-`gh pr ready <number>`, and `true` leaves the draft. The check of the step does not change.
+`gh pr ready <number>`, and `true` leaves the draft. An open design change always leaves the draft (§6, "Review:
+design changes"). The check of the step does not change.
 `the_core_opens_one_draft_before_review_and_pull_request_reuses_it` in
 [`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs) pins the rule.
 
@@ -6383,10 +6551,12 @@ their own check.
 The core, not the agent, writes the review findings that the run does not fix into the description (§6, "Review:
 findings the run does not fix"). They go in the core's footer block (see "`pull-request`: the footer block").
 
-Each group that is not empty gets one `##` section, in this order:
+Each group that is not empty gets one `##` section, in this order. The design changes with a decision come first, in
+their own section, and leave the Not fixed section.
 
 | Group | Section title |
 |---|---|
+| Design changes (Not fixed, with `decision`) | `ADLC: needs your decision` |
 | Not fixed | `ADLC: not fixed` |
 | Disputed | `ADLC: disputed` |
 | Follow-ups | `ADLC follow-ups` |
@@ -6419,6 +6589,10 @@ finding list, shows the severity counts in the summary, and keeps the hint outsi
   one line. It replaces whitespace and control characters with spaces and escapes Markdown and HTML in them.
 - The hint is exactly `<small>To act on a follow-up, ask your agent to "fix <id>".</small>`, with the first id of its section.
   The entries, not the hint, name every id.
+- A design change has four lines below its entry: `Approved:`, `Observed:`, `Remedy:` and `Consequence:`, each with the
+  field of its `decision`. A compact footer never omits a design change.
+- The hint of the design changes is exactly `<small>To keep the change as built, mark the pull request ready. To fix it
+  inside the approved plan, ask your agent to "fix <id>". To change the approved plan, start a new run.</small>`.
 - Without a certified commit or a host, an entry has no link.
 
 A finding's line is the line in the tree that the reviewers read. Fix rounds can move it. The core finds the finding's
@@ -6496,6 +6670,8 @@ The phase table covers the steps up to the first finish of the run. …
 - The table has one row for each phase of P1 to P5 that the section lists, in phase order, and no row for the total.
   There is no total of the cost.
 - A row sums the steps of its phase. The wall time includes the owner wait and the core time.
+- The core finds the phase of each step from its step id in the one phase table (§12, "Phases in titles"), so
+  records saved under an earlier phase table also show the phases of the current table.
 - `In` counts the input, cache-read and cache-write tokens. `Out` counts the output and reasoning tokens.
 - `Models` lists the aliases of the entries, sorted, and `other` when an entry has no alias.
 - A time is `<1s` under a second, `Ns`, `Nm SSs` or `Nh MMm`. A count is a plain number below 1000, then `12.5k` or
@@ -6900,7 +7076,8 @@ line and no statement, and posts nothing.
 - It runs without eval setup, the engine or the run lock. It is a command-line verb, not a serve op.
 
 The reply holds `run`, `pullRequest`, `counts`, `items`, `omitted`, `incomplete` and `next`.
-`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. For a finished run whose
+`pullRequest.headMoved` is true when the current head differs from the recorded `headSha`. `pullRequest.draft` is the
+host's draft state of the pull request, or `null` when the host does not give it. For a finished run whose
 chain ends with a certificate, the reply also holds `reopen`: `question`, the run's reopen question (§7.2, "Feedback
 rounds from the owner's words"), `commit`, the certified commit, and `round`, the round that a reopen opens.
 
@@ -6936,6 +7113,7 @@ A `finding` item has the finding's stable id as `id`, such as `R3` or `S1`. It a
 | `author` | The reviewer that raised the finding. |
 | `path`, `line` | Where the finding points. |
 | `text` | The reviewer's text. |
+| `designChange` | `true` for a not-fixed finding that the verifier gave `design-change`, with an accepted witness or not (§6, "Review: design changes"). Absent otherwise. |
 
 The core reads findings only from its own review records, never from the pull request or its description. So an
 edited description cannot add, change or hide a finding, and an id that the records do not hold is not an item.
@@ -7013,9 +7191,11 @@ It refuses, and writes nothing, in these cases:
 After the person types `reopen`, the core:
 
 1. Writes the round record (`adlc.feedback-round/1`) to the evidence ref. It holds the run, the round number, the
-   pull request, the certified commit as `base`, `untrusted: true` and the picked items. Each item keeps `id`,
-   `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text` and
-   `truncated`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
+   pull request, the certified commit as `base`, `untrusted: true` and the picked items. It also holds
+   `decisionsAtReopen`, the ids of the open design changes, and `draftAtReopen`, the draft state of the pull request
+   when the host gives it (§6, "Review: design changes"). Each item keeps `id`,
+   `group`, `kind`, `author`, `name`, `conclusion`, `state`, `path`, `line`, `step`, `severity`, `url`, `text`,
+   `truncated` and `designChange`, with `untrusted: true`. It drops `replyDraft` and `postWith`.
 2. Appends a `feedback-round` statement after the certificate, signed by the person (§9.2). Its subject is HEAD: the
    certified commit, or the last adopted commit (see "Commits made after the certificate" below). A round from a remote decision carries `Adlc-Approval-Source: remote` (§9.3), and its round
    record also holds the decision as `remote` (§7.2, "Remote decisions"). A round from a chat page or from the
@@ -7809,6 +7989,36 @@ has a record entry:
 `found` (the names a bare `setup` offers) and `next`. An agent asks the person which of `found` to set up, in any way
 its harness can, and runs `setup` with those names. Inside a repository without `.adlc/config.json`, `setup` ends with
 a `next:` line that names `adlc-next init`.
+
+**The install folder on `PATH`.** After `setup` sets up the harnesses, it makes new terminals find `adlc-next` by
+name. The folder is the folder of the running binary, with symbolic links resolved. `setup --detect` changes no file.
+
+- `setup` changes nothing when `PATH` finds the running binary. It also changes nothing when the binary is a Cargo
+  build or an npm install. A Cargo build has the `CACHEDIR.TAG` file of Cargo in a folder one to three levels above
+  the folder of the binary.
+- When `PATH` holds the folder but finds another `adlc-next` first, `setup` changes nothing and names that binary.
+  When `PATH` does not hold the folder and finds another `adlc-next`, the line puts the folder first, and `setup`
+  names the binary that new shells no longer run.
+- Else it appends one line, below a comment, to the startup file of the shell that `SHELL` names. It makes the file
+  and its folders when they are missing. The line adds the folder to `PATH` only when `PATH` does not hold it.
+- It does not add the line when a line of the file sets `PATH` with the folder already. The folder can be an absolute
+  path, or a path below `$HOME` or `~`.
+
+| Shell | Startup file | Shell of an agent tool reads it |
+|---|---|---|
+| zsh | `.zshenv` in `ZDOTDIR`, else in the home folder. | Yes. Every zsh reads it. |
+| bash on macOS | The first of `.bash_profile`, `.bash_login` and `.profile` in the home folder that exists, else `.bash_profile`. A login bash reads only that file. | Not always. |
+| bash on other systems | `.bashrc` in the home folder. When `.bash_profile` exists and does not read `.bashrc`, a login bash does not read the line. | Not always. |
+| fish | `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME`, else in `.config` in the home folder. | Yes. Every fish reads it. |
+| sh, dash, ksh, mksh | `.profile` in the home folder. Only a login shell reads it. | Not always. |
+
+A bash or sh that is neither interactive nor a login shell reads no startup file. The adapters do not need the line: they call the absolute
+path in `binary.json`.
+
+`setup` does not follow a symbolic link. For a symbolic link, another shell, no `SHELL` or `HOME`, a folder name with
+`:` or a character special to the shell, or a failed write, it prints what to add and changes no file. This never
+makes `setup` fail. On Windows, `setup` changes no startup file. `disable` and `uninstall` keep the line and the fish
+file.
 
 **The harness record.** The record is the `harnesses` object of the personal settings file (§12), for example
 `{"harnesses": {"claude-code": "on", "opencode": "off"}}`. It is not a setting: `settings` neither lists nor sets it,
@@ -9703,7 +9913,7 @@ expanded content keep their normal styling.
   |---|---|---|
   | Request | The full request, without a bullet, wrapped to the screen width. URLs follow the rules for Request in table output. | Always |
   | Questions | One bullet per open question, on one line, cut at the end with the shortening mark. | The run is open and has questions |
-  | Progress | `Step`: the phase label, the step id and `step <N> of <total>`. `Started`: the local date, time and zone, as in `--version`. | The item is known |
+  | Progress | `Step`: the phase label, the step id and `step <N>`. It shows no step total, because the total can grow until the plan is approved. `Started`: the local date, time and zone, as in `--version`. | The item is known |
   | Where | `Folder`: the full path of the run's folder. `Branch`: the branch's GitHub page. `Session`: the session id. | The item is known |
 
 - The bullets are `◦`, or `-` in ASCII mode. Item labels are padded so the values line up. A long value wraps under
@@ -9823,7 +10033,7 @@ cut at the end with the shortening mark. The width rules for Request apply to Se
 - Piped output uses computed cell widths.
 
 **The Phase column.** Phase shows the run's percentage, then the step's phase label. An example is
-`5% · P4 (Build)`. A stopped run shows `stopped`.
+`5% · P4 Build`. A stopped run shows `stopped`.
 
 The percentage counts the completed steps and an estimated part of the open step, so it moves while the step runs.
 
@@ -9836,18 +10046,7 @@ The percentage counts the completed steps and an estimated part of the open step
 - A done run shows 100. The JSON `progress` keeps the completed-step count only.
 
 The phase label is fixed for each step. It does not depend on which steps the run skips, so `P4` is always the build.
-[`phase` and `phase_name`](../crates/adlc-signals/src/steps.rs) hold the map:
-
-| Label | Phase | Steps |
-|---|---|---|
-| `P1 (Plan)` | Plan | `plan`, `questions` |
-| `P2 (Approval)` | Approval | `plan-approval` |
-| `P3 (Guardrails)` | Guardrails | `premortem`, `test-first`, `base-proof` |
-| `P4 (Build)` | Build | `minimal`, `build` |
-| `P5 (Review)` | Checks and review | `static-checks`, `mutation`, `review`, `second-opinion` |
-| `P7 (PR)` | Pull request | `pull-request` |
-
-`P0` is the request and `P6` the certificate. Neither is a step, so neither appears in the column. A step with no
+It is the label of the session title, from the one step-to-phase table (§12, "Phases in titles"). A step with no
 phase shows `P?`.
 
 - The percentage is capped at 100 and rounded down. It is left-padded to match the widest displayed percentage.
@@ -9946,7 +10145,7 @@ does not guess a link from the branch name. JSON does not carry the page.
  "runs":[{"n":1,"group":"active","state":"working","repo":"sample","commonDir":"/sample/.git",
    "run":"T-00000000000000000000000001","branch":"topic","request":"Add a note",
    "status":"open","waitingFor":"agent","steps":["plan","build","review"],
-   "step":{"index":1,"label":"P4 (Build)","id":"build"},"progress":{"done":1,"total":3},
+   "step":{"index":1,"label":"P4 Build","id":"build"},"progress":{"done":1,"total":3},
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
             "waitingSince":null,"finished":null},
    "questions":[],"handover":null,"harness":"opencode",
@@ -10471,7 +10670,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
-| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
+| `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. Over the adapter, `answers` submits several in one call (see "Several answers in one call"). An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
 
@@ -10493,7 +10692,8 @@ for it refuses `unknown-op`. `reopen` is a person's verb, not an agent verb (§6
 request for it refuses `unknown-op`.
 
 The OpenCode `adlc_next` tool description limits its use to an owner's `/adlc-next` request or a run already open in
-that session. It keeps the relay rule for owner questions and refusals.
+that session. It keeps the relay rule for owner questions and refusals. It holds the owner-text rule and the progress
+rule of the MCP tool, word for word (§8, "The `adlc_next` MCP tool").
 
 `stop` is not an agent verb or a serve op. A serve request for it refuses `unknown-op`.
 
@@ -10549,7 +10749,7 @@ escapes C1 controls, zero-width characters, line and paragraph separators and bi
 {"ok":true,"version":1,"now":2000000000000,"commonDir":"/sample/.git","count":1,"note":"…",
  "runs":[{"run":"T-00000000000000000000000001","readable":true,"unknown":[],"state":"waiting",
    "status":"open","waitingFor":"owner","issue":{"ref":"#7","url":"https://example.invalid/issues/7"},
-   "branch":"topic","folder":"/sample","step":{"index":1,"label":"P4 (Build)","id":"build"},
+   "branch":"topic","folder":"/sample","step":{"index":1,"label":"P4 Build","id":"build"},
    "progress":{"done":1,"total":3},"request":"Add a note",
    "questions":[{"id":"D1","text":"Which format?"}],
    "times":{"started":1999999900000,"lastEvent":1999999990000,"stepSince":1999999950000,
@@ -12124,6 +12324,28 @@ Before the owner approves the plan, a late `answer <id> <text>` replaces an away
   answer. The planner revises, and the next approval request shows the difference.
 - After approval, the core refuses replacement.
 
+#### Several answers in one call
+
+The owner can answer several planner questions in one form or one chat reply. The agent sends all of them in one
+`answer` call, with `answers`: a list of `{question, text, reply}` entries.
+
+- Each entry follows the rules of a single `answer` (see "Reading an answer"). `text` and `reply` are strings, and at
+  least one of them is present.
+- The core records all the answers, or none. The reply is the packet after the last answer.
+- A call with `answers` takes no `question`, `text`, `reply`, `proxy` or `proxyNote`.
+- The core refuses the whole call and records nothing when:
+  - `answers` is not a non-empty list of such entries (`bad-request`);
+  - an entry names a question twice (`bad-request`);
+  - an entry names a question that is not a planner question (`bad-request`);
+  - an entry names a question that has an away answer (`bad-request`). The agent sends that answer in its own
+    `answer` call, because a replaced away answer changes the sealed ticket files;
+  - an entry names a question that is not open (`unknown-question`);
+  - an entry names a question asked by the agent (`bad-request`);
+  - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
+    the refused reply, as for a single `answer`;
+  - an answer other than the last ends the run (`bad-request`). This is a guard only: no planner answer ends a run.
+- The `questions` instruction asks the agent to send all answers from one form or reply in one call.
+
 #### Reading an answer
 
 The owner may answer a planner question (`D<n>`) in their own words, in the harness form or in chat. The agent works
@@ -12231,7 +12453,8 @@ Follow-ups in the record:
   Disputed, Follow-ups), and `review` comes before `second-opinion` in each group. The key is absent when the list is
   empty.
 - Each entry has `id`, `group` (`notFixed`, `disputed` or `followUps`), `step`, `severity`, `reviewer`, `path`, `line`
-  and `text`, as the groups of `status` have them, and `reason` for a disputed finding or a reverted fix. `line` is the
+  and `text`, as the groups of `status` have them, and `reason` for a disputed finding or a reverted fix. A design
+  change also has `reason` and, when its witness was accepted, `decision` (§6, "Review: design changes"). `line` is the
   line that the reviewers saw, not a line at the certified commit.
 - The core refreshes the list from its review records each time it writes the record. At a finish, it leaves out the
   findings that the run's pending feedback round picked, as that round's certificate does. So the committed record
@@ -12416,7 +12639,7 @@ round. Both forms give the same totals. `stats_over_two_commits_groups_by_step_m
   (§6, "Review: a fix that fails its checks"), and `reviewers`, in id order. Each reviewer has `id` and these counts:
   - `raised`: the findings that the reviewer reported, in every round;
   - `confirmed` and `dismissed`: the verifier's verdicts on them, with the copies for merged findings
-    (§6, "Review: duplicate findings");
+    (§6, "Review: duplicate findings"). A `design-change` verdict counts as `confirmed`;
   - `notFixed`, `disputed` and `followUps`: the findings in each group of "Review: findings the run does not fix". A
     merged finding counts for each of its reviewers.
 - `feedbackRounds` has one entry for each `feedback-round` line of the log, in order (§6, "`pull-request`: a feedback
@@ -12923,6 +13146,7 @@ The planner brief also says what to do with a decision that the context lists wi
   list of labels on a question with `multiple: true`, or the owner's words on a free-text question.
 - The core cannot verify the chat. So the owner still confirms each answer, on the core's page with the answer
   selected. The planner does not ask the question again from the start.
+- A remark in the context that the owner did not answer as a choice goes to `## Out of scope`, not to a question.
 
 A **go-ahead request** only says to begin, such as `go` or `implement plan!`. It has at most six words, and each word
 is one of the words in [`start_context.rs`](../crates/adlc-core/src/start_context.rs). It names no change. The agent
@@ -13387,6 +13611,7 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
   "folder": "t-5wj1yh",
   "handle": "t-5wj1yh",
   "step": "test-first",
+  "stepPhase": {"number": 3, "name": "Test", "label": "P3 Test"},
   "position": [3, 8],
   "instruction": "Write a test that fails for the first done-when line. …",
   "mayWrite": ["**/*.test.ts"],
@@ -13406,6 +13631,14 @@ A **step packet** is the answer to `start`, `next` and a successful `done`:
 ```
 
 `folder` is the name of the [run folder](#run-folders) under `.adlc/changes/`. `handle` is the run's short name.
+
+`stepPhase` is the open step's phase: its `number`, its `name` and its `label`, such as `P3 Test`. The label is the
+label of the session title (§12, "Phases in titles"). `stepPhase` is `null` without an open step. `status` has the
+same field. When the agent tells the owner where the run is, it names `stepPhase.label`. The name is not `phase`,
+because a reply frame with `phase` announces a publication (§8, "Reply limits").
+
+`position` is `[step, total]`, for machines. Its total can grow until the plan is approved, because planning can add
+signals and steps. The agent does not show it to the owner.
 
 `waitingFor` is `agent`, `owner`, `ci` or `engineer`. A reply may also say `subagent`. The core does not save this
 value in run state.
@@ -13590,8 +13823,23 @@ The line starts with `Next step` and names how the owner answers the first open 
 With more than one open question, `Next step` becomes `Next step for <id>`, and the line ends with
 `Then <n> more question.` or `Then <n> more questions.`. Each run of whitespace in an option label becomes one space.
 
-The instruction ends with `End your turn with this line, word for word:` and the line. So a turn that waits on the
-owner ends with one next step that the owner can answer in a word.
+The instruction ends with the owner-text rule, then `End your turn with this line, word for word:` and the line. So
+a turn that waits on the owner ends with one next step that the owner can answer in a word. The owner-text rule says:
+every line that the agent writes in the chat reaches the owner, so it writes only what the packet asks it to tell them.
+It is `OWNER_TEXT_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs), and both tool descriptions hold it
+(§8, "The `adlc_next` MCP tool").
+
+#### Packet field: `shown`
+
+The core shows each open planner question (`D<n>`) to the owner once per session. Other questions show each time.
+
+- When a `next`, `done` or `answer` reply waits for the owner, the core records each of its planner questions: the
+  session, the question id and a hash of the question's text and options.
+- A later reply in the same session with the same id and hash lists that id in `shown`. Before the owner-text rule, its
+  instruction says that the owner already has the question, and that the agent shows it again only if the owner asks.
+- A question with a changed text or changed options shows again. Another session shows it again.
+- The record of a question goes when the question closes, also when it opens again in the same call. So a question
+  that opens again shows again.
 
 #### Packet field: `questions`
 
@@ -13899,9 +14147,16 @@ prompt. It is Markdown, in this order:
 
 1. The ticket title, as a heading.
 2. The sections above the spec's `---` line, in spec order: `Intent`, `Done when`, `Behavior choices`,
-   `Out of scope`, and `Known gaps` for a retroactive run. Then `Decisions`, with the answers and without their ids. Each
-   section appears only when it holds anything. After a change, only the change shows.
-3. `Not shown here: Appendix, Tests.`
+   `Out of scope`, and `Known gaps` for a retroactive run. Then `Decisions`, without their ids. Each section appears
+   only when it holds anything. After a change, only the change shows.
+   - The outcomes that the planner added (§4, "Outcomes the planner adds") come after `Done when`, under
+     `Added by the planning agent, not in your request`, without the mark.
+   - Each decision is `- <question>: **<answer>**`. An answer of more than one line follows the question on indented
+     lines. The question comes from the ticket's decision. A decision without a question shows its answer alone. The
+     question is not in the approval digest, so it changes no approval.
+   - In the list of changes, a changed decision names its question after its id.
+3. The note that names what the text does not show: whether the change needs a failing test first, and the Appendix.
+   It says that the approval does not cover the Appendix.
 4. `Test command: \`…\`` when the core asked and the run has a committed answer. The line is outside the approval
    digest.
 5. `If no buttons show, reply \`approve\` here or say what to change.`
@@ -16908,7 +17163,7 @@ or the current branch. So a learning shows from the first session start after it
 The server refuses to start when `ADLC_NEXT_HARNESS` is not `claude-code`. It prints the reason and exits 2. The next
 action is to run `adlc-next setup claude-code` and restart Claude Code.
 
-The tool takes these fields, and no others. Each is text, except `judgeReplies`:
+The tool takes these fields, and no others. Each is text, except `judgeReplies` and `answers`:
 
 | Field | Use |
 |---|---|
@@ -16920,6 +17175,7 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies`:
 | `proxy` | Only for `answer`: the name of the relayed proxy that gave the answer (§12, "Proxy answers"). |
 | `proxyNote` | Only for `answer` with `proxy`: the proxy's own note on its answer (§12, "Proxy answers"). |
 | `judgeReplies` | Only for `start` and `done`: an object that maps each judge packet id to the subagent's reply text (§5, "The judge through the harness"). |
+| `answers` | Only for `answer`: a list of `{question, text, reply}` entries, each of text (§7.2, "Several answers in one call"). |
 | `artifacts` | Only for `start`: the pull request artifacts level of this run (§6, "`pull-request`: artifacts"). |
 | `context` | Only for `start`: the agent's context of the chat (§7.2, "The start context"). |
 
@@ -16942,6 +17198,13 @@ The tool takes these fields, and no others. Each is text, except `judgeReplies`:
   action with `proxy-answer-not-allowed`.
 - Only `start` and `done` take `judgeReplies`. The hook and the server deny it on any other action, and deny a value
   that is not an object of text.
+- Only `answer` takes `answers`. The hook and the server deny it on any other action, and deny a value that is not a
+  list of objects of text. The core checks each entry.
+- The tool description, like the OpenCode tool description, holds the owner-text rule and the progress rule. They
+  come from `OWNER_TEXT_RULE` and `PROGRESS_RULE` in [`next_step.rs`](../crates/adlc-core/src/next_step.rs):
+  - Every line that the agent writes in the chat reaches the owner. It writes only what the packet asks it to tell
+    them.
+  - To tell the owner where the run is, the agent names the packet's `stepPhase.label`, never a step count.
 - The tool result holds the core's reply as JSON text.
 
 Claude Code gives up on a tool call after 60 s. So the server runs each call in its own thread, with a reply window
@@ -19669,8 +19932,12 @@ The shape follows the in-toto statement format, so standard tools can read it:
 - The review statement lists one entry for every reviewer that ran in any round, sorted by id. When all six reviewers
   ran, it has six entries.
 - Each reviewer entry holds the counts of that reviewer's findings: `confirmed` and `dismissed` by the verifier, and
-  `followUps` for findings below the autofix level (§6, "Review: rounds"). The core writes `needsPerson` as 0,
-  because no verdict waits for a person.
+  `followUps` for findings below the autofix level (§6, "Review: rounds"). `needsPerson` counts the design changes
+  with an accepted witness: the owner decides them on the pull request, after the run (§6, "Review: design changes").
+  No verdict waits for a person during the run.
+- `confirmed` does not count a design change. A design change whose witness the core did not accept counts in none of
+  `confirmed`, `dismissed` and `needsPerson`. The counts record the verdicts when the step ends, and a design change
+  is not fixed and not dismissed at that time. The finding is in the not-fixed group of the run.
 - `followUps` follows `needsPerson`. It is present only when it is more than zero, so a statement written before the
   field existed keeps its bytes. A stored `followUps` of 0 is not canonical.
 - Cost, timings and model turns of each step are in the statement's evidence, not in the commit.
@@ -20112,7 +20379,7 @@ The entry's JSON is `{"schema": "adlc.findings/1", "fingerprints": [...]}`. Each
 | `category` | For `review`, the reviewer id. For `mutation-survivor`, the mutation rule id |
 | `bucket` | The nearest folder above the path, below the repository root, that holds `Cargo.toml` or `package.json` in the certified tree. Without one, the path's parent folder. `/` separators, `.` for a file at the root |
 | `check` | For `review`, the learnable advice rule next to the finding, as `<pack>/<rule>`. Otherwise null. See the rules below the table |
-| `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. `survived` for `mutation-survivor` |
+| `outcome` | `confirmed` or `refuted` for `review`, from the verifier verdict. A `design-change` verdict is `confirmed`. `survived` for `mutation-survivor` |
 | `severity` | The highest severity of the counted findings. Only `review` has it |
 | `count` | The number of findings or mutants with this `id` and `outcome`. At least 1 |
 
@@ -22928,8 +23195,10 @@ A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for w
 - `<crate>/tests/<name>/main.rs` exists and declares the module with a plain `mod <module>;` line at the start of a
   line. An attribute on that line or on the line above, such as `#[path]` or `#[cfg]`, means no.
 - No other Rust file of the target names the module as `<module>::` at the start of a path, or as `crate::<module>`,
-  `super::<module>` or `self::<module>`. Such a module is a shared support module. A path segment after another name,
-  such as `demo::<module>::item`, names a module of another crate and does not count.
+  `super::<module>` or `self::<module>`. A group after `crate::`, `super::` or `self::` that holds the word
+  `<module>`, such as `use crate::{<module>, other};` over one line or more, names it too. Such a module is a shared
+  support module. A path segment after another name, such as `demo::<module>::item`, names a module of another crate
+  and does not count. Neither does text in a comment or in a string or character literal.
 
 A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
 
@@ -25523,6 +25792,9 @@ Titles fit 80 characters. The core shortens the label with `…`, never the stat
 
 Titles name the [ADLC](glossary.md) phase of a step, as `P<n> <Phase>`. A phase is a display label only: it changes
 no step, check or decision. P0 (triage) and P2 (routing) have no step, because the core does both itself.
+
+This is the one step-to-phase table, [`PHASES`](../crates/adlc-signals/src/steps.rs). Session titles, the dashboard
+(§7.1), the run stats block (§6) and the `stepPhase` field of step packets and `status` (§7.2) all read it.
 
 | Phase | Steps |
 |---|---|

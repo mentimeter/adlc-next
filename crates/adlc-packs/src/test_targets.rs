@@ -441,7 +441,8 @@ fn with_packages(command: &str, owners: &[String]) -> Option<String> {
 ///   `mod <module>;` line at its start, with no attribute such as `#[path]` or `#[cfg]`
 ///   on it or on the line above;
 /// - no other file of the target names the module as `<module>::`, `crate::<module>` or
-///   `super::<module>`. Such a module is a shared support module.
+///   `super::<module>`, or in a group such as `crate::{<module>}`, in its code. Comments
+///   and the text of literals do not count. Such a module is a shared support module.
 pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, String, String)> {
     let (dir, rest) = match file.split_once("/tests/") {
         Some((dir, rest)) if !dir.contains("/tests/") => (dir, rest),
@@ -461,7 +462,9 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
         return None;
     }
     let folder = top.join(dir).join("tests").join(target);
-    let main = std::fs::read_to_string(folder.join("main.rs")).ok()?;
+    // Comments and the text of literals name no module.
+    let main =
+        crate::test_imports::code_only(&std::fs::read_to_string(folder.join("main.rs")).ok()?);
     let declaration = format!("mod {module};");
     let mut declared = false;
     let mut above = "";
@@ -475,7 +478,7 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
             above = line;
         }
     }
-    if !declared {
+    if !declared || names_module_in_group(&main, module) {
         return None;
     }
     // Read every other Rust file of the target, at most `FILES` of them.
@@ -495,8 +498,11 @@ pub(crate) fn module_of<'a>(top: &Path, file: &'a str) -> Option<(&'a str, Strin
                 && path.extension().is_some_and(|ext| ext == "rs")
             {
                 read += 1;
-                let text = std::fs::read_to_string(&path).ok()?;
-                if read > FILES || text.lines().any(|line| names_module(line, module)) {
+                let text = crate::test_imports::code_only(&std::fs::read_to_string(&path).ok()?);
+                if read > FILES
+                    || text.lines().any(|line| names_module(line, module))
+                    || names_module_in_group(&text, module)
+                {
                     return None;
                 }
             }
@@ -529,6 +535,42 @@ fn names_module(line: &str, module: &str) -> bool {
             Some(path) => local(path),
             None => (at == 0 || !word(bytes[at - 1])) && line[end..].starts_with("::"),
         }
+    })
+}
+
+/// Whether `text` names `module` in a group after a local path, such as
+/// `use crate::{module, other};` or `super::{\n    module::helper,\n}`, on one line or
+/// more. Any whole word `module` in the group counts.
+fn names_module_in_group(text: &str, module: &str) -> bool {
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    ["crate", "super", "self"].iter().any(|keyword| {
+        text.match_indices(keyword).any(|(at, _)| {
+            if at > 0 && word(text.as_bytes()[at - 1]) {
+                return false;
+            }
+            let Some(rest) = text[at + keyword.len()..]
+                .trim_start()
+                .strip_prefix("::")
+                .and_then(|rest| rest.trim_start().strip_prefix('{'))
+            else {
+                return false;
+            };
+            let mut depth = 1usize;
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| {
+                    match c {
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
+                        _ => {}
+                    }
+                    depth == 0
+                })
+                .map_or(rest.len(), |(index, _)| index);
+            rest[..end]
+                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .any(|part| part == module)
+        })
     })
 }
 

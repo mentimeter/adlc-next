@@ -1,5 +1,5 @@
-//! Setting up harnesses: `setup` with names or detection, the harness record, doctor's
-//! refresh of the recorded harnesses, doctor's `harness` and `claude-code-session`
+//! Setting up harnesses: `setup` with names or detection, the install folder on `PATH`, the
+//! harness record, doctor's refresh of the recorded harnesses, doctor's `harness` and `claude-code-session`
 //! lines, and the reason that `start` gives when the session-start hook did not run.
 use crate::support;
 
@@ -89,6 +89,12 @@ impl Bed {
 
 #[test]
 fn setup_with_names_sets_up_only_those_harnesses_and_records_them() {
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let build = Path::new(support::BIN).parent().unwrap();
+    let path = std::env::join_paths(std::env::split_paths(&inherited).filter(|dir| dir != build))
+        .unwrap()
+        .into_string()
+        .unwrap();
     // (harnesses named, Claude Code set up, OpenCode set up)
     for (args, claude, opencode) in [
         (&["setup", "claude-code"][..], true, false),
@@ -96,9 +102,15 @@ fn setup_with_names_sets_up_only_those_harnesses_and_records_them() {
         (&["setup", "opencode", "claude-code"], true, true),
     ] {
         let bed = Bed::new("setup-named");
-        let output = bed.run(args, &[]);
+        // The binary under test is a Cargo build, so setup changes no shell startup file, even
+        // when PATH does not hold its folder.
+        let output = bed.run(args, &[("PATH", &path), ("SHELL", "/bin/zsh")]);
         let text = Bed::text(&output);
         assert!(output.status.success(), "{args:?}: {output:?}");
+        if cfg!(unix) {
+            assert!(text.contains("Cargo build"), "{args:?}: {text}");
+        }
+        assert!(!bed.home.join(".zshenv").exists(), "{args:?}");
         assert_eq!(
             bed.claude().join("adlc-next/hook.mjs").is_file(),
             claude,
@@ -144,6 +156,8 @@ fn bare_setup_without_a_terminal_sets_up_the_harnesses_it_finds() {
         let path = bed.bare_path();
         let detect = bed.run(&["setup", "--detect"], &[("PATH", path.as_str())]);
         assert!(detect.status.success(), "{detect:?}");
+        // --detect does not reach the PATH step, so it touches no shell startup file.
+        assert!(!Bed::text(&detect).contains("path:"), "{detect:?}");
         let found: Value = serde_json::from_slice(&detect.stdout).unwrap();
         let mut names = Vec::new();
         if claude {

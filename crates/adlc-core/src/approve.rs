@@ -203,7 +203,22 @@ pub fn prompt_body(covered: &Covered) -> String {
         }
         let body = match name {
             "Intent" => body.trim().to_string(),
-            "Done when" => listed(body, true),
+            // The outcomes that the planner added come apart, without the mark (contract §4,
+            // "Outcomes the planner adds").
+            "Done when" => match approval::split_added(body) {
+                Some((asked, added)) => {
+                    if !asked.is_empty() {
+                        blocks.push(format!("#### {name}\n{}", listed(&asked.join("\n"), true)));
+                    }
+                    blocks.push(format!(
+                        "#### {}\n{}",
+                        approval::ADDED_BY_PLANNER,
+                        listed(&added.join("\n"), false)
+                    ));
+                    continue;
+                }
+                None => listed(body, true),
+            },
             _ => listed(body, false),
         };
         blocks.push(format!("#### {name}\n{body}"));
@@ -211,12 +226,7 @@ pub fn prompt_body(covered: &Covered) -> String {
     if !covered.decisions.is_empty() {
         blocks.push(format!(
             "#### Decisions\n{}",
-            covered
-                .decisions
-                .iter()
-                .map(|(_, answer)| format!("- {answer}"))
-                .collect::<Vec<_>>()
-                .join("\n")
+            covered.decision_lines().join("\n")
         ));
     }
     if let Some(tests) = &covered.tests {

@@ -331,12 +331,13 @@ pub fn collect(host: &Value, recorded_head: &str, findings: &Value) -> Result<Va
                 continue;
             };
             let (text, truncated) = text_of(finding["text"].as_str().unwrap_or_default());
-            push(
-                RUN_GROUP,
-                FINDING_KIND,
-                at,
-                json!({"untrusted":true,"id":id,"group":RUN_GROUP,"kind":FINDING_KIND,"state":state,"step":short(&finding["step"]),"severity":short(&finding["severity"]),"author":short(&finding["reviewer"]),"path":short(&finding["path"]),"line":finding["line"].as_u64(),"text":text,"truncated":truncated,"replyDraft":null,"postWith":null}),
-            );
+            let mut item = json!({"untrusted":true,"id":id,"group":RUN_GROUP,"kind":FINDING_KIND,"state":state,"step":short(&finding["step"]),"severity":short(&finding["severity"]),"author":short(&finding["reviewer"]),"path":short(&finding["path"]),"line":finding["line"].as_u64(),"text":text,"truncated":truncated,"replyDraft":null,"postWith":null});
+            // A design change for the owner, with an accepted witness or not: its fix changes an
+            // approved commitment, so a feedback round that picks it does not approve that change.
+            if *state == "not-fixed" && finding["designChange"] == true {
+                item["designChange"] = json!(true);
+            }
+            push(RUN_GROUP, FINDING_KIND, at, item);
             at += 1;
         }
     }
@@ -357,6 +358,7 @@ pub fn collect(host: &Value, recorded_head: &str, findings: &Value) -> Result<Va
             "merged": merged,
             "headSha": head,
             "headMoved": head != recorded_head,
+            "draft": pull["draft"].as_bool(),
         },
         "counts": counts,
         "omitted": items.len().saturating_sub(ITEM_LIMIT),

@@ -2516,6 +2516,7 @@ fn chat_prompt_shows_the_tests_fields() {
         behavior_choices: "".into(),
         out_of_scope: "".into(),
         decisions: vec![],
+        questions: vec![],
         tests: None,
         retractions: Vec::new(),
         evidence: Vec::new(),
@@ -2564,6 +2565,23 @@ fn chat_prompt_shows_the_tests_fields() {
                 ..base.clone()
             },
             "#### Done when\n1. Rows are exported. Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n",
+        ),
+        (
+            "decision questions and planner outcomes",
+            adlc_ticket::approval::Covered {
+                done_when: "1. Rows are exported.\n2. Old files still open (added by the planning agent)\n3. Empty input works.".into(),
+                decisions: vec![
+                    ("D1".into(), "Keep it unchanged".into()),
+                    ("D2".into(), "CSV\nJSON".into()),
+                    ("D3".into(), "No question known".into()),
+                ],
+                questions: vec![
+                    ("D1".into(), "What happens to the\n  undo command?".into()),
+                    ("D2".into(), "Which formats?".into()),
+                ],
+                ..base.clone()
+            },
+            "#### Done when\n1. Rows are exported.\n2. Empty input works.\n\n#### Added by the planning agent, not in your request\n- Old files still open\n\n#### Decisions\n- What happens to the undo command?: **Keep it unchanged**\n- Which formats?:\n  **CSV**\n  **JSON**\n- No question known\n\n",
         ),
     ] {
         assert_eq!(

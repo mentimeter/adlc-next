@@ -116,6 +116,50 @@ fn edits_above_the_line_change_hash() {
     let mut changed = before.clone();
     changed.decisions[0].1 = "TSV".into();
     assert_ne!(before.hash(), changed.hash());
+    // The question is shown text, outside the digest.
+    let mut asked = before.clone();
+    asked.questions = vec![("D1".into(), "Which file format do exports use?".into())];
+    assert_eq!(before.hash(), asked.hash());
+}
+/// The approval reply text shows each decision with its question and the outcomes that the
+/// planner added under their own heading, without the mark.
+#[test]
+fn reply_text_is_written_for_the_owner() {
+    let marked = SPEC.replace(
+        "Empty input works.",
+        "Empty input works.\nOld files still open (added by the planning agent)",
+    );
+    for (row, text, decisions, expected) in [
+        (
+            "question and answer",
+            SPEC.to_string(),
+            decisions(),
+            "## Done when\nRows are exported.\nEmpty input works.\n\n## Behavior choices\n- Rows export as plain text.\n\n## Out of scope\nRemote storage.\n\n## Decisions\n- Format?: **CSV**",
+        ),
+        (
+            "decision without a question",
+            SPEC.to_string(),
+            vec![Decision {
+                question: " ".into(),
+                ..decisions().remove(0)
+            }],
+            "## Decisions\n- CSV",
+        ),
+        (
+            "planner outcome",
+            marked,
+            Vec::new(),
+            "## Done when\n- Rows are exported.\n- Empty input works.\n\n## Added by the planning agent, not in your request\n- Old files still open\n\n## Behavior choices",
+        ),
+    ] {
+        let reply = approval::covered(&spec::parse(&text).unwrap(), &decisions).reply_text();
+        assert!(reply.contains(expected), "{row}: {reply}");
+        assert!(
+            !reply.contains(spec::ADDED_BY_PLANNING_AGENT),
+            "{row}: {reply}"
+        );
+        assert!(reply.ends_with(approval::NOT_SHOWN_NOTE), "{row}: {reply}");
+    }
 }
 #[test]
 fn line_endings_do_not_change_hash() {
@@ -136,6 +180,8 @@ fn hash_is_pinned() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
+        // The question is shown text only: the pinned digests below stay the same.
+        questions: vec![("D1".into(), "Which format?".into())],
         retroactive: None,
         tests: None,
         retractions: Vec::new(),
@@ -417,6 +463,7 @@ fn approval_digest_vectors_contract() {
             changed_tests: None,
             outside_states: None,
             decisions: vec![("D1".into(), "CSV".into())],
+            questions: Vec::new(),
             retroactive: None,
             tests: base.tests,
             retractions: Vec::new(),
@@ -454,6 +501,7 @@ fn approval_evidence_vectors_contract() {
         changed_tests: None,
         outside_states: None,
         decisions: vec![("D1".into(), "CSV".into())],
+        questions: Vec::new(),
         retroactive: None,
         tests: Some(Tests {
             required: true,

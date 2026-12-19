@@ -113,6 +113,7 @@ pub mod session_learnings;
 mod session_title;
 pub mod settings;
 pub mod settle_question;
+mod shell_profile;
 pub mod signing;
 mod stale_core;
 mod start_context;
