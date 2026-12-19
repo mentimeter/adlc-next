@@ -38,10 +38,10 @@ pub(crate) fn level(
         .as_str()
         .and_then(ArtifactsLevel::parse);
     if run.is_some() || personal.is_some() {
-        return crate::settings::run_artifacts(run, personal, eval, None);
+        return crate::settings::run_artifacts(top, run, personal, eval, None);
     }
     let base = super::run_base_config(top, dir, &state)?;
-    crate::settings::run_artifacts(None, None, eval, base.as_ref())
+    crate::settings::run_artifacts(top, None, None, eval, base.as_ref())
 }
 
 /// Whether the run in `dir` publishes any artifact: its level is not `off`.
@@ -187,7 +187,8 @@ pub(crate) fn publish_run_report(
     pull: (u64, &str),
     commit: &str,
 ) -> Option<Value> {
-    let report = super::run_report::Report::read(top, dir, run, commit);
+    let mut report = super::run_report::Report::read(top, dir, run, commit);
+    report.pull_url = Some(pull.1.to_owned());
     if !wants_run_report(level, &report) {
         let _ = crate::state::append_log(
             dir,
@@ -340,11 +341,77 @@ mod tests {
         ] {
             let config = base.map(|level| json!({"pullRequest": {"artifacts": level}}));
             assert_eq!(
-                crate::settings::run_artifacts(None, personal, false, config.as_ref()).unwrap(),
+                crate::settings::run_artifacts(&top, None, personal, false, config.as_ref())
+                    .unwrap(),
                 expected,
                 "{name}"
             );
         }
+        crate::testutil::git(
+            &top,
+            &[
+                "remote",
+                "add",
+                "origin",
+                "git@github.com:example/project.git",
+            ],
+        )
+        .unwrap();
+        for (name, run, personal, eval, base, expected) in [
+            ("GitHub default", None, None, false, None, Complex),
+            ("base off on GitHub", None, None, false, Some("off"), Off),
+            (
+                "base every on GitHub",
+                None,
+                None,
+                false,
+                Some("every"),
+                Every,
+            ),
+            (
+                "personal wins base",
+                None,
+                Some(Most),
+                false,
+                Some("off"),
+                Most,
+            ),
+            (
+                "run wins personal",
+                Some(Off),
+                Some(Every),
+                false,
+                Some("most"),
+                Off,
+            ),
+            (
+                "eval wins all",
+                Some(Every),
+                Some(Every),
+                true,
+                Some("every"),
+                Off,
+            ),
+        ] {
+            let config = base.map(|level| json!({"pullRequest": {"artifacts": level}}));
+            assert_eq!(
+                crate::settings::run_artifacts(&top, run, personal, eval, config.as_ref()).unwrap(),
+                expected,
+                "{name}"
+            );
+            if run.is_none() && base.is_none() {
+                std::fs::write(dir.join("state.json"), "{}").unwrap();
+                assert_eq!(
+                    level(&top, &dir, personal, eval).unwrap(),
+                    expected,
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(
+            crate::settings::run_diagram(None, None, false, None).unwrap(),
+            Off
+        );
     }
 
     #[test]

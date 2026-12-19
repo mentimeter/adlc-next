@@ -6517,7 +6517,9 @@ The level of a run comes from the first of these that is set:
 2. The personal `pullRequest.artifacts`.
 3. The run base's `.adlc/config.json`.
 
-The default is `off`. An eval run never publishes an artifact.
+Without a value, the default is `complex` when origin has a GitHub destination and `off` otherwise. The core uses the
+same origin and API binding rules as the pull request host, without looking up credentials. A local origin is not a
+GitHub remote, even with an explicit API binding. An eval run is always `off`, even when a value is set.
 
 The core publishes `adlc-run-report`. Below `every`, it publishes the report only when the run has an **exception**:
 
@@ -24414,8 +24416,8 @@ working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`
 `.adlc/config.json` may hold `{"pullRequest":{"artifacts":"complex"}}`. It sets the artifacts level for the team (§6,
 "`pull-request`: artifacts").
 
-- The value is `off`, `complex`, `most` or `every`. Absent means `off`. Any other value, also a boolean, refuses
-  `config` with its fix.
+- The value is `off`, `complex`, `most` or `every`. When absent, the origin-dependent default applies. Any other value,
+  also a boolean, refuses `config` with its fix.
 - The core reads it from the config of the run base only.
 - A personal `pullRequest.artifacts` wins over it.
 
@@ -24996,7 +24998,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.artifacts`: the artifacts level (§6, "`pull-request`: artifacts"). The settings questions show each
   level with its meter: ○○○ Off, ●○○ Complex changes, ●●○ Most changes, ●●● Every change. Unset, the run base's
-  `pullRequest.artifacts` applies, and then `off`. `start --artifacts` wins over it for one run.
+  `pullRequest.artifacts` applies, then `complex` with a GitHub origin or `off` without one. The settings listing shows
+  that origin-dependent default. `start --artifacts` wins over it for one run.
 - `pullRequest.description`: what a run does with the description of a pull request that the branch had before the
   run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
   core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.

@@ -467,12 +467,30 @@ pub(crate) fn origin_repository(top: &Path) -> Option<String> {
     (same && host.eq_ignore_ascii_case("github.com")).then_some(repository)
 }
 
+/// Whether origin has a GitHub destination, without looking up credentials.
+pub(crate) fn has_github_origin(top: &Path) -> bool {
+    let Ok(urls) = origin_destinations(top) else {
+        return false;
+    };
+    // An explicit API binding can make a local origin publishable, but it is not a GitHub remote.
+    urls.iter().any(|url| !adlc_evidence::local_url(url))
+        && destination_from_urls(&urls, std::env::var("GITHUB_REPOSITORY").ok(), false).is_ok()
+}
+
 fn resolve_destination(
     top: &Path,
     explicit_repo: Option<String>,
     prefer_explicit: bool,
 ) -> Result<Destination, DestinationError> {
     let urls = origin_destinations(top)?;
+    destination_from_urls(&urls, explicit_repo, prefer_explicit)
+}
+
+fn destination_from_urls(
+    urls: &[String],
+    explicit_repo: Option<String>,
+    prefer_explicit: bool,
+) -> Result<Destination, DestinationError> {
     let mut bindings = urls.iter().map(|url| origin_parts(url));
     let first = bindings.next().flatten();
     let binding = first.filter(|(host, repo)| {
@@ -1941,6 +1959,15 @@ mod tests {
         // (name, base config, personal, put status, puts, published)
         for (name, base, personal, status, puts, published) in [
             ("off by default", "{}", None, 201, false, false),
+            ("GitHub default complex", "{}", None, 201, false, false),
+            (
+                "GitHub base off",
+                r#"{"pullRequest":{"artifacts":"off"}}"#,
+                None,
+                201,
+                false,
+                false,
+            ),
             (
                 "personal every",
                 "{}",
@@ -1992,6 +2019,26 @@ mod tests {
             ),
         ] {
             let pull = PullRun::new(Some(base), "{}", "Update", "Synthetic change");
+            if name.starts_with("GitHub ") {
+                git(
+                    &pull.repo,
+                    &[
+                        "remote",
+                        "add",
+                        "origin",
+                        "https://github.com/example/project.git",
+                    ],
+                )
+                .unwrap();
+                assert_eq!(
+                    artifacts::level(&pull.repo, &pull.dir, personal, false).unwrap(),
+                    if name == "GitHub base off" {
+                        ArtifactsLevel::Off
+                    } else {
+                        ArtifactsLevel::Complex
+                    }
+                );
+            }
             pull.server
                 .respond_path(PUT, status, json!({"number": 3, "name": "adlc-run-report"}));
             let settings = Settings {

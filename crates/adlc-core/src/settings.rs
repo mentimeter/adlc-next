@@ -315,7 +315,7 @@ fn definitions() -> Vec<Definition> {
         Definition {
             key: "pullRequest.artifacts",
             title: "📦 Run report and tour",
-            meaning: "How often should a run publish the run report and the architecture tour on the pull request's Artifacts tab? Unset, the repository's setting applies.",
+            meaning: "How often should a run publish the run report and the architecture tour on the pull request's Artifacts tab? Unset, the repository's setting applies, then complex with a GitHub origin or off without one.",
             default: json!("off"),
             options: vec![
                 option(json!("off"), "○○○ Off", "Publish no pull request artifact."),
@@ -1015,11 +1015,21 @@ pub(crate) fn repository_artifacts(value: &Value) -> Result<Option<ArtifactsLeve
     })
 }
 
+/// The default artifacts level depends on origin, not on the shared level type's default.
+fn artifacts_default(top: &Path) -> ArtifactsLevel {
+    if crate::pull_request_step::has_github_origin(top) {
+        ArtifactsLevel::Complex
+    } else {
+        ArtifactsLevel::Off
+    }
+}
+
 /// The pull request artifacts level of a run (contract §6, "`pull-request`: artifacts"). An
 /// eval run is always `off`. Otherwise the level that `start` set for the run wins, then the
-/// personal value, then the run base's `pullRequest.artifacts`, and the default is `off`. The
-/// working tree never changes it.
+/// personal value, then the run base's `pullRequest.artifacts`. Without a value, a GitHub origin
+/// defaults to `complex`, and other origins to `off`. The working tree never changes it.
 pub(crate) fn run_artifacts(
+    top: &Path,
     run: Option<ArtifactsLevel>,
     personal: Option<ArtifactsLevel>,
     eval: bool,
@@ -1035,7 +1045,7 @@ pub(crate) fn run_artifacts(
         .map(repository_artifacts)
         .transpose()?
         .flatten()
-        .unwrap_or_default())
+        .unwrap_or_else(|| artifacts_default(top)))
 }
 
 /// The plan diagram level of a run (contract §7.2, "Packet field: `planDiagram`"). An eval run
@@ -1211,7 +1221,12 @@ impl Context {
         let human_gates =
             adlc_signals::gates::effective(repository_gates.as_ref(), organisation_gates.as_ref());
         let mut values = Vec::new();
-        for definition in definitions() {
+        for mut definition in definitions() {
+            if definition.key == "pullRequest.artifacts"
+                && let Some(repo) = &repo
+            {
+                definition.default = json!(artifacts_default(&repo.top).as_str());
+            }
             let mut current = definition.default.clone();
             let mut source = "default";
             if definition.key == "worktree.mode"

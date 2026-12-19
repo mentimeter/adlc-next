@@ -90,6 +90,225 @@ fn settings_lists_all_defaults_and_matching_questions() {
             setting["options"].as_array().unwrap().len()
         );
     }
+
+    // (name, origin, API, repository value, personal value, default, current, source)
+    for (name, origin, api, repository, personal, default, current, source) in [
+        ("no origin", None, None, None, None, "off", "off", "default"),
+        (
+            "no origin with API binding",
+            None,
+            Some("https://github.example.test/api/v3"),
+            None,
+            None,
+            "off",
+            "off",
+            "default",
+        ),
+        (
+            "GitHub HTTPS",
+            Some("https://github.com/example/project.git"),
+            None,
+            None,
+            None,
+            "complex",
+            "complex",
+            "default",
+        ),
+        (
+            "GitHub SSH",
+            Some("git@github.com:example/project.git"),
+            None,
+            None,
+            None,
+            "complex",
+            "complex",
+            "default",
+        ),
+        (
+            "rewritten origin",
+            Some("shortcut:example/project.git"),
+            None,
+            None,
+            None,
+            "complex",
+            "complex",
+            "default",
+        ),
+        (
+            "mismatched push",
+            Some("https://github.com/example/project.git"),
+            None,
+            None,
+            None,
+            "off",
+            "off",
+            "default",
+        ),
+        (
+            "local with API binding",
+            Some("/example/project.git"),
+            Some("https://github.example.test/api/v3"),
+            None,
+            None,
+            "off",
+            "off",
+            "default",
+        ),
+        (
+            "other host",
+            Some("https://example.test/example/project.git"),
+            None,
+            None,
+            None,
+            "off",
+            "off",
+            "default",
+        ),
+        (
+            "enterprise without API",
+            Some("https://github.example.test/example/project.git"),
+            None,
+            None,
+            None,
+            "off",
+            "off",
+            "default",
+        ),
+        (
+            "enterprise with API",
+            Some("https://github.example.test/example/project.git"),
+            Some("https://github.example.test/api/v3"),
+            None,
+            None,
+            "complex",
+            "complex",
+            "default",
+        ),
+        (
+            "enterprise with port and binding",
+            Some("https://github.example.test:8443/example/project.git"),
+            Some("https://github.example.test:8443/api/v3"),
+            None,
+            None,
+            "complex",
+            "complex",
+            "default",
+        ),
+        (
+            "repository override",
+            Some("https://github.com/example/project.git"),
+            None,
+            Some("off"),
+            None,
+            "complex",
+            "off",
+            "repository",
+        ),
+        (
+            "personal override",
+            Some("https://github.com/example/project.git"),
+            None,
+            Some("every"),
+            Some("off"),
+            "complex",
+            "off",
+            "personal",
+        ),
+        (
+            "explicit without remote",
+            None,
+            None,
+            Some("most"),
+            None,
+            "off",
+            "most",
+            "repository",
+        ),
+    ] {
+        let repo = fixture::Repo::new();
+        if let Some(origin) = origin {
+            fixture::git(&repo.0, &["remote", "add", "origin", origin]);
+        }
+        if name == "rewritten origin" {
+            fixture::git(
+                &repo.0,
+                &["config", "url.https://github.com/.insteadOf", "shortcut:"],
+            );
+        }
+        if name == "mismatched push" {
+            fixture::git(
+                &repo.0,
+                &[
+                    "remote",
+                    "set-url",
+                    "--push",
+                    "origin",
+                    "https://github.com/example/other.git",
+                ],
+            );
+        }
+        if let Some(level) = repository {
+            config(&repo, json!({"pullRequest": {"artifacts": level}}));
+        }
+        let settings_path = repo.0.join(".git/personal/settings.json");
+        if let Some(level) = personal {
+            std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &settings_path,
+                json!({"pullRequest": {"artifacts": level}}).to_string(),
+            )
+            .unwrap();
+        }
+        let mut child = adlc_conformance::core::isolated_command(env!("CARGO_BIN_EXE_adlc-next"));
+        child
+            .current_dir(&repo.0)
+            .env("ADLC_NEXT_SETTINGS", &settings_path)
+            .env_remove("GITHUB_REPOSITORY")
+            .arg("settings");
+        if let Some(api) = api {
+            child.env("GITHUB_API_URL", api);
+        }
+        if matches!(
+            name,
+            "no origin with API binding"
+                | "local with API binding"
+                | "enterprise with port and binding"
+        ) {
+            child.env("GITHUB_REPOSITORY", "example/project");
+        }
+        let output = child.output().unwrap();
+        assert!(output.status.success(), "{name}: {output:?}");
+        let listing: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let find = |key: &str| {
+            listing["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["key"] == key)
+                .unwrap()
+        };
+        let artifacts = find("pullRequest.artifacts");
+        assert_eq!(artifacts["default"], default, "{name}");
+        assert_eq!(artifacts["current"], current, "{name}");
+        assert_eq!(artifacts["source"], source, "{name}");
+        let options =
+            listing["questions"]["ask"]["pullRequest.artifacts"]["questions"][0]["options"]
+                .as_array()
+                .unwrap();
+        let index = ["off", "complex", "most", "every"]
+            .iter()
+            .position(|level| *level == current)
+            .unwrap();
+        assert!(
+            options[index]["description"]
+                .as_str()
+                .unwrap()
+                .ends_with(" (current)"),
+            "{name}"
+        );
+        assert_eq!(find("planReview.diagram")["default"], "off", "{name}");
+        assert_eq!(find("planReview.diagram")["current"], "off", "{name}");
+    }
 }
 
 #[test]
