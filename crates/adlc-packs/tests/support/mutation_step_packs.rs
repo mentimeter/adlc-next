@@ -1506,6 +1506,222 @@ fn main() {
     }
 }
 
+/// With `test.selection: "related"`, mutation runs build's kept selection: it reuses build's
+/// run of the same commands on the same tree, records which, and never starts the configured
+/// command or a broader one (contract §11.1, "One selection per tree").
+#[test]
+fn mutation_runs_the_kept_related_selection_and_never_a_broader_command() {
+    type Change = fn(&Path, &Path);
+    // Each row: the case, the selected commands, the change after build, whether mutation
+    // passes, whether its baseline is build's run, and the `selection` that it records.
+    type Case<'a> = (&'a str, &'a [&'a str], Change, bool, bool, Option<&'a str>);
+    let cases: [Case; 5] = [
+        (
+            "one command on the same tree",
+            &["one"],
+            |_, _| {},
+            true,
+            true,
+            Some("same tree"),
+        ),
+        (
+            "two commands on the same tree",
+            &["one", "two"],
+            |_, _| {},
+            true,
+            true,
+            Some("same tree"),
+        ),
+        (
+            "a kept selection without build's run",
+            &["one"],
+            |_, state| fs::remove_file(state.join("build-baseline.json")).unwrap(),
+            true,
+            false,
+            Some("same tree"),
+        ),
+        (
+            "a failed selected baseline",
+            &["one", "two"],
+            |top, state| {
+                fs::remove_file(state.join("build-baseline.json")).unwrap();
+                fs::write(top.join(".git/red"), "fail").unwrap();
+            },
+            false,
+            false,
+            Some("same tree"),
+        ),
+        (
+            "an added test that the pack cannot narrow a command to",
+            &["one"],
+            |top, _| fs::write(top.join("tests/more.rs"), "// More tests.\n").unwrap(),
+            true,
+            false,
+            None,
+        ),
+    ];
+    for (case, selected, change, passes, from_build, selection) in cases {
+        let command = format!("./.git/helper{}", std::env::consts::EXE_SUFFIX);
+        // Every run logs its words. A run on the unmutated source logs a baseline. With
+        // `.git/red`, each run fails in a named test.
+        let scenario = Scenario::with_helper(
+            true,
+            Some(json!({"command":command})),
+            Some(
+                r#"
+fn main() {
+    use std::{fs, io::Write, path::Path, process};
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    writeln!(fs::OpenOptions::new().create(true).append(true).open(".git/runs").unwrap(), "[{}]", words.join(" ")).unwrap();
+    if !Path::new(".git/green").exists() { process::exit(1); }
+    if Path::new(".git/red").exists() {
+        println!("test broken::case ... FAILED");
+        process::exit(1);
+    }
+    if Path::new(".git/source").exists() && fs::read("src/lib.rs").unwrap() != fs::read(".git/source").unwrap() {
+        println!("test result: FAILED. 0 passed; 1 failed;");
+        process::exit(1);
+    }
+    writeln!(fs::OpenOptions::new().create(true).append(true).open(".git/baselines").unwrap(), "baseline").unwrap();
+}
+"#,
+            ),
+        );
+        let top = &scenario.scratch.path;
+        // The run base now selects related tests.
+        fs::write(
+            top.join(".adlc/config.json"),
+            json!({"test":{"command":command,"selection":"related"}}).to_string(),
+        )
+        .unwrap();
+        for args in [
+            vec!["add", ".adlc/config.json"],
+            vec![
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "-m",
+                "Related selection",
+            ],
+        ] {
+            assert!(
+                adlc_conformance::test_env::git()
+                    .args(args)
+                    .current_dir(top)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        changes::record_base(top, &scenario.state).unwrap();
+        let tree = adlc_evidence::subject(top, "HEAD", None).unwrap().git_tree;
+        let plan = crate::related_plan::Plan {
+            tree,
+            commands: selected
+                .iter()
+                .map(|word| crate::related_plan::PlannedCommand {
+                    command: format!("{command} {word}"),
+                    reason: format!("Covers the changed rule {word}"),
+                    tests: vec![crate::related_plan::PlannedTest {
+                        path: "tests/new.rs".into(),
+                        name: None,
+                    }],
+                })
+                .collect(),
+            uncertainty: None,
+        };
+        assert_eq!(
+            crate::steps::build_selected(&scenario.ctx(), &plan),
+            Verdict::Pass,
+            "{case}"
+        );
+        fs::copy(top.join("src/lib.rs"), top.join(".git/source")).unwrap();
+        let _ = fs::remove_file(top.join(".git/baselines"));
+        fs::write(top.join(".git/runs"), "").unwrap();
+        change(top, &scenario.state);
+        let mut pack = manifest::builtin()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == "rust")
+            .unwrap()
+            .clone();
+        pack.syntax_check = Some("git diff --no-index --quiet -- .git/green .git/green".into());
+        let verdict = check_with_packs(
+            &scenario.ctx(),
+            std::slice::from_ref(&pack),
+            |pack, name| Ok(manifest::builtin_file(&pack.id, name).unwrap().to_vec()),
+        );
+        let runs = fs::read_to_string(top.join(".git/runs")).unwrap();
+        if selection.is_some() {
+            // No run is the configured command or anything outside the selection.
+            for line in runs.lines() {
+                assert!(
+                    selected.iter().any(|word| line == format!("[{word}]")),
+                    "{case}: {line} in {runs}"
+                );
+            }
+        }
+        if !passes {
+            let Verdict::NotReady { message, .. } = &verdict else {
+                panic!("{case}: {verdict:?}");
+            };
+            assert!(message.contains("`broken::case`"), "{case}: {message}");
+            assert!(message.contains("failed-tests.json"), "{case}: {message}");
+            let record: Value = serde_json::from_slice(
+                &fs::read(scenario.state.join("failed-tests.json")).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(record["step"], "mutation", "{case}");
+            assert_eq!(
+                record["commands"][0]["tests"],
+                json!(["broken::case"]),
+                "{case}"
+            );
+            // The chain stopped at its first command.
+            assert_eq!(runs.lines().count(), 1, "{case}: {runs}");
+            continue;
+        }
+        assert_eq!(verdict, Verdict::Pass, "{case}");
+        let report = scenario.report();
+        assert_eq!(report["baselineFromBuild"], from_build, "{case}: {report}");
+        assert_eq!(
+            report["selection"]["selection"].as_str(),
+            selection,
+            "{case}: {report}"
+        );
+        match selection {
+            Some(_) => {
+                let commands = report["selection"]["commands"].as_array().unwrap();
+                assert_eq!(commands.len(), selected.len(), "{case}: {report}");
+                assert_eq!(
+                    commands[0]["reason"],
+                    format!("Covers the changed rule {}", selected[0]),
+                    "{case}"
+                );
+                assert!(report["selectionUnavailable"].is_null(), "{case}: {report}");
+                let record = crate::steps::take_step_tests(&scenario.state, "mutation").unwrap();
+                assert_eq!(
+                    record["baseline"],
+                    if from_build { "build" } else { "ran" },
+                    "{case}"
+                );
+                assert_eq!(record["broadTests"], "ci", "{case}");
+            }
+            None => assert!(
+                report["selectionUnavailable"]
+                    .as_str()
+                    .is_some_and(|why| why.contains("cannot narrow")),
+                "{case}: {report}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn the_static_checks_cover_the_baseline_syntax_check_only_on_the_same_tree() {
     type Change = fn(&Path, &Path);

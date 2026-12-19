@@ -253,6 +253,37 @@ pub(crate) fn advance(
         (false, None)
     };
     let check_tests = |round: u8, paths: &[String]| -> Result<(), String> {
+        // With `test.selection: "related"`, a rerun after build runs build's selection and
+        // never a scope or whole command (contract §11.1, "One selection per tree"). Without a
+        // kept selection, the rerun keeps its own rules and the log says why.
+        let mut unavailable = None;
+        if run_config.is_some() {
+            let pack = crate::build_steps::pack_context(ctx);
+            match adlc_packs::steps::review_selection(&pack).map_err(|e| e.to_string())? {
+                Some(Ok(selection)) => {
+                    crate::state::append_log(
+                        ctx.state_dir,
+                        &serde_json::json!({
+                            "event":"review-test-scope", "ts":crate::engine::now_millis(),
+                            "step":kind.id(), "round":round, "full":false,
+                            "selection": selection.how(),
+                            "commands":selection.commands.iter().map(|c| adlc_review::scrub::evidence_text(&c.command)).collect::<Vec<_>>(),
+                            "broadTests":"ci",
+                        }),
+                    )
+                    .map_err(|e| format!("Cannot log the review test commands: {e}. Make the run folder writable, then call done."))?;
+                    return adlc_packs::steps::review_selected_tests(&pack, kind.id(), &selection)
+                        .map_err(|e| {
+                            format!(
+                                "{} Fix the code or test setup without editing .adlc/config.json, spec.md or ticket.json, commit the fix, then call done.",
+                                adlc_review::scrub::evidence_text(&e.message)
+                            )
+                        });
+                }
+                Some(Err(reason)) => unavailable = Some(adlc_review::scrub::evidence_text(&reason)),
+                None => {}
+            }
+        }
         let Some(selected) = adlc_packs::config::select_review_tests(
             ctx.top,
             run_config.map_or(
@@ -270,6 +301,7 @@ pub(crate) fn advance(
             &serde_json::json!({
                 "event":"review-test-scope", "ts":crate::engine::now_millis(),
                 "step":kind.id(), "round":round, "full":selected.full,
+                "selectionUnavailable": unavailable,
                 "commands":selected.commands.iter().map(|c| adlc_review::scrub::evidence_text(c)).collect::<Vec<_>>(),
             }),
         )

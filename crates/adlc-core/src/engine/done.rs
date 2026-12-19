@@ -134,6 +134,21 @@ fn related_binding(
     ))
 }
 
+/// A step-tests record as the run record keeps it: each text scrubbed of known secrets, and
+/// none when it is larger than one related-test entry may be (§11.1, "One selection per tree").
+fn scrubbed_step_tests(mut record: Value) -> Option<Value> {
+    fn scrub(value: &mut Value) {
+        match value {
+            Value::String(text) => *text = adlc_review::scrub::evidence_text(text),
+            Value::Array(items) => items.iter_mut().for_each(scrub),
+            Value::Object(map) => map.values_mut().for_each(scrub),
+            _ => {}
+        }
+    }
+    scrub(&mut record);
+    (record.to_string().len() <= 512 * 1024).then_some(record)
+}
+
 /// The description on `done` at `pull-request`, from the `text` field.
 fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     use crate::pull_request_step::guide::MAX_DESCRIPTION_BYTES;
@@ -1352,7 +1367,15 @@ impl Engine {
                             mutation,
                         )
                     })?;
-                    if let Some(related_tests) = recorded.related_tests {
+                    if let Some(related_tests) = recorded.related_tests.or_else(|| {
+                        // A later step that ran build's related selection, such as mutation
+                        // or a review rerun, names its commands in the run record (§7.2).
+                        adlc_packs::steps::take_step_tests(
+                            &crate::state::run_dir(&repo.common_dir, &st.run),
+                            open.id,
+                        )
+                        .and_then(scrubbed_step_tests)
+                    }) {
                         st.related_tests.insert(st.open, related_tests);
                     }
                     recorded.notice

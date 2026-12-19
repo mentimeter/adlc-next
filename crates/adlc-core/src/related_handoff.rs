@@ -2,7 +2,8 @@
 //!
 //! The caller recomputes the binding before every use. This module only transports a
 //! reply; the caller must validate the plan and pass the resulting value directly to
-//! the check. Nothing read back from the run folder authorizes a test command.
+//! the check. Nothing read back from the run folder authorizes a test command: a later step
+//! that reuses build's kept selection checks each command again with the rules of a reply.
 use crate::refusal::Refusal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

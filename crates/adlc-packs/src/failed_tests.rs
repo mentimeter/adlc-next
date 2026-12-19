@@ -1,0 +1,317 @@
+//! The failed tests of the last test command that failed in any step (contract §6, "The
+//! failed tests of a step").
+//!
+//! The core saves the names of the failed tests and the end of the output in the run folder,
+//! and the refusal names them. So nobody has to run a broad suite again to find them. When a
+//! failed test also failed before the change, or the base test run failed, the refusal says
+//! so. The record only names failures: it makes no check pass, and the gate does not read it.
+use serde_json::{Value, json};
+use std::path::Path;
+
+/// The run-folder file of the record.
+pub const FILE: &str = "failed-tests.json";
+const SCHEMA: &str = "adlc.failed-tests/1";
+/// The most names that one command keeps.
+const NAMES_LIMIT: usize = 200;
+/// The most lines and bytes of the end of the output that one command keeps.
+const TAIL_LINES: usize = 40;
+const TAIL_BYTES: usize = 4096;
+
+/// One test command that did not pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failed {
+    pub command: String,
+    /// How it ended: `exit code 1`, `a signal` or `a timeout`.
+    pub exit: String,
+    /// The failed tests that the output names, in output order, each once.
+    pub tests: Vec<String>,
+    /// The end of the output.
+    pub tail: String,
+}
+
+impl Failed {
+    /// The record of `command`, which ended with `exit` and wrote `output`.
+    pub fn of(command: &str, exit: &str, output: &str) -> Self {
+        Self {
+            command: command.to_owned(),
+            exit: exit.to_owned(),
+            tests: names(output),
+            tail: tail(output),
+        }
+    }
+}
+
+/// A test name that the record keeps: no control character and no backtick.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 512 && !name.chars().any(|c| c.is_control() || c == '`')
+}
+
+/// The failed tests that `output` names on the failed-test lines of a built-in pack
+/// (`mutation.stopAt`), such as libtest's `test <name> ... FAILED`.
+pub fn names(output: &str) -> Vec<String> {
+    let Ok(packs) = crate::manifest::builtin() else {
+        return Vec::new();
+    };
+    let stops: Vec<_> = packs
+        .iter()
+        .filter_map(|pack| pack.mutation.stop_at.as_ref())
+        .collect();
+    let mut names: Vec<String> = Vec::new();
+    for line in crate::steps::strip_colors(output).lines() {
+        let line = line.trim_end_matches('\r');
+        for stop in &stops {
+            if let Some(name) = line
+                .strip_prefix(stop.prefix.as_str())
+                .and_then(|rest| rest.strip_suffix(stop.suffix.as_str()))
+                && plain_name(name)
+                && !names.iter().any(|known| known == name)
+                && names.len() < NAMES_LIMIT
+            {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
+}
+
+/// The last lines of `output`, at most [`TAIL_LINES`] lines and about [`TAIL_BYTES`] bytes.
+pub fn tail(output: &str) -> String {
+    let plain = crate::steps::strip_colors(output);
+    let lines: Vec<&str> = plain.lines().collect();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut used = 0;
+    for line in lines.iter().rev().take(TAIL_LINES) {
+        if used + line.len() > TAIL_BYTES && !kept.is_empty() {
+            break;
+        }
+        used += line.len() + 1;
+        kept.push(line);
+    }
+    kept.reverse();
+    let mut text = kept.join("\n");
+    if text.len() > TAIL_BYTES {
+        let mut cut = text.len() - TAIL_BYTES;
+        while !text.is_char_boundary(cut) {
+            cut += 1;
+        }
+        text = text[cut..].to_owned();
+    }
+    text
+}
+
+/// Saves the failed commands of `step` on `tree`. Each save replaces the last record. A
+/// failed write keeps no record, so no old one stays.
+pub fn save(run_dir: &Path, step: &str, tree: Option<&str>, failed: &[Failed]) {
+    if failed.is_empty() {
+        return;
+    }
+    let record = json!({
+        "schema": SCHEMA,
+        "step": step,
+        "tree": tree,
+        "commands": failed.iter().map(|failed| json!({
+            "command": failed.command,
+            "exit": failed.exit,
+            "tests": failed.tests,
+            "tail": failed.tail,
+        })).collect::<Vec<_>>(),
+    });
+    let path = run_dir.join(FILE);
+    if adlc_evidence::write_atomic(&path, format!("{record}\n").as_bytes()).is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// The saved record, when it is readable and of this schema.
+pub fn last(run_dir: &Path) -> Option<Value> {
+    let path = run_dir.join(FILE);
+    if !std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file()) {
+        return None;
+    }
+    let record: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (record["schema"] == SCHEMA).then_some(record)
+}
+
+fn backticked(names: &[String]) -> String {
+    names
+        .iter()
+        .map(|name| format!("`{name}`"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// What the run knows about `names` on the run base: the tests that also failed at
+/// `test-first`, before the change, and the result of the base test run. `None` when the run
+/// has neither record.
+pub fn base_result(run_dir: &Path, names: &[String]) -> Option<String> {
+    let mut lines = Vec::new();
+    if let Some(before) = crate::test_failure::before_change(run_dir) {
+        let known = before.names();
+        let (also, new): (Vec<String>, Vec<String>) =
+            names.iter().cloned().partition(|name| known.contains(name));
+        if !also.is_empty() {
+            lines.push(format!(
+                "Base failure: tests named {} also failed at test-first, before the change. The core compares names only, so a test of the same name in another target counts too.",
+                backticked(&also)
+            ));
+        }
+        if !new.is_empty() && !also.is_empty() {
+            lines.push(format!(
+                "The failed tests {} passed at test-first or did not run there.",
+                backticked(&new)
+            ));
+        }
+    }
+    if let Some(base) = std::fs::read(run_dir.join("base-tests.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .filter(|base| base["schema"] == "adlc.base-tests/1")
+    {
+        let command = base["command"].as_str().unwrap_or("the test command");
+        let commit: String = base["commit"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(12)
+            .collect();
+        let text = match base["outcome"].as_str() {
+            Some("passed") => format!("passed on the run base {commit}"),
+            Some("failed") => {
+                let targets: Vec<String> = base["failed"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|target| target.as_str())
+                    .filter(|target| crate::test_failure::target_name(target))
+                    .map(str::to_owned)
+                    .collect();
+                if targets.is_empty() {
+                    format!("failed on the run base {commit} and named no failed test target")
+                } else {
+                    format!(
+                        "failed on the run base {commit} in the test targets {}",
+                        backticked(&targets)
+                    )
+                }
+            }
+            _ => format!("stopped before it ended on the run base {commit}"),
+        };
+        if !command.contains('`') && !command.chars().any(char::is_control) {
+            lines.push(format!("Base test run: `{command}` {text}."));
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Whether every one of `names` also failed at `test-first`, before the change.
+pub fn all_failed_before(run_dir: &Path, names: &[String]) -> bool {
+    !names.is_empty()
+        && crate::test_failure::before_change(run_dir)
+            .is_some_and(|before| names.iter().all(|name| before.names().contains(name)))
+}
+
+/// The lines that a refusal adds for the failed commands: the failed tests of each, where
+/// the record is, and the base result of the tests.
+pub fn refusal_text(run_dir: &Path, failed: &[Failed]) -> String {
+    let mut lines = Vec::new();
+    let mut all = Vec::new();
+    for failed in failed {
+        if failed.tests.is_empty() {
+            lines.push(format!(
+                "`{}` failed with {}; its output names no failed test that the core can read.",
+                failed.command, failed.exit
+            ));
+        } else {
+            lines.push(format!(
+                "Failed tests of `{}`: {}.",
+                failed.command,
+                backticked(&failed.tests)
+            ));
+            all.extend(failed.tests.iter().cloned());
+        }
+    }
+    lines.push(format!(
+        "The core saved the failed tests and the end of the output in {FILE} in the run folder."
+    ));
+    if let Some(base) = base_result(run_dir, &all) {
+        lines.push(base);
+    }
+    lines.join("\n")
+}
+
+/// The next action for failed tests that also failed before the change.
+pub const BASE_FAILURE_NEXT: &str = " For each base failure above, first check that the change does not cause it. If it does not, do not change or skip that test: fix it on the base branch in a separate pull request, or tell the owner so they can record it as a known base failure. No answer makes the step pass without its tests.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each row: output, the names that the record keeps, and whether the last line of the
+    /// output is in the tail.
+    #[test]
+    fn the_failed_test_record_names_only_failed_test_lines() {
+        let rows: &[(&str, &[&str])] = &[
+            (
+                "running 3 tests\ntest a::one ... ok\ntest a::two ... FAILED\ntest b ... FAILED\n",
+                &["a::two", "b"],
+            ),
+            ("test a ... FAILED\ntest a ... FAILED\n", &["a"]),
+            ("test bad`name ... FAILED\n", &[]),
+            ("\u{1b}[31mtest c ... FAILED\u{1b}[0m\n", &["c"]),
+            ("error: could not compile\n", &[]),
+            ("test d ... ok\n", &[]),
+        ];
+        for (output, expected) in rows {
+            let failed = Failed::of("cargo test", "exit code 101", output);
+            assert_eq!(failed.tests, *expected, "{output:?}");
+            let last = crate::steps::strip_colors(output)
+                .lines()
+                .last()
+                .unwrap_or_default()
+                .to_owned();
+            assert!(failed.tail.ends_with(&last), "{output:?}");
+        }
+        let long: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        let kept = tail(&long);
+        assert_eq!(kept.lines().count(), TAIL_LINES);
+        assert!(kept.ends_with("line 99"));
+    }
+
+    /// Each row: the tests that failed at test-first, the failed tests now, and the base
+    /// failure line that the refusal shows, or none.
+    #[test]
+    fn a_failed_test_that_failed_before_the_change_is_a_base_failure() {
+        let rows: &[(&[&str], &[&str], Option<&str>)] = &[
+            (
+                &["a"],
+                &["a"],
+                Some("Base failure: tests named `a` also failed"),
+            ),
+            (&["a"], &["b"], None),
+            (&[], &["a"], None),
+            (&["a", "c"], &["a", "b"], Some("`b` passed at test-first")),
+        ];
+        for (before, now, line) in rows {
+            let dir = adlc_conformance::fixture::Scratch::temp("failed-tests-base");
+            if !before.is_empty() {
+                let record = crate::test_failure::BeforeChange {
+                    tests: before
+                        .iter()
+                        .map(|name| (None, (*name).to_owned()))
+                        .collect(),
+                };
+                crate::test_failure::save_before(&dir, &record).expect("save");
+            }
+            let now: Vec<String> = now.iter().map(|name| (*name).to_owned()).collect();
+            let text = base_result(&dir, &now).unwrap_or_default();
+            match line {
+                Some(line) => assert!(text.contains(line), "{before:?} {now:?}: {text}"),
+                None => assert!(!text.contains("Base failure"), "{before:?} {now:?}: {text}"),
+            }
+            assert_eq!(
+                all_failed_before(&dir, &now),
+                !before.is_empty() && now.iter().all(|name| before.contains(&name.as_str()))
+            );
+        }
+    }
+}

@@ -729,6 +729,24 @@ pub(crate) fn plans(
 /// The line of the step summary that says why no file used a related command. Empty when
 /// one did.
 pub(crate) fn summary(result: &Value) -> String {
+    // A run on build's related selection names the selection, and no per-file related form.
+    if let Some(commands) = result["selection"]["commands"].as_array() {
+        return format!(
+            "\nrelated selection: {} {} from build ({}); broad tests are left to CI",
+            commands.len(),
+            if commands.len() == 1 {
+                "command"
+            } else {
+                "commands"
+            },
+            result["selection"]["selection"]
+                .as_str()
+                .unwrap_or("same tree"),
+        );
+    }
+    if let Some(why) = result["selectionUnavailable"].as_str() {
+        return format!("\nrelated selection unavailable: {why}");
+    }
     result["relatedUnavailable"]
         .as_str()
         .map(|why| format!("\nrelated unavailable: {why}"))

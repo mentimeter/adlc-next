@@ -29,6 +29,7 @@ pub(crate) const LOG_BYTES: usize = 1024 * 1024;
 /// at once. The time only covers a reader thread that the machine starts late.
 pub const OUTPUT_SETTLE: Duration = Duration::from_millis(100);
 pub const CARGO_TEST_WRAPPER_ENV: &str = "ADLC_NEXT_CARGO_TEST_WRAPPER";
+#[derive(Clone)]
 pub struct Limits {
     pub kind: Kind,
     pub id: String,
@@ -440,7 +441,45 @@ pub(crate) fn run_test_watched_with_env(
     ))
 }
 
+/// The test commands that the core joined into one selection, by the text that names them.
+/// Only the core adds an entry, after it checked each command, so no configured or agent
+/// text can name a chain that the core did not build.
+static CHAINS: std::sync::Mutex<Vec<(String, Vec<String>)>> = std::sync::Mutex::new(Vec::new());
+
+/// The separator in the text of a chain. A checked selection command has no shell words, so
+/// it never holds this separator unquoted.
+const CHAIN_SEPARATOR: &str = " && ";
+
+/// Name several checked test commands as one test command, which runs them in order and
+/// stops at the first one that does not pass (contract §11.1, "One selection per tree").
+/// One command names itself.
+pub(crate) fn chain(commands: &[String]) -> String {
+    if let [one] = commands {
+        return one.clone();
+    }
+    let text = commands.join(CHAIN_SEPARATOR);
+    let mut chains = CHAINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !chains.iter().any(|(known, _)| *known == text) {
+        chains.push((text.clone(), commands.to_vec()));
+    }
+    text
+}
+
+/// The commands of a chain that [`chain`] built, or `None` for any other text.
+pub(crate) fn chain_parts(command: &str) -> Option<Vec<String>> {
+    CHAINS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(known, _)| known == command)
+        .map(|(_, parts)| parts.clone())
+}
+
 /// Run a configured test command with caller-owned environment and isolation settings.
+/// A chain runs its commands in order with the time that is left, and gives the result of
+/// the first one that does not pass, or of the last one.
 pub(crate) fn run_test_with_env(
     top: &Path,
     command: &str,
@@ -448,7 +487,24 @@ pub(crate) fn run_test_with_env(
     env: &[(&str, &std::ffi::OsStr)],
     remove_env: &[&str],
 ) -> Result<(Ran, Option<String>), PackError> {
-    run_with_env_inner(top, command, None, limits, env, remove_env, true)
+    let Some(parts) = chain_parts(command) else {
+        return run_with_env_inner(top, command, None, limits, env, remove_env, true);
+    };
+    let started = std::time::Instant::now();
+    let mut last = None;
+    for part in parts {
+        let mut part_limits = limits.clone();
+        part_limits.timeout = limits.timeout.saturating_sub(started.elapsed());
+        let (mut ran, extra) =
+            run_with_env_inner(top, &part, None, &part_limits, env, remove_env, true)?;
+        ran.took = started.elapsed();
+        let passed = ran.passed();
+        last = Some((ran, extra));
+        if !passed {
+            break;
+        }
+    }
+    Ok(last.expect("a chain has at least two commands"))
 }
 
 /// Expand standalone file placeholders only after splitting the command. Paths
@@ -1033,5 +1089,44 @@ mod stop_tests {
         assert!(ran.passed());
         assert!(watched.failed);
         assert_eq!(watched.stopped, None);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod chain_tests {
+    use super::*;
+
+    /// Each row: the commands of a chain, whether the chain passes, and whether its last
+    /// command ran. The last command of every row touches a marker file.
+    #[test]
+    fn a_chain_runs_its_commands_in_order_and_stops_at_the_first_failure() {
+        let dir = adlc_conformance::fixture::Scratch::temp("command-chain");
+        let rows: &[(&[&str], bool, bool)] = &[
+            (&["true", "touch marker"], true, true),
+            (&["true", "false", "touch marker"], false, false),
+            (&["false", "touch marker"], false, false),
+            (&["touch marker"], true, true),
+        ];
+        for (commands, passes, last_ran) in rows {
+            let _ = std::fs::remove_file(dir.join("marker"));
+            let commands: Vec<String> = commands.iter().map(|c| (*c).to_owned()).collect();
+            let text = chain(&commands);
+            // One command names itself and is no chain; several are a chain of the core.
+            assert_eq!(
+                chain_parts(&text).is_some(),
+                commands.len() > 1,
+                "{commands:?}"
+            );
+            let limits = Limits {
+                kind: crate::trace::Kind::Test,
+                timeout: Duration::from_secs(60),
+                ..Limits::default()
+            };
+            let ran = run_test(&dir, &text, &limits).expect("chain runs");
+            assert_eq!(ran.passed(), *passes, "{commands:?}");
+            assert_eq!(dir.join("marker").exists(), *last_ran, "{commands:?}");
+        }
+        // Text that the core did not build is no chain, even with the same separator.
+        assert!(chain_parts("true && touch marker-other").is_none());
     }
 }

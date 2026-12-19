@@ -3062,6 +3062,32 @@ vector pins the record entry. `cargo_failed_tests_names_each_failed_test_by_targ
 `cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs)
 pin the names of a narrowed command.
 
+#### The failed tests of a step
+
+A failed test command in any step keeps its failed tests, so nobody has to run a broad suite again to find them
+([`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs)):
+
+- The record is `failed-tests.json` in the run folder, schema `adlc.failed-tests/1`. It holds the step, the tree, and
+  for each failed test command its words, how it ended, the failed tests and the end of its output: at most the last
+  40 lines and 4096 bytes. Each save replaces the record.
+- `build`, the build checks of `static-checks`, the quick test rerun after a review fix and the mutation baseline write
+  it. A test command that the core stopped at its time limit is not in it.
+- The failed tests are the names on the failed-test lines of a built-in pack's `mutation.stopAt`, such as
+  `test <name> ... FAILED`, each once, at most 200 per command. A name with a backtick or a control character is left
+  out. Output with no such line names no test, and the refusal says so.
+- The refusal names the failed tests of each command and the record.
+- When a failed test has the name of a test that failed at `test-first` ("Tests that failed before the change"), the
+  refusal says `Base failure:` and names it. The match is by name only, so a test of the same name in another target
+  matches too. The refusal also gives the result of the base test run, when the run has one ("The base test run").
+- The next action then says to check first that the change does not cause the failure. If it does not, the next action
+  says not to change or skip those tests, and to fix the test on the base branch or tell the owner, who can record it
+  as a known base failure. This is no exclusion: no answer makes the step pass without its tests.
+- The record only names failures. It makes no check pass, and the gate does not read it.
+
+The pinning tests are `the_failed_test_record_names_only_failed_test_lines` and
+`a_failed_test_that_failed_before_the_change_is_a_base_failure` in
+[`failed_tests.rs`](../crates/adlc-packs/src/failed_tests.rs).
+
 #### The base test run
 
 A test outside the change can already fail on the run base, or on this machine. The base test run finds that before a
@@ -3781,6 +3807,8 @@ the step does not run the selected test command again on the same tree.
 - The kept time sets the per-mutant limit, as a classic baseline that ran in the step would. `result.json` saves
   it as `baselineMs` under the key with `"baselineFromBuild": true`, so later calls of the key reuse it.
 - A record that cannot be read, is not a regular file or has another `schema` gives nothing.
+- With `test.selection: "related"`, the selected test command is the kept related selection ("One selection per
+  tree"). A chain of several commands is kept when each of its commands is, and its time is their sum.
 
 `the_first_mutation_call_uses_the_build_test_run_only_on_the_same_tree` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
@@ -3974,6 +4002,8 @@ The text between the prefix and the suffix is the test's name. These rules keep 
   outcome as usual.
 - A survivor prints no failed-test line, so it always runs every selected test.
 - A command with a `--` word can pass options such as `--nocapture` to the test binary, so it never stops early.
+- A chain of kept related commands ("One selection per tree") has no one command to run a test alone, so it never
+  stops early.
 
 The checks are `a_run_stops_at_the_first_failed_line_of_a_test_that_passed_in_the_baseline`,
 `a_failed_line_of_an_unknown_test_or_off_standard_output_runs_to_the_end` and
@@ -12095,7 +12125,7 @@ know about a run. Only the core writes it, from run state and the run folder. It
 |---|---|
 | `decisions` | The answers, approvals, handovers, stops, moves onto a newer base and re-pins of the run |
 | `followUps` | The review findings that the run does not fix |
-| `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection") |
+| `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection"), and the step-tests records of the later steps that reused a plan (§11.1, "One selection per tree") |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 
@@ -22779,7 +22809,8 @@ The core does not save the choice in run state. Mutation selects from the same s
 Mutation's selected command is the one selected command, or `test.command` when several are selected. A derived
 related-test command (rule 7) also gives `test.command`, so that mutation can apply its own related tests per file.
 The selected command is part of the key, and its baseline runs as described in "Mutation: the per-mutant limit and
-the cache".
+the cache". With `test.selection: "related"`, mutation selects build's related
+selection instead ("One selection per tree").
 
 When rules 6 and 7 select several commands, each file runs the mutants of its own scope:
 
@@ -22869,8 +22900,8 @@ with the key and the action to fix it.
 
 The selection applies to each `build` check: the first one, the build after review and the build checks that
 `static-checks` runs on a moved tree. `static-checks` on an unchanged tree runs no test command and needs no
-selection. `test-first`, `base-proof`, mutation, the quick test rerun after a fix and the base test run of doctor keep
-their own rules.
+selection. Mutation and the quick test rerun after a review fix reuse the selection of the last passing `build` check
+("One selection per tree"). `test-first`, `base-proof` and the base test run of doctor keep their own rules.
 
 **Changes to tests only.** The core selects the commands itself when all of these hold:
 
@@ -22927,7 +22958,8 @@ the test-first proof and all the inputs above ([`related_handoff.rs`](../crates/
 - The core reads the inputs again after it accepts a reply. When they changed, it refuses with "The related-test
   inputs changed after the reply." and a new request.
 - An empty, invalid or longer reply refuses with the reason and the same request.
-- An accepted reply removes the request. The plan goes straight to the check and is never saved.
+- An accepted reply removes the request. The plan goes straight to the check. Only a `build` check that passes keeps
+  it, for the later steps of "One selection per tree".
 
 **The plan.** The reply is one JSON object with schema `adlc.related-tests/1`
 ([`related_plan.rs`](../crates/adlc-packs/src/related_plan.rs)):
@@ -23058,6 +23090,76 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 [`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs) and
 `nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs).
 
+#### One selection per tree
+
+With `test.selection: "related"`, the whole run uses one related-test selection for each tree. When a kept selection
+applies, mutation and the review reruns run the tests that `build` selected, and never a package-wide or scope-wide
+test command. Broad suites are then left to CI. When no kept selection applies, the step logs the reason and keeps its
+own rules.
+
+**The kept selection.** A `build` check that runs a related-test plan and passes keeps the plan in
+`related-selection.json` in the run folder ([`related_selection.rs`](../crates/adlc-packs/src/related_selection.rs)):
+
+- The record holds the binary, the run base, the checked tree, the source (`agent` or `deterministic`), the change
+  snapshot that the commands passed on, and each command with its reason and listed tests.
+- The core keeps it only when the commands left the tree as they found it, as for `build-baseline.json` ("Mutation:
+  the build's test run as the classic baseline"). Every `build` check removes the record first.
+- A record that cannot be read, is not a regular file, or has another schema, binary or run base gives no selection.
+
+**Reuse.** A later step compares the change snapshot now with the kept one:
+
+| Change since the kept selection | The step runs | `selection` |
+|---|---|---|
+| None | The kept commands | `same tree` |
+| Only test files and test data files that still exist | The kept commands, then the pack's narrowed command for those files ("Supported narrowing") | `extended` |
+| Any other file, at a review rerun | The kept commands and the narrowed commands. The other files are listed in `carried`, and the next `build` selects again | `carried` |
+| Any other file, at mutation | No kept selection | — |
+
+- When the pack cannot narrow a command for a changed test file, there is no kept selection.
+- Before a step runs a kept command, the core checks it again with the rules of a fresh reply: no shell characters, no
+  refused program, no broad command and no edited package script ("Related test selection"). A command that fails
+  these rules gives no kept selection. So the file authorizes no command that a reply could not.
+
+**Mutation.** With a kept selection, the selection is the selected test command of mutation:
+
+- One command is the selected command. Several commands run as one chain: in plan order, and the chain stops at the
+  first command that does not pass. A chain has no single command that runs a test alone, so its mutants never stop
+  early ("Mutation: stopping at the first failed test").
+- The classic baseline reuses build's passing run of the same commands on the same tree ("Mutation: the build's test
+  run as the classic baseline"). A chain is reused when build kept each of its commands, and its time is their sum.
+  Otherwise the baseline runs the same commands.
+- The selected command matches no related form of a pack, so the mutants run it, and no nearest-package command runs.
+- When the baseline fails, the step refuses with the failed tests ("The failed tests of a step"). It never starts a
+  broader command.
+- `result.json` saves `selection`: the tree that `build` selected for (`selectedAt`), the source, `selection`, the
+  extended test files and the commands. With `baselineFromBuild`, it says whether the baseline was build's run or ran
+  in the step. The step summary ends with `related selection: <n> commands from build (<selection>); broad tests are
+  left to CI`.
+- Without a kept selection, `result.json` saves the reason in `selectionUnavailable`, and the summary ends with
+  `related selection unavailable: <reason>`. Mutation then keeps the rules of "Scoped test commands" and "Mutation:
+  related tests".
+
+**Review reruns.** With `test.selection: "related"`, the quick test rerun after a review fix runs the kept selection
+by the table above, and never a scope or whole command. The `review-test-scope` log entry names the `selection`, the
+commands and `"broadTests": "ci"`. Without a kept selection, the rerun keeps the rules of "Scoped test commands", and
+the log entry names the reason in `selectionUnavailable`.
+
+**The record.** Mutation and each review rerun keep a step-tests record, schema `adlc.step-tests/1`. When the step
+passes, the run record keeps it in `relatedTests` (§7.2, "The run record"). It names the step, its tree, the tree that
+`build` selected for, the source, `selection`, the extended and carried files, each command with its reason and listed
+tests, the mutation `baseline` (`build`, `ran` or `not run`) and `"broadTests": "ci"`.
+
+- The step keeps the record in process memory until `done` records the step. It is not a run file.
+- Before the run record keeps it, the core scrubs each string as review evidence. A record of more than 512 KiB is
+  left out.
+
+The pinning tests are `a_later_step_reuses_extends_or_refuses_the_kept_selection` in
+[`related_selection.rs`](../crates/adlc-packs/src/related_selection.rs), `a_chain_runs_its_commands_in_order_and_stops_at_the_first_failure`
+in [`command.rs`](../crates/adlc-packs/src/command.rs),
+`mutation_runs_the_kept_related_selection_and_never_a_broader_command` in
+[`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs), and the
+`run-record.later-steps-name-the-selected-commands-they-ran` vector.
+
 #### Broad tests in CI
 
 Repository `test.broadTests` sets where the broad tests run. The value is `local`, the default, or `ci`.
@@ -23072,7 +23174,8 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
 - `build` still runs every done-when check. `test-first` narrows Cargo, Vitest and Jest commands to changed test files
   in both modes.
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
-  `static-checks` runs on a moved tree. The base proof and mutation run their commands as before.
+  `static-checks` runs on a moved tree. The base proof runs its commands as configured. Mutation follows "Scoped
+  test commands", or the kept selection of "One selection per tree".
 - With `test.selection: "related"`, the related-test plan replaces this limit ("Related test selection").
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
