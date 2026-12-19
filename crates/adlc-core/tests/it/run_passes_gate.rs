@@ -1299,6 +1299,31 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
     assert_eq!(refused["refusal"]["message"], message, "{refused}");
     let engine = adlc_core::engine::Engine::new(run.repo.0.clone(), adlc_core::steps::builtin());
     let event = json!({"session":"cli","op":"turn-ended"});
+    // A base whose own tests fail waits for the owner, so the turn end is held, with a wake
+    // at the end of the hold.
+    let held = support::handle(&engine, &event);
+    let hold = adlc_core::engine::adapter::DECISION_HOLD_MS;
+    assert!(held["nudge"].is_null(), "{held}");
+    assert!(
+        held["wakeAfterMs"]
+            .as_u64()
+            .is_some_and(|ms| ms > hold - 10_000 && ms <= hold + 1_000),
+        "{held}"
+    );
+    // When the hold has passed, the turn end gets the normal reminder for the step.
+    let log = run.dir().join("log.jsonl");
+    let aged: Vec<String> = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let mut line: Value = serde_json::from_str(line).unwrap();
+            if let Some(ts) = line["ts"].as_u64() {
+                line["ts"] = json!(ts.saturating_sub(hold + 1_000));
+            }
+            line.to_string()
+        })
+        .collect();
+    std::fs::write(&log, aged.join("\n") + "\n").unwrap();
     let first = support::handle(&engine, &event);
     assert!(
         first["nudge"]
