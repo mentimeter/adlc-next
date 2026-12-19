@@ -178,10 +178,15 @@ function inside(root: string, path: string): string {
 
 export function readShards(dir: string, count: number, root: string = process.cwd()): Shard[] {
   dir = inside(root, dir);
-  const names = readdirSync(dir).filter((name) => name.startsWith("nextest-shard-"));
-  if (names.length !== count) throw new Error(`Shard count mismatch: expected ${count} artifacts, got ${names.length}.`);
+  const entries = readdirSync(dir);
+  const names = entries.filter((name) => name.startsWith("nextest-shard-"));
+  // When the pattern matches one artifact only, download-artifact puts its files directly in dir.
+  const single = count === 1 && !names.length && entries.includes("list.json") && entries.includes("junit.xml");
+  if (!single && names.length !== count) {
+    throw new Error(`Shard count mismatch: expected ${count} artifacts, got ${names.length}.`);
+  }
   return Array.from({ length: count }, (_, index) => {
-    const folder = join(dir, `nextest-shard-${index + 1}`);
+    const folder = single ? dir : join(dir, `nextest-shard-${index + 1}`);
     let files: { list: string; junit: string };
     try {
       files = { list: realpathSync(join(folder, "list.json")), junit: realpathSync(join(folder, "junit.xml")) };
