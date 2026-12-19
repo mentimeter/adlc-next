@@ -267,8 +267,10 @@ function coreConnection(bin, opts, notices, signal, wakes) {
       c.failure = Object.assign(new Error(spawned ? why + RECOVER + detail : INSTALL), { down: true }, mark);
       c.failedAt = Date.now();
       retired.delete(c);
-      for (const t of [timer, stall, exited, ...(c === core ? wakes?.values() ?? [] : [])]) clearTimeout(t);
-      if (c === core) wakes?.clear();
+      // A restart after a stop keeps the armed wakes: the core keeps their records, so the next core answers them.
+      const dropWakes = c === core && !mark.restart;
+      for (const t of [timer, stall, exited, ...(dropWakes ? wakes?.values() ?? [] : [])]) clearTimeout(t);
+      if (dropWakes) wakes?.clear();
       for (const p of pending.values()) p.reject(c.failure);
       pending.clear();
       lines?.close();

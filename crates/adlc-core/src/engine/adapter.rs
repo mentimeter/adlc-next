@@ -1685,8 +1685,8 @@ impl Engine {
         // The owner has a decision open: a pending confirmation of this session or its parents,
         // a refusal that waits for the owner, or a `done` of this session that a cancel or stop
         // ended. The agent rightly waits, so its turn end spends no reminder for up to
-        // `DECISION_HOLD_MS`. A wake at the end of the hold is the turn end: when the decision
-        // is still open, the normal reminder follows.
+        // `DECISION_HOLD_MS`. A wake at the end of the hold is the turn end that it held back:
+        // the normal turn-end rules follow, whether the decision is still open or closed.
         let decision = [
             crate::confirm::open_in_tree(repo, session),
             handover::owner_refusal_open(&log),
@@ -1731,12 +1731,8 @@ impl Engine {
             .flatten();
         // A wake that the core set for the end of the spacing or of a decision hold is the turn
         // end that it held back. Other wakes keep their own rules.
-        let wake_turn_end = scheduled
-            && match commit.wake_kind.as_deref() {
-                Some("spacing") => true,
-                Some("decision") => decision_due,
-                _ => false,
-            };
+        let wake_turn_end =
+            scheduled && matches!(commit.wake_kind.as_deref(), Some("spacing" | "decision"));
         let mut taken = Vec::new();
         let away = (|| {
             let Some(_) = self.away_wake(st, repo)? else {

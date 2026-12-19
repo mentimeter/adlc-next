@@ -3301,9 +3301,9 @@ fn now_ms() -> u64 {
 
 /// While the owner has a decision open, a turn end spends no reminder: a pending confirmation,
 /// a refusal that waits for the owner, or a `done` of this session that a cancel ended. The
-/// hold lasts `DECISION_HOLD_MS`: its wake is the turn end, and when the decision is still
-/// open, the normal reminder follows. The reminders also come back when the owner or the agent
-/// acts.
+/// hold lasts `DECISION_HOLD_MS`: its wake is the turn end, and the normal reminder follows.
+/// The reminders also come back when the owner or the agent acts. A `next` only reads an
+/// owner refusal, so it does not close it.
 #[test]
 fn turn_end_spends_no_reminder_while_the_owner_decides() {
     use adlc_core::engine::adapter::DECISION_HOLD_MS;
@@ -3388,8 +3388,14 @@ fn turn_end_spends_no_reminder_while_the_owner_decides() {
         assert!(!state.nudges.contains_key("plan"), "{row}");
         assert!(state.questions.is_empty(), "{row}");
         if row.ends_with("then-next") {
+            // `next` acts after a cancel, but only reads an owner refusal: that stays open.
             assert_eq!(ask(&e, "s-1", "next", json!({}))["ok"], true, "{row}");
-            assert!(turn(&e, "s-1")["nudge"].is_string(), "{row}");
+            let after = turn(&e, "s-1");
+            assert_eq!(
+                after["nudge"].is_string(),
+                row.starts_with("cancelled"),
+                "{row}: {after}"
+            );
             continue;
         }
         // The hold ends while the decision is still open: the wake is the turn end.

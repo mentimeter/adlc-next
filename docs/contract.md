@@ -14478,8 +14478,8 @@ Other rules:
 - A saved counted refusal that sees the checkout change keeps the turn silent, as in the saved-refusal rule above.
 - Scheduled wakes, other sessions and eval runs never open it. There are three exceptions. A wake that finds the
   holder's own dispatch record expired is handled as an unscheduled turn end. A wake at the end of the reminder
-  spacing, and a wake at the end of an owner decision's hold while the decision is still open, are the turn ends that
-  they held back (§8, "Turn ended and nudges").
+  spacing, and a wake at the end of an owner decision's hold, are the turn ends that they held back (§8, "Turn ended
+  and nudges").
 - An open handover question stops a repeat until the owner answers it.
 - `retry` starts a new nudge count.
 - When the holder's own dispatch record for the open step is expired in the one read of the record that this turn
@@ -16235,7 +16235,8 @@ While a `done` holds the run, other requests do not wait behind it:
 - When a reply has `endChildren`, the OpenCode adapter ends each named session with the harness's session abort. It
   does this for an `adlc_next` reply and for the reply to an answered confirmation prompt. When the reply also has
   `endedCheck`, the stop ended the core process that ran the `done`, so the adapter starts a new core for the next
-  call at once, as after a cancel.
+  call at once, as after a cancel. The wakes that the adapter armed stay armed: the core keeps their records, so the
+  new core answers them.
 - The OpenCode adapter sends `tool-after` with the `callId` and the `parentSession` of the call. The core ends the call
   in each run that governs the session, as for `tool-before`. A `callId` must not be blank and has at most 256 bytes;
   `tool-before` keeps only such an id.
@@ -16300,9 +16301,9 @@ lists an idle event but never emits it.
   has a decision open when one of these is true:
   - A confirmation is pending for the session or one of its recorded parents (at most 32 parents). A record counts
     only when it is readable, not expired and not superseded.
-  - The last `done`, `answer`, `approve`, `rebase`, `start` or `next` in the run log was refused with one of these
-    causes: `rebase-too-late`, `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. A
-    later request of these verbs, `next` included, closes the decision.
+  - The last `done`, `answer`, `approve`, `rebase` or `start` in the run log was refused with one of these causes:
+    `rebase-too-late`, `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. A later
+    request of these verbs closes the decision. A `next` only reads the refusal, so it does not close it.
   - A cancel or a stop ended the last `done` of this session, and the session sent no verb after it. The verbs are
     `done`, `answer`, `approve`, `rebase`, `start`, `next`, `confirm` and `stop`. A cancel of another session's
     `done` does not hold this session's turn ends back. A stop that is refused after it ended the check holds
@@ -16310,10 +16311,10 @@ lists an idle event but never emits it.
 - The hold lasts 10 minutes from the decision: from the confirmation request, the refusal or the cancel. A held turn
   end's reply has `wakeAfterMs` for the end of the hold and 1 s more. When the session has an earlier wake that the
   core set for another reason, such as the expiry of a dispatch record, the reply keeps that earlier wake instead. The
-  wake at the end of the hold counts as the turn end when the decision is still open: it gets the normal reminder, and
-  later turn ends follow the normal rules. So the agent hears about the step again when nobody takes the decision. A
-  pending confirmation still holds the handover back (§7.2, "Rules for `done`: turn end with spent nudges"). When the
-  decision is closed by then, the wake is silent.
+  wake at the end of the hold counts as the turn end that the hold kept back. It follows the normal turn-end rules,
+  whether the decision is still open or closed by then: it gets the normal reminder, and later turn ends follow the
+  normal rules. So the agent hears about the step again when nobody takes the decision. A pending confirmation still
+  holds the handover back (§7.2, "Rules for `done`: turn end with spent nudges").
 - A `turn-ended` with `aborted: true` is silent. The harness or the person stopped the session. When the session is
   the bound child of a planner or builder record, the record ends. OpenCode sends it for the
   `session.execution.interrupted` and `session.execution.failed` events, and clears a wake that it set for the session.

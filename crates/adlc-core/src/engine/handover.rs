@@ -109,7 +109,8 @@ pub(crate) const OWNER_DECISIONS: [&str; 5] = [
 ];
 
 /// The verbs whose refusal can open an owner decision, and whose later request closes it.
-const DECIDING_VERBS: [&str; 6] = ["done", "answer", "approve", "rebase", "start", "next"];
+/// `next` only reads the refusal, so it does not close the decision.
+const DECIDING_VERBS: [&str; 5] = ["done", "answer", "approve", "rebase", "start"];
 
 /// The verbs that show that the agent acted. Turn ends and adapter reports are not verbs.
 const VERBS: [&str; 8] = [
@@ -123,7 +124,7 @@ fn log_lines(log: &str) -> impl Iterator<Item = Value> + '_ {
 }
 
 /// The log time of the refusal, when the latest deciding verb in the run log refused with a
-/// cause of [`OWNER_DECISIONS`]. A later request of a deciding verb, `next` included, closes it.
+/// cause of [`OWNER_DECISIONS`]. A later request of a deciding verb closes it.
 pub(crate) fn owner_refusal_open(log: &str) -> Option<u64> {
     for line in log_lines(log) {
         let Some(op) = line["request"]["op"].as_str() else {

@@ -481,13 +481,18 @@ test("a cancelled done ends its core through cancel, and the next call starts a 
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), 3);
     assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    const prompts = await fake.drive({ kind: "prompts" });
+    assert.ok(prompts.some(prompt => prompt.text === "Queued turn answered."), JSON.stringify(prompts));
   });
 });
 
-test("a stop that ends a running done restarts the core, and the next call starts a new core at once", async t => {
+test("a stop that ends a running done restarts the core, keeps the armed wakes, and the next call starts a new core at once", async t => {
   await exercise(t, "slow-done-stop", async (fake, budget, serveSpawns) => {
     const aborted = [];
     fake.ctx.session.abort = async input => { aborted.push(input.sessionID); };
+    // The core arms a wake for this turn end. It must reach the new core after the restart.
+    assert.deepEqual(await fake.drive({ kind: "turn", session: "main" }), []);
     const done = fake.drive({ session: "main", args: { action: "done" } });
     void done.catch(() => {});
     await budget;
@@ -501,6 +506,9 @@ test("a stop that ends a running done restarts the core, and the next call start
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), spawned + 1);
     assert.ok(performance.now() - started < 2000, "the next call waited for the core");
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    const prompts = await fake.drive({ kind: "prompts" });
+    assert.ok(prompts.some(prompt => prompt.text === "Queued turn answered."), JSON.stringify(prompts));
   });
 });
 
