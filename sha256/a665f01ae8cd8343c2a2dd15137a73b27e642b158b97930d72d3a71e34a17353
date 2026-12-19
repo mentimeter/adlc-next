@@ -1,0 +1,1 @@
+{"schema":"adlc.unproven-tests/1","step":"build","tree":"ac6f38d0c576469b2a894f05eab8d20c3abd9b5b","files":["crates/adlc-core/tests/it/route_pin.rs"],"commands":["cargo test --offline -p adlc-core --test it -- route_pin::"]}
