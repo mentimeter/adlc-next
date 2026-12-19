@@ -810,6 +810,9 @@ At `plan` and `questions`, the core searches for existing tests that use a name 
 - When the spec names more than 32 names, the next action asks the planner to read the other tests too.
 - A hint refusal adds no try when it names a test file that no earlier hint refusal at this step named. See the tries
   rules in §6.
+- When other plan rules refuse the step too, the same refusal lists the hint after their problems, so one round fixes
+  both. The hint needs a spec structure that the core can read. Its lines do not count as plan problems when the core
+  decides whether that refusal adds a try.
 
 The check of changed tests before each checked step (§6) is the safety net. A listed change needs no new question. An
 unlisted change stops the run.

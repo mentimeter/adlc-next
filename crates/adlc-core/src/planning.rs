@@ -852,7 +852,17 @@ fn check_with_ticket_write(
         },
         Err(problems) => {
             adlc_packs::trace::cause("plan-rules");
-            let (message, mut next) = refusal_text(&problems);
+            let (mut message, mut next) = refusal_text(&problems);
+            // The existing-tests hint rides on the same refusal, so one round fixes both.
+            if !is_approval
+                && let Some(hint) =
+                    crate::affected_tests::hint_with_other_problems(ctx.top, ctx.folder)
+            {
+                message.push('\n');
+                message.push_str(&hint.message);
+                next.push('\n');
+                next.push_str(&hint.next);
+            }
             if let Some(hint) = owner_word_hint(ctx.top, ctx.folder) {
                 next.push(' ');
                 next.push_str(&hint);

@@ -231,6 +231,56 @@ pub fn run_affected_tests_contract(bin: &Path) {
     run_hint_ignores_labels_and_local_names(bin);
     run_hint_entry_forms(bin);
     run_hint_binds_names_to_files(bin);
+    run_hint_rides_on_plan_rules(bin);
+}
+
+/// A plan that other plan rules refuse gets the hint in the same refusal, so one round
+/// fixes both. The hint does not make a new plan problem count as a try.
+fn run_hint_rides_on_plan_rules(bin: &Path) {
+    let (repo, mut serve, run, _stub) = start(bin);
+    let prose = SPEC.replace("- Other flags.\n", "- Other flags.\nThe rest stays.\n");
+    write_spec_text(&repo, &run, &prose, "", "");
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let message = refused["refusal"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("has text outside a list item"),
+        "{refused}"
+    );
+    assert!(
+        message.contains("\n`tests/rows.rs` holds `legacy-rows`."),
+        "{refused}"
+    );
+    let next = refused["refusal"]["next"].as_str().unwrap();
+    assert!(next.contains("as one `- ` list item"), "{refused}");
+    assert!(
+        next.contains("Unchanged: `<test file>`: <reason>"),
+        "{refused}"
+    );
+    let flail = ask(&mut serve, "status", json!({}))["flail"]["count"].clone();
+    assert_eq!(flail, 0, "{refused}");
+
+    // A new plan problem with the same hint is still free.
+    let long = prose.replace(
+        "The rest stays.",
+        "The rest stays the same as it was before this run, and nothing else in the tool changes at all, including every other flag and output.",
+    );
+    write_spec_text(&repo, &run, &long, "", "");
+    let refused = done(&mut serve, &repo, &run);
+    assert_eq!(refused["refusal"]["code"], "not-ready", "{refused}");
+    let flail = ask(&mut serve, "status", json!({}))["flail"]["count"].clone();
+    assert_eq!(flail, 0, "{refused}");
+
+    // Fixing both in one round passes `plan`.
+    write_spec(
+        &repo,
+        &run,
+        "",
+        "- Unchanged: `tests/rows.rs`: It checks the old helper, which stays.\n",
+    );
+    let planned = done(&mut serve, &repo, &run);
+    assert_ne!(planned["refusal"]["code"], "not-ready", "{planned}");
+    assert_ne!(planned["step"], "plan", "{planned}");
 }
 
 /// A word in a string label, a comment or a local variable is no use of a name. A flag still

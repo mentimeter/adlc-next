@@ -459,11 +459,35 @@ pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
     let folder = crate::state::folder_at(top, run);
     let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md")))
         .unwrap_or_default();
+    match hint(top, &plan.spec, &text)? {
+        None => Ok(()),
+        Some(refusal) => {
+            adlc_packs::trace::cause(HINT_CAUSE);
+            Err(refusal)
+        }
+    }
+}
+
+/// The hint refusal for a spec that other plan rules refuse too, so that one refusal lists
+/// every problem (contract §4, "Changed tests"). `None` when the spec structure cannot be
+/// read, or when the hint finds no unlisted file. The caller's refusal keeps its own cause.
+pub(crate) fn hint_with_other_problems(top: &Path, folder: &str) -> Option<Refusal> {
+    let text = std::fs::read_to_string(top.join(format!(".adlc/changes/{folder}/spec.md"))).ok()?;
+    let spec = adlc_ticket::spec::parse(&text).ok()?;
+    hint(top, &spec, &text).ok().flatten()
+}
+
+/// The refusal for each test file that the search finds and the spec neither lists nor keeps.
+fn hint(
+    top: &Path,
+    spec: &adlc_ticket::spec::Spec,
+    text: &str,
+) -> Result<Option<Refusal>, Refusal> {
     let is_test = crate::signals::test_path_matcher()?;
-    let (terms, many_terms) = terms(&text, &is_test);
+    let (terms, many_terms) = terms(text, &is_test);
     let hints = search(top, &terms, &is_test)?;
-    let listed = plan.spec.changed_test_paths();
-    let kept = plan.spec.unchanged_test_paths();
+    let listed = spec.changed_test_paths();
+    let kept = spec.unchanged_test_paths();
     let kept: Vec<&str> = kept.iter().map(String::as_str).collect();
     let missing: Vec<_> = hints
         .files
@@ -471,15 +495,14 @@ pub(crate) fn check(top: &Path, run: &str) -> Result<(), Refusal> {
         .filter(|(path, _)| !listed.contains(&path.as_str()) && !kept.contains(&path.as_str()))
         .collect();
     if missing.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    adlc_packs::trace::cause(HINT_CAUSE);
-    Err(refusal(
+    Ok(Some(refusal(
         &missing,
         &hints.common,
         many_terms,
-        &plan.spec.unread_unchanged_lines(),
-    ))
+        &spec.unread_unchanged_lines(),
+    )))
 }
 
 /// The note for the approval request that names the names the hint did not check,
@@ -516,15 +539,25 @@ fn quoted(names: &[String]) -> String {
 /// names a new file (contract section 6, tries).
 pub(crate) const HINT_CAUSE: &str = "existing-tests-hint";
 
+/// The first line of a hint refusal. The lines after it each name one test file.
+const HINT_INTRO: &str =
+    "Existing tests use names that the spec names. The search is a hint, not proof.";
+
+/// The lines of a refusal message without the existing-tests hint that rides on it.
+pub(crate) fn without_hint(message: &str) -> String {
+    match message.split_once(HINT_INTRO) {
+        Some((before, _)) => before.trim_end().to_string(),
+        None => message.to_string(),
+    }
+}
+
 fn refusal(
     missing: &[(&String, &Vec<String>)],
     common: &[String],
     many_terms: bool,
     unread: &[(usize, &str)],
 ) -> Refusal {
-    let mut message = String::from(
-        "Existing tests use names that the spec names. The search is a hint, not proof.",
-    );
+    let mut message = String::from(HINT_INTRO);
     for (path, names) in missing {
         let names = names
             .iter()
