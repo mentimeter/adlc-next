@@ -1,0 +1,72 @@
+{
+  "decisions": [
+    {
+      "answer": "Only guide the agent",
+      "by": "owner",
+      "id": "D1",
+      "question": "Today the core accepts plan questions of any length. Should it also refuse overlong questions, as it does for plan text?",
+      "specSection": null
+    },
+    {
+      "answer": "Option effects and reasons can be longer when needed, but should use shorter paragraphs and list items.",
+      "by": "owner",
+      "id": "D2",
+      "question": "The screenshot is not available to the planning agent. Which answers should the length rules cover?",
+      "specSection": null
+    }
+  ],
+  "id": "T-01MA86KFC6KYZ58JCZ7XZT4ZPC",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": "Start new unrelated work: openchamber://session/ses_d6facbb25ffe6YJ4ZQD4X3egNj [IMG_5482.png] Questions and answers are often too long and should refornatted and broken down better. Apply same asdste100 rules and paragraph structure rules I recently pushed in prompts too [IMG_5482.png]"
+  },
+  "schema": "adlc.ticket/1",
+  "scope": [
+    "crates/adlc-ticket/src/plan.rs",
+    "crates/adlc-ticket/src/spec/readability.rs",
+    "crates/adlc-core/src/planning.rs",
+    "docs/contract.md",
+    "crates/adlc-ticket/tests/it/recommended.rs",
+    "crates/adlc-core/tests/it/planning.rs",
+    "crates/adlc-core/tests/support/normal_start_packet.json",
+    "crates/adlc-core/tests/fixtures/human_gates_no_section.json"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Changing prompts to make questions and answers shorter and better structured changes generated output behavior."
+    },
+    {
+      "from": "request",
+      "id": "unclear-request",
+      "reason": "harness judge: The request does not identify which prompts or files to change, and relies on an image and recently pushed rules that are not included."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "questions",
+    "plan-approval",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Keep plan questions and their answers short"
+}

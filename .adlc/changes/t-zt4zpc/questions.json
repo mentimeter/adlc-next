@@ -1,0 +1,23 @@
+[
+  {
+    "id": "D1",
+    "text": "Today the core accepts plan questions of any length. Should it also refuse overlong questions, as it does for plan text?",
+    "options": [
+      {"label": "Refuse overlong questions", "effect": "The planning agent rewrites a question that runs well past its target before you see it. This can cost one extra planning round."},
+      {"label": "Only guide the agent", "effect": "The agent's instructions name the targets, but the core still accepts a long question."}
+    ],
+    "recommended": "Refuse overlong questions",
+    "reason": "Plan text has both targets and a refusal, and the request asks for the same rules."
+  },
+  {
+    "id": "D2",
+    "text": "The screenshot is not available to the planning agent. Which answers should the length rules cover?",
+    "options": [
+      {"label": "Option effects and reasons", "effect": "Each option's explanation and the reason for the recommended option stay short."},
+      {"label": "Also the chat replies", "effect": "The chat agent's own replies to you also follow the rules. This changes the chat tool instructions too, a larger change."}
+    ],
+    "recommended": "Option effects and reasons",
+    "reason": "These are the answer texts on the question card, and the core can check them.",
+    "scopeOnly": true
+  }
+]
