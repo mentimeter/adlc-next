@@ -128,21 +128,23 @@ test("the platform suites run the same steps as the required Linux jobs", () => 
   assert.ok(steps(shards).replace(noCache, plain).startsWith(setup));
   // The build job archives the tests once, and every shard runs its slice of that archive.
   assert.match(build, /^ {4}timeout-minutes: 30$/m);
-  assert.match(build, /^ {8}run: cargo nextest archive --locked --workspace --profile ci --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst"$/m);
+  // A pull request builds and lists only the crates and tests that ci-changes.ts selects.
+  assert.match(build, /^ {6}PACKAGES: \$\{\{ needs\.changes\.outputs\.packages \}\}\n {6}SELECT_FILTER: \$\{\{ needs\.changes\.outputs\.filter \}\}$/m);
+  assert.match(build, /^ {10}cargo nextest archive --locked \$PACKAGES --profile ci --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst"$/m);
   assert.match(build, /^ {10}name: nextest-archive\n(?: {10}#.*\n)* {10}path: \|\n {12}\$\{\{ runner\.temp \}\}\/nextest-archive\.tar\.zst\n {12}\$\{\{ runner\.temp \}\}\/shard-plan\/$/m);
-  assert.match(build, /^ {10}cargo nextest list --locked --workspace --profile ci --message-format json > "\$RUNNER_TEMP\/shard-plan\/list\.json"$/m);
+  assert.match(build, /^ {10}cargo nextest list --locked \$PACKAGES --profile ci -E "\$SELECT_FILTER" --message-format json > "\$RUNNER_TEMP\/shard-plan\/list\.json"$/m);
+  // The build job counts the shards, up to 12, and the test matrix takes that list.
+  assert.match(build, /^ {10}shards=\$\(node \.github\/scripts\/shard-plan\.ts count "\$RUNNER_TEMP\/shard-plan\/list\.json" "\$RUNNER_TEMP\/shard-plan\/timings\.json" 12\)$/m);
+  assert.match(build, /^ {6}shards: \$\{\{ steps\.shards\.outputs\.shards \}\}$/m);
   assert.match(build, /^ {10}path: \$\{\{ runner\.temp \}\}\/shard-plan\/timings\.json\n {10}key: test-timings-\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}\n {10}restore-keys: test-timings-$/m);
   assert.match(build, /if-no-files-found: error/);
   assert.match(shards, /^ {10}name: nextest-archive\n {10}path: \$\{\{ runner\.temp \}\}$/m);
   assert.match(shards, /^ {4}timeout-minutes: 30$/m);
-  const matrix = shards.match(/^ {8}shard: \[([\d, ]+)\]$/m);
-  assert.ok(matrix);
-  const numbers = matrix[1].split(",").map((value) => Number(value.trim()));
-  assert.ok(numbers.length > 0);
-  assert.deepEqual(numbers, Array.from({ length: numbers.length }, (_, index) => index + 1));
+  assert.match(shards, /^ {8}shard: \$\{\{ fromJSON\(needs\.rust-build\.outputs\.shards\) \}\}$/m);
   assert.match(shards, /^ {6}fail-fast: false$/m);
   assert.match(shards, /run: cargo nextest run --archive-file "\$RUNNER_TEMP\/nextest-archive\.tar\.zst" --workspace-remap \. --extract-to \. --extract-overwrite --profile ci -E "\$SHARD_FILTER"$/m);
-  assert.match(shards, /run: cargo nextest list --binaries-metadata target\/nextest\/binaries-metadata\.json --cargo-metadata target\/nextest\/cargo-metadata\.json --workspace-remap \. --profile ci --message-format json > target\/nextest\/ci\/list\.json/);
+  assert.match(shards, /run: cargo nextest list --binaries-metadata target\/nextest\/binaries-metadata\.json --cargo-metadata target\/nextest\/cargo-metadata\.json --workspace-remap \. --profile ci -E "\$SELECT_FILTER" --message-format json > target\/nextest\/ci\/list\.json/);
+  assert.match(shards, /^ {10}SELECT_FILTER: \$\{\{ needs\.changes\.outputs\.filter \}\}$/m);
   assert.match(shards, /name: nextest-shard-\$\{\{ matrix\.shard \}\}/);
   assert.match(shards, /target\/nextest\/ci\/junit\.xml/);
   assert.match(shards, /if-no-files-found: error/);
@@ -190,10 +192,9 @@ test("the shards pick disjoint tests that cover the list, split by time", () => 
   }
 });
 
-test("the Linux tests run in 12 shards", () => {
-  const matrix = job(ci, "rust-tests").match(/^ {8}shard: \[([\d, ]+)\]$/m);
-  assert.ok(matrix);
-  assert.deepEqual(matrix[1].split(",").map((value) => Number(value.trim())), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+test("the Linux tests run in at most 12 shards, counted from the selected tests", () => {
+  assert.match(job(ci, "rust-tests"), /^ {8}shard: \$\{\{ fromJSON\(needs\.rust-build\.outputs\.shards\) \}\}$/m);
+  assert.match(job(ci, "rust-build"), /shard-plan\.ts count "\$RUNNER_TEMP\/shard-plan\/list\.json" "\$RUNNER_TEMP\/shard-plan\/timings\.json" 12\)$/m);
 });
 
 // A shard compiles nothing, so it frees no disk and its tests start as soon as the archive is

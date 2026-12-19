@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { MAX_FILTER_BYTES, collectTimings, filterset, plan, readTimings, shardFilter } from "./shard-plan.ts";
+import { MAX_FILTER_BYTES, TARGET_SECONDS, collectTimings, filterset, plan, readTimings, shardCount, shardFilter } from "./shard-plan.ts";
 
 const script = new URL("./shard-plan.ts", import.meta.url).pathname;
 
@@ -77,6 +77,40 @@ test("invalid shard numbers and oversized filters fail", () => {
   }
   const many = list({ bin: Array.from({ length: MAX_FILTER_BYTES / 10 }, (_, i) => `test_${i}`) });
   assert.throws(() => shardFilter(many, new Map(), 1, 1), /Add shards in ci\.yml/);
+});
+
+test("the shard count follows the listed tests' time", () => {
+  const names = Array.from({ length: 10 }, (_, i) => `t${i}`);
+  const input = list({ bin: names });
+  const each = (seconds: number) => new Map(names.map((name) => [`bin ${name}`, seconds]));
+  const rows: [string, Map<string, number>, number, number][] = [
+    ["a small selection runs on one shard", each(1), 12, 1],
+    ["about TARGET_SECONDS a shard", each(TARGET_SECONDS * 0.5), 12, 5],
+    ["never more than the maximum", each(TARGET_SECONDS * 3), 12, 12],
+    ["no timings: every shard", new Map(), 12, 12],
+    ["unknown tests weigh the median", new Map([["bin t0", TARGET_SECONDS]]), 12, 10],
+  ];
+  for (const [name, timings, max, expected] of rows) assert.equal(shardCount(input, timings, max), expected, name);
+  // A shard's filterset must stay under the size limit, so a large selection gets more shards.
+  const many = Array.from({ length: MAX_FILTER_BYTES / 10 }, (_, i) => `test_${i}`);
+  const big = list({ bin: many });
+  const quick = new Map(many.map((name) => [`bin ${name}`, 0.001]));
+  assert.ok(shardCount(big, quick, 12) > 1);
+  assert.throws(() => shardCount(input, each(1), 0), /Invalid shard count/);
+});
+
+test("the command line prints the shards to run", () => {
+  const root = mkdtempSync(join(tmpdir(), "shard-plan-"));
+  try {
+    writeFileSync(join(root, "list.json"), list({ bin: ["a", "b"] }));
+    writeFileSync(join(root, "timings.json"), JSON.stringify({ "bin a": TARGET_SECONDS, "bin b": TARGET_SECONDS }));
+    const run = (timings: string) => execFileSync(process.execPath, [script, "count", "list.json", timings, "12"],
+      { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    assert.equal(run("timings.json"), "[1,2]");
+    assert.equal(run("missing.json"), JSON.stringify(Array.from({ length: 12 }, (_, i) => i + 1)));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("timings JSON must map tests to non-negative seconds", () => {
