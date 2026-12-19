@@ -1099,30 +1099,20 @@ fn fetch(top: &Path, branch: &str) -> Result<(), String> {
             "origin",
             &format!("+refs/heads/{branch}:refs/remotes/origin/{branch}"),
         ])
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let start = Instant::now();
-    let _refs = adlc_evidence::git_runs(&command);
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("git fetch exited with {status}")),
-            Ok(None) if start.elapsed() < FETCH_LIMIT => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "git fetch did not finish within {} s",
-                    FETCH_LIMIT.as_secs()
-                ));
-            }
-            Err(error) => return Err(error.to_string()),
-        }
+        .env("GIT_TERMINAL_PROMPT", "0");
+    // The evidence runner starts the fetch in a process tree of its own. At the limit it ends
+    // the fetch and the helpers that it started, such as `git-remote-https`.
+    let output = adlc_evidence::with_git_deadline(Some(Instant::now() + FETCH_LIMIT), || {
+        adlc_evidence::git_output(&mut command, &[])
+    });
+    match output {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(format!("git fetch exited with {}", output.status)),
+        Err(error) if error.kind() == std::io::ErrorKind::TimedOut => Err(format!(
+            "git fetch did not finish within {} s",
+            FETCH_LIMIT.as_secs()
+        )),
+        Err(error) => Err(error.to_string()),
     }
 }
 
