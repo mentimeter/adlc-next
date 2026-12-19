@@ -7778,6 +7778,8 @@ name. The folder is the folder of the running binary, with symbolic links resolv
   build or an npm install. A Cargo build has the `CACHEDIR.TAG` file of Cargo in a folder one to three levels above
   the folder of the binary.
 - When `PATH` holds the folder but finds another `adlc-next` first, `setup` changes nothing and names that binary.
+  When `PATH` does not hold the folder and finds another `adlc-next`, the line puts the folder first, and `setup`
+  names the binary that new shells no longer run.
 - Else it appends one line, below a comment, to the startup file of the shell that `SHELL` names. It makes the file
   and its folders when they are missing. The line adds the folder to `PATH` only when `PATH` does not hold it.
 - It does not add the line when a line of the file sets `PATH` with the folder already. The folder can be an absolute
@@ -7791,7 +7793,7 @@ name. The folder is the folder of the running binary, with symbolic links resolv
 | fish | `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME`, else in `.config` in the home folder. | Yes. Every fish reads it. |
 | sh, dash, ksh, mksh | `.profile` in the home folder. Only a login shell reads it. | Not always. |
 
-A bash or sh that is not interactive reads no startup file. The adapters do not need the line: they call the absolute
+A bash or sh that is neither interactive nor a login shell reads no startup file. The adapters do not need the line: they call the absolute
 path in `binary.json`.
 
 `setup` does not follow a symbolic link. For a symbolic link, another shell, no `SHELL` or `HOME`, a folder name with

@@ -4,7 +4,8 @@
 //! - zsh: `.zshenv` in `ZDOTDIR` or the home folder. Every zsh reads it, also the shell of an
 //!   agent tool that is not interactive.
 //! - bash: on macOS the first of `.bash_profile`, `.bash_login` and `.profile` that exists, else
-//!   `.bash_profile`; elsewhere `.bashrc`. A shell that is not interactive reads neither.
+//!   `.bash_profile`; elsewhere `.bashrc`. A shell that is neither interactive nor a login shell
+//!   reads neither.
 //! - fish: `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME` or `~/.config`. Every fish reads it.
 //! - sh, dash, ksh and mksh: `.profile` in the home folder. Only a login shell reads it.
 //!
@@ -37,8 +38,13 @@ pub(crate) enum Outcome {
     CargoBuild(PathBuf),
     /// npm installed the binary and puts its own `adlc-next` on `PATH`.
     Npm,
-    /// Setup added the line to this file.
-    Added { dir: PathBuf, file: PathBuf },
+    /// Setup added the line to this file. New shells then find this binary before the other
+    /// `adlc-next` that `PATH` finds now, if any.
+    Added {
+        dir: PathBuf,
+        file: PathBuf,
+        overrides: Option<PathBuf>,
+    },
     /// This file adds the folder already.
     AlreadyAdded { dir: PathBuf, file: PathBuf },
     /// Setup changed no file: why, and the line to add, when a shell line can hold the folder.
@@ -65,11 +71,24 @@ impl Outcome {
             Outcome::Npm => {
                 "path: not changed, because npm installed this adlc-next and puts it on PATH".into()
             }
-            Outcome::Added { dir, file } => format!(
-                "path: added {} to PATH in {}. Open a new terminal, so that it finds adlc-next",
-                dir.display(),
-                file.display()
-            ),
+            Outcome::Added {
+                dir,
+                file,
+                overrides,
+            } => {
+                let mut line = format!(
+                    "path: added {} to PATH in {}. Open a new terminal, so that it finds adlc-next",
+                    dir.display(),
+                    file.display()
+                );
+                if let Some(other) = overrides {
+                    line.push_str(&format!(
+                        ". New shells run this adlc-next, not {}",
+                        other.display()
+                    ));
+                }
+                line
+            }
             Outcome::AlreadyAdded { dir, file } => format!(
                 "path: {} adds {} to PATH already. Open a new shell, so that it finds adlc-next",
                 file.display(),
@@ -129,8 +148,11 @@ pub(crate) fn add(machine: &Machine) -> Outcome {
         return Outcome::OnPath;
     }
     if path.is_some_and(|path| std::env::split_paths(&path).any(|entry| same_dir(&entry, &dir))) {
-        return match found {
-            crate::doctor::BinaryCheck::Different(other) => Outcome::Shadowed { dir, other },
+        return match &found {
+            crate::doctor::BinaryCheck::Different(other) => Outcome::Shadowed {
+                dir,
+                other: other.clone(),
+            },
             _ => Outcome::OnPath,
         };
     }
@@ -223,7 +245,14 @@ pub(crate) fn add(machine: &Machine) -> Outcome {
         "\n"
     };
     match append(&file, &format!("{separator}\n{MARKER}\n{line}\n")) {
-        Ok(()) => Outcome::Added { dir, file },
+        Ok(()) => Outcome::Added {
+            dir,
+            file,
+            overrides: match found {
+                crate::doctor::BinaryCheck::Different(other) => Some(other),
+                _ => None,
+            },
+        },
         Err(error) => manual(
             format!("cannot write {}: {error}", file.display()),
             Some(line),
@@ -232,14 +261,17 @@ pub(crate) fn add(machine: &Machine) -> Outcome {
 }
 
 /// The Cargo target folder that holds `exe`: a folder one to three levels above the binary's
-/// folder that holds the `CACHEDIR.TAG` file of Cargo. Cargo puts a binary in `<profile>/`,
-/// `<triple>/<profile>/` or a `deps/` folder below one of them.
+/// folder that holds the `CACHEDIR.TAG` file of Cargo, or that is named `target` and has a
+/// `Cargo.toml` beside it. Cargo puts a binary in `<profile>/`, `<triple>/<profile>/` or a
+/// `deps/` folder below one of them.
 fn cargo_target(exe: &Path) -> Option<PathBuf> {
     exe.ancestors()
         .skip(2)
         .take(3)
         .find(|dir| {
             std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|tag| tag.contains("cargo"))
+                || (dir.file_name().is_some_and(|name| name == "target")
+                    && dir.with_file_name("Cargo.toml").is_file())
         })
         .map(Path::to_path_buf)
 }
@@ -465,6 +497,18 @@ mod tests {
             ..ROW
         },
         Row {
+            name: "a target folder beside Cargo.toml without a tag is a Cargo build",
+            before: &[("src/", ""), ("src/Cargo.toml", "[workspace]\n")],
+            bin: "src/target/debug",
+            result: Err(Kept::Cargo),
+            ..ROW
+        },
+        Row {
+            name: "another adlc-next on PATH is named when setup puts this one first",
+            env: &[("PATH", "{other}:/usr/bin")],
+            ..ROW
+        },
+        Row {
             name: "a binary under a Cargo target folder changes nothing",
             before: &[
                 ("src/", ""),
@@ -549,6 +593,16 @@ mod tests {
         found
     }
 
+    /// Gives write access back to a folder when the row ends, also after a failed assertion.
+    struct Unlock(PathBuf);
+
+    impl Drop for Unlock {
+        fn drop(&mut self) {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+
     fn executable(path: &Path) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -586,6 +640,7 @@ mod tests {
                 std::fs::write(&outside, "# kept\n").unwrap();
                 std::os::unix::fs::symlink(&outside, home.join(name)).unwrap();
             }
+            let _unlock = row.locked.map(|name| Unlock(home.join(name)));
             if let Some(name) = row.locked {
                 std::fs::create_dir_all(home.join(name)).unwrap();
                 std::fs::set_permissions(home.join(name), std::fs::Permissions::from_mode(0o555))
@@ -617,8 +672,20 @@ mod tests {
             let outcome = add(&machine);
             let line = outcome.line();
             match (row.result, &outcome) {
-                (Ok(name), Outcome::Added { file, .. }) => {
+                (
+                    Ok(name),
+                    Outcome::Added {
+                        file, overrides, ..
+                    },
+                ) => {
                     let file = file.clone();
+                    let names_other = row.env.iter().any(|(_, value)| value.contains("{other}"));
+                    assert_eq!(
+                        overrides.as_deref(),
+                        names_other.then(|| other.join("adlc-next")).as_deref(),
+                        "{}",
+                        row.name
+                    );
                     assert_eq!(file, home.join(name), "{}", row.name);
                     assert!(
                         line.contains(&file.display().to_string()),
@@ -687,10 +754,6 @@ mod tests {
                     }
                 }
                 (_, outcome) => panic!("{}: {outcome:?}", row.name),
-            }
-            if let Some(name) = row.locked {
-                std::fs::set_permissions(home.join(name), std::fs::Permissions::from_mode(0o755))
-                    .unwrap();
             }
         }
     }
