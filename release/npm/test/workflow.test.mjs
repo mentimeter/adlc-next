@@ -276,7 +276,7 @@ function steps(name) {
 
 test('one job holds the release environment and every write permission', () => {
   const names = jobNames();
-  assert.deepEqual(names, ['plan', 'node-tests', 'build', 'checksums', 'archives', 'npm-pack', 'npm-install', 'release']);
+  assert.deepEqual(names, ['full-ci', 'plan', 'node-tests', 'build', 'checksums', 'archives', 'npm-pack', 'npm-install', 'release']);
   assert.equal(workflow.match(/^\s*environment:/gm).length, 1);
   assert.match(workflow, /^permissions: \{\}$/m);
   for (const name of names) {
@@ -286,13 +286,27 @@ test('one job holds the release environment and every write permission', () => {
     if (name === 'release') {
       assert.match(text, /^    environment: release$/m);
       assert.equal(permissions, '      contents: write\n      id-token: write\n');
+    } else if (name === 'full-ci') {
+      // The release gate reads the CI runs of the tagged commit, so it needs actions: read. It writes nothing.
+      assert.doesNotMatch(text, /environment:/);
+      assert.equal(permissions, '      actions: read\n      contents: read\n', 'job full-ci must be read-only');
     } else {
       assert.doesNotMatch(text, /environment:/);
       assert.equal(permissions, '      contents: read\n', `job ${name} must be read-only`);
     }
   }
-  // Only the release job passes a token to a step.
-  for (const name of names.filter((name) => name !== 'release')) assert.doesNotMatch(job(name), /github\.token|GH_TOKEN|secrets\./);
+  // Only the release job passes a write token to a step. The release gate passes its read-only token to the
+  // gate script, and nothing else.
+  for (const name of names.filter((name) => !['release', 'full-ci'].includes(name))) {
+    assert.doesNotMatch(job(name), /github\.token|GH_TOKEN|secrets\./);
+  }
+  assert.equal(job('full-ci').match(/github\.token|GH_TOKEN|secrets\./g)?.length, 1);
+  assert.match(job('full-ci'), /^ {10}GITHUB_TOKEN: \$\{\{ github\.token \}\}\n {8}run: node \.github\/scripts\/release-gate\.ts$/m);
+  // Nothing builds or publishes before the gate: plan needs it, and every other job but node-tests needs plan.
+  assert.match(job('plan'), /^    needs: full-ci$/m);
+  for (const name of names.filter((name) => !['full-ci', 'plan', 'node-tests'].includes(name))) {
+    assert.match(job(name), /^    needs: (?:plan|\[plan, .+\])$/m, `job ${name} must need plan`);
+  }
   // npm publishing uses trusted publishing, never a stored token.
   assert.doesNotMatch(workflow, /secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|^\s+registry-url:/m);
 });
