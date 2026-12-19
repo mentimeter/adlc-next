@@ -56,6 +56,7 @@ maintainers use them to talk about a run. They are **spec**, **plan approval**, 
 | **Policy** | The organisation's settings. A policy can set a value and lock it. |
 | **Proxy answer** | An answer that a relayed proxy, such as an advisor session, gives to a planner question in place of the owner. Only a dogfood repository that allows it takes one, and it never counts as a person's answer. See [the contract](contract.md#proxy-answers). |
 | **Refusal** | The core's answer when a check fails. It always comes with a next action. |
+| **Related-test plan** | The test commands that `build` runs when `test.selection` is `"related"`. Each command has a reason and lists the tests that it covers. The core makes the plan itself when only tests changed. Otherwise an agent writes it for the checked tree. See [the contract](contract.md#related-test-selection). |
 | **Review round** | One pass of the reviewers over the change, then the fixes for what they found. A run can have more than one. |
 | **Reviewer** | An AI role that looks for problems in a diff, with one focus, such as security or tests. |
 | **Rule pack** | Data that adds review rules, for example for accessibility. |

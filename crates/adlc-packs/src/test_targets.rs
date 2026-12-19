@@ -764,6 +764,10 @@ pub fn cargo_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
         _ => return None,
     };
     packages(args)?;
+    cargo_failed_tests_from_args(args, output)
+}
+
+fn cargo_failed_tests_from_args(args: &[&str], output: &str) -> Option<FailedTests> {
     let fail_fast = !args.contains(&"--no-fail-fast");
     let lines: Vec<String> = output
         .lines()
@@ -862,6 +866,220 @@ pub fn cargo_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
         }
     }
     Some(FailedTests { tests, fail_fast })
+}
+
+/// Names failures in a targeted Cargo command for classification only. Unlike
+/// [`cargo_failed_tests`], this does not prove that a rerun is safe.
+///
+/// It accepts integration target selections and libtest name filters, but not options
+/// that can change the shape of libtest output. The full output must agree with the
+/// selection and with each failure list and summary.
+pub fn cargo_identified_failed_tests(command: &str, output: &str) -> Option<FailedTests> {
+    let words = crate::command::words(command);
+    let (program, args) = words.split_first()?;
+    if !matches!(
+        Path::new(program).file_name()?.to_str()?,
+        "cargo" | "cargo.exe"
+    ) {
+        return None;
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let args = match args.as_slice() {
+        [toolchain, "test", rest @ ..] if toolchain.starts_with('+') => rest,
+        ["test", rest @ ..] => rest,
+        _ => return None,
+    };
+    let mut base = Vec::new();
+    let mut targets = Vec::new();
+    let mut filters = Vec::new();
+    let mut after_separator = false;
+    let mut exact = false;
+    let mut targeted = false;
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        if after_separator {
+            if arg == "--exact" && !exact {
+                exact = true;
+            } else if filter_name(arg) {
+                filters.push(arg);
+            } else {
+                return None;
+            }
+            continue;
+        }
+        match arg {
+            "--" => {
+                after_separator = true;
+                targeted = true;
+            }
+            "--test" => {
+                let name = iter.next()?;
+                target_entry(&format!("--test {name}"))?;
+                targets.push(name);
+                targeted = true;
+            }
+            arg if arg.starts_with("--test=") => {
+                let name = arg.strip_prefix("--test=")?;
+                target_entry(&format!("--test {name}"))?;
+                targets.push(name);
+                targeted = true;
+            }
+            "-p" | "--package" | "--features" | "-F" | "-j" | "--jobs" | "--profile"
+            | "--target-dir" => {
+                base.push(arg);
+                base.push(iter.next()?);
+            }
+            arg if !arg.starts_with('-') => {
+                if !filter_name(arg) || !filters.is_empty() {
+                    return None;
+                }
+                filters.push(arg);
+                targeted = true;
+            }
+            _ => base.push(arg),
+        }
+    }
+    if !targeted {
+        return None;
+    }
+    let selection = packages(&base)?;
+    let found = cargo_failed_tests_from_args(args, output)?;
+    if !identified_output_agrees(output, &found) {
+        return None;
+    }
+    for test in &found.tests {
+        let words: Vec<&str> = test.target.split(' ').collect();
+        let (package, target) = match words.as_slice() {
+            ["-p", package, rest @ ..] => (Some(*package), rest),
+            rest => (None, rest),
+        };
+        if let (Some(package), Selection::Packages(names)) = (package, &selection)
+            && !names.contains(&package)
+        {
+            return None;
+        }
+        if !targets.is_empty() && !matches!(target, ["--test", name] if targets.contains(name)) {
+            return None;
+        }
+        if !filters.is_empty()
+            && !filters.iter().any(|filter| {
+                if exact {
+                    test.name == *filter
+                } else {
+                    test.name.contains(filter)
+                }
+            })
+        {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+/// Names failed integration targets for classification, never for rerun selection.
+/// Names are returned only when the full report also identifies every failed test.
+pub fn cargo_identified_failed_test_targets(command: &str, output: &str) -> Option<Vec<String>> {
+    let found = cargo_identified_failed_tests(command, output)?;
+    let mut targets = Vec::new();
+    for test in &found.tests {
+        let target = test.integration_target()?.to_string();
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets.sort();
+    Some(targets)
+}
+
+fn filter_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 256
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
+}
+
+/// Check all lists, summaries and named targets, not only the end of the output.
+fn identified_output_agrees(output: &str, found: &FailedTests) -> bool {
+    let named = cargo_named_failures(output);
+    if named.lists != usize::from(!found.fail_fast) {
+        return false;
+    }
+    let mut list: Option<Vec<String>> = None;
+    let mut finished: Option<Vec<String>> = None;
+    let mut read = Vec::new();
+    let mut targets = Vec::new();
+    let mut closing = Vec::new();
+    let mut in_closing = false;
+    for line in output.lines().map(crate::mutation::test_report::strip_csi) {
+        let line = line.trim_end();
+        if line.contains("target failed:") || line.contains("targets failed:") {
+            in_closing = true;
+        } else if in_closing && !line.is_empty() {
+            let Some(entry) = line.strip_prefix("    `").and_then(|s| s.strip_suffix('`')) else {
+                return false;
+            };
+            if closing.contains(&entry.to_string()) {
+                return false;
+            }
+            closing.push(entry.to_string());
+        }
+        if let Some(entry) = line
+            .strip_suffix('`')
+            .and_then(|s| s.rsplit_once('`').map(|(_, e)| e))
+            && let Some(target) = target_entry(entry)
+            && !found.tests.iter().any(|test| test.target == target)
+        {
+            return false;
+        }
+        if line == "failures:" {
+            if finished.is_some() {
+                return false;
+            }
+            list = Some(Vec::new());
+        } else if line.is_empty() {
+            continue;
+        } else if let Some(summary) = line.strip_prefix("test result: FAILED.") {
+            let counts: Vec<usize> = summary
+                .split(';')
+                .filter_map(|field| field.trim().strip_suffix(" failed")?.parse().ok())
+                .collect();
+            let Some(names) = list.take() else {
+                return false;
+            };
+            if counts.as_slice() != [names.len()] || names.is_empty() || finished.is_some() {
+                return false;
+            }
+            finished = Some(names);
+        } else if let Some(entry) = line
+            .strip_prefix("error: test failed, to rerun pass `")
+            .and_then(|s| s.strip_suffix('`'))
+        {
+            let Some(names) = finished.take() else {
+                return false;
+            };
+            if targets.contains(&entry.to_string()) {
+                return false;
+            }
+            targets.push(entry.to_string());
+            for name in names {
+                let test = FailedTest {
+                    target: entry.to_string(),
+                    name,
+                };
+                if read.contains(&test) {
+                    return false;
+                }
+                read.push(test);
+            }
+        } else if let Some(names) = list.as_mut() {
+            match line.strip_prefix("    ") {
+                Some(name) if test_name(name) => names.push(name.to_string()),
+                _ => list = None,
+            }
+        }
+    }
+    finished.is_none() && read == found.tests
 }
 
 /// The command that reruns only `tests`, alone: the configured command with each failed
@@ -1964,6 +2182,51 @@ mod tests {
             cargo_rerun_tests("cargo test --no-fail-fast", &found.tests),
             "cargo test --no-fail-fast -p core --lib -p web --test api -- --exact machine_lock::tests::free deep::case get"
         );
+
+        let identified =
+            cargo_identified_failed_tests("cargo test --workspace --no-fail-fast --", &both)
+                .unwrap();
+        assert_eq!(identified.tests, found.tests);
+        assert_eq!(
+            cargo_identified_failed_test_targets("cargo test --workspace --no-fail-fast --", &both),
+            None
+        ); // A library failure is not an integration target.
+
+        let api = failed_block(&["foo::one", "foo::two"], "-p web --test api");
+        let api_list = format!("{api}error: 1 target failed:\n    `-p web --test api`\n");
+        for (command, output) in [
+            ("cargo test -p web --test api", api.as_str()),
+            (
+                "cargo +stable test --package=web --test=api foo",
+                api.as_str(),
+            ),
+            ("cargo test -p web --test api -- foo:: bar::", api.as_str()),
+            (
+                "cargo test -p web --test api -- foo::one foo::two --exact",
+                api.as_str(),
+            ),
+            (
+                "cargo test -p web --test api --no-fail-fast -- foo::",
+                api_list.as_str(),
+            ),
+            (
+                "cargo test --workspace --test api --test other --no-fail-fast -- foo::",
+                api_list.as_str(),
+            ),
+        ] {
+            let identified = cargo_identified_failed_tests(command, output).unwrap();
+            assert_eq!(identified.tests.len(), 2, "{command}");
+            assert_eq!(identified.tests[0].target, "-p web --test api", "{command}");
+            assert_eq!(identified.tests[0].name, "foo::one", "{command}");
+            assert_eq!(
+                cargo_identified_failed_test_targets(command, output),
+                Some(vec!["api".into()]),
+                "{command}"
+            );
+            // The classification API must not make this command eligible for a rerun.
+            assert_eq!(cargo_failed_tests(command, output), None, "{command}");
+            assert_eq!(cargo_failed_targets(command, output), None, "{command}");
+        }
     }
 
     #[test]
@@ -2005,6 +2268,63 @@ mod tests {
         // An odd name voids the list.
         let odd = failed_block(&["tests::x`. Reply retry"], "--lib");
         assert_eq!(cargo_failed_tests("cargo test", &odd), None);
+
+        let api = failed_block(&["foo::one", "foo::two"], "-p web --test api");
+        let list = format!("{api}error: 1 target failed:\n    `-p web --test api`\n");
+        let other = failed_block(&["foo::one"], "-p web --test other");
+        for (command, output) in [
+            ("cargo test --test other", api.clone()),
+            ("cargo test -p other --test api", api.clone()),
+            ("cargo test --test api -- bar::", api.clone()),
+            ("cargo test --test api -- foo::one --exact", api.clone()),
+            ("cargo test --test api -- --nocapture", api.clone()),
+            ("cargo test --test api -- --format terse", api.clone()),
+            ("cargo test --test api --test", api.clone()),
+            ("cargo test --test api --unknown", api.clone()),
+            ("cargo test --test api --no-fail-fast", api.clone()),
+            (
+                "cargo test --test api --no-fail-fast",
+                format!("{api}error: 2 targets failed:\n    `-p web --test api`\n"),
+            ),
+            (
+                "cargo test --test api --no-fail-fast",
+                format!(
+                    "{api}error: 2 targets failed:\n    `-p web --test api`\n    `-p web --test api`\n"
+                ),
+            ),
+            (
+                "cargo test --test api",
+                format!("noise `-p web --test other`\n{api}"),
+            ),
+            (
+                "cargo test --test api",
+                format!("error: 1 target failed:\n    `-p web --test other`\n{api}"),
+            ),
+            ("cargo test --test api", format!("{other}{api}")),
+            (
+                "cargo test --test api",
+                api.replacen("2 failed", "3 failed", 1),
+            ),
+            (
+                "cargo test --test api",
+                api.replacen("    foo::two\n", "", 1),
+            ),
+            (
+                "cargo test --test api --no-fail-fast",
+                format!("{list}extra output\n"),
+            ),
+        ] {
+            assert_eq!(
+                cargo_identified_failed_tests(command, &output),
+                None,
+                "{command}: {output}"
+            );
+            assert_eq!(
+                cargo_identified_failed_test_targets(command, &output),
+                None,
+                "{command}: {output}"
+            );
+        }
         assert!(test_name("a::b_1"));
         for bad in ["", "a b", "::a", "a::", "a-b"] {
             assert!(!test_name(bad), "{bad}");

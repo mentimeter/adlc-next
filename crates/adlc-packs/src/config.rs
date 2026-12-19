@@ -327,6 +327,62 @@ pub fn test_results_from(
     Ok(formats)
 }
 
+/// Whether the run opts in to related-test selection. A run reads this setting only from
+/// its base commit, even when a later commit repairs a missing `test.command`.
+pub fn related_selection(top: &Path, at: At<'_>) -> Result<bool, PackError> {
+    let text = match at {
+        At::Run(run_dir) => {
+            let base = crate::changes::base(run_dir)?;
+            crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(|message| {
+                PackError::new(message, "Restore the run base and call done again.")
+            })?
+        }
+        At::Worktree => config_text(top, at).map_err(|error| {
+            PackError::new(
+                format!(".adlc/config.json: Cannot read the file: {error}."),
+                "Make .adlc/config.json readable, then call done.",
+            )
+        })?,
+    };
+    let Some(text) = text else {
+        return Ok(false);
+    };
+    let value: Value = serde_json::from_str(&text).map_err(|error| {
+        PackError::new(
+            format!(".adlc/config.json: Invalid JSON: {error}."),
+            "Fix .adlc/config.json, then call done.",
+        )
+    })?;
+    let object = value.as_object().ok_or_else(|| {
+        PackError::new(
+            ".adlc/config.json: Expected an object.",
+            "Fix .adlc/config.json, then call done.",
+        )
+    })?;
+    let Some(test) = object.get("test") else {
+        return Ok(false);
+    };
+    let test = test.as_object().ok_or_else(|| {
+        PackError::new(
+            ".adlc/config.json: test must be an object.",
+            "Set test to an object, then call done.",
+        )
+    })?;
+    related_selection_of(test)
+}
+
+fn related_selection_of(test: &serde_json::Map<String, Value>) -> Result<bool, PackError> {
+    match test.get("selection") {
+        None => Ok(false),
+        Some(Value::String(value)) if value == "configured" => Ok(false),
+        Some(Value::String(value)) if value == "related" => Ok(true),
+        Some(_) => Err(PackError::new(
+            ".adlc/config.json: test.selection must be \"configured\" or \"related\".",
+            "Set test.selection to \"configured\" or \"related\", then call done.",
+        )),
+    }
+}
+
 pub fn test_command(top: &Path, at: At<'_>) -> Result<Option<String>, PackError> {
     Ok(test_config(top, at)?.map(|test| test.command))
 }
@@ -884,19 +940,21 @@ fn parse_test_settings(text: &str) -> Result<Option<TestSettings>, PackError> {
             "budgetSeconds",
             "broadTests",
             "ciChecks",
+            "selection",
         ]
         .contains(&key.as_str())
         {
             return Err(PackError::new(
                 format!(".adlc/config.json: Unknown test.{key}."),
                 format!(
-                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests and ciChecks, then call done."
+                    "Remove test.{key}; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests, ciChecks and selection, then call done."
                 ),
             ));
         }
     }
     step_budget_of(test.get("budgetSeconds"))?;
     ci_checks_of(test)?;
+    related_selection_of(test)?;
     let command = match test.get("command") {
         None | Some(Value::Null) if !test.contains_key("scopes") => return Ok(None),
         None | Some(Value::Null) => {

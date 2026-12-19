@@ -548,10 +548,30 @@ fn base_proof(ctx: &CheckCtx) -> Outcome {
     })
 }
 fn build(ctx: &CheckCtx) -> Outcome {
+    build_with_selection(ctx, None)
+}
+
+/// Run build with the selection that the core checked for this tree.
+pub(crate) fn build_selected(ctx: &CheckCtx, plan: &adlc_packs::related_plan::Plan) -> Outcome {
+    build_with_selection(ctx, Some(plan))
+}
+
+fn build_with_selection(ctx: &CheckCtx, plan: Option<&adlc_packs::related_plan::Plan>) -> Outcome {
     if let Some(refused) = no_proof_guard(ctx) {
         return refused;
     }
-    check_build_mode(ctx, "build", steps::build, steps::build_full)
+    check_build_mode(
+        ctx,
+        "build",
+        |pack| match plan {
+            Some(plan) => steps::build_selected(pack, plan),
+            None => steps::build(pack),
+        },
+        |pack| match plan {
+            Some(plan) => steps::build_full_selected(pack, plan),
+            None => steps::build_full(pack),
+        },
+    )
 }
 
 /// A `test-first` that passed without a failing test claimed that the run changes no production
@@ -586,6 +606,21 @@ fn no_proof_guard(ctx: &CheckCtx) -> Option<Outcome> {
     }
 }
 fn static_checks(ctx: &CheckCtx) -> Outcome {
+    static_checks_with_selection(ctx, None)
+}
+
+/// Run static checks with the selection that the core checked for this tree.
+pub(crate) fn static_checks_selected(
+    ctx: &CheckCtx,
+    plan: &adlc_packs::related_plan::Plan,
+) -> Outcome {
+    static_checks_with_selection(ctx, Some(plan))
+}
+
+fn static_checks_with_selection(
+    ctx: &CheckCtx,
+    plan: Option<&adlc_packs::related_plan::Plan>,
+) -> Outcome {
     if let Some(refused) = no_proof_guard(ctx) {
         return refused;
     }
@@ -633,7 +668,11 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
                     };
                 }
             };
-            return match steps::static_checks(&pack) {
+            let verdict = match plan {
+                Some(plan) => steps::static_checks_selected(&pack, plan),
+                None => steps::static_checks(&pack),
+            };
+            return match verdict {
                 Verdict::Pass => Outcome::Pass,
                 Verdict::NotReady { message, next } => Outcome::NotReady { message, next },
                 Verdict::Setup { message, next } => Outcome::Setup { message, next },
@@ -649,8 +688,14 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
     let outcome = check_build_mode(
         ctx,
         "static-checks",
-        steps::static_checks,
-        steps::static_checks_after_review,
+        |pack| match plan {
+            Some(plan) => steps::static_checks_selected(pack, plan),
+            None => steps::static_checks(pack),
+        },
+        |pack| match plan {
+            Some(plan) => steps::static_checks_after_review_selected(pack, plan),
+            None => steps::static_checks_after_review(pack),
+        },
     );
     // The opt-in visual-check pack records its statement after the checks pass (§11.2).
     // A failed capture asks the owner.
@@ -671,8 +716,8 @@ fn static_checks(ctx: &CheckCtx) -> Outcome {
 fn check_build_mode(
     ctx: &CheckCtx,
     step: &str,
-    scoped: fn(&Ctx) -> Verdict,
-    after_review: fn(&Ctx) -> Verdict,
+    scoped: impl FnOnce(&Ctx) -> Verdict,
+    after_review: impl FnOnce(&Ctx) -> Verdict,
 ) -> Outcome {
     check_outcome(ctx, step, |pack| {
         let scheduled_full = crate::signals::load(ctx.state_dir).and_then(|signals| {
@@ -748,6 +793,23 @@ fn mutation_builder(ctx: &CheckCtx) -> Option<Dispatch> {
 fn check(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Verdict) -> Outcome {
     check_outcome(ctx, step, |pack| pack_outcome(run(pack)))
 }
+/// The pack context that a `build` or `static-checks` check uses, with the run's checked
+/// statements read from the verified chain: the freeze, the frozen base and the built tree.
+/// The related-test selection reads its inputs from this context, so it sees the same
+/// freeze as the check that runs the selection.
+pub(crate) fn checked_pack_context<'a>(ctx: &CheckCtx<'a>) -> Result<Ctx<'a>, Outcome> {
+    let mut pack = pack_context(ctx);
+    pack.tests_required =
+        crate::signals::tests_required(ctx.top, ctx.run, ctx.state_dir).map_err(|refusal| {
+            Outcome::NotReady {
+                message: refusal.message,
+                next: refusal.next,
+            }
+        })?;
+    statement_state(ctx, &mut pack)?;
+    Ok(pack)
+}
+
 fn check_outcome(ctx: &CheckCtx, step: &str, run: impl FnOnce(&Ctx) -> Outcome) -> Outcome {
     if !ctx.on_done {
         return Outcome::NotReady {

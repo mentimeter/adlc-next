@@ -511,6 +511,13 @@ pub struct RunState {
     /// `followUps`. The core refreshes them before it writes the record (contract 7.2).
     #[serde(default, rename = "followUps", skip_serializing_if = "Vec::is_empty")]
     pub follow_ups: Vec<Value>,
+    /// Related-test results from passing checks, indexed by step position for retry deduplication.
+    #[serde(
+        default,
+        rename = "relatedTests",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub related_tests: BTreeMap<usize, Value>,
     /// The run's measurements up to its finish, as the run record keeps them in `stats`.
     /// The core takes them once, when the run first finishes (contract 7.2, "Run stats").
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1909,6 +1916,7 @@ mod tests {
             run_record: None,
             run_files: Default::default(),
             follow_ups: Vec::new(),
+            related_tests: BTreeMap::new(),
             stats: None,
             team_review_skip: None,
             rebases: Vec::new(),

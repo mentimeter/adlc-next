@@ -205,6 +205,24 @@ impl Report {
             }
         }
         report.caveats = super::guide::check_caveats(top, dir, run);
+        if let Ok(state) = crate::state::load_from_dir(dir, run) {
+            let commands = state
+                .related_tests
+                .values()
+                .flat_map(|check| check["commands"].as_array().into_iter().flatten());
+            let (unverified, zero) =
+                commands.fold((0usize, 0usize), |(unverified, zero), command| {
+                    (
+                        unverified + usize::from(command["verified"] == false),
+                        zero + usize::from(command["count"] == "zero"),
+                    )
+                });
+            if unverified > 0 || zero > 0 {
+                report.caveats.push(format!(
+                    "Related tests: {unverified} commands unverified, {zero} ran zero tests."
+                ));
+            }
+        }
         report.findings = crate::review_findings::groups(dir);
         report.mutants = crate::mutation_explanations::list(dir);
         report
@@ -671,6 +689,39 @@ mod tests {
         // Nothing loads from outside the page.
         for attribute in ["src=", "<link", "@import", "url("] {
             assert!(!html.contains(attribute), "{attribute}");
+        }
+
+        // The report reads related checks from run state, not from the page's caller.
+        let repo = crate::testutil::temp_repo("related-tests-report");
+        let run = "T-0000000000000000000000000A";
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (commands, expected) in [
+            (
+                serde_json::json!([
+                    {"verified":false,"count":"unknown"},
+                    {"verified":true,"count":"zero"}
+                ]),
+                Some("Related tests: 1 commands unverified, 1 ran zero tests."),
+            ),
+            (
+                serde_json::json!([{"verified":false,"count":2}]),
+                Some("Related tests: 1 commands unverified, 0 ran zero tests."),
+            ),
+            (serde_json::json!([{"verified":true,"count":3}]), None),
+            (serde_json::json!([]), None),
+        ] {
+            let state = serde_json::json!({
+                "run":run, "request":"Synthetic request", "session":"s-1", "open":0,
+                "status":"open", "flail":{}, "waiting_for":"agent", "questions":[], "answers":[],
+                "relatedTests":{"2":{"commands":commands}}
+            });
+            std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+            let page = Report::read(&repo, &dir, run, "HEAD").render();
+            match expected {
+                Some(line) => assert!(page.contains(line), "{page}"),
+                None => assert!(!page.contains("Related tests:"), "{page}"),
+            }
         }
     }
 }

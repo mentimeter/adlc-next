@@ -799,6 +799,10 @@ pub const SPECS: &[Spec] = &[
             opt("runRecord", Ty::Obj),
             // The review findings that the run does not fix, as run state keeps them for the record.
             opt("followUps", Ty::List),
+            // Related-test checks keyed by step position in run state.
+            opt("relatedTests", Ty::Obj),
+            // Related-test checks in record order.
+            opt("expectRelatedTests", Ty::List),
             // The run's `stats` section, as run state keeps it for the record. The record holds
             // it as it is, and the vector's `sha256` pins the bytes with it.
             opt("stats", Ty::Obj),

@@ -75,6 +75,39 @@ fn check_accepts_literal_quoted_characters() {
     }})
     .to_string();
     check_test_settings(&text).unwrap();
+    let root = adlc_conformance::fixture::Scratch::temp("selection-config");
+    std::fs::create_dir_all(root.join(".adlc")).unwrap();
+    for (label, setting, expected) in [
+        ("default", None, Some(false)),
+        ("configured", Some(json!("configured")), Some(false)),
+        ("related", Some(json!("related")), Some(true)),
+        ("unknown", Some(json!("other")), None),
+        ("null", Some(Value::Null), None),
+        ("boolean", Some(json!(true)), None),
+    ] {
+        let mut test = json!({"command":"cargo test"});
+        if let Some(setting) = setting {
+            test["selection"] = setting;
+        }
+        let text = json!({"test":test}).to_string();
+        std::fs::write(root.join(".adlc/config.json"), &text).unwrap();
+        let result = adlc_packs::config::related_selection(&root, adlc_packs::config::At::Worktree);
+        match expected {
+            Some(expected) => {
+                assert_eq!(result.unwrap(), expected, "{label}");
+                check_test_settings(&text).unwrap();
+            }
+            None => {
+                let error = result.unwrap_err();
+                assert!(error.message.contains("test.selection"), "{label}: {error}");
+                assert!(
+                    error.next.contains("configured") && error.next.contains("related"),
+                    "{label}: {error}"
+                );
+                assert!(check_test_settings(&text).is_err(), "{label}");
+            }
+        }
+    }
 }
 
 #[test]

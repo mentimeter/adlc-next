@@ -444,6 +444,779 @@ fn build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests() {
         let args = std::fs::read_to_string(s.top.join(".git/cargo-args")).unwrap();
         assert_eq!(args.trim_end(), expected, "{name}");
     }
+    selected_build_cases();
+    selected_result_certainty_cases();
+    selected_runner_wrapper_cases();
+    related_opt_in_cases();
+}
+
+#[cfg(unix)]
+fn selected_result_certainty_cases() {
+    use adlc_packs::related_plan::{Plan, PlannedCommand, PlannedTest};
+    let s = Scenario::new("selected-result-certainty", true, "./check");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {"command":"./check", "results":{"rust":"junit"}},
+            "staticChecks": {"rust/format":"true", "rust/clippy":"true"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    evidence_repo::write_executable(
+        &s.top.join("check"),
+        "#!/bin/sh\ncase $(cat .git/result-mode) in\n  fail) exit 1 ;;\n  missing) exit 0 ;;\n  absent) printf '%s\\n' '<testsuite file=\"tests/other.rs\"><testcase name=\"other\"/></testsuite>' > \"$ADLC_NEXT_TEST_RESULTS\" ;;\n  skipped) printf '%s\\n' '<testsuite file=\"tests/new.rs\"><testcase name=\"missing\"><skipped/></testcase></testsuite>' > \"$ADLC_NEXT_TEST_RESULTS\" ;;\n  pass) printf '%s\\n' '<testsuite file=\"tests/new.rs\"><testcase name=\"missing\"/></testsuite>' > \"$ADLC_NEXT_TEST_RESULTS\" ;;\nesac\nexit 0\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/result-mode"), "fail").unwrap();
+    s.red();
+    support::commit(&s.top);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(support::git(&s.top, &["rev-parse", "HEAD"]));
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let plan = Plan {
+        tree: tree.clone(),
+        commands: vec![PlannedCommand {
+            command: "./check --selected".into(),
+            reason: "A related custom command".into(),
+            tests: vec![PlannedTest {
+                path: "tests/new.rs".into(),
+                name: None,
+            }],
+        }],
+        uncertainty: None,
+    };
+    for (mode, failure) in [
+        ("missing", None),
+        (
+            "absent",
+            Some("no test case in the results names this file"),
+        ),
+        ("skipped", Some("was skipped or filtered out")),
+        ("pass", None),
+    ] {
+        std::fs::write(s.top.join(".git/result-mode"), mode).unwrap();
+        match failure {
+            Some(message) => {
+                refusal(steps::build_selected(&ctx, &plan), message);
+            }
+            None => {
+                assert_eq!(steps::build_selected(&ctx, &plan), Verdict::Pass, "{mode}");
+                let unproven = steps::statement_unproven(&s.state, "build", &tree).unwrap();
+                assert_eq!(unproven.is_some(), mode == "missing", "{mode}");
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn selected_runner_wrapper_cases() {
+    use adlc_packs::related_plan::{Plan, PlannedCommand};
+    let s = Scenario::new("selected-wrapper-counts", false, "./check");
+    s.script("exit 91");
+    let vitest = "#!/bin/sh\nprintf '%s\\n' ' RUN  v3.2.4 /app' ' Test Files  1 passed (1)' ' Tests  2 passed (2)' ' Duration  20ms'\n";
+    for program in ["npx", "pnpm", "npm", "bunx", "yarn"] {
+        evidence_repo::write_executable(&s.top.join(program), vitest, 0o755);
+    }
+    evidence_repo::write_executable(
+        &s.top.join("bundle"),
+        "#!/bin/sh\nprintf '%s\\n' 'Finished in 0.1 seconds' '3 examples, 0 failures, 1 pending'\n",
+        0o755,
+    );
+    for program in ["rails", "ruby"] {
+        evidence_repo::write_executable(
+            &s.top.join(program),
+            "#!/bin/sh\nprintf '%s\\n' 'Finished in 0.1s, 10 runs/s' '2 runs, 1 assertions, 0 failures, 0 errors, 1 skips'\n",
+            0o755,
+        );
+    }
+    evidence_repo::write_executable(
+        &s.top.join("node"),
+        "#!/bin/sh\nprintf '%s\\n' '# tests 3' '# pass 2' '# fail 0' '# cancelled 0' '# skipped 1' '# todo 0' '# duration_ms 10.2'\n",
+        0o755,
+    );
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\ncase \"$*\" in *nextest*) printf '%s\\n' 'Summary [0s] 1 test run: 1 passed, 0 skipped';; *) printf '%s\\n' 'running 1 test' 'test example ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s';; esac\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let cases = [
+        ("./npx --no-install vitest run tests/focus.test.ts", 2),
+        ("./npx vitest run tests/focus.test.ts", 2),
+        ("./pnpm exec vitest run tests/focus.test.ts", 2),
+        ("./npm exec --no -- vitest run tests/focus.test.ts", 2),
+        ("./bunx --no-install vitest run tests/focus.test.ts", 2),
+        ("./yarn exec vitest run tests/focus.test.ts", 2),
+        ("./bundle exec rspec spec/focus_spec.rb", 2),
+        ("./rails test test/focus_test.rb", 1),
+        ("./ruby -Itest test/focus_test.rb", 1),
+        ("./node --test tests/focus.test.js", 2),
+        ("./cargo +stable test --test focus", 1),
+        ("./cargo +stable nextest run -E 'test(example)'", 1),
+    ];
+    let plan = Plan {
+        tree: tree.clone(),
+        commands: cases
+            .iter()
+            .map(|(command, _)| PlannedCommand {
+                command: (*command).into(),
+                reason: "Synthetic related runner".into(),
+                tests: vec![],
+            })
+            .collect(),
+        uncertainty: None,
+    };
+    assert_eq!(steps::build_selected(&s.ctx(), &plan), Verdict::Pass);
+    let record = steps::statement_related_tests(&s.state, "build", &tree)
+        .unwrap()
+        .unwrap();
+    for (index, (command, expected)) in cases.iter().enumerate() {
+        assert_eq!(record["commands"][index]["count"], *expected, "{command}");
+        assert_eq!(record["commands"][index]["verified"], false, "{command}");
+    }
+}
+
+#[cfg(unix)]
+fn related_opt_in_cases() {
+    let s = Scenario::new("related-opt-in", true, "./cargo test");
+    let settings = json!({
+        "test": {"command": "./cargo test", "selection": "related"},
+        "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+    })
+    .to_string();
+    std::fs::write(s.top.join(".adlc/config.json"), &settings).unwrap();
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/related-runs\nif [ -f .git/related-fail ]; then exit 1; fi\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\n",
+        0o755,
+    );
+    evidence_repo::write_executable(
+        &s.top.join("check-appendix"),
+        "#!/bin/sh\ntouch .git/appendix-ran\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/related-fail"), "1").unwrap();
+    s.red();
+    support::commit(&s.top);
+    let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(frozen_at);
+    std::fs::remove_file(s.top.join(".git/related-fail")).unwrap();
+    let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+    assert_eq!(steps::build(&ctx), Verdict::Pass);
+    assert_eq!(
+        std::fs::read_to_string(s.top.join(".git/related-runs"))
+            .unwrap()
+            .trim(),
+        "test --test new"
+    );
+    let record = steps::statement_related_tests(&s.state, "build", &tree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record["source"], "deterministic");
+    assert_eq!(record["commands"][0]["reason"], "changed tests only");
+    assert_eq!(record["commands"][0]["count"], 1);
+
+    let configured =
+        json!({"test":{"command":"./cargo test","selection":"configured"}}).to_string();
+    std::fs::write(s.top.join(".adlc/config.json"), &configured).unwrap();
+    assert!(
+        adlc_packs::config::related_selection(&s.top, adlc_packs::config::At::Run(&s.state))
+            .unwrap()
+    );
+    std::fs::write(s.top.join(".adlc/config.json"), &settings).unwrap();
+    let other = Scenario::new("configured-base", true, "./cargo test");
+    std::fs::write(other.top.join(".adlc/config.json"), &settings).unwrap();
+    assert!(
+        !adlc_packs::config::related_selection(
+            &other.top,
+            adlc_packs::config::At::Run(&other.state)
+        )
+        .unwrap()
+    );
+
+    std::fs::write(
+        s.top.join("src/implementation.rs"),
+        "// Synthetic change.\n",
+    )
+    .unwrap();
+    s.spec("./check-appendix", &support::file_check("Cargo.lock"));
+    let _ = std::fs::remove_file(s.top.join(".git/related-runs"));
+    let _ = std::fs::remove_file(s.top.join(".git/appendix-ran"));
+    for verdict in [steps::build(&ctx), steps::static_checks(&ctx)] {
+        let Verdict::Refused { code, .. } = verdict else {
+            panic!("expected a related-test handoff, got {verdict:?}");
+        };
+        assert_eq!(code, "related-tests-needed");
+        assert!(!s.top.join(".git/related-runs").exists());
+        assert!(!s.top.join(".git/appendix-ran").exists());
+    }
+    std::fs::remove_file(s.top.join("src/implementation.rs")).unwrap();
+    s.spec(
+        &support::file_check("Cargo.toml"),
+        &support::file_check("Cargo.lock"),
+    );
+    let mut unchanged = s.ctx();
+    unchanged.frozen_at = ctx.frozen_at.clone();
+    unchanged.built_tree = Some(tree);
+    assert_eq!(steps::static_checks(&unchanged), Verdict::Pass);
+    assert!(!s.top.join(".git/related-runs").exists());
+}
+
+#[cfg(unix)]
+fn selected_build_cases() {
+    use adlc_packs::related_plan::{Plan, PlannedCommand, PlannedTest};
+
+    let s = Scenario::new("selected-build", true, "./cargo test");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({"test": {"command": "./cargo test"}, "staticChecks": {"rust/format": "true", "rust/clippy": "true"}}).to_string(),
+    ).unwrap();
+    let package = json!({"scripts": {"selected": "node baseline.js"}}).to_string();
+    std::fs::write(s.top.join("package.json"), &package).unwrap();
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> .git/selected-runs\ncase $(cat .git/selected-mode) in\n  fail) rm .git/selected-mode; printf '%s\\n' 'failures:' '    missing' '' 'test result: FAILED. 0 passed; 1 failed' 'error: test failed, to rerun pass `-p shipping --test new`'; exit 101 ;;\n  zero) printf '%s\\n' 'running 0 tests' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'; exit 0 ;;\n  unknown) echo 'runner output is not recognized'; exit 0 ;;\n  slow) exec sleep 30 ;;\n  edit) echo change > src/side-effect.rs ;;\nesac\ncase \"$*\" in *'--test passing'*) printf '%s\\n' 'running 0 tests' 'test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s'; exit 0 ;; esac\nprintf '%s\\n' 'running 1 test' 'test missing ... ok' 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s'\nexit 0\n",
+        0o755,
+    );
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    std::fs::write(s.top.join(".git/selected-mode"), "fail").unwrap();
+    s.red();
+    support::commit(&s.top);
+    let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(frozen_at);
+    let command = PlannedCommand {
+        command: "./cargo test --test new".into(),
+        reason: "The changed test target".into(),
+        tests: vec![PlannedTest {
+            path: "tests/new.rs".into(),
+            name: None,
+        }],
+    };
+    let plan = Plan {
+        tree: tree.clone(),
+        commands: vec![command],
+        uncertainty: None,
+    };
+    let mode = |value: &str| std::fs::write(s.top.join(".git/selected-mode"), value).unwrap();
+    let clear_runs = || {
+        let _ = std::fs::remove_file(s.top.join(".git/selected-runs"));
+    };
+    let runs = || std::fs::read_to_string(s.top.join(".git/selected-runs")).unwrap_or_default();
+
+    for (label, invoke) in [
+        ("build", steps::build_selected as fn(&Ctx, &Plan) -> Verdict),
+        (
+            "post-review build",
+            steps::build_full_selected as fn(&Ctx, &Plan) -> Verdict,
+        ),
+        (
+            "static rebuild",
+            steps::static_checks_selected as fn(&Ctx, &Plan) -> Verdict,
+        ),
+    ] {
+        clear_runs();
+        mode("pass");
+        assert_eq!(invoke(&ctx, &plan), Verdict::Pass, "{label}");
+        assert_eq!(
+            runs().lines().collect::<Vec<_>>(),
+            ["test --test new"],
+            "{label}"
+        );
+        assert_eq!(
+            steps::statement_test_scope(&s.top, &s.state).unwrap(),
+            Some(json!({"command":"./cargo test --test new", "paths":["tests/new.rs"]})),
+            "{label}"
+        );
+        let step = if label == "static rebuild" {
+            "static-checks"
+        } else {
+            "build"
+        };
+        let record = steps::statement_related_tests(&s.state, step, &tree)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record["source"], "agent", "{label}");
+        assert_eq!(record["commands"][0]["count"], 1, "{label}");
+    }
+    let mut after_review = s.ctx();
+    after_review.frozen_at = ctx.frozen_at.clone();
+    after_review.built_tree = Some(tree.clone());
+    clear_runs();
+    assert_eq!(
+        steps::static_checks_after_review_selected(&after_review, &plan),
+        Verdict::Pass
+    );
+    assert!(
+        runs().is_empty(),
+        "post-review static checks must not add a build"
+    );
+    assert_eq!(steps::statement_test_scope(&s.top, &s.state).unwrap(), None);
+
+    for (label, altered, expected) in [
+        (
+            "stale tree",
+            Plan {
+                tree: "0".repeat(tree.len()),
+                ..plan.clone()
+            },
+            "different tree",
+        ),
+        (
+            "shell command",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "sh -c 'exit 0'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "must name an unchanged repository script",
+        ),
+        (
+            "assignment before launcher",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "A=1 env sh -c 'exit 0'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "indirect shell or inline command launcher",
+        ),
+        (
+            "assignment before shell",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "A=1 sh -c 'exit 0'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "must name an unchanged repository script",
+        ),
+        (
+            "assignment before inline node",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "A=1 node -e 'process.exit(0)'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "cannot run inline interpreter code",
+        ),
+        (
+            "inline node",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "node -e 'process.exit(0)'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "cannot run inline interpreter code",
+        ),
+        (
+            "inline ruby",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "ruby -e 'exit 0'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "cannot run inline interpreter code",
+        ),
+        (
+            "inline python",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "python -c 'pass'".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "cannot run inline interpreter code",
+        ),
+        (
+            "broad command",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "./cargo test".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "broad test command",
+        ),
+        (
+            "broad wrapped runner",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "npx --no-install vitest run".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "broad test command",
+        ),
+        (
+            "broad wrapped ruby runner",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "bundle exec rspec".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "broad test command",
+        ),
+        (
+            "assignment before broad cargo",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "A=1 ./cargo test --workspace".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "broad test command",
+        ),
+        (
+            "assignment before broad wrapper",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "A=1 npx --no-install vitest run".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "broad test command",
+        ),
+        (
+            "other broad cargo form",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "./cargo test --workspace".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "broad test command",
+        ),
+        (
+            "edited package script",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "npm run selected -- tests/new.rs".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "change edits that script",
+        ),
+        (
+            "missing shell script",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "sh ./missing-script.sh".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "Cannot inspect selected script",
+        ),
+        (
+            "invalid command syntax",
+            Plan {
+                commands: vec![PlannedCommand {
+                    command: "./cargo test | cat".into(),
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "shell character",
+        ),
+        (
+            "missing listed file",
+            Plan {
+                commands: vec![PlannedCommand {
+                    tests: vec![
+                        PlannedTest {
+                            path: "tests/new.rs".into(),
+                            name: None,
+                        },
+                        PlannedTest {
+                            path: "tests/absent.rs".into(),
+                            name: None,
+                        },
+                    ],
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "does not exist or is not a regular file",
+        ),
+        (
+            "missing frozen path",
+            Plan {
+                commands: vec![PlannedCommand {
+                    tests: vec![PlannedTest {
+                        path: "tests/passing.rs".into(),
+                        name: None,
+                    }],
+                    ..plan.commands[0].clone()
+                }],
+                ..plan.clone()
+            },
+            "required path",
+        ),
+    ] {
+        clear_runs();
+        if label == "edited package script" {
+            std::fs::write(
+                s.top.join("package.json"),
+                json!({"scripts": {"selected": "node changed.js"}}).to_string(),
+            )
+            .unwrap();
+        }
+        let verdict = steps::build_selected(&ctx, &altered);
+        let Verdict::Refused {
+            code,
+            message,
+            next,
+        } = verdict
+        else {
+            panic!("{label}: expected a no-try refusal, got {verdict:?}");
+        };
+        assert_eq!(code, "related-tests-invalid", "{label}: {message}");
+        assert!(message.contains(expected), "{label}: {message}");
+        assert!(!next.is_empty(), "{label}");
+        assert!(runs().is_empty(), "{label} ran a test command");
+        if label == "edited package script" {
+            std::fs::write(s.top.join("package.json"), &package).unwrap();
+        }
+    }
+    std::fs::write(s.top.join("package.json"), "{").unwrap();
+    let unreadable_script = Plan {
+        commands: vec![PlannedCommand {
+            command: "npm run selected -- tests/new.rs".into(),
+            ..plan.commands[0].clone()
+        }],
+        ..plan.clone()
+    };
+    refusal(
+        steps::build_selected(&ctx, &unreadable_script),
+        "no regular file or is not JSON",
+    );
+    std::fs::write(s.top.join("package.json"), &package).unwrap();
+    let missing_program = Plan {
+        commands: vec![PlannedCommand {
+            command: "./missing-selected-program --related".into(),
+            ..plan.commands[0].clone()
+        }],
+        ..plan.clone()
+    };
+    let verdict = steps::build_selected(&ctx, &missing_program);
+    assert!(matches!(verdict, Verdict::Setup { .. }), "{verdict:?}");
+    clear_runs();
+    let empty = Plan {
+        commands: vec![],
+        ..plan.clone()
+    };
+    let Verdict::Refused { code, message, .. } = steps::build_selected(&ctx, &empty) else {
+        panic!("an empty plan must use a no-try refusal");
+    };
+    assert_eq!(code, "related-tests-invalid");
+    assert!(message.contains("no commands"), "{message}");
+    assert!(runs().is_empty());
+    clear_runs();
+    mode("fail");
+    refusal(
+        steps::build_selected(&ctx, &plan),
+        "failed with exit code 101",
+    );
+    assert_eq!(runs().lines().collect::<Vec<_>>(), ["test --test new"]);
+    assert!(!s.state.join("output/build/test-rerun.log").exists());
+    assert!(!s.state.join(steps::FLAKY_FILE).exists());
+
+    clear_runs();
+    mode("zero");
+    refusal(
+        steps::build_selected(&ctx, &plan),
+        "reported zero tests for frozen test",
+    );
+    assert_eq!(runs().lines().collect::<Vec<_>>(), ["test --test new"]);
+    let zero = steps::statement_related_tests(&s.state, "build", &tree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(zero["commands"][0]["count"], "zero");
+    assert!(zero["commands"][0]["warning"].is_string());
+
+    clear_runs();
+    mode("unknown");
+    assert_eq!(steps::build_selected(&ctx, &plan), Verdict::Pass);
+    let unknown = steps::statement_related_tests(&s.state, "build", &tree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(unknown["commands"][0]["count"], "unknown");
+    assert_eq!(unknown["commands"][0]["verified"], false);
+    assert!(
+        steps::statement_unproven(&s.state, "build", &tree)
+            .unwrap()
+            .is_some()
+    );
+
+    let mut named = plan.clone();
+    named.commands[0].tests[0].name = Some("missing".into());
+    mode("pass");
+    assert_eq!(steps::build_selected(&ctx, &named), Verdict::Pass);
+
+    let mut with_warning = plan.clone();
+    with_warning.commands.push(PlannedCommand {
+        command: "./cargo test --test passing".into(),
+        reason: "A related existing target".into(),
+        tests: vec![PlannedTest {
+            path: "tests/passing.rs".into(),
+            name: None,
+        }],
+    });
+    assert_eq!(steps::build_selected(&ctx, &with_warning), Verdict::Pass);
+    let warning = steps::statement_related_tests(&s.state, "build", &tree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(warning["commands"][1]["count"], "zero");
+    assert!(warning["commands"][1]["warning"].is_string());
+
+    clear_runs();
+    mode("pass");
+    s.spec(
+        &support::file_check("missing-check"),
+        &support::file_check("Cargo.lock"),
+    );
+    refusal(steps::build_selected(&ctx, &plan), "Check 1");
+    assert!(
+        runs().is_empty(),
+        "a failed Appendix check must stop selected tests"
+    );
+    s.spec(
+        &support::file_check("Cargo.toml"),
+        &support::file_check("Cargo.lock"),
+    );
+
+    mode("edit");
+    refusal(steps::build_selected(&ctx, &plan), "changed the code");
+    std::fs::remove_file(s.top.join("src/side-effect.rs")).unwrap();
+    mode("slow");
+    let mut timeout = s.budget(Duration::from_secs(3));
+    timeout.frozen_at = ctx.frozen_at.clone();
+    refusal(steps::build_selected(&timeout, &plan), "timeout");
+
+    // An agent-proposed custom command runs, but its exit does not prove that the frozen
+    // tests ran. Another command may have no named test identities.
+    let custom = Scenario::new("selected-custom", true, "./check");
+    custom.script("exit 1");
+    std::fs::write(
+        custom.top.join("selected.sh"),
+        "touch .git/selected-shell-ran\n",
+    )
+    .unwrap();
+    evidence_repo::write_executable(
+        &custom.top.join("change-selected"),
+        "#!/bin/sh\nprintf '%s\\n' 'exit 0' > selected.sh\n",
+        0o755,
+    );
+    support::commit(&custom.top);
+    changes::record_base(&custom.top, &custom.state).unwrap();
+    custom.red();
+    support::commit(&custom.top);
+    let frozen_at = support::git(&custom.top, &["rev-parse", "HEAD"]);
+    let custom_tree = support::git(&custom.top, &["rev-parse", "HEAD^{tree}"]);
+    custom.script("exit 0");
+    let mut custom_ctx = custom.ctx();
+    custom_ctx.frozen_at = Some(frozen_at);
+    let custom_plan = Plan {
+        tree: custom_tree.clone(),
+        commands: vec![
+            PlannedCommand {
+                command: "./check --focused".into(),
+                reason: "A custom related test".into(),
+                tests: vec![PlannedTest {
+                    path: "tests/new.rs".into(),
+                    name: Some("missing".into()),
+                }],
+            },
+            PlannedCommand {
+                command: "./check --other".into(),
+                reason: "A custom test with unknown identities".into(),
+                tests: vec![],
+            },
+            PlannedCommand {
+                command: "sh ./selected.sh".into(),
+                reason: "An unchanged repository test script".into(),
+                tests: vec![],
+            },
+            PlannedCommand {
+                command: "A=1 sh ./selected.sh".into(),
+                reason: "The same script with an environment setting".into(),
+                tests: vec![],
+            },
+        ],
+        uncertainty: Some("The custom command has no recognized test output".into()),
+    };
+    assert_eq!(
+        steps::build_selected(&custom_ctx, &custom_plan),
+        Verdict::Pass
+    );
+    let evidence = steps::statement_unproven(&custom.state, "build", &custom_tree)
+        .unwrap()
+        .unwrap();
+    let evidence: Value = serde_json::from_slice(&evidence).unwrap();
+    assert_eq!(evidence["files"], json!(["tests/new.rs"]));
+    assert_eq!(evidence["commands"], json!(["./check --focused"]));
+    let record = steps::statement_related_tests(&custom.state, "build", &custom_tree)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record["commands"][0]["verified"], false);
+    assert_eq!(record["commands"][0]["reason"], "A custom related test");
+    assert_eq!(record["commands"][1]["tests"], json!([]));
+    assert_eq!(record["commands"][1]["verified"], false);
+    assert_eq!(record["commands"][2]["verified"], false);
+    assert_eq!(record["commands"][3]["verified"], false);
+    assert!(custom.top.join(".git/selected-shell-ran").exists());
+    std::fs::write(custom.top.join("selected.sh"), "exit 0\n").unwrap();
+    let Verdict::Refused { code, message, .. } = steps::build_selected(&custom_ctx, &custom_plan)
+    else {
+        panic!("a changed selected script must refuse without spending a try");
+    };
+    assert_eq!(code, "related-tests-invalid");
+    assert!(
+        message.contains("missing or changed since the run base"),
+        "{message}"
+    );
+    std::fs::write(
+        custom.top.join("selected.sh"),
+        "touch .git/selected-shell-ran\n",
+    )
+    .unwrap();
+    custom.spec("./change-selected", &support::file_check("Cargo.lock"));
+    let message = refusal(
+        steps::build_selected(&custom_ctx, &custom_plan),
+        "missing or changed since the run base",
+    );
+    assert!(message.contains("changed the code"), "{message}");
 }
 
 #[test]
@@ -2276,6 +3049,409 @@ fn a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files() {
         assert!(record.untouched.is_empty() && record.tests.untouched.is_empty());
         assert!(!record.only_untouched(), "{helper}");
     }
+    standalone_module_failure_cases();
+}
+
+/// Classification needs a package, target and full test name; it never makes a failure pass.
+#[cfg(unix)]
+fn standalone_module_failure_cases() {
+    struct Row<'a> {
+        label: &'a str,
+        target: &'a str,
+        names: &'a [&'a str],
+        failed_count: usize,
+        frozen: bool,
+        shared: bool,
+        expected: &'a str,
+    }
+    let rows = [
+        Row {
+            label: "changed module",
+            target: "-p shipping --test it",
+            names: &["foo::nested::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "changed",
+        },
+        Row {
+            label: "frozen module",
+            target: "-p shipping --test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: true,
+            shared: false,
+            expected: "frozen",
+        },
+        Row {
+            label: "sibling module",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "whole prefix",
+            target: "-p shipping --test it",
+            names: &["foobar::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "other target",
+            target: "-p shipping --test other",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "other package",
+            target: "-p elsewhere --test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "package omitted",
+            target: "--test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "changed",
+        },
+        Row {
+            label: "mixed failures",
+            target: "-p shipping --test it",
+            names: &["foo::broken", "sibling::broken"],
+            failed_count: 2,
+            frozen: false,
+            shared: false,
+            expected: "mixed",
+        },
+        Row {
+            label: "two changed modules",
+            target: "-p shipping --test it",
+            names: &["foo::broken", "sibling::broken"],
+            failed_count: 2,
+            frozen: false,
+            shared: false,
+            expected: "changed",
+        },
+        Row {
+            label: "targeted sibling",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "same name in two packages",
+            target: "-p shipping --test it",
+            names: &["foo::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
+            label: "explicit target",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "untouched",
+        },
+        Row {
+            label: "nested declaration",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
+            label: "module referenced from example",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
+            label: "shared module",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 1,
+            frozen: false,
+            shared: true,
+            expected: "unknown",
+        },
+        Row {
+            label: "missing failure names",
+            target: "-p shipping --test it",
+            names: &[],
+            failed_count: 1,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+        Row {
+            label: "incomplete failure names",
+            target: "-p shipping --test it",
+            names: &["sibling::broken"],
+            failed_count: 2,
+            frozen: false,
+            shared: false,
+            expected: "unknown",
+        },
+    ];
+    for row in rows {
+        let command = match row.label {
+            "same name in two packages" => "./cargo test --no-fail-fast",
+            "targeted sibling" => "./cargo test --test it -- sibling::",
+            _ => "./cargo test",
+        };
+        let s = Scenario::new(
+            &format!("classify-{}", row.label.replace(' ', "-")),
+            true,
+            command,
+        );
+        std::fs::write(
+            s.top.join(".adlc/config.json"),
+            json!({"test": {"command": command}, "staticChecks": {"rust/format": "true", "rust/clippy": "true"}}).to_string(),
+        )
+        .unwrap();
+        std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+        let main = if row.label == "nested declaration" {
+            "mod inner {\nmod foo;\n}\nmod sibling;\n"
+        } else {
+            "mod foo;\nmod sibling;\n"
+        };
+        std::fs::write(s.top.join("tests/it/main.rs"), main).unwrap();
+        if row.label == "explicit target" {
+            let path = s.top.join("Cargo.toml");
+            let manifest = std::fs::read_to_string(&path).unwrap();
+            let manifest = manifest.replace("version =", "autotests = false\nversion =");
+            std::fs::write(
+                path,
+                format!("{manifest}\n[[test]]\nname = \"it\"\npath = \"tests/it/main.rs\"\n"),
+            )
+            .unwrap();
+        }
+        if row.label == "module referenced from example" {
+            std::fs::write(
+                s.top.join("examples/unviable.rs"),
+                "#[path = \"../tests/it/foo.rs\"]\nmod alias;\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(s.top.join("tests/it/foo.rs"), "#[test]\nfn broken() {}\n").unwrap();
+        std::fs::write(
+            s.top.join("tests/it/sibling.rs"),
+            if row.shared {
+                "use crate::{foo};\n"
+            } else {
+                "#[test]\nfn broken() {}\n"
+            },
+        )
+        .unwrap();
+        evidence_repo::write_executable(&s.top.join("cargo"), "#!/bin/sh\nexit 1\n", 0o755);
+        support::commit(&s.top);
+        changes::record_base(&s.top, &s.state).unwrap();
+        if row.frozen {
+            std::fs::write(
+                s.top.join("tests/it/foo.rs"),
+                "#[test]\nfn broken() {\n    panic!(\"failure\");\n}\n",
+            )
+            .unwrap();
+            assert_eq!(steps::test_first(&s.ctx()), Verdict::Pass, "{}", row.label);
+        } else {
+            s.red();
+        }
+        support::commit(&s.top);
+        let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
+        if !row.frozen {
+            std::fs::write(
+                s.top.join("tests/it/foo.rs"),
+                "#[test]\nfn broken() {\n    panic!(\"failure\");\n}\n",
+            )
+            .unwrap();
+        }
+        if row.label == "two changed modules" {
+            std::fs::write(
+                s.top.join("tests/it/sibling.rs"),
+                "#[test]\nfn broken() { panic!(\"failure\"); }\n",
+            )
+            .unwrap();
+        }
+        let names = row
+            .names
+            .iter()
+            .map(|name| format!("    {name}\n"))
+            .collect::<String>();
+        let mut output = format!(
+            "failures:\n{names}\ntest result: FAILED. 0 passed; {} failed\n\nerror: test failed, to rerun pass `{}`\n",
+            row.failed_count, row.target
+        );
+        if row.label == "same name in two packages" {
+            output.push_str("failures:\n    foo::broken\n\ntest result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p elsewhere --test it`\nerror: 2 targets failed:\n    `-p shipping --test it`\n    `-p elsewhere --test it`\n");
+        }
+        evidence_repo::write_executable(
+            &s.top.join("cargo"),
+            &format!("#!/bin/sh\ncat <<'OUTPUT'\n{output}OUTPUT\nexit 101\n"),
+            0o755,
+        );
+        let mut ctx = s.ctx();
+        ctx.frozen_at = Some(frozen_at);
+        let Verdict::NotReady { message, next } = steps::build(&ctx) else {
+            panic!("{}: the failure must refuse", row.label);
+        };
+        assert!(
+            !s.state.join("output/build/test-rerun.log").exists(),
+            "{}",
+            row.label
+        );
+        assert!(!s.state.join(steps::FLAKY_FILE).exists(), "{}", row.label);
+        let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+        let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+        assert!(
+            record.frozen.is_empty() && record.changed.is_empty() && record.untouched.is_empty(),
+            "{}: {record:?}",
+            row.label
+        );
+        assert_eq!(
+            !record.tests.frozen.is_empty(),
+            row.expected == "frozen",
+            "{}: {record:?}",
+            row.label
+        );
+        assert_eq!(
+            !record.tests.changed.is_empty(),
+            matches!(row.expected, "changed" | "mixed"),
+            "{}: {record:?}",
+            row.label
+        );
+        assert_eq!(
+            !record.tests.untouched.is_empty(),
+            matches!(row.expected, "untouched" | "mixed"),
+            "{}: {record:?}",
+            row.label
+        );
+        assert_eq!(
+            !record.unclassified.is_empty(),
+            row.expected == "unknown",
+            "{}: {record:?}",
+            row.label
+        );
+        match row.expected {
+            "frozen" => assert_eq!(record.tests.frozen, row.names, "{}", row.label),
+            "changed" => assert_eq!(record.tests.changed, row.names, "{}", row.label),
+            "untouched" => assert_eq!(record.tests.untouched, row.names, "{}", row.label),
+            "mixed" => {
+                assert_eq!(record.tests.changed, ["foo::broken"], "{}", row.label);
+                assert_eq!(record.tests.untouched, ["sibling::broken"], "{}", row.label);
+            }
+            "unknown" => assert_eq!(record.unclassified, ["tests/it/foo.rs"], "{}", row.label),
+            _ => unreachable!(),
+        }
+        if matches!(row.expected, "untouched" | "mixed") {
+            assert!(
+                message.contains("did not write or change"),
+                "{}: {message}",
+                row.label
+            );
+            assert!(
+                next.contains("can still fail because of the change"),
+                "{}: {next}",
+                row.label
+            );
+            assert!(
+                next.contains("do not change or skip that test"),
+                "{}: {next}",
+                row.label
+            );
+        }
+    }
+    module_failure_in_multiple_commands();
+}
+
+#[cfg(unix)]
+fn module_failure_in_multiple_commands() {
+    let s = Scenario::new("module-multiple-commands", true, "./cargo test --workspace");
+    std::fs::write(
+        s.top.join(".adlc/config.json"),
+        json!({
+            "test": {
+                "command": "./cargo test --workspace",
+                "scopes": [
+                    {"paths": ["src/**"], "command": "./cargo test -p one"},
+                    {"paths": ["tests/**"], "command": "./cargo test -p two"}
+                ]
+            },
+            "staticChecks": {"rust/format": "true", "rust/clippy": "true"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(s.top.join("tests/it")).unwrap();
+    std::fs::write(s.top.join("tests/it/main.rs"), "mod foo;\nmod sibling;\n").unwrap();
+    std::fs::write(s.top.join("tests/it/foo.rs"), "#[test]\nfn broken() {}\n").unwrap();
+    std::fs::write(
+        s.top.join("tests/it/sibling.rs"),
+        "#[test]\nfn broken() {}\n",
+    )
+    .unwrap();
+    evidence_repo::write_executable(&s.top.join("cargo"), "#!/bin/sh\nexit 1\n", 0o755);
+    support::commit(&s.top);
+    changes::record_base(&s.top, &s.state).unwrap();
+    s.red();
+    support::commit(&s.top);
+    let frozen_at = support::git(&s.top, &["rev-parse", "HEAD"]);
+    std::fs::write(
+        s.top.join("tests/it/foo.rs"),
+        "#[test]\nfn broken() { panic!(\"failure\"); }\n",
+    )
+    .unwrap();
+    std::fs::write(s.top.join("src/changed.rs"), "// Synthetic change.\n").unwrap();
+    evidence_repo::write_executable(
+        &s.top.join("cargo"),
+        "#!/bin/sh\ncase \"$*\" in\n  *'-p one'*) printf '%s\\n' 'failures:' '    sibling::broken' '' 'test result: FAILED. 0 passed; 1 failed' 'error: test failed, to rerun pass `-p one --test it`' ;;\n  *) printf '%s\\n' 'test result: FAILED. 0 passed; 1 failed' 'error: test failed, to rerun pass `-p two --test it`' ;;\nesac\nexit 101\n",
+        0o755,
+    );
+    let mut ctx = s.ctx();
+    ctx.frozen_at = Some(frozen_at);
+    let Verdict::NotReady { next, .. } = steps::build(&ctx) else {
+        panic!("the commands must refuse");
+    };
+    let tree = support::git(&s.top, &["rev-parse", "HEAD^{tree}"]);
+    let record = adlc_packs::test_failure::last(&s.state, &tree).unwrap();
+    assert_eq!(record.unclassified, ["tests/it/foo.rs"]);
+    assert!(
+        record.tests.frozen.is_empty()
+            && record.tests.changed.is_empty()
+            && record.tests.untouched.is_empty(),
+        "{record:?}"
+    );
+    assert!(
+        record.frozen.is_empty() && record.changed.is_empty() && record.untouched.is_empty(),
+        "{record:?}"
+    );
+    assert!(next.contains(steps::UNCLASSIFIED_NEXT), "{next}");
+    assert!(!next.contains("`--test-report <report>`"), "{next}");
 }
 
 /// A fake fail-fast `cargo` whose first run fails in library unit tests `names` of package
