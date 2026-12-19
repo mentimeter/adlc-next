@@ -320,13 +320,26 @@ fn text_path_signals<'a>(
             .trim_end_matches(['.', ',', ':', ';'])
             .trim_matches(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
             .trim_end_matches(['.', ',', ':', ';']);
-        add(path);
-        for piece in
-            word.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
-        {
-            let piece = piece.trim_end_matches(['.', ',', ':', ';']);
-            if !piece.is_empty() && piece != path {
-                add(piece);
+        // Brackets and parentheses are link marks only in a Markdown link. Elsewhere they can be
+        // part of a path, such as `app/(auth)/page.tsx` or `pages/[id].tsx`.
+        let marks: &[char] = if path.contains("](") {
+            &['`', '#', ']', '(', ')']
+        } else {
+            &['`', '#']
+        };
+        // A word that still holds link marks or a URL is not one path. Its pieces are.
+        if !path.contains(marks) && !path.contains("://") {
+            add(path);
+        }
+        // An external link target names no file of this repository.
+        for part in word.split(marks).filter(|part| !part.contains("://")) {
+            for piece in
+                part.split(|c: char| !c.is_alphanumeric() && !['.', '/', '_', '-'].contains(&c))
+            {
+                let piece = piece.trim_end_matches(['.', ',', ':', ';']);
+                if !piece.is_empty() && piece != path {
+                    add(piece);
+                }
             }
         }
     }
@@ -343,8 +356,12 @@ fn under_run_folder(path: &str) -> bool {
             .is_some_and(|prefix| prefix.eq_ignore_ascii_case(RUN_DATA))
 }
 
-/// Apply path rules to the spec text selected by the caller.
-pub fn spec_path_signals(text: &str, repo: &RepoRules) -> Vec<Signal> {
+/// Apply path rules to a plan's `spec.md` (contract §5, "Rules for the spec scan"). A spec that
+/// parses gives only its covered text, without the body of `## Out of scope`. Any other spec
+/// gives all of its text.
+pub fn spec_path_signals(spec: &str, repo: &RepoRules) -> Vec<Signal> {
+    let scanned = adlc_ticket::spec::covered_in_scope(spec);
+    let text = scanned.as_deref().unwrap_or(spec);
     text_path_signals(text.split_whitespace(), repo, under_run_folder)
 }
 

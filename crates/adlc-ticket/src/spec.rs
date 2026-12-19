@@ -190,6 +190,34 @@ pub fn covered_prefix(text: &str) -> Option<&str> {
     Some(&text[..end])
 }
 
+/// Returns the original text above the divider recognized by a valid spec, without the body of
+/// `## Out of scope`. The heading stays. The spec scan reads this text (contract §5, "Rules for
+/// the spec scan"): a path that the spec names only as out of scope raises no signal.
+pub fn covered_in_scope(text: &str) -> Option<String> {
+    let spec = parse(text).ok()?;
+    let divider = spec.divider?;
+    // `starts` holds the 1-based line of the first body line, so the heading is `start - 2`
+    // and the body starts at `start - 1`, both 0-based.
+    let skipped = spec.starts.get(&Section::OutOfScope).map(|start| {
+        let end = spec
+            .starts
+            .range(Section::KnownGaps..)
+            .map(|(_, next)| next - 2)
+            .min()
+            .unwrap_or(divider)
+            .min(divider);
+        start - 1..end
+    });
+    Some(
+        text.split_inclusive('\n')
+            .take(divider)
+            .enumerate()
+            .filter(|(line, _)| !skipped.as_ref().is_some_and(|lines| lines.contains(line)))
+            .map(|(_, line)| line)
+            .collect(),
+    )
+}
+
 /// Headings and the `---` line inside backtick or tilde fences are prose, not boundaries.
 pub fn parse(text: &str) -> Result<Spec, Vec<Problem>> {
     let (spec, errors) = parse_partial(text);

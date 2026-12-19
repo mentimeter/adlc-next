@@ -2014,9 +2014,18 @@ pub(crate) fn start(
     };
     let mut request = adlc_signals::request_rules(&st.request, &rules);
     // The judge reads the agent's context of the chat with the owner's request (contract §7.2,
-    // "The start context").
-    let judged =
-        crate::start_context::judged_text(&st.request, crate::start_context::read(&dir).as_deref());
+    // "The start context"). It also reads the named issue, but only when its author is inside the
+    // repository: an outside author could otherwise steer the judge into dropping a signal.
+    let issue = st
+        .named_issue
+        .as_ref()
+        .filter(|issue| issue.read && !issue.outside && !issue.linear)
+        .and_then(|_| std::fs::read_to_string(dir.join("issue.md")).ok());
+    let judged = crate::start_context::judged_text(
+        &st.request,
+        crate::start_context::read(&dir).as_deref(),
+        issue.as_deref(),
+    );
     if st.named_issue.as_ref().is_some_and(|issue| issue.read) {
         // The text-only judge lacks context that the agent will read from issue.md.
         request
@@ -3282,8 +3291,7 @@ pub(crate) fn after_with_eval(
         let unavailable = current.is_none();
         let rules = base_rules(&repo.top, base)?.union(current.unwrap_or_default());
         if let Some(spec) = &spec {
-            let text = adlc_ticket::spec::covered_prefix(spec).unwrap_or(spec);
-            added.extend(adlc_signals::spec_path_signals(text, &rules));
+            added.extend(adlc_signals::spec_path_signals(spec, &rules));
         }
         added.extend(
             scope_hits(&repo.top, &planned, base, &rules)?

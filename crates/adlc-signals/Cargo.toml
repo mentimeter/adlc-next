@@ -23,6 +23,8 @@ path = "tests/it/main.rs"
 adlc-evidence = { path = "../adlc-evidence" }
 adlc-paths = { path = "../adlc-paths" }
 adlc-models = { path = "../adlc-models" }
+# The spec scan reads the covered part of a spec with the spec parser.
+adlc-ticket = { path = "../adlc-ticket" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

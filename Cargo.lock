@@ -160,6 +160,7 @@ dependencies = [
  "adlc-evidence",
  "adlc-models",
  "adlc-paths",
+ "adlc-ticket",
  "serde",
  "serde_json",
 ]
