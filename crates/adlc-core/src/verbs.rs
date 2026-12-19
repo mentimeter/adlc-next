@@ -136,13 +136,14 @@ pub const VERBS: &[Verb] = &[
             valued("--handoff", Values::Free),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set models.ROLE=MODEL]… [--context-file PATH] [--handoff ID] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set KEY=VALUE]… [--context-file PATH] [--handoff ID] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
                           the pull request artifacts level and --diagram the
                           plan diagram level for this run only; --model sets
                           the model of planner, builder or fixer for this run
                           only, and asks the owner when the role or the model
-                          is unclear; --set models.ROLE=MODEL is the same;
+                          is unclear; --set KEY=VALUE sets a setting for this
+                          run only, and models.ROLE=MODEL is --model;
                           --context-file
                           names a file with the agent's context of the chat:
                           the agreed plan, decisions with the owner's answers,
@@ -156,9 +157,11 @@ pub const VERBS: &[Verb] = &[
     Verb {
         name: "next",
         aliases: &[],
-        flags: &[],
+        flags: &[valued("--set", Values::Free)],
         args: &[],
-        help: "  next                    show the open step again",
+        help: "  next [--set KEY=VALUE]… show the open step again; --set changes a
+                          setting for this run only, or KEY=normal removes
+                          the run's value",
     },
     Verb {
         name: "done",

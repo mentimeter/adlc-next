@@ -109,6 +109,7 @@ mod run_conditions;
 mod run_hygiene_vectors;
 mod run_passes_gate;
 mod run_record_vectors;
+mod run_settings;
 mod run_stats_vectors;
 mod run_usage;
 mod run_usage_extra;

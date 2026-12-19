@@ -837,7 +837,7 @@ fn check_with_ticket_write(
     // planner questions, never at the `pull-request` step (contract §6, "`pull-request`: an
     // earlier description"). The personal `pullRequest.description` answers it.
     if checked.is_ok() && is_questions {
-        let setting = crate::settings::Settings::load_for_run(ctx.eval.is_some())
+        let setting = crate::settings::Settings::load_for_state(ctx.eval.is_some(), ctx.state_dir)
             .ok()
             .and_then(|settings| settings.pull_request_description);
         link_questions.extend(crate::pull_request_step::description_question(

@@ -346,7 +346,7 @@ pub(crate) fn check_existing_tests(
     }
     let mut run = verified(&repo.top, &dir, st, &table.ids())?;
     if !run.signals.merge([existing_test_signal()]).is_empty() {
-        let mut derived = derive_run_steps(&run.signals, table, mode)?;
+        let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
         derived.steps =
             adlc_signals::steps::reschedule(&run.derived.steps, st.open, &derived.steps);
         run.derived = derived;
@@ -1356,7 +1356,7 @@ pub(crate) fn rederive_at(
             .into_iter()
             .filter(|id| SignalId::parse(id).is_none()),
     );
-    let derived = derive_run_steps(&signals, table, mode)?;
+    let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
     let open = st.open + 1;
     if derived.steps.get(..open) != old.derived.steps.get(..open) {
         return Err(Refusal::new(
@@ -1693,8 +1693,9 @@ fn judge_with(
 fn available(
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
+    overrides: &[crate::state::RunOverride],
 ) -> Result<Vec<&'static str>, Refusal> {
-    let settings = crate::settings::Settings::load_legacy()?;
+    let settings = crate::settings::Settings::load_legacy()?.with_run(overrides);
     Ok(table
         .ids()
         .into_iter()
@@ -1709,8 +1710,9 @@ fn derive_run_steps(
     signals: &SignalSet,
     table: &StepTable,
     mode: Option<&crate::eval::EvalMode>,
+    overrides: &[crate::state::RunOverride],
 ) -> Result<RunSteps, Refusal> {
-    let available = available(table, mode)?;
+    let available = available(table, mode, overrides)?;
     let mut derived = adlc_signals::steps::derive(signals, &available);
     if mode.is_some()
         && !derived.steps.iter().any(|step| step == "plan-approval")
@@ -2084,7 +2086,7 @@ pub(crate) fn start(
         request,
         Source::Request,
     )?);
-    let derived = derive_run_steps(&signals, table, mode)?;
+    let derived = derive_run_steps(&signals, table, mode, &st.overrides)?;
     if mode.is_some() && derived.steps.iter().any(|step| step == "minimal") {
         return Err(Refusal::new(
             "eval-minimal",
@@ -3354,7 +3356,7 @@ pub(crate) fn after_with_eval(
         adlc_evidence::chain_signals(&repo.top, &st.run)
             .map_err(|e| Refusal::new("evidence", e.message, e.next))?,
     );
-    let mut derived = derive_run_steps(&run.signals, table, mode)?;
+    let mut derived = derive_run_steps(&run.signals, table, mode, &st.overrides)?;
     // A run that planned keeps `plan` and `build` when retractions leave it no signal. It never
     // falls back to `minimal` (contract §5, "Retracting a judgment signal").
     if let Some(at) = derived.steps.iter().position(|id| id == "minimal")

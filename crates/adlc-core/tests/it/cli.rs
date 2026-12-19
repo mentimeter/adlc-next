@@ -191,7 +191,7 @@ fn usage_errors_exit_2() {
         &["start", "--artifacts"],
         &["start", "--diagram"],
         &["start", "--model"],
-        &["start", "--set", "pullRequest.draft=true", "Add a note"],
+        &["next", "--set"],
         &[
             "start",
             "--model",
@@ -456,6 +456,35 @@ fn start_sets_the_artifacts_level_of_one_run() {
     .unwrap();
     assert_eq!(state["pullRequestArtifacts"], "most", "{state}");
     assert_eq!(state["planDiagram"], "complex", "{state}");
+    // A typed `--set` changes one setting of the run, without a quote. A malformed one is
+    // skipped, and a later value of a key replaces the earlier one: settings never stop a run.
+    let repo = scratch_repo("cli-start-set");
+    let (code, started) = run(
+        &repo,
+        &[
+            "start",
+            "--set",
+            "pullRequest.draft",
+            "--set",
+            "pullRequest.draft=false",
+            "--set",
+            "pullRequest.draft=true",
+            "Add a second note",
+        ],
+    );
+    assert_eq!(code, 0, "{started}");
+    let run_id = started["run"].as_str().unwrap();
+    let state: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(repo.join(format!(".git/adlc-next/runs/{run_id}/state.json"))).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(state["overrides"][0]["key"], "pullRequest.draft", "{state}");
+    assert_eq!(state["overrides"][0]["source"], "flag", "{state}");
+    assert_eq!(
+        started["settingsChanged"].as_array().map(Vec::len),
+        Some(1),
+        "{started}"
+    );
 }
 
 #[test]

@@ -687,6 +687,13 @@ function agentTool(ctx, { ask, checking, cancelled, look, calls, undo, titles, t
         diagram: { ...text(), enum: ["off", "complex", "most", "every"] },
         // A fresh session after a long chat. The core decides.
         handoff: text(), longChat: { ...text(), enum: ["fresh-session"] },
+        // Settings that the owner asks for in their own words, for this run only. The core's /adlc-next text lists them.
+        overrides: {
+          type: "array",
+          items: { type: "object", properties: { key: text(), value: text(), quote: text() }, required: ["key", "value", "quote"], additionalProperties: false },
+          description: "Only for start and next: each setting that the owner's own words ask to change for this run, as the /adlc-next text "
+            + "lists them, with quote their exact words. Do not ask the owner to confirm; post the settingsChanged lines of the reply.",
+        },
         // The owner's words for a model, by work role. The core matches them; the agent does not pick an id.
         models: {
           type: "object",

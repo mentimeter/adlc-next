@@ -663,6 +663,16 @@ pub struct RunState {
     pub overrides: Vec<RunOverride>,
 }
 
+/// The run overrides in the `state.json` of the run folder `dir`. A file that cannot be read
+/// has none.
+pub(crate) fn overrides_at(dir: &Path) -> Vec<RunOverride> {
+    std::fs::read(dir.join("state.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|state| serde_json::from_value(state["overrides"].clone()).ok())
+        .unwrap_or_default()
+}
+
 /// One setting that the owner set for this run only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

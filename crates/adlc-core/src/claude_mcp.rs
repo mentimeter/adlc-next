@@ -7,8 +7,8 @@
 //! gets a `running` reply and goes on in the background, so the client never gives up on it.
 
 use crate::claude_code::{
-    MCP_ANSWERS, MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_REPLY_ACTION, MCP_SERVER, MCP_TOOL,
-    mcp_actions, mcp_field_list, owner_relay, takes_reply,
+    MCP_ANSWERS, MCP_FIELDS, MCP_JUDGE_REPLIES, MCP_OVERRIDES, MCP_REPLY_ACTION, MCP_SERVER,
+    MCP_TOOL, mcp_actions, mcp_field_list, owner_relay, takes_reply,
 };
 use crate::refusal::Refusal;
 use serde_json::{Map, Value, json};
@@ -63,6 +63,20 @@ pub fn tool() -> Value {
         "additionalProperties": {"type": "string"},
         "description": "Only for start and done, after a judge-dispatch refusal: each judge subagent's reply text under its packet id, as the refusal's next names. Keep the earlier replies of the same call.",
     });
+    schema["properties"][MCP_OVERRIDES] = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "value": {"type": "string"},
+                "quote": {"type": "string"},
+            },
+            "required": ["key", "value", "quote"],
+            "additionalProperties": false,
+        },
+        "description": format!("Only for start and next. {}", crate::run_settings::guide()),
+    });
     schema["properties"][MCP_ANSWERS] = json!({
         "type": "array",
         "items": {
@@ -93,7 +107,7 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     };
     let mut request = Map::new();
     for (key, value) in object {
-        if key == MCP_JUDGE_REPLIES || key == MCP_ANSWERS {
+        if key == MCP_JUDGE_REPLIES || key == MCP_ANSWERS || key == MCP_OVERRIDES {
             // Checked below, once the action is known.
             request.insert(key.clone(), value.clone());
             continue;
@@ -148,6 +162,10 @@ pub fn core_request(arguments: &Value) -> Result<Value, Refusal> {
     }
     if let Some((message, next)) = crate::claude_code::mcp_answers_denial(verb, object) {
         return Err(refuse(message, next));
+    }
+    // Settings are best effort: only start and next read them, and any other action drops them.
+    if !matches!(verb, "start" | "next") {
+        request.remove(MCP_OVERRIDES);
     }
     if let Some((message, next)) = crate::claude_code::mcp_artifacts_denial(verb, object) {
         return Err(refuse(message, next));

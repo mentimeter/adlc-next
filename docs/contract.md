@@ -6883,6 +6883,7 @@ report from run data only, and no model writes any of it:
 | Files changed, with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Signals and decisions | `ticket.json` at the commit, and the signals that the run found later |
+| Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
 | Steps | The statements of the certificate chain, with their results |
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
@@ -10693,10 +10694,12 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start --artifacts <level> <request>` | Begin a run with its own pull request artifacts level: `off`, `complex`, `most` or `every` (§6, "`pull-request`: artifacts"). Over the adapter, the `artifacts` field names it. |
 | `start --model [<role>=]<model> <request>` | Begin a run in which a work role uses the model that the owner named. The flag can repeat. `--set models.<role>=<model>` is the same. Over the adapter, the `models` field names them (see "Models for one run"). |
+| `start --set <key>=<value> <request>` | Begin a run with its own value of a personal setting (§12, "Settings for one run"). The flag can repeat, once for each key. Over the adapter, the `overrides` field names the changes with the owner's words. |
 | `start --context-file <path> <request>` | Begin a run with the agent's context of the chat, read from the file at `<path>` (see "The start context"). Over the adapter, the `context` field holds the text. |
 | `start --handoff <id>` | Begin the run that a long chat saved for a fresh session (see "A long chat at `start`"). Over the adapter, the `handoff` field names it. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
+| `next --set <key>=<value>` | Change a personal setting for this run, then return the open step (§12, "Settings for one run"). The flag can repeat, once for each key. Over the adapter, the `overrides` field of `next` names the changes. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
 | `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. Over the adapter, `answers` submits several in one call (see "Several answers in one call"). An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
@@ -20550,7 +20553,7 @@ JSON is `{schema: "adlc.run-grant/1", id, grant, signature, commit}`: the grant'
 of a launch grant, and the raw commit of a terminal grant, as text. A terminal grant has an empty `signature`. A launch
 grant has no `commit`.
 
-A run that holds `overrides` (§7.2, "Models for one run") also gets one `run-overrides` evidence entry on its closing
+A run that holds `overrides` (§7.2, "Models for one run", and §12, "Settings for one run") also gets one `run-overrides` evidence entry on its closing
 statement. Its JSON is `{schema: "adlc.run-overrides/1", overrides}`, with the run state's entries in order. A run
 without overrides has no entry.
 
@@ -25860,6 +25863,62 @@ No gate enforces a worktree mode. Outside git, only personal choices and default
 
 A confirmed setting change uses the same settings writer and policy checks as the terminal command. A change to
 the shown setting or its lock after the prompt refuses.
+
+#### Settings for one run
+
+The owner can change some personal settings for one run in their own words, for example "grill me" or "hold the
+pull request". The change lasts for the run, through feedback rounds and reopens. It never writes the settings file.
+
+- Over the adapter, the `overrides` field of `start` or `next` holds a list of `{key, value, quote}`, at most 20.
+  `quote` holds the owner's words that ask for the change, at most 500 characters. The `/adlc-next` text lists the
+  keys and values, and tells the agent not to ask the owner to confirm.
+- On the command line, `start --set <key>=<value>` and `next --set <key>=<value>` change one key. A value without
+  `=` prints a warning and is skipped. A later value of a key replaces the earlier one.
+- Settings are best effort and never stop a run. A field or an entry that the core cannot read is dropped: a field
+  that is not a list, an entry without text `key`, `value` and `quote`, or a quote over 500 characters. Only the first
+  20 changes of a call are read. Any other action drops the field.
+- Eval runs ignore `overrides` and `set`.
+
+| Key | Values | Changes the run until |
+|---|---|---|
+| `pullRequest.hold` | `true`, `false` | `pull-request` passes |
+| `pullRequest.draft` | `true`, `false` | the run ends |
+| `pullRequest.issueComment` | `true`, `false` | `pull-request` passes |
+| `pullRequest.description` | `ask`, `update`, `keep` | `pull-request` passes |
+| `pullRequest.artifacts` | `off`, `complex`, `most`, `every` | `pull-request` passes |
+| `questions.level` | `default`, `close-calls`, `every-choice` | the plan approval is recorded |
+| `planReview.diagram` | `off`, `complex`, `most`, `every` | the plan approval is recorded |
+| `planReview.team` | `true` | the plan approval is recorded |
+| `review.autofix` | `high`, `medium`, `low` | `review` opens |
+| `notify.waiting` | `true`, `false` | the run ends |
+
+The value `normal` removes the run's value of a key, so the key takes its value without the run's change.
+
+The core drops a change, without a chat line, when:
+
+- the key is not in the table, or the value is not one of its values;
+- at `start`, the value is `normal`, or the quote is not in the request. The core compares the words without case
+  and without extra whitespace. A setting in an issue, a comment or the start context never changes the run;
+- the value is the value that the run uses now;
+- `normal` names a key without a run value.
+
+After `start`, a change to a key whose point in the table has passed is dropped. The reply gives one line for it:
+`This run: <key> keeps its value: it no longer changes the run <point>.` The other changes of the call still apply.
+
+A change that the core cannot read or store, for example because the settings file has an error, is dropped too.
+
+The core applies each other change in order, without a question:
+
+- Run state keeps it in `overrides` (§7.2, "Models for one run"), with `source` `owner` for a quote, or `flag` for
+  `--set`. A later value of a key replaces the earlier one.
+- Each read of the key in the run uses the run's value. A run value of `pullRequest.hold` changes which steps the run
+  has (§6).
+- The reply holds `settingsChanged`: one line for each key that changed, as
+  `This run: <key> (<title>) changed from <old> (<meaning>) to <new> (<meaning>).` After `normal`, the line says
+  `went back` in place of `changed`. The instruction tells the agent to post each line first, word for word.
+- The run log records each change as a `run-override` event, with `status` `applied`, `reverted` or `dropped`, and
+  the reason for a drop.
+- The closing statement records the run's values (§9.2, "Close evidence").
 
 #### Team plan review and express approval
 
