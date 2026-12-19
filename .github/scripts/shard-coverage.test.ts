@@ -134,3 +134,17 @@ test("shard artifacts are read only from inside the given root", () => {
     rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test("one shard artifact is read when its files are directly in the folder", () => {
+  const root = mkdtempSync(join(tmpdir(), "shard-root-"));
+  try {
+    const dir = join(root, "artifacts");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "list.json"), "{}");
+    writeFileSync(join(dir, "junit.xml"), "<testsuites/>");
+    assert.deepEqual(readShards(dir, 1, root), [{ list: "{}", junit: "<testsuites/>" }]);
+    assert.throws(() => readShards(dir, 2, root), /Shard count mismatch: expected 2 artifacts, got 0/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
