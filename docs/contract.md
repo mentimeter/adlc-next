@@ -22771,12 +22771,29 @@ only`.
 - The brief names the request file `related-tests-pending.json` in the run folder, schema
   `adlc.related-tests-request/1`. The file holds the inputs: the checked tree, a fingerprint of the working changes,
   the run base, the commit of the test-first proof, the changed paths, the files of the tests of test-first with
-  their hashes, the configured test commands and scopes, the scope selection, the spec and its hash, and the
-  Appendix checks ([`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)).
+  their hashes, the narrowed commands, the configured test commands and scopes, the scope selection, the spec and its
+  hash, and the Appendix checks ([`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)).
 - The brief tells the agent to read files only: no edit and no test run.
+- The brief tells the agent to use each narrowed command for its files. For Cargo, it tells the agent to name only
+  the packages and test targets that hold the selected tests. A test name filter alone limits which tests run, not
+  which targets Cargo builds.
 - The agent calls `done` again with the reply under the packet id in `judgeReplies`. On the command line,
   `done --judge-reply <id>=<file>` reads the reply from a file.
 - While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
+
+**Narrowed commands.** `narrowedCommands` in the request lists, for each selected scope command, the command that
+the pack makes for the files of test-first that the scope covers, with those files (`narrowed_commands` in
+[`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)):
+
+- The core selects the scope commands for the files of test-first that the record does not mark deleted, by the
+  rules of "Scoped test commands".
+- Each command has the form of "Supported narrowing" for exactly its files. A Cargo command keeps only the packages
+  that own the files, as "Cargo test targets at `test-first`" says. So a test of one package gets one `-p`, and tests
+  of two packages keep both.
+- A file that has no narrowed form alone, such as a test data file or a shared support module, is in no entry. A
+  scope without such a file has no entry.
+- An entry is a suggestion, not a selection. The plan must still list each file of test-first. Such a command,
+  listed with exactly its files, can be `verified` (see "The record").
 
 The request binds the reply to the step, the open step's place, the checked tree, the run base, the run's config,
 the test-first proof and all the inputs above ([`related_handoff.rs`](../crates/adlc-core/src/related_handoff.rs)):
@@ -22908,7 +22925,8 @@ The pinning tests are `check_accepts_literal_quoted_characters` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
 `related_handoff_binds_replies_and_keeps_other_dispatches` in
 [`related_handoff.rs`](../crates/adlc-core/tests/it/related_handoff.rs), `related_plan_validation_rows` in
-[`related_plan.rs`](../crates/adlc-packs/src/related_plan.rs), `related_preflight_inputs_and_refusals` in
+[`related_plan.rs`](../crates/adlc-packs/src/related_plan.rs), `related_preflight_inputs_and_refusals` and
+`narrowed_commands_keep_the_packages_and_targets_of_the_tests` in
 [`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs),
 `related_results_classify_only_complete_consistent_summaries` in
 [`related_results.rs`](../crates/adlc-packs/src/related_results.rs),

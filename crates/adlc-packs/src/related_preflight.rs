@@ -5,7 +5,7 @@
 use crate::{PackError, changes, config, steps::Ctx, test_record::Record};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::io::Read;
+use std::{io::Read, path::Path};
 
 // Leave room for the handoff binding and the selector's own context.
 const MAX_INPUT_BYTES: usize = 96 * 1024;
@@ -72,6 +72,44 @@ fn sha256(bytes: &[u8]) -> String {
     adlc_evidence::lower_hex(&Sha256::digest(bytes))
 }
 
+/// For each selected scope command, the command that the pack narrows to the test files of
+/// test-first that the scope covers, with those files (contract §11.1, "Related test
+/// selection"). A Cargo command keeps only the packages that own the files and adds their
+/// targets, so a plan can build less than the configured command. A file that cannot be
+/// narrowed alone, such as a test data file, is left out. A scope with no such file has no entry.
+fn narrowed_commands(top: &Path, run_dir: &Path, files: &[String]) -> Result<Vec<Value>, PackError> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let Some(selected) = config::select_test_command(top, config::At::Run(run_dir), files)? else {
+        return Ok(Vec::new());
+    };
+    let mut narrowed = Vec::new();
+    for (base, scope) in selected.runs() {
+        let covered: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                scope.as_ref().is_none_or(|patterns| {
+                    patterns
+                        .iter()
+                        .any(|pattern| adlc_paths::glob::matches(pattern, path))
+                })
+            })
+            .filter(|path| {
+                crate::steps::narrowed_for(top, base, std::slice::from_ref(*path)).is_some()
+            })
+            .cloned()
+            .collect();
+        if covered.is_empty() {
+            continue;
+        }
+        if let Some(command) = crate::steps::narrowed_for(top, base, &covered) {
+            narrowed.push(json!({"command": command, "paths": covered}));
+        }
+    }
+    Ok(narrowed)
+}
+
 /// Collect the current inputs to a related-test selection, without running any checks.
 ///
 /// `tree` is HEAD's Git tree, not a synthetic tree of uncommitted files. The separate
@@ -117,6 +155,13 @@ pub fn build(ctx: &Ctx<'_>) -> Result<Value, PackError> {
         .iter()
         .map(|file| json!({"path": file.path, "sha256": file.sha256, "modules": file.modules}))
         .collect();
+    let present: Vec<String> = frozen
+        .files()
+        .iter()
+        .filter(|file| file.sha256 != "deleted")
+        .map(|file| file.path.clone())
+        .collect();
+    let narrowed = narrowed_commands(ctx.top, ctx.run_dir, &present)?;
     let result = json!({
         "schema": "adlc.related-tests-preflight/1",
         "tree": before_tree,
@@ -125,6 +170,7 @@ pub fn build(ctx: &Ctx<'_>) -> Result<Value, PackError> {
         "frozenAt": ctx.frozen_at,
         "changedPaths": changed.paths,
         "frozenFiles": files,
+        "narrowedCommands": narrowed,
         "runConfigSha256": config_text.as_ref().map(|text| sha256(text.as_bytes())),
         "configuredTestCommands": configured_commands,
         "configuredScopePaths": scope_paths,
@@ -176,6 +222,99 @@ mod tests {
     }
 
     #[test]
+    fn narrowed_commands_keep_the_packages_and_targets_of_the_tests() {
+        if adlc_conformance::test_env::in_git_isolated_child() {
+            return;
+        }
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/tmp");
+        let scratch = adlc_conformance::fixture::Scratch::new(&root, "related-narrowed").unwrap();
+        let top = scratch.path.join("repo");
+        let run_dir = scratch.path.join("run");
+        std::fs::create_dir_all(&top).unwrap();
+        std::fs::create_dir_all(&run_dir).unwrap();
+        adlc_conformance::test_env::init_repo(&top);
+        put(
+            &top,
+            ".adlc/config.json",
+            r#"{"test":{"command":"cargo test --workspace --offline","scopes":[{"paths":["crates/**","testdata/**"],"command":"cargo test --offline -p base -p demo"},{"paths":["web/**"],"command":"npx vitest run"}],"dataFiles":["testdata/*.jsonl"]}}"#,
+        );
+        put(&top, "Cargo.toml", "[workspace]\nmembers = [\"crates/*\"]\n");
+        put(&top, "crates/base/Cargo.toml", "[package]\nname = \"base\"\n");
+        put(&top, "crates/base/tests/it/main.rs", "mod wire;\n");
+        put(&top, "crates/base/tests/it/wire.rs", "#[test]\nfn wire() {}\n");
+        put(&top, "crates/demo/Cargo.toml", "[package]\nname = \"demo\"\n");
+        put(&top, "crates/demo/tests/it/main.rs", "mod flow;\nmod support;\n");
+        put(&top, "crates/demo/tests/it/flow.rs", "#[test]\nfn flow() { support::f(); }\n");
+        put(&top, "crates/demo/tests/it/support.rs", "pub fn f() {}\n");
+        put(&top, "crates/demo/tests/plan.rs", "#[test]\nfn plan() {}\n");
+        put(&top, "testdata/cases.jsonl", "{}\n");
+        put(&top, "web/cart.test.ts", "test('cart', () => {});\n");
+        adlc_conformance::test_env::git_in(&top, &["add", "-A"]).unwrap();
+        adlc_conformance::test_env::git_in(&top, &["commit", "--quiet", "-m", "fixture"]).unwrap();
+        let base = adlc_conformance::test_env::git_in(&top, &["rev-parse", "HEAD"]).unwrap();
+        std::fs::write(run_dir.join("base"), base.trim()).unwrap();
+
+        let flow = "crates/demo/tests/it/flow.rs";
+        let wire = "crates/base/tests/it/wire.rs";
+        let plan = "crates/demo/tests/plan.rs";
+        let data = "testdata/cases.jsonl";
+        let support = "crates/demo/tests/it/support.rs";
+        for (name, files, expected) in [
+            (
+                "a test of one package names only that package",
+                &[flow][..],
+                json!([{"command": "cargo test --offline -p demo --test it -- flow::", "paths": [flow]}]),
+            ),
+            (
+                "the other package alone",
+                &[wire],
+                json!([{"command": "cargo test --offline -p base --test it -- wire::", "paths": [wire]}]),
+            ),
+            (
+                "tests of both packages keep both",
+                &[flow, wire],
+                json!([{"command": "cargo test --offline -p base -p demo --test it -- flow:: wire::", "paths": [flow, wire]}]),
+            ),
+            (
+                "a whole target runs without a filter",
+                &[plan, flow],
+                json!([{"command": "cargo test --offline -p demo --test plan --test it", "paths": [plan, flow]}]),
+            ),
+            (
+                "a test data file has no narrowed form",
+                &[data],
+                json!([]),
+            ),
+            (
+                "a test data file is left out of the narrowed command",
+                &[flow, data],
+                json!([{"command": "cargo test --offline -p demo --test it -- flow::", "paths": [flow]}]),
+            ),
+            (
+                "a shared support module has no narrowed form",
+                &[support],
+                json!([]),
+            ),
+            (
+                "each scope gets its own command",
+                &[flow, "web/cart.test.ts"],
+                json!([
+                    {"command": "cargo test --offline -p demo --test it -- flow::", "paths": [flow]},
+                    {"command": "npx vitest run web/cart.test.ts", "paths": ["web/cart.test.ts"]}
+                ]),
+            ),
+            ("no test of test-first", &[], json!([])),
+        ] {
+            let files: Vec<String> = files.iter().map(|file| (*file).to_owned()).collect();
+            assert_eq!(
+                Value::Array(narrowed_commands(&top, &run_dir, &files).unwrap()),
+                expected,
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
     fn related_preflight_inputs_and_refusals() {
         if adlc_conformance::test_env::in_git_isolated_child() {
             return;
@@ -192,6 +331,7 @@ mod tests {
             ".adlc/config.json",
             r#"{"test":{"command":"cargo test --workspace","scopes":[{"paths":["src/**","tests/**","testdata/**"],"command":"cargo test -p example"}],"dataFiles":["testdata/*.jsonl"]}}"#,
         );
+        put(&top, "Cargo.toml", "[package]\nname = \"example\"\n");
         put(&top, "src/old.rs", "fn old() {}\n");
         put(&top, "src/deleted.rs", "fn deleted() {}\n");
         adlc_conformance::test_env::git_in(&top, &["add", "-A"]).unwrap();
@@ -272,6 +412,10 @@ mod tests {
         assert_eq!(
             first["appendixChecks"],
             json!([{"number": 1, "command": "check-tool narrow"}])
+        );
+        assert_eq!(
+            first["narrowedCommands"],
+            json!([{"command": "cargo test -p example --test focus", "paths": ["tests/focus.rs"]}])
         );
         assert_eq!(first, build(&ctx).unwrap());
 
