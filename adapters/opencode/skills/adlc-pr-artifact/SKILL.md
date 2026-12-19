@@ -30,6 +30,8 @@ and [publishing guide](https://docs.github.com/en/pull-requests/how-tos/review-p
 Copy [assets/starter.html](assets/starter.html) to a scratch file and change it to fit the change. Replace all sample
 text. Remove a section that does not apply. Never invent data.
 
+- **Kicker.** The small line above the title names only the artifact kind, for example `Code tour`. Do not add
+  "Pull request artifact" or other words to it.
 - **Links.** Link the pull request, the head commit and each issue or ticket (GitHub, Linear or other) to its remote
   URL. When you do not know the URL, show the reference as plain text. Never invent a URL.
 - **Stats.** Keep file, addition and deletion counts small and subtle. Use thousands separators, as in `1,234`.
@@ -64,8 +66,15 @@ gh pr-artifact publish "$PR_URL" "$HTML_FILE" --name "$ARTIFACT_NAME" --commit "
   again from the new commits.
 - After you publish, list and view the artifact. Check its name, its URL and its commit. Get the pull request again.
   When the head moved, build, check and publish again with the same name.
-- Add a short link to the artifact near the top of the pull request description. Keep the rest of the description.
-  Do not add a second link when you update. Read the description again after the edit.
+- Link each artifact in the pull request description. Put one bullet per artifact right after the first paragraph of
+  the Summary section, in exactly this form:
+
+  ```markdown
+  - 🗺️ [Visual code tour](<artifact url>).
+  ```
+
+  When you publish again, update that line. Never add a second one. Keep the rest of the description, and read it
+  again after the edit.
 - Report the artifact URL, the commit and the checks that you could not do.
 
 Readers see the tab only when they turn on **Pull Request Artifacts** under **Feature preview** on GitHub.
