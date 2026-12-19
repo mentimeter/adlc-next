@@ -16,6 +16,11 @@ use std::path::Path;
 /// always has a commit past its base.
 pub const STEPS: [&str; 3] = ["plan", "questions", "plan-approval"];
 
+/// The approved steps before `build`. From `build` on, the owner can move the run.
+const BEFORE_BUILD: [&str; 2] = ["premortem", "test-first"];
+
+const BEFORE_BUILD_NEXT: &str = "Do not stop the run. Finish test-first, then call rebase again at build: from build on, the owner can move the approved run onto the newer base with confirm kind move.";
+
 pub(crate) const RESTART_NEXT: &str = "Ask the owner to stop this run with the `confirm` action, kind `stop`, then call start <request> for a new run on the current default branch.";
 
 pub(crate) fn short(oid: &str) -> &str {
@@ -219,7 +224,7 @@ pub(crate) fn rebase(
     let step = state::step_id(dir, st.open).unwrap_or_default();
     // An approved run with committed work moves only with the owner (contract 7.1, "Move an
     // approved run onto a newer base"). The checks run here, so the agent learns early.
-    if step == crate::base_move::STEP {
+    if crate::base_move::STEPS.contains(&step.as_str()) {
         return Err(crate::base_move::agent_rebase(repo, dir, st));
     }
     if !STEPS.contains(&step.as_str()) {
@@ -229,7 +234,11 @@ pub(crate) fn rebase(
                 "Run {} is at step `{step}`. Only a run at plan, questions or plan-approval can move onto a newer base.",
                 st.run
             ),
-            RESTART_NEXT,
+            if BEFORE_BUILD.contains(&step.as_str()) {
+                BEFORE_BUILD_NEXT
+            } else {
+                RESTART_NEXT
+            },
         ));
     }
     let Some(branch) = st

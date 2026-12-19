@@ -126,8 +126,13 @@ impl Engine {
             ),
             None if st.status == RunStatus::Stopped => (
                 Value::Null,
-                "The owner stopped this run. Tell the owner it is stopped and do no more work on it."
-                    .to_string(),
+                match crate::restart::folder_removal(repo, &st.run) {
+                    Some(removal) => format!(
+                        "The owner stopped this run. Tell the owner it is stopped and do no more work on it. {removal}"
+                    ),
+                    None => "The owner stopped this run. Tell the owner it is stopped and do no more work on it."
+                        .to_string(),
+                },
                 Vec::new(),
             ),
             None => (Value::Null, self.finished_instruction(st, repo), Vec::new()),

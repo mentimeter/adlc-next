@@ -73,11 +73,43 @@ pub(crate) fn add_certificate_notice(repo: &Repo, id: &str, text: &mut String) {
     }
 }
 
+/// What the owner can do with the folder of stopped run `id`, when the run's branch holds it:
+/// the `confirm` kind `remove-stopped-run`. `None` when the branch holds no folder.
+pub(crate) fn folder_removal(repo: &Repo, id: &str) -> Option<String> {
+    let st = state::load(&repo.common_dir, id).ok()?;
+    let folder = st.folder();
+    let tip = match &st.branch {
+        Some(branch) => format!("refs/heads/{branch}"),
+        None => "HEAD".to_owned(),
+    };
+    let listed = crate::rebase::trusted(
+        &repo.top,
+        &[
+            "ls-tree",
+            "--name-only",
+            &tip,
+            "--",
+            &format!(".adlc/changes/{folder}/"),
+        ],
+        false,
+    )
+    .ok()?;
+    if !listed.status.success() || listed.stdout.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "The branch holds its folder `.adlc/changes/{folder}/`. A pull request check that accepts only one run folder fails while this folder is in the branch, and a new run here cannot check the earlier commits. To remove it, call confirm with kind remove-stopped-run, params.run `{id}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. Do not remove the folder by hand."
+    ))
+}
+
 pub(crate) fn stop_notice(repo: &Repo, id: &str) -> String {
-    let folder = state::folder_of(&repo.common_dir, id);
     let mut notice = format!(
-        "Stopping keeps run {id}'s commits and its folder `.adlc/changes/{folder}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here."
+        "Stopping keeps run {id}'s commits and its folder. It removes nothing and certifies nothing."
     );
+    if let Some(removal) = folder_removal(repo, id) {
+        notice.push(' ');
+        notice.push_str(&removal);
+    }
     add_certificate_notice(repo, id, &mut notice);
     notice
 }

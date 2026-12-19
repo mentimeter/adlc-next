@@ -253,6 +253,21 @@ fn refuses_mixed_restart_then_checks_from_the_merge_base_after_removal() {
     );
     fs::remove_file(f.path.join("unrelated.txt")).unwrap();
 
+    // A start with no request asks what the unchecked commits were for. The stopped run made
+    // them, so the question names that run and its request.
+    let reply = f.ask(json!({"op":"start","session":"holder","context":"Finish the note."}));
+    assert_eq!(reply["ok"], true, "{reply}");
+    let asked = f.ask(json!({"op":"done","session":"holder"}));
+    assert_eq!(asked["questions"][0]["id"], "D1", "{asked}");
+    let text = asked["questions"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("Stopped run {run} made "))
+            && text.contains("`Add a synthetic note`"),
+        "{text}"
+    );
+    let stopped = f.ask(json!({"op":"answer","session":"holder","question":"D1","text":"stop"}));
+    assert!(stopped["step"].is_null(), "{stopped}");
+
     let mut reply = f.start(Some("Check the earlier work and extend the note"));
     if reply["questions"][0]["id"]
         .as_str()
@@ -337,11 +352,15 @@ fn stop_and_restart_explain_when_the_chain_has_no_closing_statement() {
         let notice = reply["notice"]
             .as_str()
             .expect("stop reply must include a notice");
-        assert!(notice.contains(&format!(
-            "Stopping keeps run {run}'s commits and its folder `{folder}/`."
-        )));
+        assert!(notice.contains(&format!("`{folder}/`")), "{notice}");
         assert!(notice.contains("It removes nothing and certifies nothing."));
-        assert!(notice.contains("remove it in a commit"));
+        // The branch holds the folder, so the notice names the page that removes it.
+        assert!(
+            notice.contains(&format!(
+                "confirm with kind remove-stopped-run, params.run `{run}`"
+            )),
+            "{notice}"
+        );
         let sentence = format!(
             "Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified."
         );

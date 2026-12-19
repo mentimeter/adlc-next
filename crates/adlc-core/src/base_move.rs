@@ -1,5 +1,6 @@
-//! Moves an approved run at `build` onto a newer base of origin's default branch (contract 7.1,
-//! "Move an approved run onto a newer base: `adlc-next move`").
+//! Moves an approved run at `build` or a later step before the certificate onto a newer base of
+//! origin's default branch (contract 7.1, "Move an approved run onto a newer base: `adlc-next
+//! move`").
 //!
 //! The owner confirms the move in a terminal. The core replays the run's commits on the newer
 //! base in a new worktree and leaves the source checkout's files as they are. It checks every
@@ -41,8 +42,17 @@ pub const JOURNAL: &str = "move.json";
 /// The local ref that keeps the replayed build work until `test-first` passes again.
 pub const HELD_PREFIX: &str = "refs/adlc-next/moved/";
 
-/// The only step at which a run can move.
-pub const STEP: &str = "build";
+/// The open steps at which an approved run can move: `build` and every later step before the
+/// certificate. Each has a passing `test-first` before it.
+pub const STEPS: [&str; 7] = [
+    "build",
+    "static-checks",
+    "removal-check",
+    "advisory-check",
+    "mutation",
+    "review",
+    "second-opinion",
+];
 
 /// Shows the owner what a move does, and reads their answer.
 pub trait Confirm {
@@ -113,6 +123,12 @@ pub(crate) struct Plan {
     pub verifier: String,
     pub approval: usize,
     pub chain_tip: Option<String>,
+    /// Whether the newer base changes `.adlc/config.json`.
+    pub config: bool,
+    /// The run's signals and steps, derived again on the newer base.
+    pub signals: Vec<String>,
+    pub steps: Vec<String>,
+    pub steps_changed: bool,
 }
 
 fn refuse(code: &'static str, message: impl Into<String>, next: impl Into<String>) -> Refusal {
@@ -240,8 +256,10 @@ pub(crate) fn last_freeze(top: &Path, run: &str) -> Result<Option<String>, Refus
         .map(|subject| subject.digest.git_commit.clone()))
 }
 
-/// The paths under a `.adlc` folder that differ between two bases. Only the folders of other
-/// runs do not count: a move after approval keeps the run's config, rules and proof inputs.
+/// The paths under a `.adlc` folder that differ between two bases, as `rebase` lists them. The
+/// root config does not count: the move derives the run's signals and steps from it again, and
+/// the owner approves the plan again. The folders of other runs and the living specs do not
+/// count either.
 fn changed_rules(top: &Path, from: &str, to: &str, folder: &str) -> Result<Vec<String>, Refusal> {
     let out = read(
         top,
@@ -262,10 +280,33 @@ fn changed_rules(top: &Path, from: &str, to: &str, folder: &str) -> Result<Vec<S
         .split('\0')
         .filter(|path| !path.is_empty())
         .filter(|path| path.split('/').any(|part| part == ".adlc"))
+        .filter(|path| *path != CONFIG)
         .filter(|path| !path.starts_with(".adlc/changes/") || path.starts_with(&own))
         .filter(|path| !adlc_signals::living_spec(path))
         .map(str::to_owned)
         .collect())
+}
+
+/// The repository config, which a move reads again on the newer base.
+const CONFIG: &str = ".adlc/config.json";
+
+/// Whether the root config differs between two bases.
+fn config_changed(top: &Path, from: &str, to: &str) -> Result<bool, Refusal> {
+    let out = trusted(
+        top,
+        &["diff", "--quiet", "--no-ext-diff", from, to, "--", CONFIG],
+        false,
+    )?;
+    match out.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(git_refusal(
+            "move-read",
+            "diff",
+            &out,
+            "Check the repository with git status, then move the run again on the core's page in an OpenCode chat (confirm kind move) or with adlc-next move.",
+        )),
+    }
 }
 
 /// The tests that the freeze at `commit` froze, as the gate derives them, with their blobs.
@@ -460,14 +501,14 @@ pub(crate) fn prepare(
         ));
     }
     let step = state::step_id(dir, st.open).unwrap_or_default();
-    if step != STEP {
+    if !STEPS.contains(&step.as_str()) {
         return Err(refuse(
             "move-step",
             format!(
-                "Run {} is at step `{step}`. Only a run at build can move onto a newer base after approval.",
+                "Run {} is at step `{step}`. After approval, only a run at build or a later step before the certificate can move onto a newer base.",
                 st.run
             ),
-            "Call rebase at plan, questions or plan-approval, or finish the run.",
+            "Call rebase at plan, questions or plan-approval. After approval, finish test-first first; the owner can move the run from build on.",
         ));
     }
     if st.base_move.as_ref().is_some_and(|m| m.held.is_some()) {
@@ -687,6 +728,12 @@ pub(crate) fn prepare(
             RESTART,
         ));
     }
+    let config = config_changed(&repo.top, &from, &to)?;
+    // The run goes back to plan-approval, so its signals and steps follow the newer base's
+    // rules, as `rebase` derives them. The steps up to the open step must stay the same.
+    let table = crate::cli::step_table()?;
+    let (signals, steps_changed) =
+        crate::signals::rederive_at(&repo.top, dir, st, &table, None, &from, &to)?;
     let verifier = verifier(&repo.top, &to)?;
     let signed = signs(&repo.top, &commits)?;
     if signed {
@@ -717,6 +764,10 @@ pub(crate) fn prepare(
         verifier,
         approval,
         chain_tip: chain.last().map(|(commit, _)| commit.clone()),
+        config,
+        signals: signals.signals.ids(),
+        steps: signals.derived.steps.clone(),
+        steps_changed,
     })
 }
 
@@ -764,8 +815,8 @@ fn interrupted(run: &str) -> Refusal {
     )
 }
 
-/// The refusal of the agent's `rebase` at build: the checks passed, and only the owner can move
-/// an approved run.
+/// The refusal of the agent's `rebase` at an approved step from build on: the checks passed,
+/// and only the owner can move an approved run.
 pub(crate) fn agent_rebase(repo: &Repo, dir: &Path, st: &RunState) -> Refusal {
     match prepare(repo, dir, st, true) {
         Ok(plan) => refuse(
@@ -778,7 +829,8 @@ pub(crate) fn agent_rebase(repo: &Repo, dir: &Path, st: &RunState) -> Refusal {
                 plan.tracking
             ),
             format!(
-                "Ask the owner to confirm kind move on the core's page in an OpenCode chat, or to run `adlc-next move` in a terminal in {}. The move replays the run's {} commits in a new worktree, and the run asks for plan approval again there.",
+                "Do not stop the run. Call confirm with kind move, params.run `{}` and a short reason, and follow the reply's instruction to ask the owner. The owner confirms on the core's page, or runs `adlc-next move` in a terminal in {}. The move replays the run's {} commits in a new worktree, and the run asks for plan approval again there.",
+                st.run,
                 repo.top.display(),
                 plan.commits.len()
             ),
@@ -898,7 +950,7 @@ fn prompt(plan: &Plan, source: &Path, worktree: &Path) -> String {
          2. The core replays the commits on the newer base in the new worktree. The source checkout keeps its files, with HEAD detached at {}. A later write there stays there and needs your reconciliation.\n\
          3. {}\n\
          4. The verifier above is a required check of the default branch, in enforce mode. The branch rules are yours to keep.\n\n\
-         After the move, you approve the plan again, test-first proves the run's tests on the newer base, and every later check runs again.",
+         After the move, you approve the plan again, test-first proves the run's tests on the newer base, and every later check runs again.{}",
         plan.run,
         plan.branch,
         short(&plan.from),
@@ -910,7 +962,28 @@ fn prompt(plan: &Plan, source: &Path, worktree: &Path) -> String {
         source.display(),
         short(&plan.head),
         signing,
+        rules_text(plan),
     )
+}
+
+/// What the move says about the newer base's config and the run's steps there.
+fn rules_text(plan: &Plan) -> String {
+    let mut text = String::new();
+    if plan.config {
+        text.push_str(" The newer base changes .adlc/config.json. The run's checks read that config after the move.");
+    }
+    if plan.steps_changed {
+        text.push_str(&format!(
+            " On the newer base, the run's signals are {} and its steps are {}.",
+            if plan.signals.is_empty() {
+                "none".to_owned()
+            } else {
+                plan.signals.join(", ")
+            },
+            plan.steps.join(", ")
+        ));
+    }
+    text
 }
 
 fn save_journal(dir: &Path, journal: &Journal) -> Result<(), Refusal> {
@@ -1414,9 +1487,17 @@ fn finish(
             common_dir: repo.common_dir.clone(),
             branch: Some(journal.branch.clone()),
         };
-        let mut signals = crate::signals::checked(&tree.top, dir, &st)?;
-        signals.base = Some(record.to.clone());
-        signals.start_head = Some(record.to.clone());
+        // The signals and steps follow the newer base's rules, as `prepare` checked them.
+        let table = crate::cli::step_table()?;
+        let (signals, steps_changed) = crate::signals::rederive_at(
+            &tree.top,
+            dir,
+            &st,
+            &table,
+            None,
+            &record.from,
+            &record.to,
+        )?;
         crate::signals::move_base(&tree.top, dir, &mut st, &record.to, &signals)?;
         // The run goes back before test-first, so the first freeze no longer holds.
         adlc_packs::test_record::thaw(dir).map_err(|e| refuse("state-io", e.message, e.next))?;
@@ -1443,6 +1524,12 @@ fn finish(
         st.flail.clear();
         st.setup_refusals.clear();
         st.waits.clear();
+        st.plan_problems.clear();
+        st.shown_questions.clear();
+        // Results of the steps after approval belong to the old base: every later step runs
+        // again on the newer one.
+        st.follow_ups.clear();
+        st.related_tests.retain(|index, _| *index < open);
         st.base_move = Some(Moved {
             worktree: journal.worktree.clone(),
             source: journal.source.clone(),
@@ -1465,7 +1552,8 @@ fn finish(
                     "head": record.head, "boundary": record.boundary, "moved": record.moved,
                     "commits": record.commits.len(), "signed": record.signed,
                     "statement": statement, "worktree": journal.worktree,
-                    "source": journal.source}),
+                    "source": journal.source, "stepsChanged": steps_changed,
+                    "steps": signals.derived.steps, "signals": signals.signals.ids()}),
         )
         .map_err(|e| crate::engine::state_io(dir, &e))?;
     }

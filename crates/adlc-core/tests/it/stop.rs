@@ -124,7 +124,7 @@ fn stops_preserves_progress_and_waiting_clears_questions_and_logs() {
     let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
     assert_eq!(
         reply,
-        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("Stopping keeps run {run}'s commits and its folder `.adlc/changes/{run_folder}/`. It removes nothing and certifies nothing. A pull request check that accepts only one run folder fails while this folder is in the branch. To keep it out, remove it in a commit before another run starts here. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
+        json!({"ok":true,"run":run,"status":"stopped","step":"stub-one","sessions":["holder"],"endChildren":[],"notice":format!("Stopping keeps run {run}'s commits and its folder. It removes nothing and certifies nothing. The branch holds its folder `.adlc/changes/{run_folder}/`. A pull request check that accepts only one run folder fails while this folder is in the branch, and a new run here cannot check the earlier commits. To remove it, call confirm with kind remove-stopped-run, params.run `{run}` and a short reason, and follow the reply's instruction to ask the owner. After the owner confirms, the core removes only that folder in one commit. Do not remove the folder by hand. Run {run} stopped before certification. A pull request check that needs a run's certificate stays failing until a run on this branch is certified.")})
     );
     let mut expected = before;
     expected.status = RunStatus::Stopped;
@@ -219,7 +219,13 @@ fn a_stop_adds_no_run_folder_to_a_branch_without_one() {
     let head = git_out(&path, &["rev-parse", "HEAD"]);
     let repo = git::discover(&path).unwrap();
     let dir = state::run_dir(&repo.common_dir, &run);
-    stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    let reply = stop::stop(&repo, None, &mut Choice(true)).unwrap();
+    // The branch holds no run folder, so the notice names no folder to remove.
+    let notice = reply["notice"].as_str().unwrap();
+    assert!(
+        !notice.contains("remove-stopped-run") && !notice.contains(".adlc/changes/"),
+        "{notice}"
+    );
     assert_eq!(
         git_out(&path, &["rev-parse", "HEAD"]),
         head,
