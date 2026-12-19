@@ -13236,7 +13236,7 @@ judge.
   any other key, words that match no model, and every name on a harness without `modelPerDispatch` (§8).
 - The core never asks the owner about a model. When it sets at least one model, `settingsChanged` holds one line for
   all of them, such as `This run: the planner uses globex/big-2; the builder uses globex/big.` A drop has no line.
-- Eval runs ignore `models` and keep the models config.
+- Eval runs ignore `models` and keep the models config. The run log records each name as dropped.
 
 The core matches the owner's words with the model ids of the `harness` report (§8, "The `harness` report"):
 
@@ -25929,7 +25929,8 @@ pull request". The change lasts for the run, through feedback rounds and reopens
 - Settings are best effort and never stop a run. A field or an entry that the core cannot read is dropped: a field
   that is not a list, an entry without text `key`, `value` and `quote`, or a quote over 500 characters. Only the first
   20 changes of a call are read. Any other action drops the field.
-- Eval runs ignore `overrides` and `set`.
+- Eval runs ignore `overrides` and `set`. The run log records each change as a `run-override` event with `status`
+  `dropped`, and the chat gets no line.
 
 | Key | Values | Changes the run until |
 |---|---|---|

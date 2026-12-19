@@ -359,6 +359,30 @@ fn notice(key: &str, from: &str, to: &str, normal: bool) -> String {
     format!("This run: {key} ({title}) {how} from {from} ({from_label}) to {to} ({to_label}).")
 }
 
+/// Why an eval run drops each change: it keeps the owner's settings and the models config.
+pub(crate) const EVAL_DROP: &str = "an eval run keeps its settings";
+
+/// Logs each change of an eval run as dropped, with no chat line. `models` holds the
+/// `models.<role>` keys and the owner's words of `start`.
+pub(crate) fn drop_in_eval(dir: &std::path::Path, parsed: &Parsed, models: &[(String, String)]) {
+    let changes = parsed
+        .asked
+        .iter()
+        .map(|change| (change.key.as_str(), change.value.as_str()))
+        .chain(
+            models
+                .iter()
+                .map(|(key, words)| (key.as_str(), words.as_str())),
+        )
+        .chain(parsed.unread.iter().map(|_| ("", "")));
+    for (key, value) in changes {
+        let _ = state::append_log(
+            dir,
+            &json!({"ts":crate::engine::now_millis(),"event":"run-override","status":"dropped","key":key,"value":value,"reason":EVAL_DROP}),
+        );
+    }
+}
+
 /// Applies each change in order and returns the chat lines. A change that changes the run
 /// gets one line. A change of a setting that no longer changes the run gets one line that says
 /// so. Any other change that fails its checks, or that changes nothing, is dropped and logged,

@@ -1,4 +1,5 @@
 use crate::support;
+use adlc_conformance::fixture::Scratch;
 use serde_json::{Value, json};
 use support::model::{Call, Model};
 
@@ -24,10 +25,13 @@ fn overrides(model: &Model, run: &str) -> Value {
 
 /// Each row: the request and the `overrides` of `start`, then, optionally, the open step and
 /// the `overrides` of one `next`. After each call: the run's values, and the chat lines, each
-/// given by the parts it holds. Settings are best effort, so every call succeeds.
+/// given by the parts it holds. Settings are best effort, so every call succeeds. A row can
+/// start an eval run, or name an issue whose body the core reads, and can count the changes
+/// that the run log records as dropped.
 #[test]
 fn owner_words_change_settings_for_one_run() {
     type Lines = &'static [&'static [&'static str]];
+    #[derive(Default)]
     struct Row {
         name: &'static str,
         request: &'static str,
@@ -39,6 +43,11 @@ fn owner_words_change_settings_for_one_run() {
         next: Option<Value>,
         next_values: Value,
         next_lines: Lines,
+        eval: bool,
+        /// The body of issue #17, which the request names.
+        issue: Option<&'static str>,
+        /// The `run-override` events with status `dropped` at the end of the row.
+        dropped: Option<usize>,
     }
     let rows = [
         Row {
@@ -55,6 +64,7 @@ fn owner_words_change_settings_for_one_run() {
             next: None,
             next_values: json!({"questions.level":"every-choice"}),
             next_lines: &[],
+            ..Default::default()
         },
         Row {
             name: "quote not in the request",
@@ -66,6 +76,7 @@ fn owner_words_change_settings_for_one_run() {
             next: None,
             next_values: json!({}),
             next_lines: &[],
+            ..Default::default()
         },
         Row {
             name: "unknown key, bad value, unchanged value and normal at start",
@@ -82,6 +93,7 @@ fn owner_words_change_settings_for_one_run() {
             next: None,
             next_values: json!({}),
             next_lines: &[],
+            ..Default::default()
         },
         Row {
             name: "a field that is not a list is dropped, and the run starts",
@@ -93,6 +105,7 @@ fn owner_words_change_settings_for_one_run() {
             next: None,
             next_values: json!({}),
             next_lines: &[],
+            ..Default::default()
         },
         Row {
             name: "an entry without a quote is dropped, and the others apply",
@@ -108,6 +121,7 @@ fn owner_words_change_settings_for_one_run() {
             next: None,
             next_values: json!({"pullRequest.draft":"true"}),
             next_lines: &[],
+            ..Default::default()
         },
         Row {
             name: "a later call goes back",
@@ -130,6 +144,7 @@ fn owner_words_change_settings_for_one_run() {
                 "went back from true",
                 "to false",
             ]],
+            ..Default::default()
         },
         Row {
             name: "a later call changes another key",
@@ -141,6 +156,7 @@ fn owner_words_change_settings_for_one_run() {
             next: Some(json!([{"key":"review.autofix","value":"low","quote":"fix every finding"}])),
             next_values: json!({"review.autofix":"low"}),
             next_lines: &[&["This run: review.autofix", "to low"]],
+            ..Default::default()
         },
         Row {
             // The planning table's steps: plan, questions, plan-approval, test-first, ...
@@ -162,10 +178,82 @@ fn owner_words_change_settings_for_one_run() {
                     "after the plan approval",
                 ],
             ],
+            ..Default::default()
+        },
+        Row {
+            name: "an eval run keeps its settings and logs each change as dropped",
+            request: "Grill me while you export rows",
+            start: json!([{"key":"questions.level","value":"every-choice","quote":"grill me"}]),
+            start_values: json!({}),
+            next: Some(json!([{"key":"review.autofix","value":"low","quote":"fix every finding"}])),
+            next_values: json!({}),
+            eval: true,
+            dropped: Some(2),
+            ..Default::default()
+        },
+        Row {
+            name: "the words of a named issue never change a setting",
+            request: "Do #17",
+            start: json!([{"key":"pullRequest.hold","value":"true","quote":"hold the pull request"}]),
+            start_values: json!({}),
+            next_values: json!({}),
+            issue: Some("Export rows, and hold the pull request."),
+            dropped: Some(1),
+            ..Default::default()
         },
     ];
     for row in rows {
         let mut model = Model::builtin("run-settings");
+        // Each folder stays until the end of the row.
+        let scratch = Scratch::under(model.repo.parent().unwrap(), "run-settings");
+        let folder = scratch.canonicalize().unwrap();
+        let mut env = Vec::new();
+        if row.eval {
+            let config = folder.join("eval.json");
+            std::fs::write(&config, json!({"schema":"adlc.eval/1"}).to_string()).unwrap();
+            env.push(("ADLC_NEXT_EVAL", config.to_str().unwrap().to_string()));
+        }
+        if let Some(body) = row.issue {
+            let issue = folder.join("issue.json");
+            let issue_json = json!({
+                "number": 17,
+                "title": "Export rows",
+                "html_url": "https://github.com/example/widgets/issues/17",
+                "body": body,
+                "user": {"login": "someone"},
+                "author_association": "NONE",
+            });
+            std::fs::write(&issue, issue_json.to_string()).unwrap();
+            let gh = folder.join("gh");
+            std::fs::write(
+                &gh,
+                format!(
+                    "#!/bin/sh\ncase \"$2\" in\n*/comments*) echo '[]' ;;\n*) /bin/cat '{}' ;;\nesac\n",
+                    issue.display()
+                ),
+            )
+            .unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            let status = std::process::Command::new("git")
+                .args([
+                    "remote",
+                    "add",
+                    "origin",
+                    "git@github.com:example/widgets.git",
+                ])
+                .current_dir(&model.repo)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            env.push(("ADLC_NEXT_GH", gh.to_str().unwrap().to_string()));
+            // A synthetic token, built at run time.
+            env.push(("GH_TOKEN", ["synthetic", "token"].join("-")));
+        }
+        if !env.is_empty() {
+            model = model.with_env(env);
+        }
         let reply = model.one(Call::send_with(
             "start",
             json!({"request":row.request,"overrides":row.start}),
@@ -213,6 +301,23 @@ fn owner_words_change_settings_for_one_run() {
         if let Some(next) = row.next {
             let reply = model.one(Call::send_with("next", json!({"overrides":next})));
             check(&reply, &row.next_values, row.next_lines, &model);
+        }
+        if let Some(body) = row.issue {
+            let read = std::fs::read_to_string(
+                model
+                    .repo
+                    .join(format!(".git/adlc-next/runs/{run}/issue.md")),
+            )
+            .unwrap();
+            assert!(read.contains(body), "{}: {read}", row.name);
+        }
+        if let Some(dropped) = row.dropped {
+            let log = model.log(&run);
+            let count = log
+                .iter()
+                .filter(|e| e["event"] == "run-override" && e["status"] == "dropped")
+                .count();
+            assert_eq!(count, dropped, "{}: {log:?}", row.name);
         }
     }
 }
