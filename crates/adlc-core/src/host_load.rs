@@ -296,6 +296,20 @@ pub(crate) fn before_check(dir: &Path) {
     }
 }
 
+/// True when the sample that this `done` took before its check shows a busy machine: a load of
+/// [`crate::dashboard::HEAVY_LOAD`] or more for each CPU, or another live check of the
+/// repository. False when the sample is unknown.
+pub(crate) fn busy_before_check() -> bool {
+    BEFORE_CHECK.with(|before| {
+        before.borrow().is_some_and(|sample| {
+            sample
+                .load_per_cpu()
+                .is_some_and(|load| load >= crate::dashboard::HEAVY_LOAD)
+                || sample.other_checks.is_some_and(|checks| checks > 0)
+        })
+    })
+}
+
 /// Forgets a sample that an earlier request took and did not log.
 pub(crate) fn forget() {
     BEFORE_CHECK.with(|before| before.borrow_mut().take());

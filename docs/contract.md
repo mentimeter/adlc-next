@@ -11029,7 +11029,7 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
 | `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
-| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. Absent otherwise. |
+| `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. It adds `leftMs`, the time that the pending mutants have left at the pace of this check, when the pace is known. Absent otherwise. |
 | `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time. Absent otherwise. |
 
 `command` holds these fields:
@@ -11051,11 +11051,23 @@ How the core keeps the record:
   step, at most 50 steps. Every run of the repository adds to it. The time runs from the start of the check to its
   result, as `elapsedMs` does. A check that does not pass adds nothing. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
-- `estimate.ms` is the median of the kept times of the running step. With an even count, it is the mean of the two
-  middle times, rounded down. `leftMs` is `ms` minus `elapsedMs`, and 0 when the check runs longer. `samples` is the
-  count of kept times. A missing, unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a
-  time without a recorded one.
+- A time of a check that started on a busy machine is marked `busy`: the sample before the check (§7.2, "Run
+  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository. A
+  busy time is `{"ms": <ms>, "busy": true}`; any other time is a number.
+- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run
+  logs: an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the
+  line. A line without that phase adds nothing. `status` never writes the file. See
+  [check_times.rs](../crates/adlc-core/src/check_times.rs).
+- `estimate.ms` is the median of the kept times of the running step. The busy times count only when the step has no
+  other kept time. With an even count, it is the mean of the two middle times, rounded down. `leftMs` is `ms` minus
+  `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that count. A missing,
+  unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a time without a recorded one.
 - Two runs that record at the same time can lose one of the two times. The file is a measurement, never evidence.
+- `mutants.leftMs` starts from the first mutant that the check decides. The record `check-command.json` keeps it as
+  `paceFrom: {at, completed}`: the time and the count of decided mutants then. `leftMs` is
+  `(now − at) / (completed − paceFrom.completed)` for each pending mutant, rounded down, times the pending mutants.
+  It is absent until the check decides another mutant after the first one. Mutants that run in worker copies report
+  only at the end, so they give no pace.
 - A marker beside a free lock is stale. `status` takes the lock and has no `runningCheck`. It shows
   `interruptedCheck` instead. The field has the marker's `step`, `since` and `pid`, optional `stepIndex`, and an
   `instruction` to check the current step and call `done` again when appropriate. The result is uncertain: the
