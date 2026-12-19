@@ -64,6 +64,9 @@ Plan questions and their answer options are often too long to read at a glance. 
   - an effect of 33 words is refused; a reason of 33 words is refused;
   - an over-limit question that already has an answer passes.
 - Test: `crates/adlc-core/tests/it/planning.rs`, `planner_brief_preserves_answer_and_check_instructions` expects the new schema line.
+- Unchanged: `crates/adlc-review/tests/it/round.rs`: its `BRIEF` is the review crate's own constant, not the planning one.
+- Unchanged: `crates/adlc-ticket/tests/it/main.rs`: it only lists the `readability` module.
+- Unchanged: `crates/adlc-ticket/tests/it/readability.rs`: its questions are short, so the new length check passes them.
 
 ### Checks
 
