@@ -22,7 +22,7 @@ fn personal_settings_questions_and_round_trip() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap()
     };
     let reply = run(&["settings"]);
-    assert_eq!(reply["settings"].as_array().unwrap().len(), 19);
+    assert_eq!(reply["settings"].as_array().unwrap().len(), 20);
     assert_eq!(reply["settings"][1]["key"], "worktree.mode");
     assert_eq!(reply["settings"][1]["current"], "reuse");
     assert_eq!(reply["settings"][1]["source"], "default");
