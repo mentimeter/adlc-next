@@ -142,6 +142,16 @@ pub(crate) fn description_question(
     })
 }
 
+/// What the description records for each evidence check of the run's spec in the working
+/// tree, in outcome order. Empty when the spec cannot be read.
+pub(crate) fn evidence_records(top: &Path, folder: &str) -> Vec<String> {
+    std::fs::read_to_string(top.join(guide::spec_path(folder)))
+        .ok()
+        .and_then(|text| adlc_ticket::spec::parse(&text).ok())
+        .map(|spec| guide::evidence_records(&spec))
+        .unwrap_or_default()
+}
+
 /// The owner kept the open design changes as built: the latest feedback round found the pull
 /// request ready, and it knew each of `decisions`. A round record without these fields holds the
 /// pull request a draft.
@@ -185,7 +195,14 @@ fn decision_sentence(dir: &Path) -> Option<(String, bool)> {
     })
 }
 
-pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
+/// The `pull-request` instruction. `evidence` names what the description records for each
+/// evidence check of the spec (contract §4, "Evidence checks").
+pub(crate) fn instruction(
+    dir: &Path,
+    fallback: String,
+    draft: bool,
+    evidence: &[String],
+) -> String {
     // A design change for the owner keeps the pull request a draft. When the owner kept it as
     // built, the instruction leaves the draft state as it is.
     let decisions = decision_sentence(dir);
@@ -210,6 +227,9 @@ pub(crate) fn instruction(dir: &Path, fallback: String, draft: bool) -> String {
         }
     }
     let mut text = brief(dir, fallback, draft);
+    if let Some(sentence) = body::evidence_sentence(evidence) {
+        text.push_str(&sentence);
+    }
     if let Some(sentence) = follow_ups::instruction(dir) {
         text.push_str(&sentence);
     }
@@ -1756,7 +1776,7 @@ mod tests {
     #[test]
     fn instruction_names_the_unfixed_review_findings_that_the_core_adds() {
         let dir = crate::testutil::temp_dir("pull-request-findings");
-        assert_eq!(instruction(&dir, "Open it.".into(), false), "Open it.");
+        assert_eq!(instruction(&dir, "Open it.".into(), false, &[]), "Open it.");
         crate::review_findings::tests::write_state(
             &dir,
             "review",
@@ -1772,7 +1792,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false),
+            instruction(&dir, "Open it.".into(), false, &[]),
             "Open it. The core adds the review findings that the run did not fix (R2, R1) to the description, in the sections \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them."
         );
         // A design change for the owner keeps the pull request a draft, whatever the setting.
@@ -1788,7 +1808,7 @@ mod tests {
             )],
         );
         assert_eq!(
-            instruction(&dir, "Run `gh pr create --head x`.".into(), false),
+            instruction(&dir, "Run `gh pr create --head x`.".into(), false, &[]),
             "Run `gh pr create --draft --head x`. The core adds the review findings that the run did not fix (R1) to the description, in the sections \"ADLC: needs your decision\", \"ADLC: not fixed\", \"ADLC: disputed\" and \"ADLC follow-ups\". Do not write those sections or list the findings yourself. The length rules skip them. Keep the pull request a draft, whatever the owner's pullRequest.draft setting: the run leaves design changes (R1) for the owner to decide. Never run `gh pr ready`; the owner marks it ready."
         );
         // The owner kept the design change as built: the pull request was ready at the last
@@ -1802,7 +1822,7 @@ mod tests {
         )
         .unwrap();
         let kept = " Do not change the draft state of the pull request: the owner marked it ready to keep the design changes (R1) as built.";
-        let text = instruction(&dir, "Run `gh pr create --head x`.".into(), true);
+        let text = instruction(&dir, "Run `gh pr create --head x`.".into(), true, &[]);
         assert!(text.starts_with("Run `gh pr create --head x`."), "{text}");
         assert!(text.ends_with(kept), "{text}");
         std::fs::write(
@@ -1813,7 +1833,7 @@ mod tests {
         )
         .unwrap();
         for setting in [true, false] {
-            let text = instruction(&dir, "Open it.".into(), setting);
+            let text = instruction(&dir, "Open it.".into(), setting, &[]);
             assert!(text.contains("--body-file <body file>`. Never"), "{text}");
             assert!(text.ends_with(kept), "{text}");
         }
@@ -1829,7 +1849,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            instruction(&dir, "Open it.".into(), false),
+            instruction(&dir, "Open it.".into(), false, &[]),
             "Open it. In the description, add a section that lists each of these surviving mutants, which the run explained and did not kill with a test: 1. `src/a.rs:4` (`<` to `<=`): The bound is never equal."
         );
     }
@@ -1972,7 +1992,7 @@ mod tests {
             assert_eq!(got, expected, "{name}: {outcome:?}");
             // The instruction reads the personal settings file, which tests leave unset.
             if setting.is_none() {
-                let text = instruction(&pull.dir, "Write the description.".into(), false);
+                let text = instruction(&pull.dir, "Write the description.".into(), false, &[]);
                 assert_eq!(
                     text == KEPT_DESCRIPTION,
                     expected == "pass",

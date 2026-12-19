@@ -123,6 +123,7 @@ These rules refuse the description:
 | `unclosed-details` | A `<details>` block that never closes. |
 | `test-command` | A visible test command. |
 | `test-file-list` | More than two test file names under Testing or Evidence. A line with a review finding id does not count. |
+| `evidence` | An evidence outcome of the spec with no visible heading of its words and text under it. The facts name each one. |
 | `review-findings` | A review finding that the run did not fix, whose ID no visible line or entry in a core follow-up section names. |
 | `core-sections` | A section with the title of one of the core's follow-up sections, or the folded "ADLC run stats" block, in your text. |
 

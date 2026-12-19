@@ -317,6 +317,10 @@ pub(crate) fn issue_brief(
     )
 }
 
+/// Where each `## Done when` item of a named issue goes in the spec (contract §4, "Evidence
+/// checks").
+pub(crate) const ISSUE_DONE_WHEN: &str = "Issue Done-when: spec Done-when+`Check N:` (command|`pull-request: <record>`) or Out of scope+reason; never Behavior choices.\n";
+
 /// An issue brief that also carries the link context in `text.context`.
 pub(crate) fn issue_brief_with_links(
     dispatch: &Dispatch,
@@ -340,6 +344,7 @@ pub(crate) fn issue_brief_with_links(
     } else {
         crate::links::issue_brief_text(state_dir)
     };
+    context.push_str(ISSUE_DONE_WHEN);
     context.push_str(crate::start_context::brief_context(state_dir));
     brief_with_issue_context(
         dispatch,

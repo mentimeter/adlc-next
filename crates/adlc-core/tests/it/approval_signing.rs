@@ -2519,6 +2519,7 @@ fn chat_prompt_shows_the_tests_fields() {
         questions: vec![],
         tests: None,
         retractions: Vec::new(),
+        evidence: Vec::new(),
     };
     for (row, covered, body) in [
         (
@@ -2545,6 +2546,15 @@ fn chat_prompt_shows_the_tests_fields() {
                 ..base.clone()
             },
             "#### Done when\n1. Rows are exported.\n   Even long ones.\n2. Empty input works.\n\n#### Behavior choices\n- Rows keep their order.\n\n#### Out of scope\n- Remote storage.\n\n#### Decisions\n- Use plain text\n\n",
+        ),
+        (
+            "evidence checks",
+            adlc_ticket::approval::Covered {
+                done_when: "Builds are faster.".into(),
+                evidence: vec![(1, "Cold and warm build times".into())],
+                ..base.clone()
+            },
+            "#### Done when\n1. Builds are faster.\n\n#### Checked in the pull request, not by a command\n- Done when 1: Cold and warm build times\n\n",
         ),
         (
             "unmarked wrapped outcome",

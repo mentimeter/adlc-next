@@ -376,7 +376,14 @@ fn the_checks_that_run_first_run_the_selected_test_runner_with_plain_words() {
         let lines = checks
             .iter()
             .enumerate()
-            .map(|(n, check)| format!("Check {}: `{check}`\n", n + 1))
+            .map(|(n, check)| {
+                // An evidence check names what the pull request records; no command runs it.
+                if check.starts_with("pull-request:") {
+                    format!("Check {}: {check}\n", n + 1)
+                } else {
+                    format!("Check {}: `{check}`\n", n + 1)
+                }
+            })
             .collect::<String>();
         let outcomes = checks
             .iter()
@@ -445,6 +452,15 @@ fn the_checks_that_run_first_run_the_selected_test_runner_with_plain_words() {
             &["cargo test -p adlc-core a"],
         ),
         ("at most eight run first", selected, &many[..], &many[..8]),
+        (
+            "an evidence check runs no command",
+            selected,
+            &[
+                "pull-request: cargo test -p adlc-core timings",
+                "cargo test -p adlc-core a",
+            ],
+            &["cargo test -p adlc-core a"],
+        ),
         (
             "a selected command with an operator has no checks first",
             "cargo test || true",

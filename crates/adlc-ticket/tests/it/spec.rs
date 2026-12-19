@@ -783,7 +783,7 @@ fn unindented_second_line_is_its_own_item() {
     assert_eq!(problems[0].line, Some(8));
     assert_eq!(
         problems[0].message,
-        "Done-when line 2 (`B`) needs exactly one check. Under ### Checks, use Check 2: `<command>`."
+        "Done-when line 2 (`B`) needs exactly one check. Under ### Checks, use Check 2: `<command>`, or Check 2: pull-request: <what the description records> for a measurement or a report."
     );
     assert!(problems[0].next.contains("Check 2:"), "{problems:?}");
 }

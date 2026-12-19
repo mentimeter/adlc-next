@@ -1975,6 +1975,7 @@ impl Engine {
                 dir,
                 instruction,
                 personal.is_some_and(|s| s.pull_request_draft),
+                &crate::pull_request_step::evidence_records(&repo.top, st.folder()),
             );
         }
         // #569: an expired record does not prove the child stopped.

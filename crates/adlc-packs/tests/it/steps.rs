@@ -27,7 +27,8 @@ const RUN: &str = "T-00000000000000000000000000";
 /// `build` runs the done-when checks first, then the test command. A failed check stops the
 /// test command from starting (contract §6, "`build`: the order of the checks"). Each row:
 /// name, test command, first check, the body of `./check` for a slow test command, the
-/// step budget, the exit of each command in run order, and the trace causes.
+/// step budget, the id and the exit of each command in run order, and the trace causes. An
+/// evidence check runs no command (contract §4, "Evidence checks").
 #[test]
 fn build_records_the_test_and_each_check() {
     let pass = support::file_check("Cargo.toml");
@@ -37,17 +38,30 @@ fn build_records_the_test_and_each_check() {
         String,
         Option<&'a str>,
         Duration,
-        [Value; 3],
+        Vec<(&'a str, Value)>,
         &'a [&'a str],
     );
-    let rows: [Row; 3] = [
+    let rows: [Row; 4] = [
         (
             "every command passes",
             pass.clone(),
             pass.clone(),
             None,
             steps::STEP_BUDGET,
-            [json!(0), json!(0), json!(0)],
+            vec![
+                ("check-1", json!(0)),
+                ("check-2", json!(0)),
+                ("test", json!(0)),
+            ],
+            &[],
+        ),
+        (
+            "an evidence check",
+            pass.clone(),
+            "pull-request: Cold and warm build times".into(),
+            None,
+            steps::STEP_BUDGET,
+            vec![("check-2", json!(0)), ("test", json!(0))],
             &[],
         ),
         (
@@ -56,7 +70,11 @@ fn build_records_the_test_and_each_check() {
             pass.clone(),
             Some("exec sleep 30"),
             Duration::from_secs(3),
-            [json!(0), json!(0), json!("timeout")],
+            vec![
+                ("check-1", json!(0)),
+                ("check-2", json!(0)),
+                ("test", json!("timeout")),
+            ],
             &[steps::TIMED_OUT_CAUSE],
         ),
         (
@@ -65,7 +83,11 @@ fn build_records_the_test_and_each_check() {
             support::file_check("missing-check"),
             None,
             steps::STEP_BUDGET,
-            [json!(1), json!(0), json!("not-run")],
+            vec![
+                ("check-1", json!(1)),
+                ("check-2", json!(0)),
+                ("test", json!("not-run")),
+            ],
             &["check-failed"],
         ),
     ];
@@ -100,16 +122,14 @@ fn build_records_the_test_and_each_check() {
                 )
             })
             .collect();
-        let [one, two, three] = exits;
-        assert_eq!(
-            records,
-            [
-                (json!("check"), json!("check-1"), one),
-                (json!("check"), json!("check-2"), two),
-                (json!("test"), json!("test"), three),
-            ],
-            "{name}"
-        );
+        let expected: Vec<_> = exits
+            .into_iter()
+            .map(|(id, exit)| {
+                let kind = if id == "test" { "test" } else { "check" };
+                (json!(kind), json!(id), exit)
+            })
+            .collect();
+        assert_eq!(records, expected, "{name}");
         assert_eq!(trace.causes, causes, "{name}");
         if causes.is_empty() {
             assert_eq!(verdict, Verdict::Pass, "{name}");
@@ -191,9 +211,19 @@ impl Scenario {
             retroactive: None,
         }
     }
+    /// A spec with two outcomes. A check that starts with `pull-request:` is an evidence
+    /// check; any other check is a command.
     fn spec(&self, one: &str, two: &str) {
+        let line = |check: &str| {
+            if check.starts_with("pull-request:") {
+                check.to_owned()
+            } else {
+                format!("`{check}`")
+            }
+        };
+        let (one, two) = (line(one), line(two));
         std::fs::write(self.top.join(".adlc/changes").join(RUN).join("spec.md"),
-            format!("# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: `{one}`\nCheck 2: `{two}`\n")).unwrap();
+            format!("# Checks\n\n## Intent\nVerify the change.\n\n## Done when\nFirst outcome.\nSecond outcome.\n\n## Out of scope\n\n---\n\n## Appendix\n### Checks\nCheck 1: {one}\nCheck 2: {two}\n")).unwrap();
     }
     fn red(&self) {
         std::fs::write(

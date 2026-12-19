@@ -84,12 +84,68 @@ pub(crate) struct Rules {
     pub spec_url: Option<String>,
     /// The stable id of each review finding that the run does not fix, such as `R2`.
     pub finding_ids: Vec<String>,
+    /// What the description records for each evidence check of the spec (contract §4,
+    /// "Evidence checks").
+    pub evidence: Vec<String>,
+}
+
+/// The sentence that asks the agent to record each evidence outcome, with a leading space,
+/// or `None` when the spec has no evidence check.
+pub(crate) fn evidence_sentence(records: &[String]) -> Option<String> {
+    if records.is_empty() {
+        return None;
+    }
+    let items: Vec<String> = records
+        .iter()
+        .enumerate()
+        .map(|(index, record)| format!("{}. \"{record}\"", index + 1))
+        .collect();
+    Some(format!(
+        " The approved spec checks these outcomes in the pull request, not by a command. In the description, give each one its own heading whose whole text is exactly these words, and put the measured result or the report under it: {}.",
+        items.join(" ")
+    ))
+}
+
+/// Each evidence record that has no visible heading of its words with content under it, in
+/// order. `content` holds each line without comments, core sections and fence markers, so
+/// text in a folded block under the heading counts. A line counts as content only when it
+/// holds a letter or a digit outside tags and a `<summary>` label.
+fn missing_evidence<'a>(content: &[&str], visible: &[&str], records: &'a [String]) -> Vec<&'a str> {
+    records
+        .iter()
+        .filter(|record| {
+            let key = heading_key(record);
+            !visible.iter().enumerate().any(|(index, line)| {
+                let Some((level, title)) = heading(line) else {
+                    return false;
+                };
+                if heading_key(title) != key {
+                    return false;
+                }
+                let end = (index + 1..visible.len())
+                    .find(|next| heading(visible[*next]).is_some_and(|(other, _)| other <= level))
+                    .unwrap_or(visible.len());
+                content[index + 1..end]
+                    .iter()
+                    .any(|line| !is_heading(line) && has_content(line))
+            })
+        })
+        .map(String::as_str)
+        .collect()
 }
 
 /// Whether `line` names one of `ids` as a whole word.
 fn names_an_id(line: &str, ids: &[String]) -> bool {
     line.split(|ch: char| !ch.is_ascii_alphanumeric())
         .any(|word| ids.iter().any(|id| id == word))
+}
+
+/// Whether a line holds a letter or a digit once its tags and its `<summary>` label are gone.
+fn has_content(line: &str) -> bool {
+    let without_label = SUMMARY.replace_all(line, "");
+    TAG.replace_all(&without_label, "")
+        .chars()
+        .any(char::is_alphanumeric)
 }
 
 /// The problems as one line: `1. \`rule\` (line N): fix 2. …`.
@@ -127,6 +183,7 @@ static LINK_LABEL: LazyLock<Regex> = LazyLock::new(|| regex(r"!?(\[[^\]]*\])\([^
 static ANGLE_URL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<https?://[^>]+>"));
 static BARE_URL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(?:https?|ftp)://\S+"));
 static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<[^>]+>"));
+static SUMMARY: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<summary[^>]*>.*?</summary>"));
 static LEAD_MARK: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:#{1,6}|[-*+]|\d+[.)]|>)\s+"));
 static MARKS: LazyLock<Regex> = LazyLock::new(|| regex(r"[|\[\]_*~]+"));
 static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"[\p{L}\p{N}][\p{L}\p{N}.'’-]*"));
@@ -638,6 +695,33 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
         }
     }
 
+    let content: Vec<&str> = states
+        .iter()
+        .zip(&core)
+        .map(|(state, core)| {
+            if *core || state.fence_marker {
+                ""
+            } else {
+                state.text.as_str()
+            }
+        })
+        .collect();
+    let missing = missing_evidence(&content, &visible, &rules.evidence);
+    if !missing.is_empty() {
+        let names: Vec<String> = missing
+            .iter()
+            .map(|record| format!("\"{record}\""))
+            .collect();
+        report.refuse(
+            "evidence",
+            None,
+            format!(
+                "Record each outcome that the approved spec checks in the pull request: add a heading with its words and put the measured result or the report under it. Missing: {}.",
+                names.join(", ")
+            ),
+        );
+    }
+
     if let Some(line) = unclosed {
         report.refuse(
             "unclosed-details",
@@ -971,6 +1055,15 @@ mod tests {
             spec: Some(SPEC.into()),
             spec_url: Some(SPEC_URL.into()),
             finding_ids: vec![],
+            evidence: vec![],
+        }
+    }
+
+    /// The rules of a run whose spec checks these outcomes in the pull request.
+    fn with_evidence(records: &[&str]) -> Rules {
+        Rules {
+            evidence: records.iter().map(|record| (*record).to_owned()).collect(),
+            ..rules(&[])
         }
     }
 
@@ -1032,6 +1125,62 @@ mod tests {
                 good(),
                 rules(&["🧩 why", "✅ EVIDENCE", "❓ Unknowns"]),
                 &[],
+                &[],
+            ),
+            (
+                "evidence under its heading",
+                with_section("### Cold and warm build times\n\n| Build | Before | After |\n| --- | --- | --- |\n| Cold | 90 s | 60 s |"),
+                with_evidence(&["Cold and warm build times."]),
+                &[],
+                &[],
+            ),
+            (
+                "evidence folded under its heading",
+                with_section("### cold and warm BUILD times\n\n<details>\n<summary>Times</summary>\n\nCold: 60 s.\n\n</details>"),
+                with_evidence(&["Cold and warm build times"]),
+                &[],
+                &[],
+            ),
+            (
+                "evidence heading missing",
+                good(),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence heading with nothing under it",
+                with_section("### Cold and warm build times\n\n### Other"),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence heading in a fold",
+                with_section("<details>\n<summary>More</summary>\n\n### Cold and warm build times\n\nCold: 60 s.\n\n</details>"),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence over an empty fold and a rule",
+                with_section("### Cold and warm build times\n\n<details>\n<summary>Times</summary>\n\n</details>\n\n---\n\n```\n```"),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence heading with more words",
+                with_section("### Cold and warm build times today\n\nCold: 60 s."),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence under a comment only",
+                with_section("### Cold and warm build times\n\n<!-- Cold: 60 s. -->"),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
                 &[],
             ),
             (
@@ -1430,6 +1579,16 @@ mod tests {
         for (name, body, rules, refusals, notices) in cases {
             let report = check(&body, &rules);
             assert_eq!(names(&report.refusals), refusals, "{name}: {report:?}");
+            // The evidence refusal names each outcome that the description does not record.
+            if let Some(problem) = report.refusals.iter().find(|p| p.rule == "evidence") {
+                assert!(
+                    rules
+                        .evidence
+                        .iter()
+                        .all(|record| problem.fix.contains(record.as_str())),
+                    "{name}: {problem:?}"
+                );
+            }
             assert_eq!(names(&report.notices), notices, "{name}: {report:?}");
         }
     }

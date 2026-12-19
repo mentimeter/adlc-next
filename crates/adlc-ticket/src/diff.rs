@@ -92,6 +92,13 @@ pub(crate) fn covered(before: &Covered, after: &Covered) -> String {
         let text = |c: &Covered| c.tests.as_ref().map_or(String::new(), |t| t.text());
         field("## Tests".into(), &text(&before), &text(&after));
     }
+    if !before.evidence.is_empty() || !after.evidence.is_empty() {
+        field(
+            format!("## {}", crate::approval::EVIDENCE),
+            &before.evidence_text(),
+            &after.evidence_text(),
+        );
+    }
     if !before.retractions.is_empty() || !after.retractions.is_empty() {
         field(
             format!("## {}", crate::approval::RETRACTED),
