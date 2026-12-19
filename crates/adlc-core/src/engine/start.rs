@@ -439,6 +439,9 @@ impl Engine {
         // The owner's words for the model of a work role, for this run only (contract §7.2,
         // "Models for one run").
         let named_models = crate::run_models::parse(obj)?;
+        // Settings that the owner asks for in their own words, for this run only (contract
+        // §12, "Settings for one run").
+        let asked_settings = crate::run_settings::parse(obj)?;
         let harness_models = harness
             .as_ref()
             .map(|h| h.models.clone())
@@ -629,6 +632,18 @@ impl Engine {
                                     crate::run_models::FIELD,
                                     obj.get(crate::run_models::FIELD)
                                         .filter(|_| !named_models.is_empty())
+                                        .cloned(),
+                                ),
+                                (
+                                    crate::run_settings::FIELD,
+                                    obj.get(crate::run_settings::FIELD)
+                                        .filter(|value| !value.is_null())
+                                        .cloned(),
+                                ),
+                                (
+                                    crate::run_settings::SET_FIELD,
+                                    obj.get(crate::run_settings::SET_FIELD)
+                                        .filter(|value| !value.is_null())
                                         .cloned(),
                                 ),
                                 (
@@ -1280,10 +1295,15 @@ impl Engine {
             if self.table.steps().iter().any(|s| s.dispatch.is_some()) {
                 Self::save_links(&mut st, repo, &dir)?;
             }
-            // Eval runs keep the models config.
+            // Eval runs keep the models config and the owner's settings.
+            let mut setting_lines = Vec::new();
+            if !st.eval {
+                setting_lines = crate::run_settings::apply(repo, &mut st, &asked_settings, None)?;
+            }
             if !st.eval && !named_models.is_empty() {
                 let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
                 let placed = crate::run_models::place(&named_models, &harness_models, &step);
+                setting_lines.extend(crate::run_models::notices(repo, &placed.set));
                 crate::run_models::apply(&mut st.overrides, placed.set);
                 if let Some(question) = placed.question {
                     st.questions.push(question);
@@ -1346,7 +1366,9 @@ impl Engine {
             } else {
                 adlc_evidence::with_git_deadline(None, || self.settle_policy(repo, &mut st, None))?;
             }
+            let settings = settings.with_run(&st.overrides);
             let mut reply = timing::phase("packet", || self.packet_inner(&st, repo, &settings))?;
+            crate::run_settings::add_notices(&mut reply, &setting_lines);
             if let Some(notice) = crate::human_gates::notice(repo, &st) {
                 reply["notice"] = json!(notice);
             }

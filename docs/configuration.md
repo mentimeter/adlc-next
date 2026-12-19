@@ -315,6 +315,11 @@ adlc-next settings set owner.away 10m
 You can also ask the agent to use the `adlc-next-user-config` skill. It shows the settings and asks you to confirm
 each change.
 
+To change a setting for one run only, say so when you start the run, for example "grill me" or "hold the pull
+request". The agent passes your words, and the run posts one line for each setting that changed. Your settings file
+does not change. On the command line, use `adlc-next start --set <key>=<value>`. See
+[settings for one run](contract.md#settings-for-one-run) for the keys.
+
 | Key | Values | Default | What it does |
 |---|---|---|---|
 | `worktree.mode` | `reuse`, `new`, `ask`, `off` | `reuse` | Where new work runs. `reuse` takes an idle worktree that `adlc-next` made, or makes one. `new` makes a new worktree for each run. `ask` asks each time. `off` works in the current folder. See [new work in a worktree](contract.md#new-work-in-a-worktree). |

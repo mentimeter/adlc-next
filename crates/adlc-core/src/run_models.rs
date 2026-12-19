@@ -313,3 +313,23 @@ pub(crate) fn evidence(
         &bytes,
     )?])
 }
+
+/// The chat line for each model that `start` set: the role's model before and after.
+pub(crate) fn notices(repo: &crate::git::Repo, set: &[RunOverride]) -> Vec<String> {
+    let Ok(config) = crate::models::load(&repo.top) else {
+        return vec![];
+    };
+    set.iter()
+        .filter_map(|o| {
+            let role = adlc_models::Role::parse(o.key.strip_prefix("models.")?).ok()?;
+            let before = adlc_models::resolve(&config, &role);
+            Some(format!(
+                "This run: {} (the {} model) changed from {} (the models config) to {} (your choice).",
+                o.key,
+                role.as_str(),
+                before.model.as_str(),
+                o.value
+            ))
+        })
+        .collect()
+}

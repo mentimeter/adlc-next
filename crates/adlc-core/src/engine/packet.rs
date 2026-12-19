@@ -46,7 +46,9 @@ impl Engine {
     }
 
     pub(super) fn open_personal_settings(st: &RunState) -> Option<Result<Settings, Refusal>> {
-        (!st.eval && st.status == RunStatus::Open).then(Settings::load)
+        // The run's own values win (contract §12, "Settings for one run").
+        (!st.eval && st.status == RunStatus::Open)
+            .then(|| Settings::load().map(|settings| settings.with_run(&st.overrides)))
     }
 
     /// The finished reply names why the run is not certified and what a held pull request needs next.

@@ -137,11 +137,33 @@ pub const MCP_JUDGE_REPLIES: &str = "judgeReplies";
 /// "Several answers in one call"). Only `answer` takes it.
 pub const MCP_ANSWERS: &str = "answers";
 
+/// The third field of the `adlc_next` MCP tool that is not text: the settings that the owner
+/// asks for in their own words, a list of `{key, value, quote}` entries (contract §12,
+/// "Settings for one run"). Only `start` and `next` take it.
+pub const MCP_OVERRIDES: &str = "overrides";
+
+/// The denial of [`MCP_OVERRIDES`] on an action other than `start` or `next`.
+pub fn mcp_overrides_denial(
+    verb: &str,
+    object: &serde_json::Map<String, Value>,
+) -> Option<(String, String)> {
+    (object.contains_key(MCP_OVERRIDES) && !matches!(verb, "start" | "next")).then(|| {
+        (
+            format!(
+                "The adlc_next action `{verb}` has no field `{MCP_OVERRIDES}`. Only start and next take it."
+            ),
+            format!(
+                "Call adlc_next with action next and the same `{MCP_OVERRIDES}`, then repeat `{verb}` without it."
+            ),
+        )
+    })
+}
+
 /// Every field name of the `adlc_next` MCP tool, for a denial that lists them.
 pub fn mcp_field_list() -> String {
     MCP_FIELDS
         .iter()
-        .chain([&MCP_JUDGE_REPLIES, &MCP_ANSWERS])
+        .chain([&MCP_JUDGE_REPLIES, &MCP_ANSWERS, &MCP_OVERRIDES])
         .copied()
         .collect::<Vec<_>>()
         .join(", ")
@@ -327,7 +349,10 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
         ));
     };
     if let Some(key) = object.keys().find(|key| {
-        !MCP_FIELDS.contains(&key.as_str()) && *key != MCP_JUDGE_REPLIES && *key != MCP_ANSWERS
+        !MCP_FIELDS.contains(&key.as_str())
+            && *key != MCP_JUDGE_REPLIES
+            && *key != MCP_ANSWERS
+            && *key != MCP_OVERRIDES
     }) {
         return Err((
             format!("The adlc_next tool has no field `{key}`."),
@@ -362,6 +387,9 @@ pub fn mcp_call(input: &Value, session: &str) -> Result<&'static str, (String, S
         return Err(denial);
     }
     if let Some(denial) = mcp_answers_denial(verb, object) {
+        return Err(denial);
+    }
+    if let Some(denial) = mcp_overrides_denial(verb, object) {
         return Err(denial);
     }
     if let Some(denial) = mcp_artifacts_denial(verb, object) {

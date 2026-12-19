@@ -139,6 +139,27 @@ impl Definition {
         self.options.is_empty()
     }
 }
+/// The title of the setting `key`, without its leading symbol, and the label of its option
+/// `value`, for a chat line about a setting that changed for one run.
+pub(crate) fn describe(key: &str, value: &str) -> (Option<String>, Option<String>) {
+    let Some(definition) = definitions().into_iter().find(|d| d.key == key) else {
+        return (None, None);
+    };
+    let title = definition
+        .title
+        .trim_start_matches(|c: char| !c.is_ascii_alphanumeric())
+        .to_string();
+    let label = definition
+        .options
+        .iter()
+        .find(|option| match &option.value {
+            Value::String(text) => text == value,
+            other => *other == value,
+        })
+        .map(|option| option.label.to_string());
+    (Some(title), label)
+}
+
 fn definitions() -> Vec<Definition> {
     let option = |value, label, description| OptionValue {
         value,

@@ -1133,13 +1133,21 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                     }
                     // The model of a work role for this run (contract §7.2, "Models for one
                     // run"). `--model WORDS` names no role. `--set models.ROLE=ID` is the same.
+                    // A setting for one run that a person typed (contract §12, "Settings for one
+                    // run").
+                    [flag, value, more @ ..]
+                        if flag == "--set" && !value.starts_with("models.") =>
+                    {
+                        set_flag(&mut request, value)?;
+                        more
+                    }
                     [flag, value, more @ ..] if flag == "--model" || flag == "--set" => {
                         let (role, words) = if flag == "--set" {
                             value
                                 .strip_prefix("models.")
                                 .and_then(|rest| rest.split_once('='))
                                 .ok_or_else(|| {
-                                    usage("start --set takes models.<role>=<model>. Only models.<role> is a run setting.")
+                                    usage("start --set takes KEY=VALUE, such as models.builder=acme/large.")
                                 })?
                         } else {
                             value
@@ -1197,7 +1205,17 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                 request["request"] = json!(text.join(" "));
             }
         }
-        "next" | "status" | "rebase" => no_more(&rest, &verb)?,
+        "next" => {
+            let mut rest = rest.as_slice();
+            while let [flag, value, more @ ..] = rest
+                && flag == "--set"
+            {
+                set_flag(&mut request, value)?;
+                rest = more;
+            }
+            no_more(rest, &verb)?;
+        }
+        "status" | "rebase" => no_more(&rest, &verb)?,
         "done" => {
             let mut rest = rest.as_slice();
             while let [flag, value, more @ ..] = rest {
@@ -1977,6 +1995,23 @@ fn verify_chain(args: &[String], eval_mode: Option<&crate::eval::EvalMode>) -> R
             Ok(1)
         }
     }
+}
+
+/// Adds one `--set KEY=VALUE` to the request's `set` field. A key set twice is a usage error.
+fn set_flag(request: &mut Value, value: &str) -> Result<(), Usage> {
+    let Some((key, value)) = value.split_once('=').filter(|(key, _)| !key.is_empty()) else {
+        return Err(usage(
+            "--set takes KEY=VALUE, such as pullRequest.draft=true. adlc-next settings lists the keys.",
+        ));
+    };
+    let set = &mut request[crate::run_settings::SET_FIELD];
+    if set.get(key).is_some() {
+        return Err(usage(&format!(
+            "--set names {key} twice. Set each key once."
+        )));
+    }
+    set[key] = json!(value);
+    Ok(())
 }
 
 fn no_more(rest: &[String], verb: &str) -> Result<(), Usage> {

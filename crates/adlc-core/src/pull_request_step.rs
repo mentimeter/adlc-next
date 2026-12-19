@@ -219,7 +219,7 @@ pub(crate) fn instruction(
         let answers: Vec<crate::state::Answer> =
             serde_json::from_value(state["answers"].clone()).unwrap_or_default();
         let eval = state["eval"].as_bool().unwrap_or(false);
-        let setting = Settings::load_for_run(eval)
+        let setting = Settings::load_for_state(eval, dir)
             .ok()
             .and_then(|settings| settings.pull_request_description);
         if keeps_description(&state, &answers, setting, eval) {
@@ -802,7 +802,7 @@ pub(crate) fn submit_issue_comment(
     input: &Value,
 ) -> Result<String, Refusal> {
     let refuse = |message: &str, next: &str| Refusal::new("issue-comment", message, next);
-    let settings = Settings::load_for_run(eval)?;
+    let settings = Settings::load_for_state(eval, dir)?;
     let Some(issue) = issue_comment::applies(settings.pull_request_issue_comment, eval, issue)
     else {
         return Err(refuse(
@@ -1018,7 +1018,7 @@ pub fn check(ctx: &CheckCtx) -> Outcome {
             "Call done to check the pull request.",
         );
     }
-    let settings = match Settings::load_for_run(ctx.eval.is_some()) {
+    let settings = match Settings::load_for_state(ctx.eval.is_some(), ctx.state_dir) {
         Ok(settings) => settings,
         Err(error) => return not_ready(error.message, error.next),
     };

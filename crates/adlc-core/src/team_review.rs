@@ -189,6 +189,7 @@ pub(crate) fn stored(dir: &Path) -> Option<Review> {
 fn config(repo: &Repo, st: &RunState) -> Result<PlanReview, Refusal> {
     Settings::load_for_run(st.eval)
         .unwrap_or_default()
+        .with_run(&st.overrides)
         .team_review(repo, st)
 }
 
