@@ -1,0 +1,50 @@
+{
+  "schema": "adlc.ticket/1",
+  "decisions": [],
+  "id": "T-01MA85DACXDPZFCK9XZN50H3CB",
+  "links": {
+    "issue": null,
+    "stack": {
+      "parent": null
+    }
+  },
+  "request": {
+    "source": {
+      "kind": "text",
+      "ref": null
+    },
+    "text": " for openchamber://session/ses_d6facbb25ffe6YJ4ZQD4X3egNj update notice to workni need to pass some arg like --yes or --force-yes so that the y/n prompt doesn't block me. Build that param support then update the prompt accordingly\n\nAlso i think the p was a bit longer than it needed to be"
+  },
+  "scope": [
+    "crates/adlc-core/src/update.rs",
+    "crates/adlc-core/src/cli.rs",
+    "crates/adlc-core/src/verbs.rs",
+    "crates/adlc-core/src/stale_core.rs",
+    "crates/adlc-core/tests/it/cli.rs",
+    "crates/adlc-core/tests/it/doctor.rs",
+    "docs/contract.md",
+    "docs/troubleshooting.md"
+  ],
+  "signals": [
+    {
+      "from": "request",
+      "id": "behavior-change",
+      "reason": "harness judge: Adding a flag that skips the confirmation prompt changes CLI behavior."
+    }
+  ],
+  "size": "standard",
+  "steps": [
+    "plan",
+    "premortem",
+    "test-first",
+    "build",
+    "static-checks",
+    "mutation",
+    "review"
+  ],
+  "tests": {
+    "required": true,
+    "skipReason": null
+  },
+  "title": "Add --yes to adlc-next update and shorten the stale-core notice"
+}
