@@ -132,6 +132,15 @@ fn raw_sample(runs: &Path, run: &str) -> Option<Sample> {
     let (other_checks, other_active) =
         counts(runs, run, SystemTime::now(), adlc_packs::steps::STEP_BUDGET);
     Some(Sample {
+        other_checks,
+        other_active,
+        ..machine()
+    })
+}
+
+/// The one-minute load and the CPU count of the machine, without the run counts.
+fn machine() -> Sample {
+    Sample {
         load1: load_for(
             std::env::consts::OS,
             || std::fs::read_to_string("/proc/loadavg").ok(),
@@ -140,9 +149,25 @@ fn raw_sample(runs: &Path, run: &str) -> Option<Sample> {
         cpus: std::thread::available_parallelism()
             .ok()
             .map(|cpus| cpus.get() as u64),
-        other_checks,
-        other_active,
+        ..Sample::default()
+    }
+}
+
+/// The load for each CPU of the machine now, not rounded: what the dashboard warns about.
+/// `None` when it is unknown or the sampler fails in any way. A test build reads the injected
+/// sample, as [`sample`] does.
+pub(crate) fn load_per_cpu_now() -> Option<f64> {
+    std::panic::catch_unwind(|| {
+        if cfg!(feature = "quiet-host") {
+            injected()
+        } else {
+            Some(machine())
+        }
     })
+    .ok()
+    .flatten()
+    .and_then(Sample::clean)?
+    .load_per_cpu()
 }
 
 #[cfg(feature = "quiet-host")]
