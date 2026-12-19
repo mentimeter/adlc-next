@@ -69,7 +69,7 @@ fn confirm<W: Write>(
 }
 
 // Match update's platform-package layout, not just any executable in an npm folder.
-fn npm_package(path: &Path) -> Option<&Path> {
+pub(crate) fn npm_package(path: &Path) -> Option<&Path> {
     let bin = path.parent()?;
     let package = bin.parent()?;
     (bin.file_name()? == "bin"
