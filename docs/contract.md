@@ -11123,7 +11123,8 @@ While a `done` runs, the MCP server's still-running reply and the Claude Code tu
 answers what runs and how long it takes.
 
 The `sessionTitle` of such a `status` names the step and the known command kind after the phase, such as
-`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. It includes mutant counts when available. For Cargo
+`#242 · P4 Build · Mutation 4/14 · Mutant · 1h 05m · Export rows`. When the step name repeats the phase name, the
+title names it once: `#242 · P4 Build · Test · Export rows`. It includes mutant counts when available. For Cargo
 test targets it can also show the finished count out of the started count. From the first full minute of `elapsedMs`,
 the check is followed by that time in whole minutes, such as `3m` or `4h 12m`. It never puts command text or target
 names in the title. It has no `⏳`: that mark is only for a wait for a person. The test
