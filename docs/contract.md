@@ -6119,7 +6119,8 @@ description with care. So the run decides once whether it keeps that description
 The `pull-request` step never asks this question.
 
 - On `keep`, the instruction tells the agent not to edit the authors' text. The check skips the structure rules. Every
-  other check of the step stays, including the CI-skip markers, the title pattern and the footer block.
+  other check of the step stays, including the CI-skip markers, the title pattern and the footer block. The core still
+  adds the link line of each published artifact (see "`pull-request`: artifacts").
 - On `update`, the step runs as for any run.
 
 The answer is in the run's answers and run record. It is not in the ticket, and the gate does not read it,
@@ -6590,7 +6591,30 @@ Publishing is best effort, and a refused call never blocks a step:
 `saved`), and `number` and `url`, or `reason` and `command`. The log adds a `pull-request-artifact` event for each
 attempt. The finished reply tells the owner each URL, or each reason and command.
 
-The core never edits the pull request description for an artifact. The tests are in
+After each publish that GitHub accepts with an artifact number, the core links the artifact from the pull request
+description. It reads the description with `GET /repos/<repo>/pulls/<number>` and writes it with
+`PATCH /repos/<repo>/pulls/<number>`. Each artifact has one **link line**:
+
+| Artifact | Link line |
+|---|---|
+| `adlc-architecture-tour` | `- 🗺️ [Visual code tour](<url>).` |
+| `adlc-run-report` | `- 📋 [Run report](<url>).` |
+| `adlc-visual-diff` | `- 🖼️ [Visual diff](<url>).` |
+
+The core puts the line in the first place that applies, and changes no other line:
+
+1. In place of a line that starts like it, up to `(`. A changed URL replaces the old one.
+2. After the last link line of another artifact.
+3. After the first paragraph of the first section: the first lines of prose after the leading headings and blank lines.
+   A `- ` list that follows the paragraph gets the line as its first item. Else blank lines set the line apart.
+4. At the top of the description, when the first section starts with no paragraph.
+
+The core keeps the line ends of the description, `\r\n` or `\n`. When the description already holds the same line,
+the core does not write it. The link line is the core's, like the footer block, so the core also adds it when the run
+keeps an earlier description (see "`pull-request`: an earlier description").
+
+The link is best effort too. A failed read or write never blocks a step. The artifact's record and its log event add
+`descriptionLink`: `written`, `present` or `failed`. A failed link also adds `descriptionReason`. The tests are in
 [pull_request_step.rs](../crates/adlc-core/src/pull_request_step.rs),
 [run_report.rs](../crates/adlc-core/src/pull_request_step/run_report.rs),
 [visual_report.rs](../crates/adlc-core/src/pull_request_step/visual_report.rs),

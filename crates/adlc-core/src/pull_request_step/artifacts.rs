@@ -4,7 +4,8 @@
 //! `PUT /repos/{repo}/pulls/{number}/artifacts/{name}`, tied to a commit. Publishing is best
 //! effort: GitHub keeps artifacts in a preview that each reader turns on. A failed call never
 //! blocks a step. The core then keeps the page in the run folder and names the command that
-//! publishes it by hand. The core never edits the pull request description for an artifact.
+//! publishes it by hand. After a publish, the core links the artifact from one line near the
+//! top of the pull request description, best effort too.
 use super::PullRequests;
 use crate::refusal::Refusal;
 use crate::settings::ArtifactsLevel;
@@ -114,8 +115,20 @@ pub(crate) fn publish(
         Ok(answer) => {
             record["status"] = json!("published");
             if let Some(artifact) = answer["number"].as_u64() {
+                let link = format!("{url}/artifacts/{artifact}");
                 record["number"] = json!(artifact);
-                record["url"] = json!(format!("{url}/artifacts/{artifact}"));
+                record["url"] = json!(link);
+                match link_in_description(host, number, name, &link) {
+                    Ok(Some(changed)) => {
+                        record["descriptionLink"] =
+                            json!(if changed { "written" } else { "present" });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        record["descriptionLink"] = json!("failed");
+                        record["descriptionReason"] = json!(error.message);
+                    }
+                }
             }
         }
         Err(error) => {
@@ -135,6 +148,93 @@ pub(crate) fn publish(
     event["pullRequest"] = json!(number);
     let _ = crate::state::append_log(dir, &event);
     record
+}
+
+/// The start of the description line that links artifact `name`: its emoji and its label.
+fn link_start(name: &str) -> Option<&'static str> {
+    match name {
+        super::tour::NAME => Some("- 🗺️ [Visual code tour]("),
+        super::run_report::NAME => Some("- 📋 [Run report]("),
+        super::visual_report::NAME => Some("- 🖼️ [Visual diff]("),
+        _ => None,
+    }
+}
+
+/// Make the description of pull request `number` link artifact `name` at `url`. `Ok(None)`
+/// when the artifact has no link line, else whether the description changed.
+fn link_in_description(
+    host: &dyn PullRequests,
+    number: u64,
+    name: &str,
+    url: &str,
+) -> Result<Option<bool>, Refusal> {
+    let Some(start) = link_start(name) else {
+        return Ok(None);
+    };
+    let body = host.description(number)?;
+    let wanted = with_link(&body, start, &format!("{start}{url})."));
+    if wanted == body {
+        return Ok(Some(false));
+    }
+    host.set_description(number, &wanted)?;
+    Ok(Some(true))
+}
+
+/// `body` with the link line `line`, whose start is `start`. The line replaces an earlier line
+/// with the same start. Else it goes after the other link lines, else after the first
+/// paragraph of the first section, else at the top. The rest of `body` does not change.
+pub(crate) fn with_link(body: &str, start: &str, line: &str) -> String {
+    let newline = if body.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines: Vec<&str> = body.split(newline).collect();
+    if let Some(at) = lines.iter().position(|text| text.starts_with(start)) {
+        lines[at] = line;
+        return lines.join(newline);
+    }
+    let starts = [
+        super::tour::NAME,
+        super::run_report::NAME,
+        super::visual_report::NAME,
+    ]
+    .map(|name| link_start(name).unwrap_or_default());
+    let other = lines
+        .iter()
+        .rposition(|text| starts.iter().any(|start| text.starts_with(start)));
+    if let Some(at) = other {
+        lines.insert(at + 1, line);
+        return lines.join(newline);
+    }
+    if body.trim().is_empty() {
+        return line.to_owned();
+    }
+    let Some(first) = lines
+        .iter()
+        .position(|text| !text.trim().is_empty() && !super::body::is_heading(text))
+        .filter(|&at| super::body::is_prose(lines[at]))
+    else {
+        lines.splice(0..0, [line, ""]);
+        return lines.join(newline);
+    };
+    let end = (first..lines.len())
+        .take_while(|&at| super::body::is_prose(lines[at]))
+        .last()
+        .unwrap_or(first);
+    // A list right after the paragraph takes the line as its first item.
+    let list = (end + 1..lines.len().min(end + 3))
+        .find(|&at| !lines[at].trim().is_empty())
+        .filter(|&at| lines[at].starts_with("- "));
+    match list {
+        Some(at) => lines.insert(at, line),
+        None if lines
+            .get(end + 1)
+            .is_some_and(|next| !next.trim().is_empty()) =>
+        {
+            lines.splice(end + 1..end + 1, ["", line, ""]);
+        }
+        None => {
+            lines.splice(end + 1..end + 1, ["", line]);
+        }
+    }
+    lines.join(newline)
 }
 
 /// Publish each artifact of the run in `dir` at `commit` on pull request `pull`, at `level`:
