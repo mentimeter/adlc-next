@@ -723,7 +723,8 @@ fn listener_vectors_name_only_processes_in_the_worktree() {
                 cwd: l["cwd"].as_str().unwrap().into(),
             })
             .collect();
-        let ports: Vec<u64> = inside(Path::new(case.str("root")), listeners)
+        let caller = case.get("caller").as_u64().unwrap() as u32;
+        let ports: Vec<u64> = inside(Path::new(case.str("root")), caller, listeners)
             .iter()
             .map(|l| u64::from(l.port))
             .collect();
@@ -736,18 +737,36 @@ fn listener_vectors_name_only_processes_in_the_worktree() {
             .collect();
         assert_eq!(ports, expected, "{}", case.at());
     }
-    // The machine reader finds this test's own listener by its working directory, and only there.
+    // The machine reader finds a child's listener by its working directory, and only there. This
+    // test process holds the same listener, and the reader never names it.
     if cfg!(any(target_os = "linux", target_os = "macos")) {
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
         let cwd = std::env::current_dir().unwrap();
-        let found = |root: &Path| {
-            adlc_core::listeners::in_worktree(root)
+        let shared = std::os::fd::OwnedFd::from(socket.try_clone().unwrap());
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .current_dir(&cwd)
+            .stdin(shared)
+            .spawn()
+            .unwrap();
+        let child_pid = child.id();
+        let listeners = |root: &Path| {
+            let mut pids: Vec<u32> = adlc_core::listeners::in_worktree(root)
                 .iter()
-                .any(|l| l.port == port && l.pid == std::process::id())
+                .filter(|l| l.port == port)
+                .map(|l| l.pid)
+                .collect();
+            pids.sort_unstable();
+            pids
         };
-        assert!(found(&cwd), "port {port} in {}", cwd.display());
+        let inside = listeners(&cwd);
         let outside = Repo::new();
-        assert!(!found(&outside.0), "port {port} outside");
+        let elsewhere = listeners(&outside.0);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        drop(socket);
+        assert_eq!(inside, vec![child_pid], "port {port} in {}", cwd.display());
+        assert!(elsewhere.is_empty(), "port {port} outside: {elsewhere:?}");
     }
 }

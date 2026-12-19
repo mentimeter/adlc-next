@@ -1016,6 +1016,7 @@ fn assert_binary_pin(pin: &Path, expected: &Path, text: &str) {
 #[test]
 fn doctor_notes_that_macos_desktop_path_misses_the_running_binary() {
     let root = scratch_repo("doctor-desktop-path");
+    set_up_opencode(&root);
     let output = doctor(&root, true, binary_dir());
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{text}");

@@ -6093,6 +6093,7 @@ reply names each process that listens on a TCP port and whose working directory 
 
 - It names at most [`MAX_NAMED`](../crates/adlc-core/src/listeners.rs) processes, by port, program and process id, and
   counts the rest.
+- It never names the calling adlc-next process. That process can hold a TCP listener of its own.
 - The core reports only. It never stops a process. The owner decides.
 - On Linux, the core reads `/proc`. On macOS, it runs `/usr/sbin/lsof`. On other systems, and for processes that the
   person cannot read, it names nothing.
