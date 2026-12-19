@@ -76,7 +76,9 @@ fn sha256(bytes: &[u8]) -> String {
 /// test-first that the scope covers, with those files (contract §11.1, "Related test
 /// selection"). A Cargo command keeps only the packages that own the files and adds their
 /// targets, so a plan can build less than the configured command. A file that cannot be
-/// narrowed alone, such as a test data file, is left out. A scope with no such file has no entry.
+/// narrowed alone, such as a test data file, is left out. A scope with no such file, a scope
+/// whose files need more than one command, and a derived scope have no entry. Only the
+/// narrowed form of a configured command can be `verified` (`mark_related_verified`).
 fn narrowed_commands(
     top: &Path,
     run_dir: &Path,
@@ -88,8 +90,12 @@ fn narrowed_commands(
     let Some(selected) = config::select_test_command(top, config::At::Run(run_dir), files)? else {
         return Ok(Vec::new());
     };
+    let configured = config::test_commands(top, config::At::Run(run_dir))?;
     let mut narrowed = Vec::new();
     for (base, scope) in selected.runs() {
+        if !configured.iter().any(|command| command == base) {
+            continue;
+        }
         let covered: Vec<String> = files
             .iter()
             .filter(|path| {
@@ -240,7 +246,7 @@ mod tests {
         put(
             &top,
             ".adlc/config.json",
-            r#"{"test":{"command":"cargo test --workspace --offline","scopes":[{"paths":["crates/**","testdata/**"],"command":"cargo test --offline -p base -p demo"},{"paths":["web/**"],"command":"npx vitest run"}],"dataFiles":["testdata/*.jsonl"]}}"#,
+            r#"{"test":{"command":"cargo test --workspace --offline","scopes":[{"paths":["crates/**","testdata/**"],"command":"cargo test --offline -p base -p demo -p other"},{"paths":["web/**"],"command":"npx vitest run"}],"dataFiles":["testdata/*.jsonl"]}}"#,
         );
         put(
             &top,
@@ -275,6 +281,22 @@ mod tests {
         );
         put(&top, "crates/demo/tests/it/support.rs", "pub fn f() {}\n");
         put(&top, "crates/demo/tests/plan.rs", "#[test]\nfn plan() {}\n");
+        put(
+            &top,
+            "crates/other/Cargo.toml",
+            "[package]\nname = \"other\"\n",
+        );
+        put(
+            &top,
+            "tools/lint/Cargo.toml",
+            "[package]\nname = \"lint\"\n",
+        );
+        put(&top, "tools/lint/tests/it/main.rs", "mod rules;\n");
+        put(
+            &top,
+            "tools/lint/tests/it/rules.rs",
+            "#[test]\nfn rules() {}\n",
+        );
         put(&top, "testdata/cases.jsonl", "{}\n");
         put(&top, "web/cart.test.ts", "test('cart', () => {});\n");
         adlc_conformance::test_env::git_in(&top, &["add", "-A"]).unwrap();
@@ -287,6 +309,7 @@ mod tests {
         let plan = "crates/demo/tests/plan.rs";
         let data = "testdata/cases.jsonl";
         let support = "crates/demo/tests/it/support.rs";
+        let rules = "tools/lint/tests/it/rules.rs";
         for (name, files, expected) in [
             (
                 "a test of one package names only that package",
@@ -299,9 +322,24 @@ mod tests {
                 json!([{"command": "cargo test --offline -p base --test it -- wire::", "paths": [wire]}]),
             ),
             (
-                "tests of both packages keep both",
+                "tests of two packages keep those two",
                 &[flow, wire],
-                json!([{"command": "cargo test --offline -p base -p demo --test it -- flow:: wire::", "paths": [flow, wire]}]),
+                json!([{"command": "cargo test --offline -p demo -p base --test it -- flow:: wire::", "paths": [flow, wire]}]),
+            ),
+            (
+                "two packages with different targets",
+                &[wire, plan],
+                json!([{"command": "cargo test --offline -p base -p demo --test it --test plan", "paths": [wire, plan]}]),
+            ),
+            (
+                "a workspace command names the one owning package",
+                &[rules],
+                json!([{"command": "cargo test -p lint --offline --test it -- rules::", "paths": [rules]}]),
+            ),
+            (
+                "a workspace command that runs for every file names both owners",
+                &[rules, flow],
+                json!([{"command": "cargo test -p lint -p demo --offline --test it -- rules:: flow::", "paths": [rules, flow]}]),
             ),
             (
                 "a whole target runs without a filter",

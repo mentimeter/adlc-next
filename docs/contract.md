@@ -22786,14 +22786,17 @@ the pack makes for the files of test-first that the scope covers, with those fil
 [`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)):
 
 - The core selects the scope commands for the files of test-first that the record does not mark deleted, by the
-  rules of "Scoped test commands".
+  rules of "Scoped test commands". Only a configured command gets an entry. A derived scope gets none.
 - Each command has the form of "Supported narrowing" for exactly its files. A Cargo command keeps only the packages
-  that own the files, as "Cargo test targets at `test-first`" says. So a test of one package gets one `-p`, and tests
-  of two packages keep both.
+  that own the files, as "Cargo test targets at `test-first`" says. So a test of one package selects only that
+  package, and tests of two packages select those two.
+- `--test <name>` and the `<module>::` filters apply to each selected package. When two owning packages both have a
+  target of that name, Cargo builds both targets.
 - A file that has no narrowed form alone, such as a test data file or a shared support module, is in no entry. A
-  scope without such a file has no entry.
-- An entry is a suggestion, not a selection. The plan must still list each file of test-first. Such a command,
-  listed with exactly its files, can be `verified` (see "The record").
+  scope without such a file, or whose files need more than one command, has no entry.
+- An entry is a suggestion, not a selection. The plan must still list each file of test-first. A test data file of
+  test-first goes under another command, because the entry must list exactly its own files to be `verified` (see
+  "The record").
 
 The request binds the reply to the step, the open step's place, the checked tree, the run base, the run's config,
 the test-first proof and all the inputs above ([`related_handoff.rs`](../crates/adlc-core/src/related_handoff.rs)):
