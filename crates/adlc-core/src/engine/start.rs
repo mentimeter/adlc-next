@@ -1074,6 +1074,7 @@ impl Engine {
                 stopped_step: None,
                 run_record: None,
                 follow_ups: Vec::new(),
+                related_tests: BTreeMap::new(),
                 stats: None,
                 run_files: Default::default(),
                 team_review_skip: None,

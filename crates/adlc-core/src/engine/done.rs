@@ -74,6 +74,66 @@ fn test_report(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     }
 }
 
+/// Build the handoff from the same verified proof and base that the pack check uses.
+fn related_binding(
+    ctx: &CheckCtx,
+    step: &str,
+    position: usize,
+) -> Result<(crate::related_handoff::Binding, Vec<String>), Outcome> {
+    let pack = crate::build_steps::checked_pack_context(ctx).map_err(|outcome| match outcome {
+        Outcome::NotReady { message, next } => Outcome::Setup { message, next },
+        Outcome::Refused(refusal) => Outcome::Setup {
+            message: refusal.message,
+            next: refusal.next,
+        },
+        other => other,
+    })?;
+    let input = adlc_packs::related_preflight::build(&pack).map_err(|error| Outcome::Setup {
+        message: error.message,
+        next: error.next,
+    })?;
+    let invalid = || Outcome::Setup {
+        message: "The related-test preflight is missing required inputs.".into(),
+        next: "Restore the run state, then call done again. Do not run a broad test command."
+            .into(),
+    };
+    if input["schema"] != "adlc.related-tests-preflight/1" {
+        return Err(invalid());
+    }
+    let text = |key: &str| {
+        input[key]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(invalid)
+    };
+    let tree = text("tree")?;
+    let base = text("base")?;
+    let config = match &input["runConfigSha256"] {
+        Value::Null => String::new(),
+        Value::String(value) if !value.is_empty() => value.clone(),
+        _ => return Err(invalid()),
+    };
+    let frozen = match &input["frozenAt"] {
+        Value::Null => None,
+        Value::String(value) if !value.is_empty() => Some(value.clone()),
+        _ => return Err(invalid()),
+    };
+    let paths = crate::related_handoff::required_frozen_paths(&input).ok_or_else(invalid)?;
+    Ok((
+        crate::related_handoff::Binding {
+            step: step.into(),
+            position,
+            tree,
+            base,
+            config,
+            frozen,
+            input,
+        },
+        paths,
+    ))
+}
+
 /// The description on `done` at `pull-request`, from the `text` field.
 fn description(obj: &Map<String, Value>) -> Result<Option<&str>, Refusal> {
     use crate::pull_request_step::guide::MAX_DESCRIPTION_BYTES;
@@ -168,6 +228,101 @@ impl Engine {
             replies,
         );
         footer_summary::settle(dir, judge.as_ref())
+    }
+
+    /// Resolve an uncertain test selection without counting a build refusal. The typed plan
+    /// lives only in this call and goes straight to the selected pack check.
+    fn select_related(
+        &self,
+        st: &RunState,
+        repo: &Repo,
+        ctx: &CheckCtx,
+        step: &str,
+        obj: &Map<String, Value>,
+        invalid: Option<&str>,
+    ) -> Result<Outcome, Refusal> {
+        let (binding, paths) = match related_binding(ctx, step, st.open) {
+            Ok(binding) => binding,
+            Err(outcome) => return Ok(outcome),
+        };
+        let replies = crate::signals::harness_judge::replies(
+            obj.get(crate::signals::harness_judge::REPLIES_FIELD),
+        )?;
+        let harness = adapter::parse_harness(st.harness.as_ref())?;
+        let model = (st.capabilities.get("modelPerDispatch") == Some(&true))
+            .then(|| crate::models::load(&repo.top).ok())
+            .flatten();
+        let dispatch = |brief: &str| {
+            let mut value = match &model {
+                Some(config) => adlc_models::resolve(config, &adlc_models::Role::Judge)
+                    .dispatch(brief, harness.as_ref()),
+                None => adlc_models::harness_dispatch(harness.as_ref(), "judge", None, None, brief),
+            };
+            value["title"] = json!("Select related tests");
+            value
+        };
+        let dispatch = (st.capabilities.get("subagents") == Some(&true))
+            .then_some(&dispatch as &dyn Fn(&str) -> Value);
+        let plan =
+            crate::related_handoff::select(ctx.state_dir, &binding, &replies, dispatch, |reply| {
+                adlc_packs::related_plan::parse(reply, &binding.tree, Some(&paths))
+            })
+            .map_err(|mut refusal| {
+                if let Some(reason) = invalid {
+                    refusal.message =
+                        format!("The selection was invalid: {reason} {}", refusal.message);
+                }
+                refusal
+            })?;
+        let (current, _) = match related_binding(ctx, step, st.open) {
+            Ok(binding) => binding,
+            Err(outcome) => return Ok(outcome),
+        };
+        if current != binding {
+            // Create a new packet with a fresh ID; the old reply cannot authorize it.
+            let refusal = crate::related_handoff::select::<adlc_packs::related_plan::Plan>(
+                ctx.state_dir,
+                &current,
+                &Default::default(),
+                dispatch,
+                |_| Err("A fresh selection is required.".into()),
+            )
+            .expect_err("a new request has no reply");
+            return Err(Refusal {
+                message: format!(
+                    "The related-test inputs changed after the reply. {}",
+                    refusal.message
+                ),
+                ..refusal
+            });
+        }
+        let outcome = adlc_evidence::check_boundary(|| match step {
+            "build" => crate::build_steps::build_selected(ctx, &plan),
+            "static-checks" => crate::build_steps::static_checks_selected(ctx, &plan),
+            _ => unreachable!("only build checks select related tests"),
+        });
+        if let Outcome::Refused(refusal) = &outcome
+            && refusal.code == "related-tests-invalid"
+        {
+            let (current, _) = match related_binding(ctx, step, st.open) {
+                Ok(binding) => binding,
+                Err(outcome) => return Ok(outcome),
+            };
+            let mut request = crate::related_handoff::select::<adlc_packs::related_plan::Plan>(
+                ctx.state_dir,
+                &current,
+                &Default::default(),
+                dispatch,
+                |_| Err("A fresh selection is required.".into()),
+            )
+            .expect_err("a new request has no reply");
+            request.message = format!(
+                "The selection was invalid: {} {}",
+                refusal.message, request.message
+            );
+            return Err(request);
+        }
+        Ok(outcome)
     }
 
     pub(super) fn done(
@@ -823,6 +978,17 @@ impl Engine {
                 // A footer that may fit with a summary: settle it once, then check once more,
                 // so the check gives its usual body-file guidance.
                 match check() {
+                    Outcome::Refused(refusal)
+                        if matches!(open.id, "build" | "static-checks")
+                            && matches!(
+                                refusal.code,
+                                "related-tests-needed" | "related-tests-invalid"
+                            ) =>
+                    {
+                        let invalid = (refusal.code == "related-tests-invalid")
+                            .then_some(refusal.message.as_str());
+                        self.select_related(st, repo, &ctx, open.id, obj, invalid)?
+                    }
                     Outcome::Refused(refusal) if refusal.code == footer_summary::NEEDED => {
                         if self.settle_footer_summary(st, repo, &dir, obj)? {
                             match check() {
@@ -1161,7 +1327,7 @@ impl Engine {
                     // record() refuses a Pass without a terminal review payload.
                     // A planner retraction must land before the statement records the signals.
                     crate::signals::retract_before_record(repo, st, &self.table, open.id)?;
-                    timing::phase("statement", || {
+                    let recorded = timing::phase("statement", || {
                         crate::statements::record(
                             repo,
                             st,
@@ -1171,8 +1337,11 @@ impl Engine {
                             self.eval.as_ref(),
                             mutation,
                         )
-                    })?
-                    .notice
+                    })?;
+                    if let Some(related_tests) = recorded.related_tests {
+                        st.related_tests.insert(st.open, related_tests);
+                    }
+                    recorded.notice
                 } else {
                     None
                 };

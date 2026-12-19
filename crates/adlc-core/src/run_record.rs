@@ -248,6 +248,12 @@ pub fn build(st: &RunState) -> Value {
     if !st.follow_ups.is_empty() {
         record.insert("followUps".into(), Value::Array(st.follow_ups.clone()));
     }
+    if !st.related_tests.is_empty() {
+        record.insert(
+            "relatedTests".into(),
+            json!(st.related_tests.values().collect::<Vec<_>>()),
+        );
+    }
     if !st.run_files.is_empty() {
         record.insert(
             adlc_evidence::run_data::FOLDED_KEY.into(),
@@ -278,11 +284,13 @@ pub(crate) fn has_entries_without_stats(st: &RunState) -> bool {
 pub fn has_entries(st: &RunState) -> bool {
     let record = build(st);
     record.get("stats").is_some()
-        || ["decisions", "followUps"].iter().any(|key| {
-            record[*key]
-                .as_array()
-                .is_some_and(|entries| !entries.is_empty())
-        })
+        || ["decisions", "followUps", "relatedTests"]
+            .iter()
+            .any(|key| {
+                record[*key]
+                    .as_array()
+                    .is_some_and(|entries| !entries.is_empty())
+            })
 }
 
 /// The `followUps` that the committed record at `HEAD` holds for `run`, for a clone whose

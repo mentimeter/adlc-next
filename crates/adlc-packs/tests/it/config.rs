@@ -82,7 +82,7 @@ fn test_scopes_reject_unknown_keys_and_bad_patterns() {
         if key == "test.scope" {
             assert_eq!(
                 error.next,
-                "Remove test.scope; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests and ciChecks, then call done."
+                "Remove test.scope; test accepts only command, scopes, results, dataFiles, budgetSeconds, broadTests, ciChecks and selection, then call done."
             );
         }
     }

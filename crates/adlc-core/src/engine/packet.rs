@@ -133,6 +133,15 @@ impl Engine {
             None => (Value::Null, self.finished_instruction(st, repo), Vec::new()),
         };
         let state_dir = state::run_dir(&repo.common_dir, &st.run);
+        let selecting_tests = st.status == RunStatus::Open
+            && st.waiting_for == WaitingFor::Agent
+            && st.questions.is_empty()
+            && matches!(step.as_str(), Some("build" | "static-checks"))
+            && crate::related_handoff::pending(
+                &state_dir,
+                step.as_str().unwrap_or_default(),
+                st.open,
+            )?;
         let finished = st.status == RunStatus::Finished;
         if finished
             && let Some(findings) = crate::review_findings::sentence(
@@ -537,6 +546,7 @@ impl Engine {
                     && host_question.is_none()
                     && !review_rebuild
                     && !handover_open
+                    && !selecting_tests
             })
             .and_then(|s| s.dispatch)
             .and_then(|hook| hook(&ctx));
@@ -621,6 +631,9 @@ impl Engine {
         } else {
             dispatch
         };
+        if selecting_tests {
+            instruction = "Related-test selection is pending. If the selection subagent is still working, wait for its reply. Otherwise call done to see the selection task; do not dispatch a builder or ask the owner to classify tests.".into();
+        }
         if step == "test-first" {
             instruction = crate::build_steps::without_missing_formatter(instruction, &repo.top);
         }

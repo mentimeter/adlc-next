@@ -76,6 +76,17 @@ Commit the file before you start a run.
   `adlc-next doctor` suggests them later, and reports a check name that no workflow job produces.
   [The contract](contract.md#broad-tests-in-ci) and [the gate rule](contract.md#broad-tests-in-ci-at-the-gate) have
   the exact rules.
+- `test.selection` is optional. The default, `"configured"`, runs the test commands above at `build`. With
+  `"selection": "related"`, `build` runs only the tests that relate to the change:
+  - When the change touches only tests, the core limits the configured commands to those test files itself.
+  - Otherwise an agent reads the change and returns a plan of test commands, each with a reason. This asks you
+    nothing and spends no try.
+  - `build` never falls back to the whole test suite. A failed selected test is a real failure, with no rerun.
+  - The statement and the run record keep each selected command with its reason. The run report says how many
+    commands the core could not verify and how many ran zero tests.
+  - The run reads the setting from the base branch only. `test-first`, mutation and the review reruns keep their own
+    commands.
+  [The contract](contract.md#related-test-selection) has the exact rule.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 

@@ -120,11 +120,90 @@ pub fn verify_ticket(ctx: &Ctx) -> Result<(), PackError> {
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)
 }
 
+/// Scope evidence from selected checks in this process. `None` means that the selected
+/// static check did not run a build, and must not claim that a test command ran.
+type SelectedScopeRecord = (PathBuf, Option<(String, serde_json::Value)>);
+type RelatedTestsRecord = (PathBuf, String, String, serde_json::Value);
+static CHECKED_SELECTED_SCOPE: std::sync::Mutex<Vec<SelectedScopeRecord>> =
+    std::sync::Mutex::new(Vec::new());
+static CHECKED_RELATED_TESTS: std::sync::Mutex<Vec<RelatedTestsRecord>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn clear_related_tests(run_dir: &Path) {
+    CHECKED_RELATED_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(dir, _, _, _)| dir != run_dir);
+}
+
+/// The in-memory selected commands and zero-test warnings of this check. The caller must
+/// attach this value to the statement; the run folder is never read as authorization.
+pub fn statement_related_tests(
+    run_dir: &Path,
+    step: &str,
+    tree: &str,
+) -> Result<Option<serde_json::Value>, PackError> {
+    let checked = CHECKED_RELATED_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((_, saved_step, saved_tree, value)) =
+        checked.iter().find(|(dir, _, _, _)| dir == run_dir)
+    else {
+        return Ok(None);
+    };
+    if saved_step != step {
+        return Ok(None);
+    }
+    if !saved_tree.eq_ignore_ascii_case(tree) {
+        return Err(PackError::new(
+            "The related-test record names another tree.",
+            "Run the checks again for the current tree.",
+        ));
+    }
+    Ok(Some(value.clone()))
+}
+
+fn selected_scope(run_dir: &Path, scope: Option<(String, serde_json::Value)>) {
+    let mut checked = CHECKED_SELECTED_SCOPE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    checked.retain(|(dir, _)| dir != run_dir);
+    checked.push((run_dir.to_path_buf(), scope));
+}
+
+fn clear_selected_scope(run_dir: &Path) {
+    CHECKED_SELECTED_SCOPE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .retain(|(dir, _)| dir != run_dir);
+}
+
 /// Rebuild scope evidence from the checked tree and the run's config.
 pub fn statement_test_scope(
     top: &Path,
     run_dir: &Path,
 ) -> Result<Option<serde_json::Value>, PackError> {
+    let checked = CHECKED_SELECTED_SCOPE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .find(|(dir, _)| dir == run_dir)
+        .map(|(_, scope)| scope.clone());
+    if let Some(scope) = checked {
+        let Some((tree, scope)) = scope else {
+            return Ok(None);
+        };
+        let current = adlc_evidence::subject(top, "HEAD", None)
+            .map_err(|error| PackError::new(error.message, error.next))?
+            .git_tree;
+        if current != tree {
+            return Err(PackError::new(
+                "The selected test scope names another tree.",
+                "Run the build checks again for the current tree.",
+            ));
+        }
+        return Ok(Some(scope));
+    }
     let files = changes::changed_files_in(top, run_dir, &changes::base(run_dir)?)?;
     let selected = config::select_test_command(top, config::At::Run(run_dir), &files)?;
     Ok(selected.and_then(|test| test.scope_evidence()))
@@ -257,6 +336,8 @@ fn test_first_check(
     ctx: &Ctx,
     base: Option<(&str, bool)>,
 ) -> Result<Option<crate::base_proof::Proof>, PackError> {
+    clear_selected_scope(ctx.run_dir);
+    clear_related_tests(ctx.run_dir);
     test_record::verify_ticket(ctx.top, ctx.folder, ctx.run_dir)?;
     // Only the test command of this check names the tests that failed before the change.
     crate::test_failure::clear_before(ctx.run_dir)?;
@@ -577,11 +658,7 @@ fn failed_before_change(
     tests: &[String],
 ) -> crate::test_failure::BeforeChange {
     let mut before = crate::test_failure::BeforeChange::default();
-    let unsure = tests.iter().any(|path| {
-        Path::new(path).extension().is_some_and(|ext| ext == "rs")
-            && (path.starts_with("tests/") || path.contains("/tests/"))
-            && crate::test_targets::cargo_target_of(path).is_none()
-    });
+    let unsure = tests.iter().any(|path| unowned_test_file(path));
     let Some(found) = crate::test_targets::cargo_failed_tests(command, output) else {
         return before;
     };
@@ -1341,7 +1418,186 @@ impl CheckCommand {
 type WatchedRun = (command::Watched, Option<manifest::StopAt>);
 
 fn run_checks(ctx: &Ctx, step: &str, checks: Vec<CheckCommand>) -> Result<(), PackError> {
-    run_checks_with(ctx, step, checks, None)
+    run_checks_with(ctx, step, checks, None, None, None)
+}
+
+/// A test module whose tests have a known Cargo target and libtest name prefix.
+struct StandaloneTestModule {
+    path: String,
+    package: String,
+    target: String,
+    module: String,
+}
+
+impl StandaloneTestModule {
+    fn contains(&self, test: &crate::test_targets::FailedTest) -> bool {
+        let words: Vec<_> = test.target.split(' ').collect();
+        let matches_target = match words.as_slice() {
+            ["-p", package, "--test", target] => *package == self.package && *target == self.target,
+            ["--test", target] => *target == self.target,
+            _ => false,
+        };
+        matches_target && test.name.starts_with(&format!("{}::", self.module))
+    }
+}
+
+fn unowned_test_file(path: &str) -> bool {
+    Path::new(path).extension().is_some_and(|ext| ext == "rs")
+        && (path.starts_with("tests/") || path.contains("/tests/"))
+        && crate::test_targets::cargo_target_of(path).is_none()
+}
+
+/// Reuse the Cargo module selection rules, and refuse references that can share the module.
+/// A missing file, custom target layout or an unreadable tree is ambiguous.
+fn standalone_test_module(top: &Path, path: &str) -> Option<StandaloneTestModule> {
+    let (dir, target, module) = crate::test_targets::module_of(top, path)?;
+    let root = top.join(dir);
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).ok()?;
+    let package = crate::test_targets::manifest_package(&manifest)?;
+    if crate::test_targets::names_test_targets(&manifest) {
+        // Accept the common single explicit integration target, but not a layout whose
+        // other targets or custom paths could include this module as well.
+        let mut sections = manifest.split("[[test]]");
+        sections.next()?;
+        let section = sections.next()?;
+        if sections.next().is_some() {
+            return None;
+        }
+        let lines: Vec<_> = section
+            .lines()
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        if lines.len() != 2
+            || !lines.contains(&format!("name = \"{target}\"").as_str())
+            || !lines.contains(&format!("path = \"tests/{target}/main.rs\"").as_str())
+        {
+            return None;
+        }
+    }
+    let own = top.join(path);
+    let main = root.join("tests").join(&target).join("main.rs");
+    let source = std::fs::read_to_string(&own).ok()?;
+    if source.contains("macro_export") || source.contains("macro_use") || has_include(&source) {
+        return None;
+    }
+    // Only accept an entry point made of top-level module declarations. In particular,
+    // a declaration inside another module would have a different libtest name prefix.
+    let main_text = std::fs::read_to_string(&main).ok()?;
+    if main_text.lines().any(|line| {
+        let line = line.trim();
+        !(line.is_empty()
+            || line.starts_with("//")
+            || (line.starts_with("mod ") && line.ends_with(';'))
+            || (line.starts_with("#[path = ") && line.ends_with(']')))
+    }) {
+        return None;
+    }
+    let mentions_module = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .any(|word| word == module)
+    };
+    // A different package can include this file by path, so inspect the repository,
+    // not only the package that owns the ordinary module declaration.
+    let mut pending = vec![top.to_path_buf()];
+    let mut count = 0;
+    while let Some(folder) = pending.pop() {
+        if !folder.exists() {
+            continue;
+        }
+        for entry in std::fs::read_dir(folder).ok()? {
+            let entry = entry.ok()?;
+            let kind = entry.file_type().ok()?;
+            let file = entry.path();
+            if kind.is_symlink() {
+                return None;
+            }
+            if kind.is_dir() {
+                if !matches!(
+                    entry.file_name().to_str(),
+                    Some(".git" | ".adlc" | "target")
+                ) {
+                    pending.push(file);
+                }
+            } else if file.extension().is_some_and(|ext| ext == "rs") && file != own {
+                count += 1;
+                if count > 4096 {
+                    return None;
+                }
+                let text = std::fs::read_to_string(&file).ok()?;
+                let text = if file == main {
+                    text.lines()
+                        .filter(|line| line.trim_end() != format!("mod {module};"))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    text
+                };
+                if mentions_module(&text) || has_include(&text) {
+                    return None;
+                }
+            } else if file.file_name().is_some_and(|name| name == "Cargo.toml")
+                && file != root.join("Cargo.toml")
+                && mentions_module(&std::fs::read_to_string(&file).ok()?)
+            {
+                return None;
+            }
+        }
+    }
+    Some(StandaloneTestModule {
+        path: path.to_string(),
+        package,
+        target,
+        module,
+    })
+}
+
+fn has_include(text: &str) -> bool {
+    text.match_indices("include").any(|(at, _)| {
+        let before = at
+            .checked_sub(1)
+            .and_then(|index| text.as_bytes().get(index));
+        !before.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            && text[at + "include".len()..].trim_start().starts_with('!')
+    })
+}
+
+/// The named-failure reader selects the names, but does not compare their count to
+/// libtest's summaries. A partial list cannot classify the omitted tests.
+fn complete_named_failures(output: &str, names: usize) -> bool {
+    let mut total = 0usize;
+    let mut list: Option<usize> = None;
+    for line in output.lines() {
+        let line = crate::mutation::test_report::strip_csi(line);
+        let line = line.trim_end();
+        if line == "failures:" {
+            list = Some(0);
+        } else if let Some(summary) = line.strip_prefix("test result: FAILED.") {
+            let Some(count) = summary.split(';').find_map(|part| {
+                part.trim()
+                    .strip_suffix(" failed")
+                    .and_then(|count| count.parse::<usize>().ok())
+            }) else {
+                return false;
+            };
+            if count == 0 || list.take() != Some(count) {
+                return false;
+            }
+            let Some(next) = total.checked_add(count) else {
+                return false;
+            };
+            total = next;
+        } else if !line.is_empty() && list.is_some() {
+            match line.strip_prefix("    ") {
+                Some(name) if crate::test_targets::test_name(name) => {
+                    list = list.and_then(|count| count.checked_add(1));
+                }
+                _ => list = None,
+            }
+        }
+    }
+    total > 0 && total == names
 }
 
 /// The test files of this run that a rerun must never hide, and the flaky passes
@@ -1357,6 +1613,11 @@ struct Reruns {
     /// test is defined.
     frozen_files: Vec<String>,
     changed_files: Vec<String>,
+    /// Standalone modules can be classified only from complete named failures.
+    frozen_modules: Vec<StandaloneTestModule>,
+    changed_modules: Vec<StandaloneTestModule>,
+    /// Selected failures are never converted to flaky passes.
+    allow_rerun: bool,
     flaky: Vec<adlc_evidence::FlakyRerun>,
     /// The test commands that passed at their first try, which mutation may use as its
     /// classic baseline on the same tree.
@@ -1392,13 +1653,18 @@ impl Reruns {
             .map(|file| file.path.clone())
             .collect();
         let mut unsure: Vec<String> = Vec::new();
-        for path in frozen_paths.iter().chain(changed) {
-            if Path::new(path).extension().is_some_and(|ext| ext == "rs")
-                && (path.starts_with("tests/") || path.contains("/tests/"))
-                && crate::test_targets::cargo_target_of(path).is_none()
-                && !unsure.contains(path)
-            {
-                unsure.push(path.clone());
+        let mut frozen_modules = Vec::new();
+        let mut changed_modules = Vec::new();
+        for (paths, modules) in [
+            (&frozen_paths[..], &mut frozen_modules),
+            (changed, &mut changed_modules),
+        ] {
+            for path in paths.iter().filter(|path| unowned_test_file(path)) {
+                if let Some(module) = standalone_test_module(ctx.top, path) {
+                    modules.push(module);
+                } else if !unsure.contains(path) {
+                    unsure.push(path.clone());
+                }
             }
         }
         let frozen = targets(&frozen_paths);
@@ -1410,6 +1676,9 @@ impl Reruns {
             changed,
             frozen_files: frozen_paths,
             changed_files,
+            frozen_modules,
+            changed_modules,
+            allow_rerun: true,
             flaky: Vec::new(),
             baselines: Vec::new(),
             unsure,
@@ -1431,6 +1700,8 @@ impl Reruns {
     ) -> Option<Vec<String>> {
         let before = self.before.as_ref()?;
         if !self.unsure.is_empty()
+            || !self.frozen_modules.is_empty()
+            || !self.changed_modules.is_empty()
             || !matches!(check.source, CheckSource::Test { .. })
             || !matches!(ran.exit, Exit::Code(_))
         {
@@ -1450,11 +1721,8 @@ impl Reruns {
         Some(names)
     }
 
-    /// Records the failed test targets and test names of a test command that did not pass.
-    /// Returns the targets, and the names of failed tests in other targets, that the run did
-    /// not freeze or change, for the refusal. When a frozen or changed file under `tests/`
-    /// is no target of its own, it records only that the command failed and those files:
-    /// no failed test is then known to be outside the change.
+    /// Records failed targets and tests. A standalone module needs complete named failures;
+    /// a target alone cannot distinguish its tests from other tests in that target.
     fn note_failure(
         &mut self,
         ctx: &Ctx,
@@ -1462,11 +1730,91 @@ impl Reruns {
         check: &CheckCommand,
         ran: &command::Ran,
     ) -> (Vec<String>, Vec<String>) {
-        if !matches!(check.source, CheckSource::Test { .. }) || !matches!(ran.exit, Exit::Code(_)) {
+        if !matches!(check.source, CheckSource::Test { .. })
+            || !matches!(ran.exit, Exit::Code(_))
+            || !self.failed.unclassified.is_empty()
+        {
             return (Vec::new(), Vec::new());
         }
-        if !self.unsure.is_empty() {
-            for path in &self.unsure {
+        let modules: Vec<_> = self
+            .frozen_modules
+            .iter()
+            .chain(&self.changed_modules)
+            .collect();
+        let complete_log = std::fs::read(log_path(ctx, step, &check.id))
+            .ok()
+            .filter(|bytes| bytes.len() < command::LOG_BYTES);
+        let output = complete_log.as_ref().map_or_else(
+            || ran.tail.clone(),
+            |bytes| String::from_utf8_lossy(bytes).into_owned(),
+        );
+        let found =
+            crate::test_targets::cargo_failed_tests(&check.command, &output).or_else(|| {
+                if modules.is_empty() && self.allow_rerun {
+                    None
+                } else {
+                    crate::test_targets::cargo_identified_failed_tests(&check.command, &output)
+                }
+            });
+        if !self.unsure.is_empty() || !modules.is_empty() {
+            let complete = found.as_ref().filter(|found| {
+                if complete_log.is_none() {
+                    return false;
+                }
+                let agrees = |text: &str| {
+                    let named = crate::test_targets::cargo_named_failures(text);
+                    named.lists <= usize::from(!found.fail_fast)
+                        && named.targets.iter().all(|target| {
+                            found
+                                .tests
+                                .iter()
+                                .any(|test| test.integration_target() == Some(target))
+                        })
+                };
+                ran.stderr.as_deref().is_some_and(agrees)
+                    && agrees(&output)
+                    && !ran.late_output
+                    && complete_named_failures(&output, found.tests.len())
+                    && found.tests.iter().all(|test| {
+                        let (frozen, changed) = self.kind_of(ctx, test);
+                        let recorded = &self.failed.tests;
+                        let conflicts = if frozen || changed {
+                            recorded.untouched.contains(&test.name)
+                        } else {
+                            recorded.frozen.contains(&test.name)
+                                || recorded.changed.contains(&test.name)
+                        };
+                        !conflicts
+                            && found.tests.iter().all(|other| {
+                                test.name != other.name
+                                    || (frozen, changed) == self.kind_of(ctx, other)
+                            })
+                    })
+            });
+            if self.unsure.is_empty()
+                && let Some(found) = complete
+            {
+                let mut named = Vec::new();
+                for test in &found.tests {
+                    let (frozen, changed) = self.kind_of(ctx, test);
+                    if !frozen && !changed && !named.contains(&test.name) {
+                        named.push(test.name.clone());
+                    }
+                    self.failed.add_test(test.name.clone(), frozen, changed);
+                }
+                return (Vec::new(), named);
+            }
+            // One ambiguous command makes the record ambiguous as a whole, even if
+            // an earlier command had enough information to sort its failures.
+            self.failed.frozen.clear();
+            self.failed.changed.clear();
+            self.failed.untouched.clear();
+            self.failed.tests = Default::default();
+            for path in self
+                .unsure
+                .iter()
+                .chain(modules.iter().map(|module| &module.path))
+            {
                 if !self.failed.unclassified.contains(path) {
                     self.failed.unclassified.push(path.clone());
                 }
@@ -1475,7 +1823,18 @@ impl Reruns {
         }
         let mut untouched = Vec::new();
         if let Some(failed) =
-            crate::test_targets::cargo_failed_test_targets(&check.command, &ran.tail)
+            crate::test_targets::cargo_failed_test_targets(&check.command, &ran.tail).or_else(
+                || {
+                    (!self.allow_rerun)
+                        .then(|| {
+                            crate::test_targets::cargo_identified_failed_test_targets(
+                                &check.command,
+                                &output,
+                            )
+                        })
+                        .flatten()
+                },
+            )
         {
             for target in failed {
                 let frozen = self.frozen.contains(&target);
@@ -1487,8 +1846,7 @@ impl Reruns {
             }
         }
         let mut named = Vec::new();
-        let output = full_output(ctx, step, check, ran);
-        if let Some(found) = crate::test_targets::cargo_failed_tests(&check.command, &output) {
+        if let Some(found) = found {
             for test in found.tests {
                 let (frozen, changed) = self.kind_of(ctx, &test);
                 let listed = test
@@ -1509,7 +1867,18 @@ impl Reruns {
     /// changed test makes it one of the run's own tests.
     fn kind_of(&self, ctx: &Ctx, test: &crate::test_targets::FailedTest) -> (bool, bool) {
         if let Some(target) = test.integration_target() {
-            return (self.frozen.contains(target), self.changed.contains(target));
+            return (
+                self.frozen.contains(target)
+                    || self
+                        .frozen_modules
+                        .iter()
+                        .any(|module| module.contains(test)),
+                self.changed.contains(target)
+                    || self
+                        .changed_modules
+                        .iter()
+                        .any(|module| module.contains(test)),
+            );
         }
         let function = test.name.rsplit("::").next().unwrap_or(&test.name);
         (
@@ -1525,12 +1894,15 @@ impl Reruns {
         let Exit::Code(exit) = ran.exit else {
             return Rerun::None;
         };
-        if !matches!(check.source, CheckSource::Test { .. }) {
+        if !matches!(check.source, CheckSource::Test { .. }) || !self.allow_rerun {
             return Rerun::None;
         }
-        // A helper module under `tests/` has no target of its own, so any failed target
-        // can be one of the run's own tests.
-        if !self.unsure.is_empty() {
+        // A target rerun can include a changed module, and a named rerun must not turn
+        // these newly classified failures into a pass.
+        if !self.unsure.is_empty()
+            || !self.frozen_modules.is_empty()
+            || !self.changed_modules.is_empty()
+        {
             return Rerun::None;
         }
         // Cargo prints its list on standard error. The mixed output can end with a line of
@@ -1788,6 +2160,8 @@ fn run_checks_with(
     step: &str,
     checks: Vec<CheckCommand>,
     mut reruns: Option<&mut Reruns>,
+    selected_tree: Option<&str>,
+    mut selected_counts: Option<&mut Vec<crate::related_results::Count>>,
 ) -> Result<(), PackError> {
     let mut failures = Vec::new();
     let mut setup_error: Option<PackError> = None;
@@ -1815,7 +2189,19 @@ fn run_checks_with(
     let mut on_base: Vec<String> = Vec::new();
     let mut only_on_base = step == "static-checks";
     let mut base_tree = None;
+    let mut test_index = 0usize;
+    let mut ran_command = false;
     for check in checks {
+        let index = if matches!(check.source, CheckSource::Test { .. }) {
+            let index = test_index;
+            test_index += 1;
+            Some(index)
+        } else {
+            None
+        };
+        if let Some(tree) = selected_tree {
+            check_selected_tree(ctx, tree)?;
+        }
         let CheckCommand { label, command, .. } = &check;
         let appendix = matches!(check.source, CheckSource::Appendix);
         if check_failed && matches!(check.source, CheckSource::Test { .. }) {
@@ -1825,6 +2211,16 @@ fn run_checks_with(
             }
             skipped.push(format!("`{command}`"));
             continue;
+        }
+        if selected_tree.is_some() && matches!(check.source, CheckSource::Test { .. }) {
+            validate_selected_program(ctx, command).map_err(|mut error| {
+                // The plan passed preflight. A later change after a check ran is a check
+                // failure, not a bad agent selection.
+                if ran_command && error.kind == crate::ErrorKind::Refusal("related-tests-invalid") {
+                    error.kind = crate::ErrorKind::Other;
+                }
+                error
+            })?;
         }
         // Build keeps the time and the passed tests of each plain test command, which
         // mutation may use as its classic baseline.
@@ -1842,7 +2238,28 @@ fn run_checks_with(
         } else {
             (check.run(ctx, step), None)
         };
+        ran_command = true;
         let took = started.elapsed();
+        if let (Some(counts), Some(index), Ok(ran)) =
+            (selected_counts.as_deref_mut(), index, &result)
+            && let Some(count) = counts.get_mut(index)
+        {
+            let log = std::fs::read(log_path(ctx, step, &check.id))
+                .ok()
+                .filter(|bytes| bytes.len() < command::LOG_BYTES);
+            let complete = matches!(ran.exit, Exit::Code(_))
+                && !ran.late_output
+                && ran.stderr.is_some()
+                && log.is_some();
+            let output = log
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            *count = crate::related_results::classify(
+                selected_runner(&check.command),
+                &output,
+                complete,
+            );
+        }
         // A missing program is a setup error: every command still runs.
         if appendix
             && match &result {
@@ -2112,7 +2529,7 @@ fn run_checks_with(
                 backticked(&targets)
             ));
         }
-        if outside {
+        if outside && unclassified.is_empty() {
             next.push_str(UNTOUCHED_NEXT);
         }
         if !unclassified.is_empty() {
@@ -2216,9 +2633,8 @@ const UNTOUCHED_NEXT: &str = " A failed test outside the run's change can still 
 /// fails").
 pub fn unclassified_text(files: &[String]) -> String {
     format!(
-        "The core cannot tell which failed tests are outside the change. This run wrote or changed {}, under a `tests/` folder but no test target of its own, so any test can use {}. The core reruns no failed test and calls none of them outside the change.",
-        backticked(files),
-        if files.len() == 1 { "it" } else { "them" }
+        "The core cannot tell which failed tests are outside the change. This run wrote or changed {}, under a `tests/` folder but no test target of its own, and the core cannot match every failure to its test module. The core reruns no failed test and calls none of them outside the change.",
+        backticked(files)
     )
 }
 
@@ -2317,11 +2733,21 @@ fn run_test(
 }
 
 pub fn build(ctx: &Ctx) -> Verdict {
-    verdict(build_check(ctx, false))
+    verdict(build_check(ctx, false, None))
 }
 
 pub fn build_full(ctx: &Ctx) -> Verdict {
-    verdict(build_check(ctx, false))
+    verdict(build_check(ctx, false, None))
+}
+
+/// Run the accepted in-memory selection, without a broad-command fallback.
+pub fn build_selected(ctx: &Ctx, plan: &crate::related_plan::Plan) -> Verdict {
+    verdict(build_check(ctx, false, Some(plan)))
+}
+
+/// Post-review build with the same selected-command guarantees as [`build_selected`].
+pub fn build_full_selected(ctx: &Ctx, plan: &crate::related_plan::Plan) -> Verdict {
+    verdict(build_check(ctx, false, Some(plan)))
 }
 
 pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), PackError> {
@@ -2417,11 +2843,21 @@ fn approved_spec(ctx: &Ctx) -> Result<Option<(String, spec::Spec)>, PackError> {
     let spec = spec::parse(&text).map_err(|_| unreadable("it does not parse"))?;
     Ok(Some((commit, spec)))
 }
-fn build_check(ctx: &Ctx, full: bool) -> Result<(), PackError> {
+fn build_check(
+    ctx: &Ctx,
+    full: bool,
+    plan: Option<&crate::related_plan::Plan>,
+) -> Result<(), PackError> {
+    if plan.is_some() {
+        selected_scope(ctx.run_dir, None);
+    } else {
+        clear_selected_scope(ctx.run_dir);
+    }
+    clear_related_tests(ctx.run_dir);
     clear_flaky(ctx.run_dir)?;
     clear_unproven(ctx.run_dir)?;
     crate::test_failure::clear(ctx.run_dir)?;
-    let (built, _) = build_checked(ctx, "build", full)?;
+    let (built, _) = build_checked(ctx, "build", full, plan)?;
     changes::save_built(ctx.run_dir, &built)
 }
 
@@ -2698,24 +3134,1031 @@ pub fn statement_broad_tests(
     )
 }
 
+/// Refuse a selection that was made for a different committed tree.
+fn check_selected_tree(ctx: &Ctx, expected: &str) -> Result<(), PackError> {
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|error| PackError::new(error.message, error.next))?
+        .git_tree;
+    if tree.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(PackError::new(
+            "The related-test plan names a different tree than the checked tree.",
+            "Select related tests again for the current tree, then call done. Do not run a broad fallback.",
+        ).with_cause("related-tests-stale"))
+    }
+}
+
+/// Remove only the runner wrappers whose argument passing is known.
+fn selected_runner_words(command: &str) -> Vec<String> {
+    let words = crate::command::words(command);
+    let Some((program, args)) = words.split_first() else {
+        return words;
+    };
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    let skip = match name {
+        "npx" | "bunx" => usize::from(args.first().is_some_and(|arg| arg == "--no-install")),
+        "pnpm" | "yarn" | "bundle" if args.first().is_some_and(|arg| arg == "exec") => 1,
+        "npm"
+            if args
+                .get(..3)
+                .is_some_and(|prefix| prefix == ["exec", "--no", "--"]) =>
+        {
+            3
+        }
+        _ => return words,
+    };
+    args.get(skip..).unwrap_or_default().to_vec()
+}
+
+/// Recognize Cargo's untargeted suite forms, even when their options differ from config.
+fn known_broad_cargo(command: &str) -> bool {
+    let words = selected_runner_words(command);
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    if Path::new(program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        != Some("cargo")
+    {
+        return false;
+    }
+    let args = if args.first().is_some_and(|arg| arg.starts_with('+')) {
+        &args[1..]
+    } else {
+        args
+    };
+    let args = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["test", rest @ ..] => rest.to_vec(),
+        ["nextest", "run", rest @ ..] => rest.to_vec(),
+        _ => return false,
+    };
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if matches!(
+            arg,
+            "--test" | "--bin" | "--example" | "--bench" | "-E" | "--filter-expr"
+        ) || [
+            "--test=",
+            "--bin=",
+            "--example=",
+            "--bench=",
+            "--filter-expr=",
+        ]
+        .iter()
+        .any(|prefix| arg.starts_with(prefix))
+        {
+            return false;
+        }
+        if arg == "--" {
+            return !args.any(|word| !word.starts_with('-'));
+        }
+        if matches!(
+            arg,
+            "-p" | "--package"
+                | "-F"
+                | "--features"
+                | "-j"
+                | "--jobs"
+                | "--profile"
+                | "--target"
+                | "--target-dir"
+                | "--manifest-path"
+                | "--message-format"
+                | "--config"
+                | "--config-file"
+                | "--user-config-file"
+                | "--tool-config-file"
+                | "--build-jobs"
+                | "--cargo-profile"
+                | "--test-threads"
+                | "--status-level"
+                | "--final-status-level"
+                | "--failure-output"
+                | "--success-output"
+                | "--color"
+        ) {
+            if args.next().is_none() {
+                return false;
+            }
+        } else if !arg.starts_with('-') {
+            return false;
+        }
+    }
+    true
+}
+
+fn known_broad_runner(command: &str) -> bool {
+    if known_broad_cargo(command) {
+        return true;
+    }
+    let words = selected_runner_words(command);
+    let Some((program, args)) = words.split_first() else {
+        return false;
+    };
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    if !matches!(
+        name,
+        "vitest" | "jest" | "node" | "rspec" | "playwright" | "rails"
+    ) {
+        return false;
+    }
+    if (name == "node" && !args.iter().any(|arg| arg == "--test"))
+        || (name == "rails" && args.first().is_none_or(|arg| arg != "test"))
+    {
+        return false;
+    }
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        if matches!(
+            arg,
+            "-t" | "--testNamePattern"
+                | "--test-name-pattern"
+                | "--grep"
+                | "-g"
+                | "--runTestsByPath"
+        ) || ["--testNamePattern=", "--test-name-pattern=", "--grep="]
+            .iter()
+            .any(|prefix| arg.starts_with(prefix))
+        {
+            return false;
+        }
+        if matches!(
+            arg,
+            "--project"
+                | "--config"
+                | "-c"
+                | "--reporter"
+                | "--test-reporter"
+                | "--format"
+                | "-f"
+                | "--workers"
+                | "--seed"
+                | "--rootDir"
+        ) {
+            if args.next().is_none() {
+                return false;
+            }
+        } else if !arg.starts_with('-') && !matches!(arg, "run" | "test") {
+            return false;
+        }
+    }
+    true
+}
+
+fn selected_runner(command: &str) -> crate::related_results::Runner {
+    use crate::related_results::Runner;
+    let words = selected_runner_words(command);
+    let Some((program, args)) = words.split_first() else {
+        return Runner::Other;
+    };
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    match name {
+        "cargo" => {
+            let args = if args.first().is_some_and(|arg| arg.starts_with('+')) {
+                &args[1..]
+            } else {
+                args
+            };
+            match args
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .as_slice()
+            {
+                ["test", ..] => Runner::CargoTest,
+                ["nextest", "run", ..] => Runner::CargoNextest,
+                _ => Runner::Other,
+            }
+        }
+        "vitest" => Runner::Vitest,
+        "jest" => Runner::Jest,
+        "node" if args.iter().any(|arg| arg == "--test") => Runner::NodeTest,
+        "rspec" => Runner::Rspec,
+        "rails" if args.first().is_some_and(|arg| arg == "test") => Runner::Minitest,
+        "ruby" if args.iter().any(|arg| arg.ends_with("_test.rb")) => Runner::Minitest,
+        "playwright" if args.first().is_some_and(|arg| arg == "test") => Runner::Playwright,
+        _ => Runner::Other,
+    }
+}
+
+fn remember_related_tests(
+    run_dir: &Path,
+    step: &str,
+    source: &str,
+    plan: &crate::related_plan::Plan,
+    counts: &[crate::related_results::Count],
+) {
+    let commands: Vec<_> = plan.commands.iter().enumerate().map(|(index, command)| {
+        let count = counts.get(index).copied().unwrap_or(crate::related_results::Count::Unknown);
+        let result = match count {
+            crate::related_results::Count::KnownZero => serde_json::json!("zero"),
+            crate::related_results::Count::KnownPositive(count) => serde_json::json!(count),
+            crate::related_results::Count::Unknown => serde_json::json!("unknown"),
+        };
+        serde_json::json!({
+            "command": command.command,
+            "reason": command.reason,
+            "tests": command.tests.iter().map(|test| serde_json::json!({"path":test.path,"name":test.name})).collect::<Vec<_>>(),
+            "verified": false,
+            "count": result,
+            "warning": (count == crate::related_results::Count::KnownZero).then_some("The runner reported zero executed tests."),
+        })
+    }).collect();
+    let value = serde_json::json!({
+        "schema": "adlc.related-tests-run/1", "step": step, "tree": plan.tree,
+        "source": source, "commands": commands, "uncertainty": plan.uncertainty,
+    });
+    let mut records = CHECKED_RELATED_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    records.retain(|(dir, _, _, _)| dir != run_dir);
+    records.push((
+        run_dir.to_path_buf(),
+        step.to_string(),
+        plan.tree.to_ascii_lowercase(),
+        value,
+    ));
+}
+
+fn refuse_zero_frozen(
+    plan: &crate::related_plan::Plan,
+    frozen: &Record,
+    counts: &[crate::related_results::Count],
+) -> Result<(), PackError> {
+    for file in frozen
+        .files()
+        .iter()
+        .filter(|file| file.sha256 != "deleted")
+    {
+        let covering: Vec<usize> = plan
+            .commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| command.tests.iter().any(|test| test.path == file.path))
+            .map(|(index, _)| index)
+            .collect();
+        if !covering.is_empty()
+            && covering
+                .iter()
+                .all(|index| counts.get(*index) == Some(&crate::related_results::Count::KnownZero))
+        {
+            return Err(selection_error(format!(
+                "The selected commands reported zero tests for frozen test `{}`.",
+                file.path
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn selection_error(message: impl Into<String>) -> PackError {
+    PackError::new(
+        message,
+        "Select a usable related-test plan for the current tree, then call done. Do not run a broad fallback.",
+    )
+}
+
+fn invalid_selection(message: impl Into<String>) -> PackError {
+    let mut error = selection_error(message);
+    error.kind = crate::ErrorKind::Refusal("related-tests-invalid");
+    error
+}
+
+/// A readable package script edited by the change is a bad agent selection. An unreadable
+/// package file keeps the existing script guard's ordinary error instead.
+fn agent_selected_scripts(ctx: &Ctx, base: &str, commands: &[&str]) -> Result<(), PackError> {
+    for command in commands {
+        let Some(script) = crate::test_proof::script_of(command) else {
+            continue;
+        };
+        let Some(texts) =
+            crate::static_commands::script_texts(ctx.top, base, &script.file, &script.name)
+        else {
+            continue;
+        };
+        if !texts.in_base {
+            continue;
+        }
+        if texts.working_unreadable {
+            crate::test_proof::scripts_unchanged(ctx.top, base, &[*command])?;
+            continue;
+        }
+        if texts.base != texts.working && (texts.base.is_some() || script.bare) {
+            return Err(invalid_selection(format!(
+                "The selected test command `{command}` runs the script `{}` of `{}`, and the change edits that script.",
+                script.name, script.file
+            )));
+        }
+    }
+    crate::test_proof::scripts_unchanged(ctx.top, base, commands)
+}
+
+/// A shell may run a repository script only when its bytes match the run base.
+fn selected_shell_script(ctx: &Ctx, path: &str) -> Result<(), PackError> {
+    let path = path.strip_prefix("./").unwrap_or(path);
+    if path.is_empty()
+        || path.starts_with('-')
+        || path.contains('\\')
+        || Path::new(path)
+            .components()
+            .any(|part| !matches!(part, std::path::Component::Normal(_)))
+        || path
+            .split('/')
+            .any(|part| part == ".git" || part == ".adlc")
+    {
+        return Err(invalid_selection(
+            "The selected shell script needs a relative repository path.",
+        ));
+    }
+    let mut current = ctx.top.to_path_buf();
+    for part in Path::new(path).components() {
+        current.push(part);
+        let metadata = std::fs::symlink_metadata(&current).map_err(|error| {
+            invalid_selection(format!("Cannot inspect selected script `{path}`: {error}."))
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(invalid_selection(format!(
+                "The selected script `{path}` uses a symlink."
+            )));
+        }
+    }
+    let metadata = std::fs::metadata(&current).map_err(|error| {
+        invalid_selection(format!("Cannot inspect selected script `{path}`: {error}."))
+    })?;
+    if !metadata.is_file() || metadata.len() > command::LOG_BYTES as u64 {
+        return Err(invalid_selection(format!(
+            "The selected script `{path}` is not a readable regular file within the size limit."
+        )));
+    }
+    let current = std::fs::read(&current).map_err(|error| {
+        invalid_selection(format!("Cannot read selected script `{path}`: {error}."))
+    })?;
+    let base = changes::base(ctx.run_dir)?;
+    let files = changes::BaseFiles::read(ctx.top, &base, &[path])?;
+    if !files.is_file(path) {
+        return Err(invalid_selection(format!(
+            "The selected shell script `{path}` is missing or not a regular file at the run base."
+        )));
+    }
+    let at_base = files.bytes(path)?;
+    if at_base.as_deref() != Some(current.as_slice()) {
+        return Err(invalid_selection(format!(
+            "The selected shell script `{path}` is missing or changed since the run base."
+        )));
+    }
+    Ok(())
+}
+
+fn validate_selected_program(ctx: &Ctx, command: &str) -> Result<(), PackError> {
+    let original = crate::command::words(command);
+    if let Some((program, args)) = original.split_first() {
+        let name = Path::new(program)
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(
+            name.as_str(),
+            "env" | "busybox" | "xargs" | "nohup" | "timeout" | "sudo"
+        ) || (matches!(name.as_str(), "npx" | "npm" | "pnpm" | "yarn" | "bunx")
+            && args.iter().any(|arg| {
+                matches!(arg.as_str(), "-c" | "--call" | "--shell-mode")
+                    || arg.starts_with("--call=")
+            }))
+        {
+            return Err(invalid_selection(
+                "The selected command cannot use an indirect shell or inline command launcher.",
+            ));
+        }
+    }
+    let words = selected_runner_words(command);
+    let Some((program, args)) = words.split_first() else {
+        return Err(invalid_selection("The selected command has no program."));
+    };
+    let name = Path::new(program)
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let inline = |short: &str, long: &str| {
+        args.iter().any(|arg| {
+            arg == short
+                || arg.starts_with(short) && arg.len() > short.len()
+                || arg == long
+                || arg.starts_with(&format!("{long}="))
+        })
+    };
+    if (name == "node" && (inline("-e", "--eval") || inline("-p", "--print")))
+        || (name == "ruby" && inline("-e", "--eval"))
+        || (name.starts_with("python") && inline("-c", "--command"))
+    {
+        return Err(invalid_selection(
+            "A selected command cannot run inline interpreter code.",
+        ));
+    }
+    if matches!(
+        name.as_str(),
+        "sh" | "bash" | "dash" | "zsh" | "ksh" | "fish"
+    ) {
+        let Some(script) = args.first().filter(|arg| !arg.starts_with('-')) else {
+            return Err(invalid_selection(
+                "A selected shell command must name an unchanged repository script, not inline code.",
+            ));
+        };
+        return selected_shell_script(ctx, script);
+    }
+    if matches!(name.as_str(), "cmd" | "powershell" | "pwsh") {
+        return Err(invalid_selection(
+            "The selected shell form cannot be verified as an unchanged repository script.",
+        ));
+    }
+    Ok(())
+}
+
+/// Validate the in-memory proposal without turning a missing selection into a broad run.
+fn selected_from_plan(
+    ctx: &Ctx,
+    plan: &crate::related_plan::Plan,
+    frozen: &Record,
+    deterministic: bool,
+) -> Result<config::SelectedTest, PackError> {
+    check_selected_tree(ctx, &plan.tree).map_err(|mut error| {
+        if error.cause == Some("related-tests-stale") {
+            error.kind = crate::ErrorKind::Refusal("related-tests-invalid");
+            error.cause = None;
+        }
+        error
+    })?;
+    let required: Vec<String> = frozen
+        .files()
+        .iter()
+        .filter(|file| file.sha256 != "deleted")
+        .map(|file| file.path.clone())
+        .collect();
+    let commands: Vec<_> = plan
+        .commands
+        .iter()
+        .map(|command| {
+            serde_json::json!({
+                "command": command.command,
+                "reason": command.reason,
+                "tests": command.tests.iter().map(|test| {
+                    let mut value = serde_json::json!({"path": test.path});
+                    if let Some(name) = &test.name {
+                        value["name"] = serde_json::json!(name);
+                    }
+                    value
+                }).collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut value = serde_json::json!({
+        "schema": crate::related_plan::SCHEMA,
+        "tree": plan.tree,
+        "commands": commands,
+    });
+    if let Some(uncertainty) = &plan.uncertainty {
+        value["uncertainty"] = serde_json::json!(uncertainty);
+    }
+    if plan.commands.is_empty() {
+        return Err(invalid_selection("The related-test plan has no commands."));
+    }
+    crate::related_plan::parse(&value.to_string(), &plan.tree, Some(&required))
+        .map_err(invalid_selection)?;
+    for test in plan.commands.iter().flat_map(|command| &command.tests) {
+        if !ctx.top.join(&test.path).is_file() {
+            return Err(invalid_selection(format!(
+                "The selected test file `{}` does not exist or is not a regular file.",
+                test.path
+            )));
+        }
+    }
+    let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
+    let identity = |text: &str| {
+        crate::command::parse(text).ok().map(|words| {
+            let mut before_program = true;
+            words
+                .into_iter()
+                .map(|word| {
+                    let assignment = before_program && word.assignment_ok;
+                    if !assignment {
+                        before_program = false;
+                    }
+                    (word.text, assignment)
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    for command in &plan.commands {
+        let words = identity(&command.command)
+            .ok_or_else(|| invalid_selection("The selected command cannot be parsed."))?;
+        if configured
+            .iter()
+            .any(|base| identity(base).as_ref() == Some(&words))
+            || known_broad_runner(&command.command)
+        {
+            return Err(invalid_selection(format!(
+                "The selected command `{}` is a broad test command.",
+                command.command
+            )));
+        }
+        validate_selected_program(ctx, &command.command)?;
+    }
+    let mut commands = plan.commands.iter();
+    let first = commands.next().expect("nonempty selection checked above");
+    let paths = |command: &crate::related_plan::PlannedCommand| {
+        command
+            .tests
+            .iter()
+            .map(|test| test.path.clone())
+            .collect::<Vec<_>>()
+    };
+    Ok(config::SelectedTest {
+        command: first.command.clone(),
+        paths: Some(paths(first)),
+        more: commands
+            .map(|command| config::SelectedScope {
+                command: command.command.clone(),
+                paths: paths(command),
+                derived: deterministic,
+            })
+            .collect(),
+        uncovered: Vec::new(),
+        derived: deterministic,
+    })
+}
+
+/// Names the frozen Rust tests only for a pack-constructed command for one target or module.
+fn selected_cargo_names(
+    ctx: &Ctx,
+    command: &crate::related_plan::PlannedCommand,
+    path: &str,
+    configured: &[String],
+) -> Option<Vec<String>> {
+    if command.tests.len() != 1 || command.tests[0].path != path {
+        return None;
+    }
+    if !configured.iter().any(|base| {
+        crate::test_targets::cargo_test_targets(ctx.top, base, &[path]).as_deref()
+            == Some(&command.command)
+    }) {
+        return None;
+    }
+    let prefix = if crate::test_targets::cargo_target_of(path).is_some() {
+        String::new()
+    } else {
+        format!("{}::", standalone_test_module(ctx.top, path)?.module)
+    };
+    let bytes = std::fs::read(ctx.top.join(path)).ok()?;
+    let names = crate::test_proof::test_names(&bytes);
+    (!names.is_empty()).then(|| {
+        names
+            .into_iter()
+            .map(|name| format!("{prefix}{name}"))
+            .collect()
+    })
+}
+
+fn prove_selected_cargo(
+    ctx: &Ctx,
+    plan: &crate::related_plan::Plan,
+    frozen: &Record,
+    counts: &[crate::related_results::Count],
+) -> Result<BTreeSet<String>, PackError> {
+    let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
+    let mut proven = BTreeSet::new();
+    for file in frozen
+        .files()
+        .iter()
+        .filter(|file| file.sha256 != "deleted")
+    {
+        let covering: Vec<_> = plan
+            .commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| command.tests.iter().any(|test| test.path == file.path))
+            .collect();
+        let [(index, command)] = covering.as_slice() else {
+            continue;
+        };
+        if !matches!(
+            counts.get(*index),
+            Some(crate::related_results::Count::KnownPositive(_))
+        ) || crate::command::words(&command.command)
+            .iter()
+            .any(|word| matches!(word.as_str(), "-q" | "--quiet"))
+            || !matches!(crate::command::cargo_test_wrapper(), Ok(None))
+        {
+            continue;
+        }
+        let Some(names) = selected_cargo_names(ctx, command, &file.path, &configured) else {
+            continue;
+        };
+        let Some(log) = std::fs::read(log_path(ctx, "build", &command_id("test", *index)))
+            .ok()
+            .filter(|bytes| bytes.len() < command::LOG_BYTES)
+        else {
+            continue;
+        };
+        let log = String::from_utf8_lossy(&log);
+        let lines: Vec<String> = log
+            .lines()
+            .map(crate::mutation::test_report::strip_csi)
+            .collect();
+        if !lines.iter().any(|line| {
+            line.starts_with("test ")
+                && (line.ends_with(" ... ok") || line.ends_with(" ... ignored"))
+        }) {
+            continue;
+        }
+        for name in names {
+            let expected = format!("test {name} ... ok");
+            if !lines.iter().any(|line| line.trim_end() == expected) {
+                return Err(selection_error(format!(
+                    "The selected command did not report frozen test `{name}` as passing in `{}`.",
+                    file.path
+                )));
+            }
+        }
+        proven.insert(file.path.clone());
+    }
+    Ok(proven)
+}
+
+/// Read fresh, parseable results without following a symlink. Anything else is unknown,
+/// not evidence that a test did or did not run.
+fn selected_result_cases(path: &Path, format: &str) -> Option<Vec<crate::test_results::Case>> {
+    use std::io::Read;
+    let before = std::fs::symlink_metadata(path).ok()?;
+    if !before.file_type().is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    let after = file.metadata().ok()?;
+    if !after.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+            return None;
+        }
+    }
+    let start = std::fs::metadata(path.with_extension("start"))
+        .ok()?
+        .modified()
+        .ok()?;
+    if after.modified().ok()? < start {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(command::LOG_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() >= command::LOG_BYTES {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    crate::test_results::read(format, text).ok()
+}
+
+fn mark_related_verified(
+    ctx: &Ctx,
+    step: &str,
+    plan: &crate::related_plan::Plan,
+    proven: &BTreeSet<String>,
+) -> Result<(), PackError> {
+    let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
+    let mut records = CHECKED_RELATED_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some((_, saved_step, _, value)) =
+        records.iter_mut().find(|(dir, _, _, _)| dir == ctx.run_dir)
+    else {
+        return Ok(());
+    };
+    if saved_step != step {
+        return Ok(());
+    }
+    for (index, command) in plan.commands.iter().enumerate() {
+        if command.tests.is_empty()
+            || command.tests.iter().any(|test| {
+                test.name.is_some()
+                    || !proven.contains(&test.path)
+                    || plan
+                        .commands
+                        .iter()
+                        .filter(|other| other.tests.iter().any(|other| other.path == test.path))
+                        .count()
+                        != 1
+            })
+        {
+            continue;
+        }
+        let paths: Vec<&str> = command
+            .tests
+            .iter()
+            .map(|test| test.path.as_str())
+            .collect();
+        let files: Vec<String> = paths.iter().map(|path| (*path).to_string()).collect();
+        let constructed = configured.iter().any(|base| {
+            crate::test_targets::cargo_test_targets(ctx.top, base, &paths).as_deref()
+                == Some(&command.command)
+                || crate::test_targets::js_test_targets(ctx.top, base, &paths).as_deref()
+                    == Some(&command.command)
+                || crate::related_cargo::nextest_targets(ctx.top, base, &files)
+                    .is_some_and(|commands| commands == [command.command.clone()])
+                || crate::related_runners::with_test_files_in(ctx.top, base, &files).as_deref()
+                    == Some(&command.command)
+                || crate::related_runners::with_minitest_files(base, &files)
+                    .is_some_and(|commands| commands == [command.command.clone()])
+        });
+        if constructed {
+            value["commands"][index]["verified"] = serde_json::json!(true);
+        }
+    }
+    Ok(())
+}
+
+/// Use complete result sets for each frozen path. A missing or unreadable result from any
+/// command covering that path leaves it unverified; it cannot prove absence.
+fn prove_selected_results(
+    ctx: &Ctx,
+    plan: &crate::related_plan::Plan,
+    frozen: &Record,
+    needed: &[(String, String)],
+    runner: &crate::test_runner::Plan,
+    result_files: &[Option<PathBuf>],
+    asked: &[Option<(String, PathBuf, crate::test_runner::Ask)>],
+) -> Result<BTreeSet<String>, PackError> {
+    let covering = |path: &str| -> Vec<usize> {
+        plan.commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| command.tests.iter().any(|test| test.path == path))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let mut proven = BTreeSet::new();
+    for (path, format) in needed {
+        let indices = covering(path);
+        let mut cases = Vec::new();
+        let mut complete = !indices.is_empty();
+        for index in indices {
+            let found = result_files
+                .get(index)
+                .and_then(Option::as_ref)
+                .filter(|_| asked.get(index).is_some_and(Option::is_none))
+                .and_then(|file| selected_result_cases(file, format));
+            if let Some(found) = found {
+                cases.extend(found);
+            } else {
+                complete = false;
+            }
+        }
+        if !complete {
+            continue;
+        }
+        let problems = crate::test_results::check(ctx.top, std::slice::from_ref(path), &cases);
+        if !problems.is_empty() {
+            return Err(selection_error(format!(
+                "The selected test results show that frozen tests did not run or pass:\n- {}",
+                problems.join("\n- ")
+            ))
+            .with_cause("test-failed"));
+        }
+        proven.insert(path.clone());
+    }
+    for required in &runner.required {
+        let indices = covering(&required.path);
+        if indices.is_empty() || indices.iter().any(|index| !required.runs.contains(index)) {
+            continue;
+        }
+        if indices.iter().any(|index| {
+            asked
+                .get(*index)
+                .and_then(Option::as_ref)
+                .is_none_or(|(_, file, ask)| selected_result_cases(file, &ask.format).is_none())
+        }) {
+            continue;
+        }
+        let isolated: Vec<_> = asked
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                if indices.contains(&index) {
+                    entry.clone()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        match prove_runner(
+            ctx.top,
+            frozen.frozen(),
+            std::slice::from_ref(required),
+            &isolated,
+        ) {
+            Ok(()) => {
+                proven.insert(required.path.clone());
+            }
+            Err(error) => {
+                let text = error.message.to_ascii_lowercase();
+                let unknown = [
+                    "cannot read",
+                    "no results file",
+                    "older than",
+                    "not utf-8",
+                    "not a path inside",
+                    "not a regular file",
+                    "symlink",
+                    "not the results of this run",
+                ]
+                .iter()
+                .any(|part| text.contains(part));
+                if !unknown {
+                    return Err(error);
+                }
+            }
+        }
+    }
+    Ok(proven)
+}
+
+/// Keep unproven-test evidence when a selected command has no proof for a frozen test.
+fn mark_selected_custom_unproven(
+    selected: &crate::related_plan::Plan,
+    frozen: &Record,
+    packs: &[manifest::Pack],
+    proven: &BTreeSet<String>,
+    runner: &mut crate::test_runner::Plan,
+) {
+    for file in frozen.files().iter().filter(|file| {
+        file.sha256 != "deleted"
+            && (packs.iter().any(|pack| pack.is_test(&file.path))
+                || crate::test_modules::rule_for(&file.path).is_some())
+    }) {
+        if proven.contains(&file.path) {
+            continue;
+        }
+        let covering: Vec<_> = selected
+            .commands
+            .iter()
+            .filter(|command| command.tests.iter().any(|test| test.path == file.path))
+            .collect();
+        if covering.is_empty() {
+            continue;
+        }
+        if !runner.unproven.files.contains(&file.path) {
+            runner.unproven.files.push(file.path.clone());
+        }
+        for command in covering {
+            if !runner.unproven.commands.contains(&command.command) {
+                runner.unproven.commands.push(command.command.clone());
+            }
+        }
+    }
+    runner.unproven.files.sort();
+    runner.unproven.files.dedup();
+}
+
+fn related_tests_needed() -> PackError {
+    let mut error = PackError::new(
+        "The core cannot select related tests deterministically for this change.",
+        "Investigate the related tests and return a selected plan for the current tree. Do not run a broad fallback or ask the owner to classify the tests.",
+    );
+    error.kind = crate::ErrorKind::Refusal("related-tests-needed");
+    error
+}
+
+/// Select only changed test files when every configured scope can be narrowed safely.
+fn deterministic_related_plan(
+    ctx: &Ctx,
+    changed: &[String],
+    frozen: &Record,
+) -> Result<crate::related_plan::Plan, PackError> {
+    let packs = manifest::builtin()?;
+    let data = test_data_at_run_base(ctx)?;
+    let mut files: Vec<String> = changed
+        .iter()
+        .filter(|path| !path.starts_with(".adlc/changes/"))
+        .cloned()
+        .collect();
+    if files.is_empty()
+        || files.iter().any(|path| {
+            !ctx.top.join(path).is_file() || !crate::test_data::is_test_or_data(packs, &data, path)
+        })
+    {
+        return Err(related_tests_needed());
+    }
+    for file in frozen.files() {
+        if file.sha256 != "deleted" && !files.contains(&file.path) {
+            files.push(file.path.clone());
+        }
+    }
+    let selected = selected_test(ctx.top, ctx.run_dir, &files)?;
+    let mut commands = Vec::new();
+    for (base, scope) in selected.runs() {
+        let covered: Vec<String> = files
+            .iter()
+            .filter(|path| {
+                scope.as_ref().is_none_or(|patterns| {
+                    patterns
+                        .iter()
+                        .any(|pattern| adlc_paths::glob::matches(pattern, path))
+                })
+            })
+            .cloned()
+            .collect();
+        if covered.is_empty() {
+            return Err(related_tests_needed());
+        }
+        let paths: Vec<&str> = covered.iter().map(String::as_str).collect();
+        let direct = crate::test_targets::cargo_test_targets(ctx.top, base, &paths)
+            .or_else(|| crate::test_targets::js_test_targets(ctx.top, base, &paths))
+            .or_else(|| crate::related_runners::with_test_files_in(ctx.top, base, &covered));
+        let narrowed = direct
+            .or_else(|| {
+                crate::related_cargo::nextest_targets(ctx.top, base, &covered)
+                    .or_else(|| crate::related_runners::with_minitest_files(base, &covered))
+                    .filter(|commands| commands.len() == 1)
+                    .and_then(|commands| commands.into_iter().next())
+            })
+            .ok_or_else(related_tests_needed)?;
+        commands.push(crate::related_plan::PlannedCommand {
+            command: narrowed,
+            reason: "changed tests only".into(),
+            tests: covered
+                .into_iter()
+                .map(|path| crate::related_plan::PlannedTest { path, name: None })
+                .collect(),
+        });
+    }
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|error| PackError::new(error.message, error.next))?
+        .git_tree;
+    Ok(crate::related_plan::Plan {
+        tree,
+        commands,
+        uncertainty: None,
+    })
+}
+
 fn build_checked<'a>(
     ctx: &Ctx<'a>,
     step: &str,
     _full: bool,
+    plan: Option<&crate::related_plan::Plan>,
 ) -> Result<(serde_json::Value, changes::ChangeSnapshot<'a>), PackError> {
     let before_base = changes::base(ctx.run_dir)?;
     let changed = changes::ChangeSnapshot::read_in(ctx.top, ctx.run_dir, &before_base)?;
     let frozen = Record::at_with(ctx, Some(&changed.paths))?;
+    let generated =
+        if plan.is_none() && config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+            selected_scope(ctx.run_dir, None);
+            Some(deterministic_related_plan(ctx, &changed.paths, &frozen)?)
+        } else {
+            None
+        };
+    let plan = plan.or(generated.as_ref());
     // A command that edits the tests it runs cannot prove them.
     let watched = test_record::freeze(ctx.top, &frozen.existing_paths(ctx.top))?;
-    let selected = selected_test(ctx.top, ctx.run_dir, &changed.paths)?;
-    let selected = narrow_for_ci(ctx, selected, &changed.paths, &frozen)?;
+    let selected = if let Some(plan) = plan {
+        selected_from_plan(ctx, plan, &frozen, generated.is_some()).map_err(|error| {
+            if generated.is_some() {
+                related_tests_needed()
+            } else {
+                error
+            }
+        })?
+    } else {
+        let selected = selected_test(ctx.top, ctx.run_dir, &changed.paths)?;
+        narrow_for_ci(ctx, selected, &changed.paths, &frozen)?
+    };
     // The script behind a test command must be the script at the run base.
-    crate::test_proof::scripts_unchanged(
-        ctx.top,
-        &changes::base(ctx.run_dir)?,
-        &selected.commands(),
-    )?;
+    let base = changes::base(ctx.run_dir)?;
+    if plan.is_some() && generated.is_none() {
+        agent_selected_scripts(ctx, &base, &selected.commands())?;
+    } else {
+        crate::test_proof::scripts_unchanged(ctx.top, &base, &selected.commands())?;
+    }
     crate::static_overlap::clear(ctx.run_dir);
     crate::mutation::build_baseline::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
@@ -2755,6 +4198,13 @@ fn build_checked<'a>(
                 },
                 id,
             }
+        })
+        .collect();
+    let results_by_command: Vec<Option<PathBuf>> = checks
+        .iter()
+        .map(|check| match &check.source {
+            CheckSource::Test { results, .. } => results.clone(),
+            _ => None,
         })
         .collect();
     // The results file of a runner that the core asked holds the format of the runner.
@@ -2808,16 +4258,29 @@ fn build_checked<'a>(
     // too, so removing a Check cannot turn a broken Appendix into a pass.
     let before = changed.snapshot()?;
     let mut reruns = Reruns::new(ctx, &changed.paths)?;
+    if plan.is_some() {
+        reruns.allow_rerun = false;
+        reruns.before = None;
+    }
     // Only build overlaps. A static-checks rerun of build runs its own checks next.
     let overlap = if step == "build" {
         overlap_checks(ctx, &changed.paths)
     } else {
         Vec::new()
     };
+    let mut selected_counts =
+        vec![crate::related_results::Count::Unknown; plan.map_or(0, |plan| plan.commands.len())];
     let (result, passed) = std::thread::scope(|scope| {
         let side = (!overlap.is_empty())
             .then(|| scope.spawn(move || crate::trace::recording(|| run_overlap(ctx, overlap))));
-        let result = run_checks_with(ctx, "build", checks, Some(&mut reruns));
+        let result = run_checks_with(
+            ctx,
+            "build",
+            checks,
+            Some(&mut reruns),
+            plan.map(|plan| plan.tree.as_str()),
+            plan.map(|_| &mut selected_counts),
+        );
         // Wait for the static commands too, so none outlives this check.
         let passed = side.map_or_else(Vec::new, |side| match side.join() {
             Ok((passed, trace)) => {
@@ -2845,6 +4308,20 @@ fn build_checked<'a>(
     });
     if step == "build" {
         crate::test_failure::save(ctx.top, ctx.run_dir, std::mem::take(&mut reruns.failed))?;
+    }
+    if let Some(plan) = plan {
+        check_selected_tree(ctx, &plan.tree)?;
+        remember_related_tests(
+            ctx.run_dir,
+            step,
+            if generated.is_some() {
+                "deterministic"
+            } else {
+                "agent"
+            },
+            plan,
+            &selected_counts,
+        );
     }
     watched.unchanged(ctx.top, "the build checks")?;
     // The test commands run after the done-when checks, so a check that edited the code can
@@ -2875,11 +4352,27 @@ fn build_checked<'a>(
             result => result,
         };
         if result.is_ok() {
-            crate::test_results::prove(ctx.top, &needed, &results)?;
-            prove_runner(ctx.top, frozen.frozen(), &runner.required, &asked)?;
-            let runs = test_runs(ctx, &selected, &reruns.flaky);
-            let base = changes::base(ctx.run_dir)?;
-            crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
+            if let Some(plan) = plan {
+                refuse_zero_frozen(plan, &frozen, &selected_counts)?;
+                let mut proven = prove_selected_cargo(ctx, plan, &frozen, &selected_counts)?;
+                proven.extend(prove_selected_results(
+                    ctx,
+                    plan,
+                    &frozen,
+                    &needed,
+                    &runner,
+                    &results_by_command,
+                    &asked,
+                )?);
+                mark_related_verified(ctx, step, plan, &proven)?;
+                mark_selected_custom_unproven(plan, &frozen, packs, &proven, &mut runner);
+            } else {
+                crate::test_results::prove(ctx.top, &needed, &results)?;
+                prove_runner(ctx.top, frozen.frozen(), &runner.required, &asked)?;
+                let runs = test_runs(ctx, &selected, &reruns.flaky);
+                let base = changes::base(ctx.run_dir)?;
+                crate::test_proof::cargo_lines(ctx.top, &base, frozen.files(), &runs)?;
+            }
         }
         // The first read after the commands also decides whether the static
         // commands' passes stay: only when the work tree, untracked files
@@ -2920,6 +4413,12 @@ fn build_checked<'a>(
         save_flaky(ctx, step, reruns.flaky)?;
         save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
         crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);
+        if let Some(plan) = plan {
+            let scope = selected
+                .scope_evidence()
+                .ok_or_else(|| selection_error("The selected commands have no scope evidence."))?;
+            selected_scope(ctx.run_dir, Some((plan.tree.to_ascii_lowercase(), scope)));
+        }
         // Only the fresh post-command read may feed the following static checks.
         Ok((before, after))
     } else {
@@ -3199,11 +4698,21 @@ fn code_changed(what: &str, paths: &[String]) -> PackError {
     ).with_cause("code-changed")
 }
 pub fn static_checks(ctx: &Ctx) -> Verdict {
-    verdict(static_check(ctx, false))
+    verdict(static_check(ctx, false, None))
 }
 
 pub fn static_checks_after_review(ctx: &Ctx) -> Verdict {
-    verdict(static_check(ctx, true))
+    verdict(static_check(ctx, true, None))
+}
+
+/// Static checks, using the accepted selection if a moved tree needs build checks.
+pub fn static_checks_selected(ctx: &Ctx, plan: &crate::related_plan::Plan) -> Verdict {
+    verdict(static_check(ctx, false, Some(plan)))
+}
+
+/// Post-review static checks with an in-memory selected plan.
+pub fn static_checks_after_review_selected(ctx: &Ctx, plan: &crate::related_plan::Plan) -> Verdict {
+    verdict(static_check(ctx, true, Some(plan)))
 }
 /// Let the workflow refresh a minimal run without invoking build's plan checks.
 pub fn built_snapshot_moved(ctx: &Ctx) -> Result<bool, PackError> {
@@ -3518,7 +5027,19 @@ pub(crate) fn mutation_static_checks(
     result
 }
 
-fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
+fn static_check(
+    ctx: &Ctx,
+    after_review: bool,
+    selected: Option<&crate::related_plan::Plan>,
+) -> Result<(), PackError> {
+    clear_related_tests(ctx.run_dir);
+    if let Some(plan) = selected {
+        selected_scope(ctx.run_dir, None);
+        let frozen = Record::at(ctx)?;
+        selected_from_plan(ctx, plan, &frozen, false)?;
+    } else {
+        clear_selected_scope(ctx.run_dir);
+    }
     match std::fs::remove_file(ctx.run_dir.join("lint.json")) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -3549,7 +5070,7 @@ fn static_check(ctx: &Ctx, after_review: bool) -> Result<(), PackError> {
     let base = changes::base(ctx.run_dir)?;
     // After review, a changed tree must get an explicit build statement.
     let (built, mut changed) = if !after_review && built_snapshot_moved(ctx)? {
-        let (built, changed) = build_checked(ctx, "static-checks", false)?;
+        let (built, changed) = build_checked(ctx, "static-checks", false, selected)?;
         changes::save_built(ctx.run_dir, &built)?;
         (built, changed)
     } else {

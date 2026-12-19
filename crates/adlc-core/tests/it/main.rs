@@ -86,6 +86,7 @@ mod publication;
 mod pull_request_step;
 mod rebase;
 mod record_stats;
+mod related_handoff;
 mod relay_approval_log;
 mod remote_decision;
 mod remote_run;

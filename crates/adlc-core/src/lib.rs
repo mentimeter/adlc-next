@@ -78,6 +78,7 @@ pub mod pull_request_step;
 mod rebase;
 pub mod record_stats;
 pub mod refusal;
+pub mod related_handoff;
 pub mod remote_decision;
 pub mod remote_page;
 mod remote_run;

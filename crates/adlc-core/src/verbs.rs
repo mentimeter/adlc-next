@@ -158,13 +158,15 @@ pub const VERBS: &[Verb] = &[
             valued("--step", Values::Steps),
             valued("--test-report", Values::Free),
             valued("--description", Values::Free),
+            valued("--judge-reply", Values::Free),
         ],
         args: &[],
-        help: "  done [--step ID] [--test-report REPORT] [--description TEXT]
+        help: "  done [--step ID] [--test-report REPORT] [--description TEXT] [--judge-reply ID=PATH]…
                           report the open step finished; at build, --test-report
                           reports a failing test outside the change and asks the owner;
                           at pull-request, --description checks the description and
-                          saves it as the body file",
+                          saves it as the body file; --judge-reply reads a packet reply
+                          from a file",
     },
     Verb {
         name: "answer",

@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(complete(&["done", "--step", ""]), ["plan", "build"]);
         assert_eq!(
             complete(&["done", ""]),
-            ["--step", "--test-report", "--description"]
+            ["--step", "--test-report", "--description", "--judge-reply"]
         );
         assert_eq!(complete(&["answer", ""]), ["D1", "D2"]);
         assert_eq!(complete(&["answer", "D1", ""]), ["retry", "stop"]);

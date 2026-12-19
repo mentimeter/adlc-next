@@ -2931,7 +2931,10 @@ The core records which test targets failed. The record is `build-test-failure.js
 - A failed test command at `build` writes it when the language pack names the failed integration test targets or the
   failed tests. The Cargo pack reads the complete `--no-fail-fast` list (§11.1, "Rerun of failed test files"), or the
   one target in the last line of a fail-fast run, `` error: test failed, to rerun pass `<target>` ``. It names failed
-  tests as §11.1, "Rerun of failed tests by name" says.
+  tests as §11.1, "Rerun of failed tests by name" says. A command with a test target, a name filter or `--`, such as a
+  command of a related-test plan (§11.1, "Related test selection"), gets names only when each failed test is in that
+  selection and every failure list, summary and target line of the output agrees. These names only sort the
+  failure. They never select a rerun.
 - It holds the checked tree and three target lists: `frozen` (the tests of test-first), `changed` (other test files
   that the run's change adds or edits) and `untouched` (all others).
 - It also holds `tests`, the failed tests by name, in the same three lists, when the pack names them (§11.1, "Rerun of
@@ -2939,12 +2942,31 @@ The core records which test targets failed. The record is `build-test-failure.js
   is `frozen` when a Rust test of test-first defines a function of its name, and `changed` when a changed Rust file
   does. A
   record without `tests` names no test. A name that is not letters, digits, `_` and `::` voids the record.
-- A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own, such as a
-  shared helper module, can be used by any target. The core then calls no failed target untouched. A failed test
-  command then writes the record with `unclassified`, the list of those files, and no failed target or test. A
-  record without `unclassified` sorted its tests. A path in it that is not a relative path under a `tests/` folder
-  ending in `.rs`, or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the
-  record.
+- A test of test-first or a changed Rust file under a `tests/` folder that is no test target of its own can be part
+  of any target. When the file is a **standalone test module** (below), its tests are the failed tests of its target
+  whose names start with `<module>::`. They have the kind of the file. The other failed tests of that target keep the
+  kind of the target.
+- The core sorts the failed tests of a standalone test module only from a complete report. The full log is under its
+  size limit, the core holds the whole standard error, no process held the output open after the exit, and each
+  `failures:` list has the count of its `test result: FAILED` line. The core reads the names with the rules of §11.1,
+  "Rerun of failed tests by name". For a command with a test target, a name filter or `--`, such as a narrowed
+  command, the output must also agree with that selection
+  ([`cargo_identified_failed_tests`](../crates/adlc-packs/src/test_targets.rs)).
+- Any other such file, such as a shared helper module, can be used by any target. The core then calls no failed
+  target untouched. A failed test command then writes the record with `unclassified`, the list of those files, and no
+  failed target or test. So does a standalone test module without a complete report. A record without
+  `unclassified` sorted its tests. A path in it that is not a relative path under a `tests/` folder ending in `.rs`,
+  or that holds a `.` or `..` part, a backtick, a backslash or a control character, voids the record.
+
+A **standalone test module** is a test module of a target (§11.1, "Scoped test commands") for which all of these
+hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs)):
+
+- Its crate's `Cargo.toml` names its package. It has no `[[test]]` table, or one table with only
+  `name = "<target>"` and `path = "tests/<target>/main.rs"`.
+- The file holds no `macro_export`, `macro_use` or `include!`.
+- `<target>/main.rs` holds only blank lines, `//` comments, `mod <name>;` lines and `#[path = …]` lines.
+- No other Rust file of the repository names the module, and none uses `include!`. No other `Cargo.toml` names it.
+  The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
@@ -3009,7 +3031,9 @@ The pinning tests are `report_of_a_failed_test_asks_the_owner_with_words_that_fi
 `a_changed_test_helper_module_gets_no_rerun_of_the_failed_test_files` and
 `a_failed_test_of_test_first_is_recorded_as_such_and_a_pass_clears_the_record` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs). The `run-record.handover-retry-with-a-reason-keeps-its-entry`
-vector pins the record entry.
+vector pins the record entry. `cargo_failed_tests_names_each_failed_test_by_target_and_name` and
+`cargo_failed_tests_refuses_what_it_cannot_name` in [`test_targets.rs`](../crates/adlc-packs/src/test_targets.rs)
+pin the names of a narrowed command.
 
 #### The base test run
 
@@ -3026,6 +3050,9 @@ the change").
   given paths instead, by the same scope rules (§11, "Scoped test commands"). `--scope` can repeat. When the rules
   select several commands, they run in config order, and the first that does not pass ends the run. The record then
   names them joined with ` && `. When the rules select `test.command`, the run is a whole run.
+- `test.selection` does not change these commands. With `"related"`, the base test run still runs the configured
+  commands, and its record only helps to diagnose a failure. It selects no related test (§11.1, "Related test
+  selection").
 - When `HEAD` moves while the command runs, doctor saves no record and says so.
 - The core saves the result in `<git dir>/adlc-next/base-tests.json`, schema `adlc.base-tests/1`. It holds the
   commit and tree, the command, the outcome (`passed`, `failed` or `stopped`), the exit code, the duration in seconds
@@ -3078,6 +3105,10 @@ rerun of "`build`: a failed test command", and all of these hold:
 - Each failed test is in the record, with the same name and target.
 - No failed test is a test of `test-first` or a test that the change adds or edits.
 - No other command failed, stopped at its time limit, or did not run, and no setup error happened.
+- The pack names the failed tests by §11.1, "Rerun of failed tests by name". So a command with a test target, a name
+  filter or `--`, such as a narrowed command of a related-test plan, does not qualify.
+- The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of
+  its own.
 
 Then the refusal has the cause `test-failed-before-change`, and:
 
@@ -3147,10 +3178,14 @@ The pinning tests are `repository_checks_run_for_matching_paths_and_base_failure
 `build` runs its commands in this order:
 
 1. The done-when checks of the Appendix, in their number order.
-2. The selected test commands, in config order ("Scoped test commands").
+2. The selected test commands, in config order ("Scoped test commands"). With `test.selection: "related"`, the
+   commands of the related-test plan, in plan order (§11.1, "Related test selection").
 
 The same order holds for the build checks that `static-checks` runs on a moved tree. The static commands that overlap
 with `build` run beside this list and are not part of it.
+
+With `"related"`, the core selects the tests before step 1. When it needs an agent's plan, no done-when check and no
+test command runs until the plan is accepted. The done-when checks are the same with either selection.
 
 - Every limit stays the same. A check keeps its own cap. A test command gets the rest of the step limit (§7, "Time
   limits for `start` and `done`").
@@ -3180,8 +3215,12 @@ The core reruns a failed test command only when all of these hold:
   change fails". A failure of the run's own tests is always a real failure.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its
   own, such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
+  This also holds for a standalone test module ("A test outside the change fails"): a rerun of its target could
+  turn its failure into a pass.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
+- The command is not from a related-test plan (§11.1, "Related test selection"). A failed command of such a plan is
+  always a real failure.
 
 The pack selects the failed test files when it can. Otherwise it reruns the failed tests alone, by name. The rerun runs
 the pack's rerun command under the same step budget. Its log is `output/build/<id>-rerun.log`, such as
@@ -3213,7 +3252,8 @@ A flaky pass is recorded, not hidden:
 - The gate status comment names it (§10).
 
 Only the test commands of `build` get a rerun. The same build checks that `static-checks` runs on a moved tree get it
-too. `test-first`, `base-proof`, mutation, the quick test rerun after a fix and the done-when checks never rerun.
+too. `test-first`, `base-proof`, mutation, the quick test rerun after a fix, the done-when checks and the commands of
+a related-test plan never rerun.
 
 The pinning tests are `build_records_a_flaky_pass_after_one_rerun_of_the_failed_test_files`,
 `a_failed_test_outside_the_change_is_named_and_recorded`, `a_test_command_stopped_at_its_time_limit_gets_no_rerun`,
@@ -6498,7 +6538,7 @@ report from run data only, and no model writes any of it:
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Signals and decisions | `ticket.json` at the commit, and the signals that the run found later |
 | Steps | The statements of the certificate chain, with their results |
-| Caveats | The check caveats of the guide file (see "`pull-request`: the guide file") |
+| Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
 | Large files that grew, with the limit and the note | The diff from the run base to the commit (§6, "Review: large files that grow") |
 
@@ -10146,7 +10186,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
 | `rebase` | Move a run with no commits past its base onto the newest commit of origin's default branch. See "Move a run onto a newer base" below. |
-| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. |
+| `done` | Report the open step finished. The core runs the step's check and answers with the next step or a refusal. At `build`, a `text` report that a test outside the change fails asks the owner instead (§6, "A test outside the change fails"). At `pull-request`, `text` is the description: the core checks it and saves the body file (§6, "`pull-request`: the body file"). A tour answer is the exception (§6, "`pull-request`: architecture tour"). On the command line, `done --description <text>` sends it. `done --judge-reply <id>=<file>` reads one reply of `judgeReplies` from a file, such as a related-test plan (§11.1, "Related test selection"). The flag can repeat for at most 16 different ids. The id is hexadecimal, and the file is UTF-8 text of at most 256 KiB. |
 | `answer <question id> [--reply <words>] [<text>]` | Submit an owner's answer. An optional `reply` keeps the owner's own words: the `reply` field over the adapter, or one `--reply` argument right after the question id on the command line. `--reply` takes the owner's exact words only, never an agent's paraphrase. The core keeps that argument byte for byte. If `text` is absent, the core uses `reply` as `text`. |
 | `approve` | Relay the owner's approval of the current plan. Pass its open question id as `question` and the owner's words verbatim as `reply`. |
 | `confirm` | Ask the owner to confirm a stop, setting change, team-review skip, archive, blocked resume, review decision or remote run action. Relay the owner's go-ahead for a pending stop, archive or team-review skip. |
@@ -11853,12 +11893,13 @@ words (§7.1):
 #### The run record
 
 The **run record** is `.adlc/changes/<run>/run-record.json`. It holds what a clone without the run folder needs to
-know about a run. Only the core writes it, from run state and the run folder. It has four parts:
+know about a run. Only the core writes it, from run state and the run folder. It has five parts:
 
 | Key | Holds |
 |---|---|
 | `decisions` | The answers, approvals, handovers, stops, moves onto a newer base and re-pins of the run |
 | `followUps` | The review findings that the run does not fix |
+| `relatedTests` | The related-test plans that the run's checks ran (§11.1, "Related test selection") |
 | `runFiles` | The run files that a record commit folded in |
 | `stats` | The run's measurements, once the run has finished |
 
@@ -11867,7 +11908,8 @@ know about a run. Only the core writes it, from run state and the run folder. It
 - `decisions.json` in the run's state folder holds section-hash baselines. It is a different file.
 
 The record is a JSON object `{"schema":"adlc.run-record/1","run":"<run>","decisions":[…]}`, with `followUps` when
-the run has findings that it does not fix (see "Follow-ups in the record"), `runFiles` once a record commit folds run
+the run has findings that it does not fix (see "Follow-ups in the record"), `relatedTests` when a check ran a
+related-test plan (see "Related tests in the record"), `runFiles` once a record commit folds run
 files (see "Folded run files"), and `stats` once the run has finished (see "Run stats"). It has one entry for each recorded answer,
 in the order the core recorded them. A replaced away answer keeps both entries. A move onto a newer base comes before the first
 answer recorded after it, and so does an owner re-pin of the routes. A stopped run ends with one stop entry. Each entry
@@ -11915,6 +11957,19 @@ Follow-ups in the record:
   finish goes on without it, and the run log keeps the reason.
 - `adlc-next feedback` and `reopen` list the findings of a run whose folder holds no review records from the
   `followUps` of the record at `HEAD`.
+
+Related tests in the record:
+
+- `relatedTests` lists the `related-tests` evidence of each passing check that ran a related-test plan (§9, "Related
+  tests evidence"), without `schema`. Each entry has `step`, `tree`, `source`, `commands` and `uncertainty`.
+- The list is in the order of the steps' places in the run. A later passing check of the same step replaces its
+  entry. The key is absent when the list is empty.
+- `relatedTests` is an optional key of version 2, as `stats` is. A record with only `relatedTests` still has an
+  entry, so the run gets a record.
+- The [run-record vectors](../conformance/vectors/run-state/run-record.jsonl)
+  `run-record.related-tests-keep-each-check-in-position-order` and `run-record.empty-related-tests-are-omitted` pin
+  the order and the absence. `run_record_vectors_pass` in
+  [`run_record_vectors.rs`](../crates/adlc-core/tests/it/run_record_vectors.rs) runs them.
 
 Folded run files:
 
@@ -19522,6 +19577,48 @@ A `test-first`, `build` or `static-checks` statement with a selected scope has o
 - The `static-checks` statement records the scope for its final checked tree, including when it reruns build after the
   tree changes. After a config-only no-test proof, an unchanged tree runs no test and records no scope.
 - Post-review builds and their static checks record `test-scope` by the same rule.
+- With a related-test plan (§11.1, "Related test selection"), the entry lists the plan's commands in plan order,
+  each with its listed test paths. The core takes it from the check in the same process, not from the config. Only a
+  plan that the core made itself carries `"derived": true`.
+
+#### Related tests evidence
+
+A `build` or `static-checks` statement whose check ran a related-test plan (§11.1, "Related test selection") has one
+`related-tests` evidence entry, schema `adlc.related-tests-run/1`
+(`record_related_tests` in [`statements.rs`](../crates/adlc-core/src/statements.rs)).
+
+- The core takes the value from the check in the same process. It never reads it from the run folder, which a test
+  command can write.
+- It holds `step`, `tree`, `source`, `commands` and `uncertainty`:
+
+| Field | Value |
+|---|---|
+| `step` | The step whose check ran the plan |
+| `tree` | The checked tree. It must be the statement's tree |
+| `source` | `deterministic` for a plan that the core made, `agent` for an agent's plan |
+| `commands` | One entry for each command of the plan, in plan order |
+| `uncertainty` | The plan's `uncertainty`, or `null` |
+
+Each command entry holds:
+
+| Field | Value |
+|---|---|
+| `command` | The command, as it ran |
+| `reason` | The plan's reason |
+| `tests` | The listed tests: `path`, and `name` or `null` |
+| `verified` | `true` only when the core proved that the command ran its listed tests ("Related test selection", "The run") |
+| `count` | The number of tests that the runner reported, `"zero"`, or `"unknown"` |
+| `warning` | `The runner reported zero executed tests.` when `count` is `"zero"`, else `null` |
+
+- The core scrubs the value as it scrubs other evidence.
+- The statement's notice names, for the step, the commands whose execution the core could not verify, and the
+  commands that reported zero tests. Each list shows at most 10 commands and about 2,000 bytes, then how many more
+  there are.
+- An entry over 512 KiB, a run with more than 128 such checks, or more than 4 MiB of them in all refuses `evidence`.
+  So does a value with another tree, step or source, or a command without text, reason, `verified`, `tests` or a valid
+  `count`.
+- Run state keeps the value, without `schema`, under `relatedTests`, by the place of the open step. A later passing
+  check of the same step replaces it. The run record copies the list (§7.2, "The run record").
 
 #### Broad tests evidence
 
@@ -22510,6 +22607,191 @@ The scope evidence of the statement stays the same.
 - Scopes do not change done-when checks, budgets or limits.
 - Scope commands run without a shell. They split their words as checks do (§4).
 
+With `test.selection: "related"`, `build` and the build checks of `static-checks` do not run these commands. They run
+the related tests instead. See "Related test selection".
+
+#### Related test selection
+
+Repository `test.selection` sets how `build` picks its test commands. The value is `"configured"`, the default, or
+`"related"`.
+
+- `"configured"`: `build` runs the selected test commands of "Scoped test commands".
+- `"related"`: `build` runs only the tests that relate to the change. It never falls back to a broad command.
+
+The run reads the key from `.adlc/config.json` at the run base only. A `test.command` that the owner adds later at
+`test-first` does not change it ([`related_selection`](../crates/adlc-packs/src/config.rs)). Another value refuses
+with the key and the action to fix it.
+
+The selection applies to each `build` check: the first one, the build after review and the build checks that
+`static-checks` runs on a moved tree. `static-checks` on an unchanged tree runs no test command and needs no
+selection. `test-first`, `base-proof`, mutation, the quick test rerun after a fix and the base test run of doctor keep
+their own rules.
+
+**Changes to tests only.** The core selects the commands itself when all of these hold:
+
+- Each changed file, other than run data under `.adlc/changes/`, exists and is a test file or a test data file
+  (§6, "Test data files").
+- The core applies the rules of "Scoped test commands" to the changed files and the files of test-first. For each
+  command that the rules select, the pack can limit the command to the files that it covers. The supported forms are
+  in the table below. A Minitest command qualifies only for one file. A test data file has no form, so a covered test
+  data file needs an agent's plan.
+
+Each command of the plan is then the limited command. It lists the covered files, with the reason `changed tests
+only`.
+
+**Other changes.** Otherwise, before any done-when check or test command runs, the core asks an agent for a plan:
+
+- The `done` refusal has the code `judge-dispatch` and spends no try. The core asks the owner no question.
+- When the harness has subagents, the refusal holds a `dispatch` with the role `judge` and the title
+  `Select related tests`. Otherwise its next action tells the current agent to investigate.
+- The brief names the request file `related-tests-pending.json` in the run folder, schema
+  `adlc.related-tests-request/1`. The file holds the inputs: the checked tree, a fingerprint of the working changes,
+  the run base, the commit of the test-first proof, the changed paths, the files of the tests of test-first with
+  their hashes, the configured test commands and scopes, the scope selection, the spec and its hash, and the
+  Appendix checks ([`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs)).
+- The brief tells the agent to read files only: no edit and no test run.
+- The agent calls `done` again with the reply under the packet id in `judgeReplies`. On the command line,
+  `done --judge-reply <id>=<file>` reads the reply from a file.
+- While the request waits, the step packet dispatches no builder. Its instruction says that a selection is pending.
+
+The request binds the reply to the step, the open step's place, the checked tree, the run base, the run's config,
+the test-first proof and all the inputs above ([`related_handoff.rs`](../crates/adlc-core/src/related_handoff.rs)):
+
+- Each new request gets a random packet id. The core uses only a reply under the current id.
+- When an input changes, the core writes a new request with a new id. A reply for the old id counts as no reply.
+- The core reads the inputs again after it accepts a reply. When they changed, it refuses with "The related-test
+  inputs changed after the reply." and a new request.
+- An empty, invalid or longer reply refuses with the reason and the same request.
+- An accepted reply removes the request. The plan goes straight to the check and is never saved.
+
+**The plan.** The reply is one JSON object with schema `adlc.related-tests/1`
+([`related_plan.rs`](../crates/adlc-packs/src/related_plan.rs)):
+
+```json
+{
+  "schema": "adlc.related-tests/1",
+  "tree": "<the full id of the checked Git tree>",
+  "commands": [
+    {
+      "command": "npx vitest run ./src/cart/total.test.ts",
+      "reason": "Covers the changed total rule",
+      "tests": [{ "path": "src/cart/total.test.ts", "name": "adds tax" }]
+    }
+  ],
+  "uncertainty": "No test covers the rounding of old orders."
+}
+```
+
+- `tree` is the checked tree. `uncertainty` is optional.
+- Each command has a `command`, a nonempty `reason` and a `tests` list. The list can be empty. `name` is optional.
+- The plan lists each file of test-first in some command's `tests`, test data files included. Only a file that the
+  test-first record marks as deleted is left out. A file that is missing from the tree but not marked deleted stays
+  required; the check of the tests of test-first refuses it later
+  ([`required_frozen_paths`](../crates/adlc-core/src/related_handoff.rs)).
+- A command can be any command, also one that no pack knows. The core does not verify which tests such a command
+  runs. Such a command is recorded with `verified: false` (see "The record" below).
+- The reply is at most 64 KiB. It has no unknown or repeated key, at most 128 commands, at most 512 tests for each
+  command and 4096 in all. A command is listed once, and a test is listed once for each command. Paths are relative
+  repository paths with `/`.
+
+When the core cannot read the selection inputs, such as the spec or the run base, `done` gives a setup refusal. It
+spends no try and runs no test command.
+
+Before the first command runs, the check refuses a plan when:
+
+- it names another tree than the checked tree;
+- it has no command. The core then asks the agent again at once, with a new request and the reason. This spends no
+  try;
+- a command has shell characters;
+- a command starts with `env`, `busybox`, `xargs`, `nohup`, `timeout` or `sudo`, or runs `npx`, `npm`, `pnpm`,
+  `yarn` or `bunx` with `-c`, `--call` or `--shell-mode`;
+- a command runs inline interpreter code: `node -e`, `--eval`, `-p` or `--print`, `ruby -e` or `--eval`, or
+  `python -c` or `--command`;
+- a command runs a shell (`sh`, `bash`, `dash`, `zsh`, `ksh` or `fish`) with anything other than a script as its
+  first word. The script must be a relative repository path outside `.git` and `.adlc`, with no symbolic link, a
+  regular file within the log size limit, and the same bytes as at the run base. `cmd`, `powershell` and `pwsh` are
+  always refused;
+- a command is broad: it has the same words as a configured test command, or it is a known runner with options only
+  ([`known_broad_runner`](../crates/adlc-packs/src/steps.rs)). Examples are `cargo test -p shop`, with no target,
+  filterset or name filter, and `npx vitest run`, with no file and no name pattern;
+- a file of test-first that the record does not mark deleted is in no command's `tests`;
+- the `package.json` script that a command runs differs from the run base, by the rule of "Package scripts".
+
+The refusal says to select related tests for the current tree, and not to run a broad fallback. Except for a plan with
+no command, it is a `build` refusal like any other. A plan that the core made itself and that fails these rules is
+never refused: the core asks an agent for a plan instead.
+
+**The run.** The check runs the commands of the plan in plan order, after the done-when checks of the Appendix, as
+"`build`: the order of the checks" says.
+
+- The core checks before each command and after the last one that the checked tree is still the plan's tree.
+- A failed command is a real failure. It gets no rerun and no flaky pass ("`build`: a failed test command").
+- A stop at the time limit and a failure in tests outside the change follow the usual `build` rules.
+- The core proves the tests of test-first from what the plan's commands report. A missing or unreadable report
+  leaves a file unproven. It never counts as proof that a test did not run.
+  - A file with a result format (§11.1, "Per-test results at `build`") or a runner form ("Runner results at
+    `build`") is proven when every command that lists it wrote fresh, readable results. When those results show a
+    test of the file that did not run or did not pass, the check refuses.
+  - For a Cargo command that the pack built for one test file of test-first, and that only that command lists, the
+    output must hold `test <name> ... ok` for each test of that file. Otherwise the check refuses.
+- Each other test file of test-first that a command lists, and that no proof covers, is unproven ("Tests of
+  test-first that the core did not prove"). The statement names it and the commands.
+- The `test-scope` evidence of the statement names each command with its listed paths (§9, "Test scope evidence").
+
+**Test counts.** The core reads the number of tests that ran from the summary of a known runner
+([`related_results.rs`](../crates/adlc-packs/src/related_results.rs)). It reads the summary only from complete output.
+The runner is known when the program, after a wrapper of `npx`, `bunx`, `pnpm exec`, `yarn exec`, `bundle exec` or
+`npm exec --no --`, is `cargo test`, `cargo nextest run`, `vitest`, `jest`, `node --test`, `rspec`, `rails test`,
+`ruby` with a `_test.rb` file or `playwright test`. Other output gives no count.
+
+- When every command that lists a file of test-first reports zero tests, the check refuses.
+- Any other count refuses nothing. A count never proves that a test ran or passed.
+
+**The record.** A passing check records the plan as `related-tests` evidence on its statement (§9, "Related tests
+evidence"), and the run record keeps it (§7.2, "The run record"). For each command, the record holds its reason, its
+listed tests, the test count and `verified`.
+
+A command is `verified` only when all of these hold (`mark_related_verified` in
+[`steps.rs`](../crates/adlc-packs/src/steps.rs)):
+
+- It lists at least one test, and no test `name`.
+- Each listed file is a file of test-first that the core proved above, and no other command lists it.
+- The command is the narrowed form that the pack makes from a configured command for exactly those files ("Supported
+  narrowing").
+
+Every other command is `verified: false`. The statement notice names such commands, and the commands that reported
+zero tests. The run report counts both (§6, "`pull-request`: artifacts").
+
+**Supported narrowing.** The pack adds the changed tests to a configured command in these forms:
+
+| Runner | Configured command | Narrowed command |
+|---|---|---|
+| Cargo | `cargo test`, as in "Cargo test targets at `test-first`" | One `--test <name>` per target, and `-- <module>::` filters for test modules of a target |
+| cargo-nextest | `cargo nextest run` with known package, feature, profile and output options | One `-E` filterset per target: `package(=<p>) & kind(=test) & binary(=<t>)`, and `test(/^<module>::/)` for test modules |
+| Vitest, Jest | `vitest run` or `jest`, directly or through a plain `package.json` script | The changed test files |
+| Node test runner | `node --test` with known options | The changed test files |
+| RSpec | `rspec` or `bin/rspec`, directly or through `bundle exec` | The changed test files |
+| Rails | `rails test` or `bin/rails test`, directly or through `bundle exec` | The changed test files |
+| Minitest | `ruby -Itest test/<name>_test.rb` | One command for each file under `test/` that ends in `_test.rb` |
+| Playwright | `playwright test` with known options, directly or through `npx`, `pnpm exec`, `bunx --no-install` or `npm exec --no --`, on Unix | One regular expression for each file that matches its absolute path from start to end |
+
+A command with an option that the pack does not know gets no narrowing. A narrowed command proves nothing by its
+form: Playwright can still run the tests of dependency projects, and nextest can still build other binaries.
+
+The pinning tests are `check_accepts_literal_quoted_characters` in
+[`config_commands.rs`](../crates/adlc-packs/tests/it/config_commands.rs),
+`build_limits_cargo_to_the_changed_tests_only_when_ci_runs_the_broad_tests` in
+[`steps.rs`](../crates/adlc-packs/tests/it/steps.rs),
+`related_handoff_binds_replies_and_keeps_other_dispatches` in
+[`related_handoff.rs`](../crates/adlc-core/tests/it/related_handoff.rs), `related_plan_validation_rows` in
+[`related_plan.rs`](../crates/adlc-packs/src/related_plan.rs), `related_preflight_inputs_and_refusals` in
+[`related_preflight.rs`](../crates/adlc-packs/src/related_preflight.rs),
+`related_results_classify_only_complete_consistent_summaries` in
+[`related_results.rs`](../crates/adlc-packs/src/related_results.rs),
+`related_runners_select_files_or_refuse_ambiguous_commands` in
+[`related_runners.rs`](../crates/adlc-packs/src/related_runners.rs) and
+`nextest_selection_is_targeted_or_refused` in [`related_cargo.rs`](../crates/adlc-packs/src/related_cargo.rs).
+
 #### Broad tests in CI
 
 Repository `test.broadTests` sets where the broad tests run. The value is `local`, the default, or `ci`.
@@ -22525,6 +22807,7 @@ Repository `test.broadTests` sets where the broad tests run. The value is `local
   in both modes.
 - The limit holds for each `build` run: the first one, the scoped build after review, and the build checks that
   `static-checks` runs on a moved tree. The base proof and mutation run their commands as before.
+- With `test.selection: "related"`, the related-test plan replaces this limit ("Related test selection").
 
 `ci` needs `test.ciChecks`: a list of 1 to 16 different CI check names, such as `"tests (ubuntu-latest)"`. A name is
 nonempty, has at most 255 bytes and has no control characters. `test.ciChecks` without `ci` refuses. So does a
@@ -24060,8 +24343,8 @@ Before it writes, `init` validates the kept and merged owned settings. It refuse
 
 #### Repository `test` settings
 
-Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `broadTests` and
-`ciChecks`. Each scope needs two keys:
+Repository `test` accepts only `command`, `scopes`, `results`, `dataFiles`, `budgetSeconds`, `broadTests`,
+`ciChecks` and `selection`. Each scope needs two keys:
 
 - `paths`: a nonempty list of repository-relative globs;
 - `command`: a nonempty string.
@@ -24086,6 +24369,9 @@ backslashes, colons or NUL. `scopes` requires a nonempty `test.command`.
 
 `test.broadTests` and `test.ciChecks` are the sixth and seventh keys of `test`. They let CI run the broad tests. See
 "Broad tests in CI" in §11.1.
+
+`test.selection` is the eighth key of `test`. It is `"configured"`, the default, or `"related"`. Any other value,
+`null` included, refuses. The run reads it from the run base only. See "Related test selection" in §11.1.
 
 Test-first validates these settings before it passes, even when test-first is skipped. Invalid settings
 refuse with `.adlc/config.json`, the key and the action to fix it.

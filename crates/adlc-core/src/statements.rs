@@ -925,6 +925,8 @@ fn commit(top: &Path, reference: &str) -> Result<String, Refusal> {
 #[derive(Default)]
 pub struct Recorded {
     pub notice: Option<String>,
+    /// The same in-memory related-test result attached to this statement, for run state.
+    pub related_tests: Option<Value>,
     /// HEAD is clean, but it does not match the reviewed snapshot tree.
     pub review_pending: bool,
 }
@@ -1056,6 +1058,151 @@ fn record_broad_tests(
         checks.join(", ")
     ));
     Ok(())
+}
+
+/// Record exactly what the pack kept in memory for this checked tree. The run record
+/// receives the same value, not a file that a test command could have edited.
+fn record_related_tests(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<Option<Value>, Refusal> {
+    let Some(record) = adlc_packs::steps::statement_related_tests(
+        &state::run_dir(&repo.common_dir, &st.run),
+        step,
+        tree,
+    )
+    .map_err(|error| Refusal::new("evidence", error.message, error.next))?
+    else {
+        return Ok(None);
+    };
+    record_related_value(repo, st, step, tree, record, evidence, notices).map(Some)
+}
+
+/// Validate and attach the result returned by the pack for this check.
+fn record_related_value(
+    repo: &Repo,
+    st: &RunState,
+    step: &str,
+    tree: &str,
+    mut record: Value,
+    evidence: &mut Vec<adlc_evidence::EvidenceRef>,
+    notices: &mut Vec<String>,
+) -> Result<Value, Refusal> {
+    const MAX_CHECKS: usize = 128;
+    const MAX_ENTRY_BYTES: usize = 512 * 1024;
+    const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
+    let fail = |message: String| {
+        Refusal::new(
+            "evidence",
+            message,
+            "Restore the related-test evidence inputs, then call done again.",
+        )
+    };
+    if record["schema"] != "adlc.related-tests-run/1"
+        || record["step"] != step
+        || record["tree"]
+            .as_str()
+            .is_none_or(|value| !value.eq_ignore_ascii_case(tree))
+        || !matches!(record["source"].as_str(), Some("agent" | "deterministic"))
+        || !record["uncertainty"].is_null() && !record["uncertainty"].is_string()
+    {
+        return Err(fail(
+            "The related-test evidence has an invalid binding or source.".into(),
+        ));
+    }
+    let commands = record["commands"]
+        .as_array()
+        .ok_or_else(|| fail("The related-test evidence has no command list.".into()))?;
+    if commands.len() > adlc_packs::related_plan::MAX_COMMANDS
+        || commands.iter().any(|command| {
+            command["command"].as_str().is_none_or(str::is_empty)
+                || command["reason"].as_str().is_none_or(str::is_empty)
+                || !command["verified"].is_boolean()
+                || !command["tests"].is_array()
+                || !(matches!(command["count"].as_str(), Some("zero" | "unknown"))
+                    || command["count"].as_u64().is_some_and(|count| count > 0))
+        })
+    {
+        return Err(fail(
+            "The related-test evidence has an invalid command or count.".into(),
+        ));
+    }
+    let known = adlc_evidence::known_from_env();
+    let known: Vec<_> = known.iter().map(String::as_str).collect();
+    scrub_usage(&mut record, &known)
+        .map_err(|_| fail("Cannot scrub the related-test evidence.".into()))?;
+    let commands = record["commands"].as_array().expect("checked command list");
+    let list = |values: Vec<&str>| {
+        let count = values.len();
+        let mut shown = Vec::new();
+        let mut used = 0;
+        for command in values.into_iter().take(10) {
+            if !shown.is_empty() && used + command.len() > 2_000 {
+                break;
+            }
+            used += command.len();
+            shown.push(format!("`{command}`"));
+        }
+        let omitted = count - shown.len();
+        if omitted > 0 {
+            shown.push(format!("{omitted} more (see related-tests evidence)"));
+        }
+        shown.join(", ")
+    };
+    let unverified: Vec<_> = commands
+        .iter()
+        .filter(|command| command["verified"] == false)
+        .filter_map(|command| command["command"].as_str())
+        .collect();
+    let zero: Vec<_> = commands
+        .iter()
+        .filter(|command| command["count"] == "zero")
+        .filter_map(|command| command["command"].as_str())
+        .collect();
+    if !unverified.is_empty() {
+        notices.push(format!(
+            "Step `{step}` could not verify test execution for {}.",
+            list(unverified)
+        ));
+    }
+    if !zero.is_empty() {
+        notices.push(format!(
+            "Step `{step}` reported zero tests for {}.",
+            list(zero)
+        ));
+    }
+    let bytes = serde_json::to_vec(&record)
+        .map_err(|error| fail(format!("Cannot encode related-test evidence: {error}.")))?;
+    if bytes.len() > MAX_ENTRY_BYTES
+        || (!st.related_tests.contains_key(&st.open) && st.related_tests.len() >= MAX_CHECKS)
+        || st
+            .related_tests
+            .iter()
+            .filter(|(position, _)| **position != st.open)
+            .map(|(_, value)| value.to_string().len())
+            .sum::<usize>()
+            + bytes.len()
+            > MAX_TOTAL_BYTES
+    {
+        return Err(fail(
+            "The related-test run record exceeds its size limit.".into(),
+        ));
+    }
+    evidence.push(structured_evidence(
+        &repo.top,
+        &st.run,
+        "related-tests",
+        &bytes,
+    )?);
+    record
+        .as_object_mut()
+        .expect("checked evidence object")
+        .remove("schema");
+    Ok(record)
 }
 
 /// Record a flaky pass of this step's tests with both logs, so it is never a plain
@@ -1519,7 +1666,16 @@ pub(crate) fn record(
     {
         record_test_scope(repo, st, step, &mut evidence, &mut notices)?;
     }
+    let mut related_tests = None;
     if matches!(step, "build" | "static-checks") {
+        related_tests = record_related_tests(
+            repo,
+            st,
+            step,
+            &digest.git_tree,
+            &mut evidence,
+            &mut notices,
+        )?;
         record_flaky(
             repo,
             st,
@@ -1588,6 +1744,7 @@ pub(crate) fn record(
         crate::signing::chain_report(repo, &st.run, &adlc_evidence::Verify::Unsigned)?;
         return Ok(Recorded {
             notice,
+            related_tests,
             review_pending,
         });
     }
@@ -1632,6 +1789,7 @@ pub(crate) fn record(
     .map_err(failure)?;
     Ok(Recorded {
         notice,
+        related_tests,
         review_pending,
     })
 }
@@ -1688,6 +1846,70 @@ mod tests {
                 && !notice.contains("src/t20.test.ts"),
             "{notice}"
         );
+        related_evidence_rows();
+    }
+
+    /// Exercise the same in-memory value that the pack hands to the statement writer.
+    fn related_evidence_rows() {
+        use serde_json::{Value, json};
+        let repo = flagged_repo("related-tests-statement");
+        let run = "T-00000000000000000000000001";
+        let st: crate::state::RunState = serde_json::from_value(json!({
+            "run":run,"request":"Synthetic request","session":"holder","open":2,
+            "status":"open","flail":{},"waiting_for":"agent","questions":[],"answers":[]
+        }))
+        .unwrap();
+        let tree = "a".repeat(40);
+        for (step, commands, expected) in [
+            (
+                "build",
+                json!([
+                    {"command":"example-test focus", "reason":"Changed behavior", "tests":[{"path":"tests/focus.rs","name":null}], "verified":false,"count":"unknown","warning":null},
+                    {"command":"example-test zero", "reason":"Nearby behavior", "tests":[{"path":"tests/zero.rs","name":null}], "verified":true,"count":"zero","warning":"The runner reported zero executed tests."}
+                ]),
+                vec![
+                    "Step `build` could not verify test execution for `example-test focus`.",
+                    "Step `build` reported zero tests for `example-test zero`.",
+                ],
+            ),
+            (
+                "static-checks",
+                json!([
+                    {"command":"example-test ok", "reason":"Changed behavior", "tests":[{"path":"tests/focus.rs","name":null}], "verified":true,"count":3,"warning":null}
+                ]),
+                vec![],
+            ),
+        ] {
+            let record = json!({"schema":"adlc.related-tests-run/1", "step":step, "tree":tree,
+                "source":"agent", "commands":commands, "uncertainty":"Custom execution"});
+            let mut evidence = Vec::new();
+            let mut notices = Vec::new();
+            let saved = super::record_related_value(
+                &repo,
+                &st,
+                step,
+                &tree,
+                record.clone(),
+                &mut evidence,
+                &mut notices,
+            )
+            .unwrap();
+            let mut expected_state = record.clone();
+            expected_state.as_object_mut().unwrap().remove("schema");
+            assert_eq!(saved, expected_state, "{step}");
+            assert_eq!(notices, expected, "{step}");
+            assert_eq!(evidence.len(), 1, "{step}");
+            assert_eq!(evidence[0].name, "related-tests", "{step}");
+            let digest = evidence[0].digest.strip_prefix("sha256:").unwrap();
+            let reference = format!(
+                "refs/adlc/evidence/{}/{run}:sha256/{digest}",
+                adlc_evidence::shard(run)
+            );
+            let stored: Value =
+                serde_json::from_str(&super::git(&repo.top, &["show", &reference]).unwrap())
+                    .unwrap();
+            assert_eq!(stored, record, "{step}");
+        }
     }
 
     fn usage_scrub_case(case: &str, secret: &str) {

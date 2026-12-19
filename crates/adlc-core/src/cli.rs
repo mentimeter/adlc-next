@@ -10,7 +10,7 @@ use crate::engine::Engine;
 use crate::serve::{ExeIdentity, ParentWatch, serve_watched};
 use crate::steps;
 use serde_json::{Value, json};
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
 
 /// Runs the command line and returns the exit code: 0 ok, 1 refusal, 2 usage.
 pub fn main(args: Vec<String>) -> i32 {
@@ -27,6 +27,46 @@ struct Usage(String);
 
 fn usage(message: &str) -> Usage {
     Usage(message.to_string())
+}
+
+/// Read bounded packet replies without interpreting their JSON in the adapter.
+fn add_judge_reply(request: &mut Value, value: &str) -> Result<(), Usage> {
+    const LIMIT: usize = 256 * 1024;
+    const MAX_REPLIES: usize = 16;
+    let (id, path) = value
+        .split_once('=')
+        .ok_or_else(|| usage("Use --judge-reply ID=PATH, where PATH holds the agent's reply."))?;
+    if id.is_empty()
+        || id.len() > 128
+        || !id.bytes().all(|b| b.is_ascii_hexdigit())
+        || path.is_empty()
+    {
+        return Err(usage(
+            "Use a hexadecimal packet ID and a nonempty path in --judge-reply ID=PATH.",
+        ));
+    }
+    if request.get("judgeReplies").is_none() {
+        request["judgeReplies"] = json!({});
+    }
+    let replies = request["judgeReplies"]
+        .as_object_mut()
+        .expect("reply object");
+    if replies.len() >= MAX_REPLIES || replies.contains_key(id) {
+        return Err(usage("Use at most 16 distinct --judge-reply IDs."));
+    }
+    let file =
+        std::fs::File::open(path).map_err(|_| usage("Cannot read the --judge-reply file."))?;
+    let mut bytes = Vec::new();
+    file.take((LIMIT + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| usage("Cannot read the --judge-reply file."))?;
+    if bytes.len() > LIMIT {
+        return Err(usage("A --judge-reply file must be at most 256 KiB."));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| usage("A --judge-reply file must be UTF-8."))?;
+    replies.insert(id.into(), json!(text));
+    Ok(())
 }
 
 fn run(args: Vec<String>) -> Result<i32, Usage> {
@@ -1122,6 +1162,11 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
         "done" => {
             let mut rest = rest.as_slice();
             while let [flag, value, more @ ..] = rest {
+                if flag == "--judge-reply" {
+                    add_judge_reply(&mut request, value)?;
+                    rest = more;
+                    continue;
+                }
                 let field = match flag.as_str() {
                     "--step" if request.get("step").is_none() => "step",
                     flag if (flag == "--test-report"
@@ -1138,7 +1183,7 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
             }
             if !rest.is_empty() {
                 return Err(usage(
-                    "done takes only `--step ID`, and one of `--test-report <report>` and `--description <text>`.",
+                    "done takes `--step ID`, repeatable `--judge-reply ID=PATH`, and one of `--test-report <report>` and `--description <text>`.",
                 ));
             }
         }

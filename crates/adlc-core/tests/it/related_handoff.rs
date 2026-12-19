@@ -1,0 +1,363 @@
+use adlc_core::related_handoff::{Binding, select};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, fs, path::Path};
+
+fn binding() -> Binding {
+    Binding {
+        step: "build".into(),
+        position: 2,
+        tree: "tree-a".into(),
+        base: "base-a".into(),
+        config: "config-a".into(),
+        frozen: Some("proof-a".into()),
+        input: json!({"uncertain": ["src/item.rs"]}),
+    }
+}
+
+fn packet_id(dir: &Path) -> String {
+    let record: Value =
+        serde_json::from_slice(&fs::read(dir.join("related-tests-pending.json")).unwrap()).unwrap();
+    record["id"].as_str().unwrap().into()
+}
+
+fn check(
+    dir: &Path,
+    binding: &Binding,
+    replies: &BTreeMap<String, String>,
+    subagent: bool,
+) -> Result<String, adlc_core::refusal::Refusal> {
+    let dispatch = |brief: &str| json!({"role":"selector", "brief":brief});
+    select(
+        dir,
+        binding,
+        replies,
+        subagent.then_some(&dispatch as &dyn Fn(&str) -> Value),
+        |reply| {
+            if reply == "valid" {
+                Ok(reply.into())
+            } else {
+                Err("not a valid plan".into())
+            }
+        },
+    )
+}
+
+#[test]
+fn related_handoff_binds_replies_and_keeps_other_dispatches() {
+    let scratch = crate::support::scratch_repo("related-handoff");
+    let dir = &scratch.path;
+    let wait = dir.join("dispatch-wait.json");
+    fs::write(&wait, "existing wait").unwrap();
+    let no_replies = BTreeMap::new();
+    for subagent in [false, true] {
+        let original = binding();
+        let first = check(dir, &original, &no_replies, subagent).unwrap_err();
+        assert_eq!(first.code, "judge-dispatch");
+        assert_eq!(first.dispatch.is_some(), subagent);
+        assert!(first.next.contains("judgeReplies"));
+        if !subagent {
+            assert!(first.next.contains("current agent"));
+        }
+        let id = packet_id(dir);
+        for reply in [
+            "invalid".to_string(),
+            String::new(),
+            "x".repeat(64 * 1024 + 1),
+        ] {
+            let invalid = BTreeMap::from([(id.clone(), reply)]);
+            assert!(
+                check(dir, &original, &invalid, subagent)
+                    .unwrap_err()
+                    .message
+                    .contains("invalid")
+            );
+            assert_eq!(packet_id(dir), id);
+        }
+        let valid = BTreeMap::from([(id.clone(), "valid".into())]);
+        for altered in [
+            Binding {
+                step: "static-checks".into(),
+                ..original.clone()
+            },
+            Binding {
+                position: 3,
+                ..original.clone()
+            },
+            Binding {
+                tree: "tree-b".into(),
+                ..original.clone()
+            },
+            Binding {
+                base: "base-b".into(),
+                ..original.clone()
+            },
+            Binding {
+                config: "config-b".into(),
+                ..original.clone()
+            },
+            Binding {
+                frozen: Some("proof-b".into()),
+                ..original.clone()
+            },
+            Binding {
+                input: json!({"uncertain": ["src/other.rs"]}),
+                ..original.clone()
+            },
+        ] {
+            assert!(check(dir, &altered, &valid, subagent).is_err());
+            assert_ne!(packet_id(dir), id);
+            assert!(check(dir, &original, &valid, subagent).is_err());
+            assert_ne!(packet_id(dir), id);
+        }
+        let fresh = packet_id(dir);
+        assert_eq!(
+            check(
+                dir,
+                &original,
+                &BTreeMap::from([(fresh, "valid".into())]),
+                subagent
+            )
+            .unwrap(),
+            "valid"
+        );
+        assert!(check(dir, &original, &valid, subagent).is_err());
+        fs::remove_file(dir.join("related-tests-pending.json")).unwrap();
+        assert_eq!(fs::read_to_string(&wait).unwrap(), "existing wait");
+    }
+    frozen_path_rows();
+    cli_reply_rows();
+    #[cfg(unix)]
+    engine_selection_rows();
+}
+
+/// A frozen path remains required even when its file is missing. This checks selection,
+/// before the build's separate frozen-drift check.
+fn frozen_path_rows() {
+    use adlc_core::related_handoff::required_frozen_paths;
+
+    let scratch = crate::support::scratch_repo("related-frozen-paths");
+    let dir = &scratch.path;
+    let frozen = dir.join("tests/frozen.rs");
+    fs::create_dir_all(frozen.parent().unwrap()).unwrap();
+    let state_path = dir.join("state.json");
+    let state = r#"{"flail":{"build":0},"questions":[]}"#;
+    fs::write(&state_path, state).unwrap();
+    let tree = "a".repeat(40);
+    let hash = "b".repeat(64);
+    for (label, digest, exists, required) in [
+        ("existing frozen file", hash.as_str(), true, true),
+        ("deleted frozen entry", "deleted", true, false),
+        ("missing frozen file", hash.as_str(), false, true),
+    ] {
+        if exists {
+            fs::write(&frozen, "synthetic test").unwrap();
+        } else if frozen.exists() {
+            fs::remove_file(&frozen).unwrap();
+        }
+        assert_eq!(frozen.is_file(), exists, "{label}");
+        let input = json!({"frozenFiles":[{"path":"tests/frozen.rs","sha256":digest}]});
+        let paths = required_frozen_paths(&input).unwrap();
+        assert_eq!(
+            paths,
+            if required {
+                vec!["tests/frozen.rs"]
+            } else {
+                vec![]
+            },
+            "{label}"
+        );
+        let request = Binding {
+            tree: tree.clone(),
+            input,
+            ..binding()
+        };
+        let empty = BTreeMap::new();
+        let validate = |reply: &str| adlc_packs::related_plan::parse(reply, &tree, Some(&paths));
+        let first = select(dir, &request, &empty, None, validate).unwrap_err();
+        assert_eq!(first.code, "judge-dispatch", "{label}");
+        let id = packet_id(dir);
+        // The reply deliberately names another test, not the frozen path.
+        let reply = json!({"schema":"adlc.related-tests/1", "tree":tree,
+            "commands":[{"command":"node --test tests/other.js", "reason":"Other test", "tests":[{"path":"tests/other.js"}]}]}).to_string();
+        let replies = BTreeMap::from([(id.clone(), reply)]);
+        let result = select(dir, &request, &replies, None, |reply| {
+            adlc_packs::related_plan::parse(reply, &tree, Some(&paths))
+        });
+        if required {
+            let refusal = result.unwrap_err();
+            assert_eq!(refusal.code, "judge-dispatch", "{label}");
+            assert!(
+                refusal.message.contains("tests/frozen.rs"),
+                "{label}: {refusal:?}"
+            );
+            assert_eq!(packet_id(dir), id, "{label}: the request stays open");
+            fs::remove_file(dir.join("related-tests-pending.json")).unwrap();
+        } else {
+            assert!(result.is_ok(), "{label}: {result:?}");
+            assert!(!dir.join("related-tests-pending.json").exists(), "{label}");
+        }
+        // A validation refusal neither edits the run's try count nor opens an owner question.
+        assert_eq!(fs::read_to_string(&state_path).unwrap(), state, "{label}");
+    }
+}
+
+fn cli_reply_rows() {
+    let scratch = crate::support::scratch_repo("related-handoff-cli");
+    let repo = &scratch.path;
+    fs::write(repo.join("reply.json"), "{}").unwrap();
+    fs::write(repo.join("large.json"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+    for (args, expected) in [
+        (vec!["--judge-reply", "ab=reply.json"], 1), // parsed; no run exists
+        (vec!["--judge-reply", "ab=missing.json"], 2),
+        (vec!["--judge-reply", "ab=large.json"], 2),
+        (
+            vec![
+                "--judge-reply",
+                "ab=reply.json",
+                "--judge-reply",
+                "ab=reply.json",
+            ],
+            2,
+        ),
+        (vec!["--judge-reply", "invalid=reply.json"], 2),
+    ] {
+        let out = crate::support::command()
+            .env("ADLC_NEXT_STEP_TABLE", "stubs")
+            .current_dir(repo)
+            .arg("done")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[cfg(unix)]
+fn engine_selection_rows() {
+    use crate::support::{git, scenario::Scenario};
+    let mut scenario = Scenario::with_files(
+        "related-selection-engine",
+        false,
+        "No new test needed",
+        &[
+            (
+                ".adlc/config.json",
+                r#"{"test":{"command":"sh ./selected.sh","selection":"related"}}"#,
+            ),
+            ("selected.sh", "printf 'selected\\n' >> .git/selected-ran\n"),
+            ("appendix.sh", "printf 'appendix\\n' >> .git/appendix-ran\n"),
+        ],
+    );
+    scenario.spec("sh ./appendix.sh", "git --version");
+    assert_eq!(scenario.done()["step"], "build");
+    let source = scenario.top.join("src/lib.rs");
+    let original = fs::read_to_string(&source).unwrap();
+    fs::write(&source, format!("{original}\n// changed implementation\n")).unwrap();
+    git(&scenario.top, &["add", "src/lib.rs"]);
+    git(
+        &scenario.top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "change source",
+        ],
+    );
+    let first = scenario.done();
+    assert_eq!(first["refusal"]["code"], "judge-dispatch", "{first}");
+    assert!(first["refusal"]["dispatch"].is_null(), "{first}");
+    let old = packet_id(&scenario.state());
+    let packet = scenario.ask("next", json!({}));
+    assert!(packet["dispatch"].is_null(), "{packet}");
+    assert!(
+        packet["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("selection"),
+        "{packet}"
+    );
+    assert!(!scenario.top.join(".git/selected-ran").exists());
+    assert!(!scenario.top.join(".git/appendix-ran").exists());
+    let repo = adlc_core::git::discover(&scenario.top).unwrap();
+    let run = scenario.run.clone();
+    let state = || adlc_core::state::load(&repo.common_dir, &run).unwrap();
+    assert_eq!(state().flail.get("build"), None);
+    assert!(state().questions.is_empty());
+    let tree = git(&scenario.top, &["rev-parse", "HEAD^{tree}"]);
+    let plan = |tree: &str| {
+        json!({"schema":"adlc.related-tests/1", "tree":tree,
+        "commands":[{"command":"sh ./selected.sh tests/passing.rs", "reason":"Check the changed behavior", "tests":[{"path":"tests/passing.rs"}]}],
+        "uncertainty":"Custom execution is unverified"}).to_string()
+    };
+    fs::write(&source, format!("{original}\n// newer implementation\n")).unwrap();
+    git(&scenario.top, &["add", "src/lib.rs"]);
+    git(
+        &scenario.top,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-m",
+            "change source again",
+        ],
+    );
+    let stale_replies = BTreeMap::from([(old.clone(), plan(&tree))]);
+    let stale = scenario.ask("done", json!({"judgeReplies":stale_replies}));
+    assert_eq!(stale["refusal"]["code"], "judge-dispatch", "{stale}");
+    assert_ne!(packet_id(&scenario.state()), old);
+    assert_eq!(state().flail.get("build"), None);
+    assert!(!scenario.top.join(".git/selected-ran").exists());
+    assert!(!scenario.top.join(".git/appendix-ran").exists());
+    let tree = git(&scenario.top, &["rev-parse", "HEAD^{tree}"]);
+    for (label, commands, reason) in [
+        ("no commands", json!([]), "no commands"),
+        (
+            "broad command",
+            json!([{"command":"sh ./selected.sh", "reason":"Changed behavior", "tests":[{"path":"tests/passing.rs"}]}]),
+            "broad",
+        ),
+        (
+            "inline shell",
+            json!([{"command":"sh -c true", "reason":"Changed behavior", "tests":[{"path":"tests/passing.rs"}]}]),
+            "shell",
+        ),
+    ] {
+        let current = packet_id(&scenario.state());
+        let answer = json!({"schema":"adlc.related-tests/1", "tree":tree, "commands":commands, "uncertainty":"Selection needs review"}).to_string();
+        let replies = BTreeMap::from([(current.clone(), answer)]);
+        let invalid = scenario.ask("done", json!({"judgeReplies":replies}));
+        assert_eq!(
+            invalid["refusal"]["code"], "judge-dispatch",
+            "{label}: {invalid}"
+        );
+        let message = invalid["refusal"]["message"].as_str().unwrap();
+        assert!(
+            message.to_lowercase().contains(reason),
+            "{label}: {invalid}"
+        );
+        assert_ne!(packet_id(&scenario.state()), current, "{label}");
+        assert_eq!(state().flail.get("build"), None, "{label}");
+        assert!(state().questions.is_empty(), "{label}");
+        assert!(!scenario.top.join(".git/selected-ran").exists(), "{label}");
+        assert!(!scenario.top.join(".git/appendix-ran").exists(), "{label}");
+    }
+    let current = packet_id(&scenario.state());
+    let reply = scenario.ask("done", json!({"judgeReplies":{current:plan(&tree)}}));
+    assert_eq!(reply["step"], "static-checks", "{reply}");
+    assert!(scenario.top.join(".git/selected-ran").exists());
+    assert!(scenario.top.join(".git/appendix-ran").exists());
+}

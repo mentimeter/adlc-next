@@ -3,6 +3,7 @@
   "test": {
     "command": "cargo test --workspace --offline",
     "dataFiles": ["conformance/vectors/**/*.jsonl"],
+    "selection": "related",
     "scopes": [
       {
         "paths": [
