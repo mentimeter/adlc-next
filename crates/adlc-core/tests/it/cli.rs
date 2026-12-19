@@ -192,14 +192,6 @@ fn usage_errors_exit_2() {
         &["start", "--diagram"],
         &["start", "--model"],
         &["next", "--set"],
-        &[
-            "start",
-            "--model",
-            "builder=acme/big",
-            "--set",
-            "models.builder=acme/small",
-            "Add a note",
-        ],
         &["answer", "q"],
         &["answer", "q", "--reply"],
         &["answer", "q", "text", "--reply", "words"],
@@ -430,11 +422,40 @@ fn start_sets_the_artifacts_level_of_one_run() {
     let (code, refused) = run(&repo, &["start", "--diagram", "all", "Add a note"]);
     assert_eq!(code, 1, "{refused}");
     assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
-    // The plain CLI reports no modelPerDispatch, so the harness chooses each model.
-    for model in ["planner=acme/big", "big", "reviewer.security=acme/big"] {
-        let (code, refused) = run(&repo, &["start", "--model", model, "Add a note"]);
-        assert_eq!(code, 1, "{refused}");
-        assert_eq!(refused["refusal"]["code"], "bad-request", "{refused}");
+    // The plain CLI reports no modelPerDispatch, so the harness chooses each model. The run
+    // still starts with the models config, and one line says so. A later model of a role
+    // replaces the earlier one.
+    for (args, line) in [
+        (
+            &["--model", "planner=acme/big"][..],
+            "This run: models.planner keeps the models config: this harness chooses the model of each subagent itself.",
+        ),
+        (
+            &["--model", "big"],
+            "This run: models keeps the models config: this harness chooses the model of each subagent itself.",
+        ),
+        (
+            &["--model", "reviewer.security=acme/big"],
+            "This run: models.reviewer.security keeps the models config: only planner, builder and fixer take a model for one run.",
+        ),
+        (
+            &[
+                "--model",
+                "builder=acme/big",
+                "--set",
+                "models.builder=acme/small",
+            ],
+            "This run: models.builder keeps the models config: this harness chooses the model of each subagent itself.",
+        ),
+    ] {
+        let fresh = scratch_repo("cli-start-model");
+        let (code, started) = run(&fresh, &[&["start"], args, &["Add a note"]].concat());
+        assert_eq!(code, 0, "{args:?}: {started}");
+        assert_eq!(
+            started["settingsChanged"],
+            json!([line]),
+            "{args:?}: {started}"
+        );
     }
     assert!(!repo.join(".adlc/changes").exists());
     let (code, started) = run(

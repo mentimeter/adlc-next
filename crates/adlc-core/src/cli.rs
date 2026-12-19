@@ -1142,24 +1142,27 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                         more
                     }
                     [flag, value, more @ ..] if flag == "--model" || flag == "--set" => {
-                        let (role, words) = if flag == "--set" {
+                        // Best effort, as for settings: a malformed value is skipped with a
+                        // warning, and a later model of a role replaces the earlier one.
+                        let named = if flag == "--set" {
                             value
                                 .strip_prefix("models.")
                                 .and_then(|rest| rest.split_once('='))
-                                .ok_or_else(|| {
-                                    usage("start --set takes KEY=VALUE, such as models.builder=acme/large.")
-                                })?
                         } else {
-                            value
-                                .split_once('=')
-                                .unwrap_or((crate::run_models::ANY_ROLE, value.as_str()))
+                            Some(
+                                value
+                                    .split_once('=')
+                                    .unwrap_or((crate::run_models::ANY_ROLE, value.as_str())),
+                            )
                         };
-                        if request[crate::run_models::FIELD].get(role).is_some() {
-                            return Err(usage(&format!(
-                                "start names a model for {role} twice. Name one model for each role."
-                            )));
+                        match named {
+                            Some((role, words)) => {
+                                request[crate::run_models::FIELD][role] = json!(words);
+                            }
+                            None => eprintln!(
+                                "adlc-next: ignoring --set {value}: it takes KEY=VALUE, such as models.builder=acme/large."
+                            ),
                         }
-                        request[crate::run_models::FIELD][role] = json!(words);
                         more
                     }
                     [flag] if flag == "--model" || flag == "--set" => {

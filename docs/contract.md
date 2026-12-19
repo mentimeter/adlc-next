@@ -13209,11 +13209,15 @@ judge.
   or `*` when the owner named no role. Each value is one line of at most 200 characters. The adapter tells the agent to
   pass the owner's words and not to pick a model id.
 - On the command line, `start --model <role>=<model>` names one role, and `start --model <model>` names no role.
-  `start --set models.<role>=<model>` is the same as `--model <role>=<model>`. Each flag can repeat, once for each
-  role.
-- Any other key refuses `bad-request`, and no run starts.
-- A harness without `modelPerDispatch` (§8) chooses its own models, so `models` refuses `bad-request` there. The next
-  action tells the agent to start again without `models` and to tell the owner why.
+  `start --set models.<role>=<model>` is the same as `--model <role>=<model>`. Each flag can repeat. A later model
+  of a role replaces the earlier one, and a `--set models.` value without `=` prints a warning and is skipped.
+- Models for one run are best effort, like settings (§12, "Settings for one run"). The run always starts, and a name
+  that cannot apply keeps the models config. The run log records each drop as a `run-override` event with `status`
+  `dropped` and the reason.
+- A field that is not an object, or a value that is not one line of at most 200 characters, is dropped without a chat
+  line.
+- Any other key, and every name on a harness without `modelPerDispatch` (§8), gets one chat line in
+  `settingsChanged`: `This run: models.<role> keeps the models config: <why>.` A name without a role says `models`.
 - Eval runs ignore `models` and keep the models config.
 
 The core matches the owner's words with the model ids of the `harness` report (§8, "The `harness` report"):

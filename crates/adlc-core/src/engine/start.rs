@@ -438,7 +438,7 @@ impl Engine {
         let harness = adapter::parse_harness(obj.get("harness"))?;
         // The owner's words for the model of a work role, for this run only (contract §7.2,
         // "Models for one run").
-        let named_models = crate::run_models::parse(obj)?;
+        let mut models = crate::run_models::parse(obj);
         // Settings that the owner asks for in their own words, for this run only (contract
         // §12, "Settings for one run").
         let asked_settings = crate::run_settings::parse(obj);
@@ -446,16 +446,21 @@ impl Engine {
             .as_ref()
             .map(|h| h.models.clone())
             .unwrap_or_default();
-        if !named_models.is_empty()
-            && self.eval.is_none()
-            && capabilities.get("modelPerDispatch") != Some(&true)
-        {
-            return Err(Refusal::new(
-                "bad-request",
-                "This harness chooses the model of each subagent itself, so a run cannot set one.",
-                "Start again without models, and tell the owner that the harness's own model setting chooses the model.",
-            ));
+        // A harness without `modelPerDispatch` chooses each subagent's model itself, so its
+        // names keep the models config. The run still starts.
+        if capabilities.get("modelPerDispatch") != Some(&true) {
+            for named in std::mem::take(&mut models.named) {
+                models.unread.push(format!(
+                    "models.{} on a harness that chooses its models",
+                    named.role
+                ));
+                models.lines.push(crate::run_models::kept(
+                    &named.role,
+                    "this harness chooses the model of each subagent itself",
+                ));
+            }
         }
+        let named_models = std::mem::take(&mut models.named);
         let harness_base_gateway = if approved_work.is_some() {
             obj.get("_pendingHarnessBaseGateway")
                 .and_then(Value::as_bool)
@@ -1299,6 +1304,15 @@ impl Engine {
             let mut setting_lines = Vec::new();
             if !st.eval {
                 setting_lines = crate::run_settings::apply(repo, &mut st, &asked_settings, None);
+            }
+            if !st.eval {
+                for reason in &models.unread {
+                    let _ = crate::state::append_log(
+                        &dir,
+                        &json!({"ts":crate::engine::now_millis(),"event":"run-override","status":"dropped","key":crate::run_models::FIELD,"value":"","reason":reason}),
+                    );
+                }
+                setting_lines.append(&mut models.lines);
             }
             if !st.eval && !named_models.is_empty() {
                 let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
