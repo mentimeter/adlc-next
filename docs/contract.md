@@ -25954,6 +25954,10 @@ The core drops a change, without a chat line, when:
 - the value is the value that the run uses now;
 - `normal` names a key without a run value.
 
+After `start`, the core does not check the quote. The owner's later words reach the agent in the chat, and the core
+never reads the chat. Run state keeps the quote, and the chat line shows the change at once, so the owner can undo it
+with more words.
+
 After `start`, a change to a key whose point in the table has passed is dropped. The reply gives one line for it:
 `This run: <key> keeps its value: it no longer changes the run <point>.` The other changes of the call still apply.
 
