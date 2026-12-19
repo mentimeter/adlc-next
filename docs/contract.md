@@ -7771,6 +7771,28 @@ has a record entry:
 its harness can, and runs `setup` with those names. Inside a repository without `.adlc/config.json`, `setup` ends with
 a `next:` line that names `adlc-next init`.
 
+**The install folder on `PATH`.** After `setup` sets up the harnesses, it makes new shells find `adlc-next` by name.
+The shell of an agent tool then runs `adlc-next` too. `setup --detect` changes no file.
+
+- `setup` changes nothing when `PATH` finds the running binary or holds its folder. It also changes nothing when the
+  binary is a Cargo build or an npm install. A Cargo build has a folder with `CACHEDIR.TAG` one to three levels above
+  the folder of the binary.
+- Else it appends one line, below a comment, to the startup file of the shell that `SHELL` names. The line adds the
+  folder to `PATH` only when `PATH` does not hold it.
+- It does not add the line when a line of the file sets `PATH` with the folder already. The folder can be an absolute
+  path, or a path below `$HOME` or `~`.
+
+| Shell | Startup file |
+|---|---|
+| zsh | `.zshenv` in `ZDOTDIR`, else in the home folder. Every zsh reads it, also a shell that is not interactive. |
+| bash | `.bash_profile` on macOS, `.bashrc` on other systems. |
+| fish | `fish/conf.d/adlc-next.fish` in `XDG_CONFIG_HOME`, else in `.config` in the home folder. |
+| sh, dash, ksh, mksh | `.profile` in the home folder. |
+
+`setup` does not follow a symbolic link. For a symbolic link, another shell, no `SHELL` or `HOME`, or a failed write,
+it prints the line to add and changes no file. This never makes `setup` fail. On Windows, `setup` changes no startup
+file.
+
 **The harness record.** The record is the `harnesses` object of the personal settings file (§12), for example
 `{"harnesses": {"claude-code": "on", "opencode": "off"}}`. It is not a setting: `settings` neither lists nor sets it,
 and an organisation policy cannot lock it.

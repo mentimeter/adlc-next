@@ -1,4 +1,5 @@
 //! `setup`, `disable` and `uninstall`: connect the core to agent harnesses, and record which.
+//! `setup` also puts the install folder on `PATH` for new shells, see [`crate::shell_profile`].
 //!
 //! The record is the `harnesses` object of the personal settings file. Doctor, and so
 //! `update`, refresh exactly the harnesses that it names `"on"`. A harness without an entry
@@ -320,6 +321,8 @@ fn setup_inner(options: &SetupOptions, out: &mut impl Write) -> io::Result<()> {
     for line in restart {
         writeln!(out, "{line}")?;
     }
+    // Agent tool shells then run `adlc-next` by name. It never fails setup.
+    crate::shell_profile::add_to_path(out)?;
     if let Some(top) = top
         && !top.join(".adlc/config.json").is_file()
     {

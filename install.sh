@@ -399,7 +399,7 @@ main() {
   say "binary: $target"
   case ":$PATH:" in
     *":$target_dir:"*) ;;
-    *) say "path: $target_dir is not on PATH. Add this line to your shell profile: export PATH=\"$target_dir:\$PATH\"" ;;
+    *) say "path: $target_dir is not on PATH. Run $target setup to add it to your shell startup file, or add this line to it: export PATH=\"$target_dir:\$PATH\"" ;;
   esac
   if [ -n "$found" ] && [ "$found" != "$target" ]; then
     say "warning: $found comes first on PATH, so a shell runs that one. Remove it, or put $target_dir before it on PATH."
