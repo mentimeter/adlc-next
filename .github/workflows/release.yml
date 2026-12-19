@@ -32,7 +32,32 @@ defaults:
     shell: bash
 
 jobs:
+  # A pull request runs only the tests that its changes can affect, so a release tag needs the full CI suite to
+  # have passed on its commit: a push to main, a merge queue run or a manual CI run. The gate waits for a run
+  # that is still going. Every later job needs plan, and plan needs this job, so nothing builds or publishes
+  # before it passes. Other events pass at once.
+  full-ci:
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Require a green full CI run on the tagged commit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/release-gate.ts
+
   plan:
+    needs: full-ci
     runs-on: ubuntu-24.04
     permissions:
       contents: read

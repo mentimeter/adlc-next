@@ -36,6 +36,10 @@ The registry binds only to loopback and has no outside dependencies.
 
 - On pull requests and manual runs, the workflow is a dry run.
 - Only a pushed `v<version>` tag can publish. The tag must point to a commit on `main`.
+- The full CI suite must have passed on the tagged commit, in a push to `main`, a merge queue run or a manual CI run.
+  Pull requests run only the tests that their changes can affect, so their runs do not count. The `full-ci` job
+  waits for a run that is still going, and stops the release before any build when no such run passed. Run the CI
+  workflow by hand on `main` when a newer push cancelled the run of the tagged commit.
 - A pull request runs the workflow only when release files change. It builds only the
   Linux targets and skips npm packing. Run it by hand on the branch to check all three targets.
 - The workflow uses npm trusted publishing, not a stored npm token.
