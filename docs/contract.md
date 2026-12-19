@@ -2898,7 +2898,8 @@ is proof only when one of the run's tests failed, or when the output names no fa
 - A failed test is a run test when the last part of its name, or the part before it, is a function name from the run's
   changed test files. A test-case macro makes a module named after the run function and puts its cases in it, so
   such a case counts. A matrix macro nests more modules, so a name with more than two parts whose first part is a run
-  function counts too. Text after ` - `, such as ` - should panic`, does not count.
+  function counts too, unless its second part is `tests`: in `config::tests::parse`, `config` is a module, not the
+  function. A module with the same name as a run function can still make an unrelated test count. Text after ` - `, such as ` - should panic`, does not count.
 - A failed test is also a run test when its name starts with `<module>::` for a standalone test module of the run
   ("A test outside the change fails"). When the output names the target of the test (§11.1, "Rerun of failed tests by
   name"), read with the configured command, the target must be the module's target too. So a unit test of a source

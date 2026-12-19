@@ -419,7 +419,9 @@ impl RunTests {
     /// the part before it. A macro such as a test-case macro makes a module named after
     /// the run function and puts its cases in it, as in `parses_flag::case_1`. A matrix
     /// macro nests more modules, as in `parses_flag::case_1::a_2`, so when the first part
-    /// of a name with more than two parts is a run function, the test counts too.
+    /// of a name with more than two parts is a run function, the test counts too. A second
+    /// part `tests` marks a unit test module such as `config::tests::parse`, where the
+    /// first part is a module, so then the first part does not count.
     fn named_in(&self, name: &str) -> bool {
         let name = name.split(" - ").next().unwrap_or(name);
         let parts: Vec<&str> = name.split("::").map(str::trim).collect();
@@ -428,7 +430,7 @@ impl RunTests {
             .rev()
             .take(2)
             .any(|part| self.0.contains(*part))
-            || (parts.len() > 2 && self.0.contains(parts[0]))
+            || (parts.len() > 2 && parts[1] != "tests" && self.0.contains(parts[0]))
     }
 }
 
