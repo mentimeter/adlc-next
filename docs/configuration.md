@@ -90,6 +90,10 @@ Commit the file before you start a run.
 
 If a run needs tests and no command is set, it asks you for one before you approve the plan.
 
+An open run picks up a change to these settings on the base branch, apart from `test.dataFiles`. Merge the change and
+fetch, and the run's next check uses it, with no question and no new approval. Its reply says so.
+[The contract](contract.md#the-runs-config) has the exact rule.
+
 ### Signing
 
 ```json
@@ -125,7 +129,8 @@ the pack checks:
 - `paths` is optional. Then the check runs only when a changed file matches one of the globs. Without `paths`, it
   runs for every change.
 - `{files}` in the command expands to the matching changed files.
-- A run reads the list from the base branch. A change to the list applies only to later runs.
+- A run reads the list from the base branch. An open run picks up a change to the list at its next check
+  ([the run's config](contract.md#the-runs-config)).
 
 When a static check fails, the core runs it on the base branch too. When it fails there in the same way, the run
 asks you instead of the agent. The agent cannot fix a failure that the change did not cause. See
@@ -268,7 +273,7 @@ the alias prefix in `models.virtualFamilies`. Each alias under it is then its ow
 |---|---|
 | `models` | The model for each strength (`cheap`, `mid`, `frontier`) and role, and the virtual family prefixes (see [model families](#model-families)). `init` writes defaults. |
 | `mutation.workers` | How many [workers](contract.md#mutation-parallel-workers) run mutants at the same time: from 1 to 8, or `auto` for half of the cores that the process may use. The default is 1, which turns workers off. Only packs that allow workers use them: the TypeScript pack in worker copies, and the Rust pack on its switched build. The core uses at most one worker per core. |
-| `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. A run that takes this long beyond its estimate pauses again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. The core reads this setting from the run base. |
+| `mutation.runawayMinutes` | The estimated time, in whole minutes from 0 to 1440, above which a mutation run [pauses for the owner](contract.md#mutation-runaway-pause) before its first mutant. A run that takes this long beyond its estimate pauses again. The default is two step budgets (normally 50 minutes). Set 0 to pause every fresh run with pending mutants, with no later pause. The core reads this setting from the run's [config commit](contract.md#the-runs-config). |
 | `review.rounds` | Still valid, from 1 to 5, but it does not change a run. Review runs one round of reviewers and proves a fix by the core's checks. |
 | `review.autofix` | The team default of the [`review.autofix`](#personal-settings) level: `high`, `medium` or `low`. A personal value wins over it. The core reads it from the run base. |
 | `review.reviewers` | Extra paths for the `contract` and `accessibility` reviewers, and lower limits for `spec-diff`. |

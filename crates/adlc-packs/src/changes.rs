@@ -291,7 +291,8 @@ pub fn record_base(top: &Path, run_dir: &Path) -> Result<(), PackError> {
         success(head)?
     };
     std::fs::write(run_dir.join("base"), bytes)
-        .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))
+        .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))?;
+    clear_config_base(run_dir)
 }
 /// Retroactive runs measure all checks from their checked merge-base.
 pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), PackError> {
@@ -305,7 +306,8 @@ pub fn record_base_at(top: &Path, run_dir: &Path, base: &str) -> Result<(), Pack
         ],
     )?)?;
     std::fs::write(run_dir.join("base"), bytes)
-        .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))
+        .map_err(|e| fs_error(format!("Cannot record the run base: {e}."), &e))?;
+    clear_config_base(run_dir)
 }
 /// The empty tree in this repository's object format, without writing an object.
 pub fn empty_tree(top: &Path) -> Result<String, PackError> {
@@ -321,6 +323,58 @@ pub fn base(run_dir: &Path) -> Result<String, PackError> {
     }
     Ok(id.into())
 }
+/// The file in a run folder that names the run's config commit (contract §6, "The run's
+/// config").
+pub const CONFIG_BASE: &str = "config-base";
+
+/// The commit whose `.adlc/config.json` the run's checks read: the newer commit of origin's
+/// default branch that the core recorded in [`CONFIG_BASE`], or the run base without one.
+pub fn config_base(run_dir: &Path) -> Result<String, PackError> {
+    match std::fs::read_to_string(run_dir.join(CONFIG_BASE)) {
+        Ok(text) => {
+            let id = text.trim();
+            if !adlc_evidence::object_id(id) {
+                return Err(state_error(
+                    "The run's config commit is not a git object id.".into(),
+                ));
+            }
+            Ok(id.into())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => base(run_dir),
+        Err(e) => Err(fs_error(
+            format!("Cannot read the run's config commit: {e}."),
+            &e,
+        )),
+    }
+}
+
+/// Forgets the run's config commit, so the checks read the config at the run base again. A new
+/// run base makes an older config commit wrong.
+fn clear_config_base(run_dir: &Path) -> Result<(), PackError> {
+    match std::fs::remove_file(run_dir.join(CONFIG_BASE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(fs_error(
+            format!("Cannot reset the run's config commit: {e}."),
+            &e,
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Records `commit` as the run's config commit ([`config_base`]).
+pub fn record_config_base(top: &Path, run_dir: &Path, commit: &str) -> Result<(), PackError> {
+    let bytes = success(git(
+        top,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}^{{commit}}"),
+        ],
+    )?)?;
+    adlc_evidence::write_atomic(&run_dir.join(CONFIG_BASE), &bytes)
+        .map_err(|e| fs_error(format!("Cannot record the run's config commit: {e}."), &e))
+}
+
 pub fn changed_files(top: &Path, base: &str) -> Result<Vec<String>, PackError> {
     Ok(ChangeSnapshot::read(top, base)?.paths)
 }

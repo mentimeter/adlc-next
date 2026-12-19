@@ -1096,6 +1096,11 @@ impl Engine {
         }
         let recovered = matches!(op, "next" | "done" | "answer")
             && crate::test_command::recover(&repo, &mut st).map_err(logged)?;
+        // The run's checks follow the config of origin's default branch (contract §6, "The
+        // run's config"), before any check reads it.
+        let config_notice = matches!(op, "next" | "done")
+            .then(|| crate::run_config::follow_default_branch(&repo, &dir, &st))
+            .flatten();
         let original = st.clone();
         let was_open = original.status == RunStatus::Open;
         if let Some(harness) = harness {
@@ -1471,6 +1476,12 @@ impl Engine {
             {
                 reply["instruction"] = json!(format!("{INTERRUPTED_INSTRUCTION} {instruction}"));
             }
+        }
+        if let Some(notice) = config_notice {
+            reply["notice"] = json!(match reply["notice"].as_str() {
+                Some(previous) if !previous.is_empty() => format!("{notice} {previous}"),
+                _ => notice,
+            });
         }
         if op != "why" {
             self.add_session_title(&mut reply, &st, &repo, &session, settings.as_ref());
