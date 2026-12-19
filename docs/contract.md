@@ -2334,8 +2334,8 @@ The owner can confirm `skip-team-review` in chat or use `--without-team-review` 
 failure in the review state.
 
 When the core opened a draft pull request, the `pull-request` step names that pull request. The agent updates its
-description with `gh pr edit --body-file` and marks it ready with `gh pr ready`, instead of `gh pr create`. In that step the guard
-allows both commands only with no target or with that pull request's number.
+description with `gh pr edit --body-file` and marks it ready with `gh pr ready`, instead of `gh pr create`. The early
+draft before review works the same way (§6, "`pull-request`: the early draft").
 
 The covered plan becomes visible on the host before the code. A repository that must not show the plan keeps the
 setting off.
@@ -6126,6 +6126,37 @@ HEAD and the run branch must also still name the certified commit.
 - A refusal of the description names each broken rule. It tells the agent to ask the owner first when the owner wrote
   the description.
 
+#### `pull-request`: the early draft
+
+Before the first review step, the core opens the pull request as a draft. CI, preview deploys and bot findings then
+run while review runs, and a run that stops in review still leaves a pull request.
+
+After a `done` that leaves `review` open, or `second-opinion` when the run has no `review`, the core:
+
+1. pushes `refs/heads/<run branch>` to HEAD, fast-forward only, by the publication rules of §9.3;
+2. reuses the open pull request of the branch, when the host has one;
+3. else opens a draft pull request against origin's default branch, with an interim title and description.
+
+The interim title is the plan title. The interim description says that review still runs, and links the spec at the
+pushed commit. No model writes either one.
+
+The core tries once per run, and never when any of these hold:
+
+- personal `pullRequest.hold` is true, or the personal settings cannot be read;
+- the run is an eval run, or has no origin or no branch;
+- team review, or the owner read of a retroactive run, already found a pull request;
+- the plan title holds a CI-skip marker, or does not match the repository's `pullRequest.titlePattern` (§12).
+
+The run folder keeps the result as `early-draft.json`, and the log adds an `early-draft` event. The reply of that
+`done` holds `earlyDraft`: `ok`, and the number and URL, or the reason. A failed push or host call never changes the
+step's result. The `pull-request` step then opens the pull request with `gh pr create`, and the guide adds a caveat.
+
+At `pull-request`, the instruction names the draft. The agent writes the title and the description by the guide, and
+runs `gh pr edit <number> --body-file <body file>`. Then personal `pullRequest.draft` decides: `false` names
+`gh pr ready <number>`, and `true` leaves the draft. The check of the step does not change.
+`the_core_opens_one_draft_before_review_and_pull_request_reuses_it` in
+[`early_draft.rs`](../crates/adlc-core/src/pull_request_step/early_draft.rs) pins the rule.
+
 #### `pull-request`: an earlier description
 
 A retroactive run can find an open pull request at the owner read (§7.2). Its authors may have written its
@@ -6398,13 +6429,33 @@ The instruction says how to write the title, and the guide repeats it:
 
 1. Follow the repository's title format, from its contributing docs or its recent merged titles.
 2. Without one, use `type(scope): summary`, in lowercase and the imperative mood, with no final period.
-3. Then apply the owner's `pullRequest.titleRule`. It wins over every rule except the repository's format. The agent
-   tries once and does not ask.
+3. Then apply the repository's `pullRequest.titleRule` (§12). It wins over every rule except the repository's format.
+4. Then apply the owner's personal `pullRequest.titleRule`. The repository's format and its title rule win over it: the
+   agent applies it only where it does not conflict with them.
 
-The repository's `pullRequest.titlePattern` is the only title rule that the check enforces.
+The agent tries once and does not ask. The `pull-request` instruction ends with `Repository title rule: <text>`, then
+`Title rule: <text>`, each on its own line that is never cut. The repository's `pullRequest.titlePattern` is the only
+title rule that the check enforces.
 
 Commit subjects keep the conventional commit form. The builder's brief and the `build` and `minimal` instructions say
-"Write each commit subject as `type(scope): summary`." The owner's title rule never reaches a planner or builder brief.
+"Write each commit subject as `type(scope): summary`." The title rules never reach a planner or builder brief.
+
+Two more rules shape commit subjects:
+
+- The repository's `commit.subjectPattern` (§12): a regular expression that each commit subject must match.
+- The owner's personal `commit.subjectRule` (§12): a sentence that the agent applies after the conventional form. It
+  never removes the type, the scope or the colon. The repository's pattern wins over it.
+
+The builder's brief, and the instruction of each step other than `pull-request`, end with a `Commit subject pattern:`
+line and a `Commit subject rule:` line, when they are set.
+
+Before the check of each `done`, the core reads the commits from the run base to HEAD. It leaves out merge commits and
+the commits that already left the machine or that a statement covers: the subject commit of each statement, the pushed
+run branch, the early draft and origin's remote-tracking refs. When the subject of a commit left does not match the
+pattern, `done` refuses `commit-subject` and names each such commit. The core then pushes nothing. The agent rewords
+the commits, for example with `git commit --amend`, and calls `done` again.
+`done_refuses_only_unpushed_run_commits_that_break_the_pattern` in
+[`commit_subjects.rs`](../crates/adlc-core/src/commit_subjects.rs) pins the rule.
 
 #### `pull-request`: CI-skip markers
 
@@ -6670,21 +6721,30 @@ approved spec, the changed files, the source files and the changed import lines,
 `{"answer": "yes" | "no", "confidence": <0 to 1>}`. The chance of yes is the confidence of a yes, or one minus the
 confidence of a no.
 
-The judge goes through the harness (§5, "The judge through the harness"), at the first `done` of `pull-request` for
-each tree. That `done` refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run folder keeps
-the answer as `artifacts/tour-judge.json`, by tree, and the log adds an `architecture-tour-judge` event. The run wants
+The judge goes through the harness (§5, "The judge through the harness"), once for each change key: at the `done`
+before the first review step, and at the first `done` of `pull-request` when review changed the code. That `done`
+refuses `judge-dispatch`, and the agent repeats it with `judgeReplies`. The run folder keeps the answer as
+`artifacts/tour-judge.json`, by change key, and the log adds an `architecture-tour-judge` event. The run wants
 a tour only when the chance of yes is above the threshold of its level. The thresholds are provisional: 0.85 at
 `complex` and 0.6 at `most`. When unsure, the run skips the tour. So a reply that does not match the schema, an
 empty reply, a repeat without the reply, or an adapter without `judgeDispatch` gives no tour. When the answer asks
-for a tour and the `done` has no `text`, the core does not run the check. It answers with the packet and a notice
+for a tour at `pull-request` and the `done` has no `text`, the core does not run the check. It answers with the packet and a notice
 that asks for the tour.
 
 The tour explains one commit: `HEAD` before the run is certified, and the certified commit after. The core keeps an
-accepted tour by the tree of that commit.
+accepted tour, the judge's answer and the count of refused answers by the **change key** of that commit: a digest of
+the files that the run base to the commit changes outside `.adlc/`, with their contents. Review commits its answers in
+the run folder, which keeps the key. So a tour written during review covers the certified commit when review changed
+no code.
 
-The core asks for a tour only at `pull-request`, before the description, and only while it keeps none for the
-certified tree. The main agent writes the tour itself. It already reads the certified diff for the description, so the
-run starts no subagent for the tour.
+The core asks for a tour while it keeps none for the change key, at two points:
+
+- **During review.** While the reviewers of a review step run, the packet adds a `tour` entry to `dispatches`, with
+  the packet file as input. The tour subagent runs beside the reviewers, writes no file and returns the tour. The main
+  agent calls `done` with `text` set to it before it calls `done` for the review. Only the main agent gets the entry,
+  on a harness that reports `subagents`, and never in an eval run.
+- **At `pull-request`,** before the description, when no tour covers the certified change key. The main agent writes
+  the tour itself. It already reads the certified diff for the description, so the run starts no subagent then.
 
 1. The `pull-request` instruction names a packet in the run folder, `artifacts/tour-packet.md`. The packet holds the
    task, the response schema, the run base, the commit to explain, the number of changed sections and the approved
@@ -6692,7 +6752,8 @@ run starts no subagent for the tour.
 2. The main agent reads the packet, the diff from the run base to the commit and the code around it. It writes no
    file.
 3. The main agent calls `done` with `text` set to one JSON object with `"schema": "adlc.architecture-tour/1"`. At
-   `pull-request`, such a `done` is the tour. The core checks it and runs no other check for that call.
+   `pull-request`, `review` and `second-opinion`, such a `done` is the tour. The core checks it and runs no other
+   check for that call.
 
 The answer has `summary`, `modules`, `flows`, `couplingNotes` and `stops`. The core refuses it with
 `architecture-tour` and lists each problem when:
@@ -14862,7 +14923,7 @@ The main agent never writes code. It holds no workflow knowledge, so it does not
 | `fixer` | Subagent, fresh context | mid | The harness | Fixing confirmed findings |
 | `second-opinion` | Subagent, fresh context, as `reviewer.second-opinion`, only when the harness reports `subagents` | frontier, from a third family where one is available | The harness | A whole-change review, by signal |
 | `premortem` | Fresh-context subagent | cheap | The harness | At most 3 spec ambiguities or failure causes, by signal |
-| `tour` | Not dispatched. The main agent writes the tour at `pull-request` | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
+| `tour` | A fresh-context subagent beside the reviewers; at `pull-request`, the main agent writes it | mid | The harness (it reads the repo) | The architecture tour of a pull request, when artifacts are on (§6, "`pull-request`: architecture tour"). The role keeps its model settings |
 | `approver` | Subagent, fresh context, after `done` | mid, from a model family other than the planner's | The harness, through the judge handoff (§5) | Approving or escalating a human gate decision that a person's grant opens (§7.2, "The model approver") |
 | `judge` | Subagent, fresh context | cheap | The harness, through the judge handoff (§5) | Typed judgments for signals, retroactive relation, and chat approval |
 | `eval-owner` | Subagent, fresh context, after `done`, eval only | Model pinned in the startup eval config, no model fallback, no effort override | The harness, through the judge handoff (§5) | Answering planner questions from a packet; never configurable through repository roles or `debug provider` |
@@ -24539,8 +24600,8 @@ refuse with `.adlc/config.json`, the key and the action to fix it.
 - each token on one line, without control characters.
 
 Tokens only add to the built-in markers (§6). The core uses both the config of the run base and the config of the
-working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern` and `artifacts` refuse
-`config` with the key and its fix.
+working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`, `titlePattern`, `titleRule` and
+`artifacts` refuse `config` with the key and its fix.
 
 #### Repository `pullRequest.artifacts`
 
@@ -24561,6 +24622,28 @@ working tree. Keys under `pullRequest` other than `skipTokens`, `feedbackRounds`
 - when it is set, the `pull-request` check refuses a title that it does not match (§6, "`pull-request`: the title and
   commit subjects"), and the guide file names it;
 - a value that is not text, too long, on more than one line or not a valid expression refuses `config` with its fix.
+
+#### Repository `pullRequest.titleRule`
+
+`.adlc/config.json` may hold `{"pullRequest":{"titleRule":"<text>"}}`: a sentence that the agent applies to each pull
+request title (§6, "`pull-request`: the title and commit subjects").
+
+- one line of 1 to 200 characters, with no control character;
+- the core reads it from the config of the run base only;
+- it wins over the owner's personal `pullRequest.titleRule`;
+- a value that is not text, too long or on more than one line refuses `config` with its fix.
+
+#### Repository `commit.subjectPattern`
+
+`.adlc/config.json` may hold `{"commit":{"subjectPattern":"<regular expression>"}}`:
+
+- one line of 1 to 200 characters, in the syntax of the Rust `regex` crate;
+- the core reads it from the config of the run base only;
+- when it is set, `done` refuses a run commit whose subject it does not match, before the commit leaves the machine
+  (§6, "`pull-request`: the title and commit subjects");
+- it wins over the owner's personal `commit.subjectRule`;
+- a value that is not text, too long, on more than one line or not a valid expression, or a key under `commit` other
+  than `subjectPattern`, refuses `config` with its fix.
 
 #### Repository `screenshots`
 
@@ -25115,6 +25198,7 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `pullRequest.description` | `ask`, `update`, `keep` | `ask` |
 | `pullRequest.titleRule` | text | empty |
 | `pullRequest.descriptionRule` | text | empty |
+| `commit.subjectRule` | text | empty |
 | `branch.nameRule` | text | empty |
 | `session.titleRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
 | `task.nameRule` | text with `{label}`, `{request}`, `{repo}`, `{run}` | `{label}` |
@@ -25124,7 +25208,8 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
 | `humanGates.level` | `off`, `strict`, `standard`, `autonomous` | `off` |
 
 - `pullRequest.draft`: `true` makes the `pull-request` step name `gh pr create --draft`. For a draft that team review
-  opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check already accepts a draft.
+  or the early draft before review opened (§6), `false` names `gh pr ready`, and `true` leaves it a draft. The check
+  already accepts a draft.
 - `pullRequest.issueComment`: `true` makes the `pull-request` step comment on the named issue where the build differs
   from it (§6, "`pull-request`: the issue comment").
 - `pullRequest.artifacts`: the artifacts level (§6, "`pull-request`: artifacts"). The settings questions show each
@@ -25135,10 +25220,13 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   run (§6, "`pull-request`: an earlier description"). `keep` and `update` answer the question `pr-description`, so the
   core never asks it. `ask`, or no value, asks it at the `questions` step. The footer block is written in every case.
 - `pullRequest.titleRule`: the `pull-request` instruction ends with `Title rule: <text>`, on its own line that is never
-  cut. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
+  cut. The repository's `pullRequest.titleRule` wins over it. The rule applies to the pull request title only. It never reaches a planner or builder brief, the `minimal`
   instruction or a commit subject (§6, "`pull-request`: the title and commit subjects").
 - `pullRequest.descriptionRule`: the guide file of the `pull-request` step quotes it under "The owner's description
   rule", as data about the description. It never removes a heading of the repository's template.
+- `commit.subjectRule`: the builder's brief and the instruction of each step other than `pull-request` end with
+  `Commit subject rule: <text>`. The repository's `commit.subjectPattern` wins over it (§6, "`pull-request`: the title
+  and commit subjects").
 - `branch.nameRule`: the core reads and validates it. Not built yet: how a run names a branch that it creates.
 - `session.titleRule`: fills the label inside each root session title (§8). An explicit empty string turns title
   updates off.

@@ -224,11 +224,6 @@ fn text(top: &Path, args: &[&str]) -> Option<String> {
     git(top, args).and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
-/// The tree of `commit`.
-fn tree(top: &Path, commit: &str) -> Option<String> {
-    text(top, &["rev-parse", &format!("{commit}^{{tree}}")]).map(|t| t.trim().to_owned())
-}
-
 /// The files that `base..commit` changes.
 fn changed(top: &Path, base: &str, commit: &str) -> Vec<String> {
     text(
@@ -247,12 +242,53 @@ fn changed(top: &Path, base: &str, commit: &str) -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// The change key of `commit`: a digest of the files that the run base to `commit` changes
+/// outside `.adlc/`, with their contents. The run folder changes during review, such as with the
+/// reviewers' answers, and keeps the key. A tour, a judge verdict and a refusal count are kept
+/// by this key, so one written before review still covers the certified commit when review
+/// changed no code.
+fn change_key(top: &Path, base: &str, commit: &str) -> Option<String> {
+    use sha2::Digest;
+    // The core reads git with literal pathspecs, so the run folders leave in code: each `-z`
+    // record is a status field, then the path.
+    let raw = git(
+        top,
+        &[
+            "diff",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "-z",
+            base,
+            commit,
+            "--",
+        ],
+    )?;
+    let mut digest = sha2::Sha256::new();
+    let mut fields = raw.split(|byte| *byte == 0);
+    while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+        if !path.starts_with(b".adlc/") {
+            digest.update(status);
+            digest.update([0]);
+            digest.update(path);
+            digest.update([0]);
+        }
+    }
+    Some(
+        digest
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect(),
+    )
+}
+
 /// What the tour of one run reads: the run base, the commit it explains and that commit's
-/// tree. The commit is the certified commit once the run is certified, and `HEAD` before.
+/// change key. The commit is the certified commit once the run is certified, and `HEAD` before.
 struct Target {
     base: String,
     commit: String,
-    tree: String,
+    key: String,
     changed: Vec<String>,
 }
 
@@ -263,12 +299,12 @@ impl Target {
             Some(commit) => commit,
             None => text(top, &["rev-parse", "HEAD"])?.trim().to_owned(),
         };
-        let tree = tree(top, &commit)?;
+        let key = change_key(top, &base, &commit)?;
         let changed = changed(top, &base, &commit);
         Some(Self {
             base,
             commit,
-            tree,
+            key,
             changed,
         })
     }
@@ -278,26 +314,26 @@ fn read_json(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// The accepted graph for `tree`, when the run keeps one.
-fn accepted(dir: &Path, tree: &str) -> Option<Value> {
+/// The accepted graph for the change `key`, when the run keeps one.
+fn accepted(dir: &Path, key: &str) -> Option<Value> {
     read_json(&dir.join(TOUR_FILE))
-        .filter(|kept| kept["tree"] == tree)
+        .filter(|kept| kept["key"] == key)
         .map(|kept| kept["graph"].clone())
 }
 
-/// How many answers the core refused for `tree`.
-fn refused(dir: &Path, tree: &str) -> u64 {
+/// How many answers the core refused for the change `key`.
+fn refused(dir: &Path, key: &str) -> u64 {
     read_json(&dir.join(REFUSED_FILE))
-        .filter(|kept| kept["tree"] == tree)
+        .filter(|kept| kept["key"] == key)
         .and_then(|kept| kept["count"].as_u64())
         .unwrap_or(0)
 }
 
-/// The judge's chance of "yes" for `tree`: `Some(None)` when the judge gave no usable answer,
-/// and `None` when the run did not ask it for this tree.
-fn verdict(dir: &Path, tree: &str) -> Option<Option<f64>> {
+/// The judge's chance of "yes" for the change `key`: `Some(None)` when the judge gave no usable
+/// answer, and `None` when the run did not ask it for this change.
+fn verdict(dir: &Path, key: &str) -> Option<Option<f64>> {
     read_json(&dir.join(VERDICT_FILE))
-        .filter(|kept| kept["tree"] == tree)
+        .filter(|kept| kept["key"] == key)
         .map(|kept| kept["yes"].as_f64())
 }
 
@@ -332,7 +368,7 @@ fn wants(top: &Path, dir: &Path, level: ArtifactsLevel, target: &Target) -> bool
         }
         ArtifactsLevel::Complex | ArtifactsLevel::Most => {
             matches!(rule_for(top, target).0, Rule::Judge(_))
-                && verdict(dir, &target.tree)
+                && verdict(dir, &target.key)
                     .flatten()
                     .zip(threshold(level))
                     .is_some_and(|(yes, limit)| yes > limit)
@@ -348,15 +384,15 @@ fn pending(ctx: &CheckCtx) -> Option<Target> {
         return None;
     }
     let target = Target::read(ctx.top, ctx.state_dir, ctx.run)?;
-    (accepted(ctx.state_dir, &target.tree).is_none()
-        && refused(ctx.state_dir, &target.tree) < MAX_TRIES
+    (accepted(ctx.state_dir, &target.key).is_none()
+        && refused(ctx.state_dir, &target.key) < MAX_TRIES
         && wants(ctx.top, ctx.state_dir, level, &target))
     .then_some(target)
 }
 
 /// The question that the judge answers for one tree.
 pub(crate) struct JudgeQuestion {
-    tree: String,
+    key: String,
     level: ArtifactsLevel,
     /// The packet text that the judge reads.
     pub(crate) packet: String,
@@ -373,7 +409,7 @@ pub(crate) fn judge_question(
     let level = run_level(top, dir, eval);
     threshold(level)?;
     let target = Target::read(top, dir, run)?;
-    if verdict(dir, &target.tree).is_some() || accepted(dir, &target.tree).is_some() {
+    if verdict(dir, &target.key).is_some() || accepted(dir, &target.key).is_some() {
         return None;
     }
     let (Rule::Judge(sources), facts) = rule_for(top, &target) else {
@@ -397,7 +433,7 @@ pub(crate) fn judge_question(
         serde_json::to_string(&data).unwrap_or_default(),
     );
     Some(JudgeQuestion {
-        tree: target.tree,
+        key: target.key,
         level,
         packet,
     })
@@ -445,7 +481,7 @@ pub(crate) fn record_verdict(dir: &Path, question: &JudgeQuestion, reply: Option
     let _ = std::fs::create_dir_all(dir.join(super::artifacts::DIR));
     let _ = std::fs::write(
         dir.join(VERDICT_FILE),
-        json!({"tree": question.tree, "yes": yes}).to_string(),
+        json!({"key": question.key, "yes": yes}).to_string(),
     );
     let wants = yes
         .zip(threshold(question.level))
@@ -566,6 +602,49 @@ pub(crate) fn sentence(top: &Path, dir: &Path, run: &str, eval: bool) -> Option<
         target.base,
         target.commit,
     ))
+}
+
+/// The brief of the tour subagent that runs while review runs.
+const REVIEW_BRIEF: &str = "Act as the architecture tour writer. Read the packet file, the diff that it names and the code around it. Write no file and commit nothing. Return only one JSON object that matches the packet's response schema.";
+
+/// The tour subagent that runs alongside the reviewers, while the run waits for a tour of
+/// `HEAD` (contract §6, "`pull-request`: architecture tour"). `None` when the run wants no tour
+/// of this change, keeps one, or is an eval run.
+pub(crate) fn review_dispatch(
+    top: &Path,
+    dir: &Path,
+    run: &str,
+    eval: bool,
+) -> Option<crate::steps::Dispatch> {
+    if eval {
+        return None;
+    }
+    let folder = crate::state::folder_in_dir(dir, run);
+    let ctx = CheckCtx {
+        eval: None,
+        top,
+        run,
+        folder: &folder,
+        state_dir: dir,
+        answers: &[],
+        on_done: false,
+    };
+    let target = pending(&ctx)?;
+    let file = write_packet(top, dir, &folder, &target)?;
+    Some(crate::steps::Dispatch {
+        role: "tour".into(),
+        model: None,
+        effort: None,
+        brief: "{request}",
+        input: Some(crate::steps::DispatchInput {
+            label: "architecture tour packet",
+            text: format!(
+                "{REVIEW_BRIEF} The change: `git diff {} {}`.",
+                target.base, target.commit
+            ),
+            file,
+        }),
+    })
 }
 
 /// Whether `text` is a tour answer: a JSON object whose `schema` names the tour.
@@ -823,7 +902,7 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
             "Call done without `text`, then call next.",
         )
     })?;
-    if accepted(dir, &target.tree).is_some() {
+    if accepted(dir, &target.key).is_some() {
         return Ok(
             "The core already keeps a tour of this commit. Call done without `text`.".into(),
         );
@@ -850,10 +929,10 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
         )
     })?;
     if !found.is_empty() {
-        let count = refused(dir, &target.tree) + 1;
+        let count = refused(dir, &target.key) + 1;
         let _ = std::fs::write(
             dir.join(REFUSED_FILE),
-            json!({"tree": target.tree, "count": count}).to_string(),
+            json!({"key": target.key, "count": count}).to_string(),
         );
         let _ = crate::state::append_log(
             dir,
@@ -877,7 +956,7 @@ pub(crate) fn submit(top: &Path, dir: &Path, run: &str, graph: &Value) -> Result
     }
     std::fs::write(
         dir.join(TOUR_FILE),
-        json!({"tree": target.tree, "commit": target.commit, "graph": graph}).to_string(),
+        json!({"key": target.key, "commit": target.commit, "graph": graph}).to_string(),
     )
     .map_err(|e| {
         refuse(
@@ -929,8 +1008,8 @@ fn bytecount_lines(bytes: &[u8]) -> u64 {
 
 /// The page of the tour that the run keeps for `commit`, when it keeps one.
 pub(crate) fn render_for(top: &Path, dir: &Path, commit: &str) -> Option<String> {
-    let tree = tree(top, commit)?;
-    let graph = accepted(dir, &tree)?;
+    let base = adlc_packs::changes::base(dir).ok()?;
+    let graph = accepted(dir, &change_key(top, &base, commit)?)?;
     let link = |path: &str, start: u64, end: u64| {
         super::view_url(top, commit, path).map(|url| format!("{url}#L{start}-L{end}"))
     };
@@ -1594,7 +1673,7 @@ mod tests {
     }
 
     #[test]
-    fn the_tour_is_asked_inline_kept_by_tree_and_asked_again_when_the_tree_changes() {
+    fn the_tour_is_asked_kept_by_change_key_and_asked_again_when_the_code_changes() {
         use crate::testutil::git;
         let repo = crate::testutil::temp_repo("tour-inline");
         git(
@@ -1657,6 +1736,13 @@ mod tests {
             sentence(&repo, &dir, ctx.run, true).is_none(),
             "no tour in evals"
         );
+        // While review runs, a tour subagent can write the same tour from the same packet.
+        let during_review = review_dispatch(&repo, &dir, ctx.run, false).expect("a tour dispatch");
+        assert_eq!(during_review.role, "tour");
+        assert!(
+            review_dispatch(&repo, &dir, ctx.run, true).is_none(),
+            "no tour in evals"
+        );
         let graph = json!({"schema": SCHEMA, "summary": "A now calls B.",
             "modules": [{"id": "a", "label": "A", "paths": ["src/a.rs"], "change": "modified"},
                         {"id": "b", "label": "B", "paths": ["src/b.rs"], "change": "added"}],
@@ -1667,6 +1753,10 @@ mod tests {
         let notice = submit(&repo, &dir, ctx.run, &graph).unwrap();
         assert!(notice.contains("accepted"), "{notice}");
         assert!(asked().is_none(), "the kept tour covers HEAD");
+        assert!(
+            review_dispatch(&repo, &dir, ctx.run, false).is_none(),
+            "kept tour, no dispatch"
+        );
         let sha = text(&repo, &["rev-parse", "HEAD"]).unwrap();
         let sha = sha.trim();
         for (url, linked) in [
@@ -1688,6 +1778,11 @@ mod tests {
         // Review adds a commit that keeps the tree: the kept tour still covers it.
         commit("Synthetic review, no change");
         assert!(asked().is_none(), "same tree, same tour");
+        // Review commits its answers in the run folder: the code is the same, so the tour
+        // that the run kept before review still covers it.
+        write(".adlc/changes/review-verdicts.json", "{}\n");
+        commit("Synthetic review answers");
+        assert!(asked().is_none(), "same code, same tour");
         // Review changes the code: the tree differs, so the core asks again.
         write("src/b.rs", "pub fn b() { let _ = 1; }\n");
         commit("Synthetic review fix");

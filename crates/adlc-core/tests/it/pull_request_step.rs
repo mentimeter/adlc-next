@@ -176,6 +176,26 @@ fn personal_draft_and_title_rule_change_publication_instructions() {
     assert!(before.contains("gh pr ready 7"), "{before}");
     std::fs::write(&path, r#"{"pullRequest":{"draft":false}}"#).unwrap();
     assert_eq!(packet(&st), before);
+    // The early draft before review is edited and marked ready the same way.
+    let run_dir = state::run_dir(&repo.common_dir, run);
+    std::fs::remove_file(run_dir.join("plan-review.json")).unwrap();
+    std::fs::write(
+        run_dir.join("early-draft.json"),
+        json!({
+            "schema":"adlc.early-draft/1","commit":"unused",
+            "pull":{"number":7,"url":"https://example.test/pull/7","author":"owner"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(packet(&st), before);
+    std::fs::write(&path, r#"{"pullRequest":{"draft":true}}"#).unwrap();
+    let kept = packet(&st);
+    assert!(
+        kept.contains("gh pr edit 7") && !kept.contains("gh pr ready"),
+        "{kept}"
+    );
+    std::fs::write(&path, r#"{"pullRequest":{"draft":false}}"#).unwrap();
     // The title rule shapes the pull request title only, never a commit subject.
     st.open = 1;
     let before = packet(&st);
