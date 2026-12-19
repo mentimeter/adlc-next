@@ -447,16 +447,12 @@ impl Engine {
             .map(|h| h.models.clone())
             .unwrap_or_default();
         // A harness without `modelPerDispatch` chooses each subagent's model itself, so its
-        // names keep the models config. The run still starts.
+        // names keep the models config. The run still starts, and only the run log says so.
         if capabilities.get("modelPerDispatch") != Some(&true) {
             for named in std::mem::take(&mut models.named) {
                 models.unread.push(format!(
                     "models.{} on a harness that chooses its models",
                     named.role
-                ));
-                models.lines.push(crate::run_models::kept(
-                    &named.role,
-                    "this harness chooses the model of each subagent itself",
                 ));
             }
         }
@@ -1306,23 +1302,17 @@ impl Engine {
                 setting_lines = crate::run_settings::apply(repo, &mut st, &asked_settings, None);
             }
             if !st.eval {
-                for reason in &models.unread {
+                let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
+                let (set, unmatched) =
+                    crate::run_models::place(&named_models, &harness_models, &step);
+                for reason in models.unread.iter().chain(&unmatched) {
                     let _ = crate::state::append_log(
                         &dir,
                         &json!({"ts":crate::engine::now_millis(),"event":"run-override","status":"dropped","key":crate::run_models::FIELD,"value":"","reason":reason}),
                     );
                 }
-                setting_lines.append(&mut models.lines);
-            }
-            if !st.eval && !named_models.is_empty() {
-                let step = crate::state::step_id(&dir, st.open).unwrap_or_else(|| "start".into());
-                let placed = crate::run_models::place(&named_models, &harness_models, &step);
-                setting_lines.extend(crate::run_models::notices(repo, &placed.set));
-                crate::run_models::apply(&mut st.overrides, placed.set);
-                if let Some(question) = placed.question {
-                    st.questions.push(question);
-                    st.waiting_for = WaitingFor::Owner;
-                }
+                setting_lines.extend(crate::run_models::notice(&set));
+                crate::run_models::apply(&mut st.overrides, set);
             }
             let base_notice = crate::signals::start(
                 repo,
