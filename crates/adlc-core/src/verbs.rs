@@ -217,7 +217,7 @@ pub const VERBS: &[Verb] = &[
         aliases: &[],
         flags: &[valued("--run", Values::Runs)],
         args: &[],
-        help: "  move [--run ID]         move an approved run at build onto the newest default branch,
+        help: "  move [--run ID]         move an approved run onto the newest default branch,
                           in a separate worktree, in a person's terminal",
     },
     Verb {

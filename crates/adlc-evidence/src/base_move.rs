@@ -36,12 +36,17 @@ pub struct BaseMoveRecord {
     pub head: String,
     /// The tip of the replayed commits.
     pub moved: String,
-    /// The subject commit of the last passing `test-first` statement before the move.
-    pub test_first: String,
+    /// The subject commit of the last passing `test-first` statement before the move. It is
+    /// absent when no `test-first` passed after the plan approval: the run moved at `premortem`
+    /// or `test-first`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_first: Option<String>,
     /// The replayed commit of `test_first`. The branch stays there until `test-first`
-    /// passes again on the newer base.
+    /// passes again on the newer base. Without `test_first`, it is `moved`.
     pub boundary: String,
-    /// The tests that `test_first` froze, with their blobs. The replay keeps each blob.
+    /// The tests that `test_first` froze, with their blobs. The replay keeps each blob. It is
+    /// empty without `test_first`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frozen: Vec<FrozenFile>,
     /// Each replayed commit, oldest first.
     pub commits: Vec<ReplayedCommit>,
@@ -77,11 +82,11 @@ impl BaseMoveRecord {
             &self.to,
             &self.head,
             &self.moved,
-            &self.test_first,
             &self.boundary,
         ]
         .iter()
         .all(|id| oid(id))
+            || self.test_first.as_deref().is_some_and(|id| !oid(id))
         {
             return Some("names a commit that is not an object id");
         }
@@ -106,7 +111,17 @@ impl BaseMoveRecord {
         {
             return Some("does not end its replayed commits at the moved head");
         }
-        let boundary = self.commits.iter().find(|c| c.from == self.test_first);
+        let Some(test_first) = &self.test_first else {
+            // No test-first passed before the move: the core holds no work back.
+            if self.boundary != self.moved {
+                return Some("holds work back without a test-first commit");
+            }
+            if !self.frozen.is_empty() {
+                return Some("lists tests of test-first without a test-first commit");
+            }
+            return None;
+        };
+        let boundary = self.commits.iter().find(|c| &c.from == test_first);
         if boundary.is_none_or(|commit| commit.to != self.boundary) {
             return Some("does not replay the test-first commit as its boundary");
         }
@@ -207,7 +222,7 @@ mod tests {
             to: oid('2'),
             head: oid('4'),
             moved: oid('6'),
-            test_first: oid('3'),
+            test_first: Some(oid('3')),
             boundary: oid('5'),
             frozen: vec![FrozenFile {
                 path: "tests/a.rs".into(),
@@ -243,6 +258,36 @@ mod tests {
                 false,
             ),
             ("no frozen", Box::new(|r| r.frozen.clear()), false),
+            (
+                "bad test-first id",
+                Box::new(|r| r.test_first = Some("HEAD".into())),
+                false,
+            ),
+            (
+                "no test-first",
+                Box::new(|r| {
+                    r.test_first = None;
+                    r.boundary = r.moved.clone();
+                    r.frozen.clear();
+                }),
+                true,
+            ),
+            (
+                "no test-first, with held work",
+                Box::new(|r| {
+                    r.test_first = None;
+                    r.frozen.clear();
+                }),
+                false,
+            ),
+            (
+                "no test-first, with frozen tests",
+                Box::new(|r| {
+                    r.test_first = None;
+                    r.boundary = r.moved.clone();
+                }),
+                false,
+            ),
             (
                 "unsorted frozen",
                 Box::new(|r| {

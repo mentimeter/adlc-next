@@ -5,6 +5,7 @@
 #[path = "../support/mod.rs"]
 mod support;
 
+mod base_move;
 mod bot_accounts;
 mod config_only;
 mod duplicate_keys;

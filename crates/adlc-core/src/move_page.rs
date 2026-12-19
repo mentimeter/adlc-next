@@ -20,7 +20,7 @@ fn bad(message: impl Into<String>) -> Refusal {
     Refusal::new(
         "bad-request",
         message,
-        "Pass params.run with the id of an approved run at build or a later step before the certificate.",
+        "Pass params.run with the id of an approved run at a step before the certificate.",
     )
 }
 
