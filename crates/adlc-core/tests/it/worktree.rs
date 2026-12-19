@@ -53,8 +53,8 @@ impl Fixture {
             &main,
             &["remote", "add", "origin", origin.to_str().unwrap()],
         );
+        // The push also updates origin/main through the remote's fetch refspec.
         git(&main, &["push", "--quiet", "origin", "main"]);
-        git(&main, &["fetch", "--quiet", "origin"]);
         git(&main, &["remote", "set-head", "origin", "main"]);
         Self {
             _scratch: scratch,
