@@ -870,6 +870,16 @@ impl Engine {
             }
             _ => vec![],
         };
+        // While the reviewers run, the tour subagent writes the architecture tour of the change
+        // (contract §6, "`pull-request`: architecture tour"). Only the main agent gets it.
+        let tour = if !reviewers.is_empty()
+            && st.capabilities.get("subagents") == Some(&true)
+            && st.builder.as_deref() != Some(st.session.as_str())
+        {
+            crate::pull_request_step::tour::review_dispatch(&repo.top, &state_dir, &st.run, st.eval)
+        } else {
+            None
+        };
         // While mutation runs, the read-only reviewers of the later review run alongside it
         // (contract §6, "`mutation`: pre-review"). Only the main agent gets them.
         let pre_review = if step == "mutation"
@@ -902,6 +912,7 @@ impl Engine {
         } else {
             reviewers
                 .iter()
+                .chain(&tour)
                 .map(&build_dispatch)
                 .collect::<Result<Vec<_>, _>>()?
         };
@@ -956,6 +967,9 @@ impl Engine {
             }
         } else if let Some(dispatches) = &dispatches {
             instruction.push_str(&format!(" Dispatch all {} entries of `dispatches` now, in parallel: one subagent call per entry, each with its own brief and title. `dispatch` is the first entry; do not dispatch it twice. Commit every reviewer answer, then call done once.", dispatches.len()));
+            if tour.is_some() {
+                instruction.push_str(" The `tour` entry writes the architecture tour and commits nothing. When it returns its JSON object, call done with `text` set to that object first; when done refuses it, fix each problem that it names once. Then commit the reviewer answers and call done for the review.");
+            }
         }
         if dispatch.as_ref().is_some_and(|d| d["model"].is_string()) {
             instruction.push_str(" Pass dispatch.model to the subagent tool exactly as given. The owner's ADLC model config chose it, so it is the owner's explicit model request: do not ask the owner to confirm it. Never search the model list or substitute another model or variant, even when a search does not show it; if the harness refuses that model, call next and relay the refusal.");

@@ -592,10 +592,16 @@ impl Engine {
         // "`pull-request`: the title and commit subjects").
         crate::commit_subjects::check(&repo.top, &dir, st)?;
         // At `complex` and `most`, the judge answers whether the change wants an architecture
-        // tour when the rules cannot decide. It goes through the harness at the first done of
-        // `pull-request`, once per tree. Without the harness, or without a usable answer, the
-        // run wants no tour (contract §6, "`pull-request`: architecture tour").
-        if open.id == "pull-request"
+        // tour when the rules cannot decide. It goes through the harness at the done before the
+        // first review step, so the tour can be written while review runs, and again at the
+        // first done of `pull-request` when review changed the code. It answers once per change
+        // key. Without the harness, or without a usable answer, the run wants no tour
+        // (contract §6, "`pull-request`: architecture tour").
+        let review_like = crate::second_opinion_step::review_like;
+        let before_review = !review_like(open.id)
+            && crate::signals::ids(&dir, &self.table)
+                .is_ok_and(|ids| ids.get(st.open + 1).is_some_and(|next| review_like(next)));
+        if (open.id == "pull-request" || before_review)
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(question) =
                 crate::pull_request_step::tour::judge_question(&repo.top, &dir, &st.run, st.eval)
@@ -626,7 +632,7 @@ impl Engine {
             let tour =
                 crate::pull_request_step::tour::record_verdict(&dir, &question, reply.as_deref());
             // A done without text would run the check and finish the run before the tour.
-            if tour && obj.get("text").is_none_or(Value::is_null) {
+            if open.id == "pull-request" && tour && obj.get("text").is_none_or(Value::is_null) {
                 let mut packet = self.packet(st, repo)?;
                 packet["notice"] = json!(
                     "The judge asks for an architecture tour of this change. Follow the architecture tour line of the instruction, then call done again."
@@ -697,8 +703,9 @@ impl Engine {
             return Ok(packet);
         }
         // A JSON object whose `schema` names the architecture tour is the main agent's tour
-        // at the pull request (contract §6, "`pull-request`: architecture tour").
-        if open.id == "pull-request"
+        // at the pull request (contract §6, "`pull-request`: architecture tour"). While review
+        // runs, the tour subagent's answer comes the same way.
+        if matches!(open.id, "pull-request" | "review" | "second-opinion")
             && obj.get("question").is_none_or(Value::is_null)
             && let Some(graph) = obj
                 .get("text")
