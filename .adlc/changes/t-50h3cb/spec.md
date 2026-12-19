@@ -70,9 +70,6 @@ Test: `crates/adlc-core/tests/it/cli.rs`
 - New `on_a_terminal_yes_installs_without_a_question`: a table over `update --yes`, `update v9.9.9 --yes` and `update --yes main` in the `script` terminal, with empty input. Each installs, runs the new doctor, and prints no `[y/N]` and no picker.
 - New `on_a_terminal_yes_refuses_an_older_release`: `update v0.0.1 --yes` in the terminal refuses `update-older` and leaves the binary unchanged.
 
-Test: `crates/adlc-core/src/stale_core.rs`
-- The routes for both harnesses name `--yes`; covered by the changed notice test.
-
 ### Checks
 
 Check 1: `cargo test --offline -p adlc-core --test it cli::update::on_a_terminal_yes_installs_without_a_question`
