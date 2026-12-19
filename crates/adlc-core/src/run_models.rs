@@ -155,13 +155,25 @@ pub(crate) fn place(
 }
 
 /// Words in a model name that mark a fast variant.
-const FAST: &[&str] = &["fast", "flash", "lite", "instant", "mini", "nano"];
+const FAST: &[&str] = &["fast", "flash", "lite", "instant", "nano"];
 
-/// Whether the name part of `id` marks a fast variant.
-fn fast(id: &str) -> bool {
+/// Words in a model name that mark a small variant: not fast, but below the full model.
+const SMALL: &[&str] = &["mini"];
+
+/// The tier of `id`: 0 for a full model, 1 for a small variant, 2 for a fast variant.
+fn tier(id: &str) -> u8 {
     let name = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
-    name.split(|c: char| !c.is_ascii_alphanumeric())
-        .any(|word| FAST.contains(&word))
+    let has = |words: &[&str]| {
+        name.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| words.contains(&word))
+    };
+    if has(FAST) {
+        2
+    } else if has(SMALL) {
+        1
+    } else {
+        0
+    }
 }
 
 /// The numbers in the name part of `id`, in order, such as `[4, 5]` for `opus-4-5`.
@@ -174,16 +186,13 @@ fn version(id: &str) -> Vec<u64> {
         .collect()
 }
 
-/// The best of the matching ids: never a fast variant while another one matches, then the
-/// latest version, then the shortest name.
+/// The best of the matching ids: a full model before a small variant, a small variant before a
+/// fast one, then the latest version, then the shortest name.
 pub(crate) fn best(found: &[String]) -> Option<String> {
-    let full: Vec<&String> = found.iter().filter(|id| !fast(id)).collect();
-    let pool = if full.is_empty() {
-        found.iter().collect()
-    } else {
-        full
-    };
-    pool.into_iter()
+    let top = found.iter().map(|id| tier(id)).min()?;
+    found
+        .iter()
+        .filter(|id| tier(id) == top)
         .max_by(|a, b| {
             version(a)
                 .cmp(&version(b))
