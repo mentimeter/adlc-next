@@ -394,8 +394,13 @@ pub struct RunState {
     pub start_compaction: Option<Value>,
     #[serde(default, rename = "startedAt", skip_serializing_if = "Option::is_none")]
     pub started_at: Option<u64>,
-    /// The route variables at start (contract §8, "Route variables"). Absent on older runs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// The route variables at start, without secrets (contract §8, "Route variables"). Absent
+    /// on older runs. A pin from an older core loses its secrets when read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::routes::deserialize_run_pin"
+    )]
     pub routes: Option<crate::routes::Snapshot>,
     /// The values of the last call that refused `route-changed` with a re-pin offer, until the
     /// owner decides it or another call replaces it (contract §8, "Re-pinning a run's routes").
