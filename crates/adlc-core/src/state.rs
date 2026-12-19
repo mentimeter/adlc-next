@@ -244,8 +244,43 @@ pub struct CountedRefusal {
     pub step: String,
     pub message: String,
     pub next: String,
+    /// The checkout at the last turn end that observed it (contract §7.2, "Rules for `done`:
+    /// turn end with a saved refusal").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// What the owner's handover text needs to know about this refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facts: Option<RefusalFacts>,
+}
+
+/// The facts of a counted refusal that the owner's handover text shows (contract §7.2,
+/// "Rules for `done`: the handover text"), and that tell an unchanged repeat apart.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RefusalFacts {
+    /// The refusal's trace cause, such as `test-failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+    /// When the core refused, in milliseconds since the Unix epoch.
+    #[serde(default)]
+    pub at: u64,
+    /// The checkout when the core refused. Turn ends never change it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    /// What only the owner can do about the refusal.
+    #[serde(rename = "ownerFix", default, skip_serializing_if = "Option::is_none")]
+    pub owner_fix: Option<String>,
+    /// The failed tests that the refused checks named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<String>,
+    /// The logs of the failed test commands, by their paths from the repository root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub logs: Vec<String>,
+    /// The longest failed test command, which `retry` runs again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// How long that command ran, in milliseconds.
+    #[serde(rename = "commandMs", default, skip_serializing_if = "Option::is_none")]
+    pub command_ms: Option<u64>,
 }
 
 /// The core's provenance for a named issue. Issue text lives only in issue.md.

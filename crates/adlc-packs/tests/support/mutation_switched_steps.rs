@@ -183,16 +183,16 @@ fn a_done_call_cut_in_the_switched_build_resumes_and_decides_every_mutant_withou
     let fixture = Switched::new();
     let state = fixture.scenario.state.join("mutation");
     let lists = |calls: &[String]| calls.iter().filter(|call| call.ends_with(" list")).count();
-    // The build takes longer than the first call has. That call counts as a try, because
-    // its cache key is new.
+    // The build takes longer than the first call has. The call saved the copy, a finished
+    // stage, so it reports progress and adds no try, also with a new cache key.
     fixture.flag("slow-build", true);
     crate::mutation::set_budget_from_first_test_command(Some(Duration::from_secs(2)));
     let verdict = fixture.check();
-    let Verdict::NotReady { message, next } = &verdict else {
+    let Verdict::Progressed { message, next } = &verdict else {
         panic!("{verdict:?}");
     };
     assert!(
-        message.contains("in the build of the switched build of the mutants"),
+        message.contains("during the compile of the switched copy, a stage of the switched build"),
         "{message}"
     );
     assert!(next.contains("Call done to continue"), "{next}");

@@ -481,7 +481,8 @@ impl Engine {
                 ));
             }
         }
-        st.counted_refusal = None;
+        // Another `done` clears the saved refusal. An unchanged repeat below still reads it.
+        let last_refusal = st.counted_refusal.take();
         // A crash during mutation can leave a mutant in a source file. Restore it before any
         // check reads the working tree, so the clean-tree check never names the mutant.
         crate::mutant_leftover::recover_for_done(repo, st, &dir)?;
@@ -979,6 +980,9 @@ impl Engine {
             before_publish();
             timing::phase("publish", || crate::publication::publish(repo, st))
         };
+        if let Some(refusal) = self.unchanged_repeat(st, repo, open.id, last_refusal) {
+            return Err(refusal);
+        }
         let verified = if crate::planning::ticket_is_editable(&ctx, open.id) {
             adlc_packs::test_record::verify_planning_ticket(ctx.top, ctx.folder, ctx.state_dir)
         } else {

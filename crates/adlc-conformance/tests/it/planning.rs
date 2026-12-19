@@ -327,7 +327,9 @@ fn planning_dirty_handover_contract() {
     assert_eq!(question["id"], "handover-plan", "{packet}");
     assert_eq!(question["options"], json!(["retry", "stop"]));
     assert!(question["text"].as_str().unwrap().contains(message));
-    assert!(question["text"].as_str().unwrap().contains(next));
+    // The agent's next action stays out of the owner's question (contract §7.2, "the
+    // handover text").
+    assert!(!question["text"].as_str().unwrap().contains(next));
     let answer = ask(
         &mut serve,
         &mut id,
@@ -659,10 +661,9 @@ fn new_plan_problems_add_no_try_contract() {
     assert_eq!(
         text,
         format!(
-            "The agent could not finish step `plan` after 3 tries.\n\n- {}\n  Fix: {}\n\n\
+            "The agent could not finish step `plan` after 3 tries: the plan files break the plan rules.\n\n- {}\n\n\
              Reply with one choice:\n\n- `retry`: give the agent 3 more tries.\n- `stop`: end the run.",
             first["refusal"]["message"].as_str().unwrap(),
-            first["refusal"]["next"].as_str().unwrap()
         )
     );
     assert!(last["refusal"]["next"].as_str().unwrap().contains(text));

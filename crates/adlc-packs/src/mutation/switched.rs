@@ -11,7 +11,7 @@ pub(crate) const NAME_PREFIX: &str = "ADLC_SWITCH_";
 /// The most syntax checks of the switched copy for one cache key.
 pub(crate) const MAX_CHECKS: u64 = 4;
 /// The most calls that the end of the time may cut in one stage of a command.
-pub(crate) const MAX_CUTS: u64 = 3;
+pub(crate) const MAX_CUTS: u64 = 2;
 /// Output above this size may be cut, so it cannot be read as a whole list.
 const OUTPUT: usize = 8 * 1024 * 1024;
 /// The value of the active file with the switch off and reach records on.
@@ -1377,7 +1377,7 @@ fn stages(
             let mut checked = form.files.is_some();
             let found = loop {
                 if left().is_zero() {
-                    return cut("the build", advanced);
+                    return cut("the compile of the switched copy", advanced);
                 }
                 let timeout = left();
                 // A form with files lists its units in a run of the whole command with the
@@ -1414,7 +1414,7 @@ fn stages(
                             return Ok(Stages::Done);
                         }
                         // The build keeps what it finished, so the next call goes on.
-                        return cut("the build", true);
+                        return cut("the compile of the switched copy", true);
                     }
                     _ => {}
                 }
@@ -1472,7 +1472,7 @@ fn stages(
                 let token = (index + 1).to_string();
                 let unit_command = full.select(select);
                 if left().is_zero() {
-                    return cut("the reach map", advanced);
+                    return cut("the reach map of the switched copy", advanced);
                 }
                 let began = Instant::now();
                 let _ = fs::remove_file(layout.reach(&token));
@@ -1489,7 +1489,7 @@ fn stages(
                     && left().is_zero()
                 {
                     // The time ran out, so this says nothing about the unit.
-                    return cut("the reach map", advanced);
+                    return cut("the reach map of the switched copy", advanced);
                 }
                 let (mut names, mut failure, mut retried) = (None, Value::Null, Value::Null);
                 if let Some(Ok((ran, watched))) = ran {
@@ -1511,7 +1511,7 @@ fn stages(
                             .zip(unit_command.as_deref());
                         if let Some((words, unit)) = again {
                             if left().is_zero() {
-                                return cut("the reach map", advanced);
+                                return cut("the reach map of the switched copy", advanced);
                             }
                             layout.set_unit(&token)?;
                             layout.set_active(RECORD)?;
@@ -1593,7 +1593,7 @@ fn stages(
                 && !record["commands"][command]["reach"]["rest"].is_object()
             {
                 if left().is_zero() {
-                    return cut("the reach map", advanced);
+                    return cut("the reach map of the switched copy", advanced);
                 }
                 let began = Instant::now();
                 let _ = fs::remove_file(layout.reach("0"));
@@ -1602,7 +1602,7 @@ fn stages(
                 let ran = run(rest, "switched-reach", left(), Some("0"), collect());
                 layout.set_active(OFF)?;
                 if matches!(&ran, Ok((ran, _)) if ran.exit == Exit::TimedOut) && left().is_zero() {
-                    return cut("the reach map", advanced);
+                    return cut("the reach map of the switched copy", advanced);
                 }
                 let names = match ran {
                     Ok((ran, watched)) => passed_names(form, &ran, watched),
@@ -1646,7 +1646,7 @@ fn stages(
                 whole = true;
             } else {
                 if left().is_zero() {
-                    return cut("the baseline", advanced);
+                    return cut("the baseline test run on the switched copy", advanced);
                 }
                 let _ = fs::remove_file(layout.reach("0"));
                 layout.set_unit("")?;
@@ -1670,7 +1670,7 @@ fn stages(
                             );
                             return Ok(Stages::Done);
                         }
-                        return cut("the baseline", advanced);
+                        return cut("the baseline test run on the switched copy", advanced);
                     }
                     Ok((ran, watched)) => {
                         passed = passed_names(form, &ran, watched).unwrap_or_default();

@@ -498,6 +498,39 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/handover-text.jsonl",
+        id_prefix: "handover-text.",
+        fields: &[
+            // The open step.
+            req("step", Ty::NonEmptyStr),
+            // The refusal's trace cause, or `null` for a refusal with no known cause.
+            req("cause", Ty::NonEmptyStrOrNull),
+            // The refusal's message.
+            req("message", Ty::NonEmptyStr),
+            // The saved facts of the refusal, as in `state.json`.
+            req("facts", Ty::Obj),
+            // The time of the handover and its checkout, for a handover after spent reminders.
+            opt("now", Ty::Count),
+            opt("current", Ty::NonEmptyStr),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            check_fields(
+                &v["expect"],
+                &[
+                    // Whether the refusal opens the handover at once, with no try.
+                    req("immediate", Ty::Bool),
+                    opt("startsWith", Ty::NonEmptyStr),
+                    opt("includes", Ty::StrList),
+                    opt("excludes", Ty::StrList),
+                    // The most lines of a text block in the question.
+                    opt("maxBlockLines", Ty::Count),
+                ],
+                "expect",
+            )
+        },
+    },
+    Spec {
         file: "run-state/spend-line.jsonl",
         id_prefix: "spend-line.",
         fields: &[

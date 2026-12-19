@@ -401,6 +401,11 @@ fn run_ab(
             }
             return Err(error);
         }
+        // Only the `base-proof` step names the failed base tests: the exported base check
+        // at `test-first` keeps its own refusal (contract §6, "`base-proof`: outcomes").
+        if step == "base-proof" {
+            return Err(base_red(ctx, step, &a_id, commands, decision));
+        }
         decision.accepted()?;
     }
     tree.verify_tree(tests, false)?;
@@ -410,6 +415,58 @@ fn run_ab(
     tree.verify_tree(tests, true)?;
     let kind = decide(true, tests.len(), a, b).accepted()?;
     Ok((a, b, kind))
+}
+
+/// The refusal when Run A failed with a reported test failure. It names the failed tests of
+/// the base run and its full log, and saves them as the failed tests of `step` (contract §6,
+/// "`base-proof`: outcomes").
+fn base_red(ctx: &Ctx, step: &str, a_id: &str, commands: &[&str], decision: Decision) -> PackError {
+    let mut error = match decision.accepted() {
+        Err(error) => error,
+        Ok(_) => return error("The base run failed, but the core read it as proof."),
+    };
+    let path = ctx
+        .run_dir
+        .join("output")
+        .join(step)
+        .join(format!("{a_id}.log"));
+    let command = commands
+        .iter()
+        .enumerate()
+        .find(|(index, _)| steps::command_id("run-a", *index) == a_id)
+        .map_or("the test command", |(_, command)| command);
+    let output = command::read_regular(&path)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let failed = crate::failed_tests::Failed::of(command, "a failure on the base", &output);
+    if !failed.tests.is_empty() {
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .ok()
+            .map(|subject| subject.git_tree);
+        crate::failed_tests::save(
+            ctx.run_dir,
+            step,
+            tree.as_deref(),
+            std::slice::from_ref(&failed),
+        );
+        error.message.push_str(&format!(
+            " Failed tests on the base: {}.",
+            failed
+                .tests
+                .iter()
+                .map(|name| format!("`{name}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if path.is_file() {
+        let shown = path.strip_prefix(ctx.top).unwrap_or(&path);
+        error.message.push_str(&format!(
+            " Full output: `{}`.",
+            shown.display().to_string().replace('\\', "/")
+        ));
+    }
+    error
 }
 
 /// The original unchecked commits must not acquire new non-metadata work after its head.

@@ -38,7 +38,22 @@ pub struct Trace {
     pub commands: Vec<Value>,
     pub commands_dropped: u64,
     pub causes: Vec<&'static str>,
+    /// The test commands of this request that did not pass. Only the owner's handover text
+    /// reads them; the run log never records command text.
+    pub failed: Vec<FailedRun>,
 }
+
+/// A test command of this request that did not pass: its text, its log and how long it ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedRun {
+    pub command: String,
+    pub log: Option<std::path::PathBuf>,
+    pub took: Duration,
+    pub timed_out: bool,
+}
+
+/// The most failed runs that one request keeps.
+const FAILED_LIMIT: usize = 16;
 
 thread_local! {
     static ACTIVE: RefCell<Option<Trace>> = const { RefCell::new(None) };
@@ -115,6 +130,36 @@ pub fn noted(cause: &str) -> bool {
             .as_ref()
             .is_some_and(|trace| trace.causes.contains(&cause))
     })
+}
+
+/// The test commands of this request that did not pass, in run order.
+pub fn failed_runs() -> Vec<FailedRun> {
+    ACTIVE.with(|active| {
+        active
+            .borrow()
+            .as_ref()
+            .map(|trace| trace.failed.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// Notes a test or baseline command of this request that did not pass.
+pub(crate) fn failed_run(command: &str, limits: &Limits, took: Duration, exit: Exit) {
+    if exit == Exit::Code(0) || !matches!(limits.kind, Kind::Test | Kind::Baseline) {
+        return;
+    }
+    ACTIVE.with(|active| {
+        if let Some(trace) = active.borrow_mut().as_mut()
+            && trace.failed.len() < FAILED_LIMIT
+        {
+            trace.failed.push(FailedRun {
+                command: command.to_owned(),
+                log: limits.log.clone(),
+                took,
+                timed_out: exit == Exit::TimedOut,
+            });
+        }
+    });
 }
 
 pub(crate) fn command(limits: &Limits, took: Duration, exit: Option<Exit>) {

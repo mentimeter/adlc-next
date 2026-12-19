@@ -2739,6 +2739,7 @@ fn approval_refresh_keeps_the_handover_until_the_owner_answers() {
         message: "The plan cannot be read.".into(),
         next: "Restore the plan.".into(),
         fingerprint,
+        facts: None,
     });
     adlc_core::state::save_atomic(&dir, &state).unwrap();
     let answered = ask(

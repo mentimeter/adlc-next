@@ -60,6 +60,24 @@ fn proved_review(steps: &[String], open: usize) -> Option<&'static str> {
 
 /// Revert the review fix that the refusal at `step` belongs to, when this refusal is its last
 /// try. `None` leaves the refusal to the usual count and handover.
+/// Whether a refused `done` at `step` checks a review fix, so its last try reverts that fix
+/// instead of handing over (contract §6, "Review: a fix that fails its checks").
+pub(crate) fn checks_a_review_fix(
+    repo: &Repo,
+    st: &RunState,
+    table: &StepTable,
+    step: &str,
+) -> bool {
+    if crate::second_opinion_step::review_like(step) {
+        return true;
+    }
+    let dir = state::run_dir(&repo.common_dir, &st.run);
+    crate::signals::ids(&dir, table).is_ok_and(|steps| {
+        steps.get(st.open).map(String::as_str) == Some(step)
+            && proved_review(&steps, st.open).is_some()
+    })
+}
+
 pub(crate) fn on_last_try(
     repo: &Repo,
     st: &RunState,

@@ -164,8 +164,9 @@ fn planning_dirty_repeats_handover_and_retry() {
                 question["text"].as_str().unwrap().contains(message),
                 "{question}"
             );
+            // The agent's next action stays out of the owner's question.
             assert!(
-                question["text"].as_str().unwrap().contains(next),
+                !question["text"].as_str().unwrap().contains(next),
                 "{question}"
             );
         }

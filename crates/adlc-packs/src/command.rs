@@ -736,6 +736,7 @@ fn execute(
     #[cfg(windows)]
     let job = job::Job::hold(&child).ok();
     struct Record<'a> {
+        command: &'a str,
         limits: &'a Limits,
         started: Instant,
         exit: Exit,
@@ -747,14 +748,13 @@ fn execute(
             if let Some(running) = self.running.take() {
                 running.end(self.exit, self.took);
             }
-            crate::trace::command(
-                self.limits,
-                self.took.unwrap_or_else(|| self.started.elapsed()),
-                Some(self.exit),
-            );
+            let took = self.took.unwrap_or_else(|| self.started.elapsed());
+            crate::trace::command(self.limits, took, Some(self.exit));
+            crate::trace::failed_run(self.command, self.limits, took, self.exit);
         }
     }
     let mut record = Record {
+        command,
         limits,
         started,
         exit: Exit::Signal,

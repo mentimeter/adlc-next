@@ -1,9 +1,338 @@
 //! The text of a handover question (contract 7.2) and the problem fingerprints
 //! that decide whether a plan refusal adds a try.
 
+use crate::state::RefusalFacts;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::Path;
+
+/// The refusal causes that the handover text names, most specific first, each with the
+/// clause that says what went wrong. A request can note several causes: the first one in
+/// this list wins.
+const CAUSES: [(&str, &str); 18] = [
+    (
+        adlc_packs::steps::TIMED_OUT_CAUSE,
+        "the core stopped the test command at its time limit before any test failed",
+    ),
+    (
+        adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+        "the only failed tests also failed before the change",
+    ),
+    (
+        adlc_packs::steps::STATIC_BASE_CAUSE,
+        "the only failed static checks also fail on the run base",
+    ),
+    (
+        "base-proof-base-red",
+        "the tests of the base commit fail without the change",
+    ),
+    (
+        "test-timed-out",
+        "tests of this run waited for their own time limit",
+    ),
+    (
+        "environment-timed-out",
+        "tests outside this run waited for their own time limit",
+    ),
+    (
+        "test-failed-outside-run",
+        "only tests outside this run failed",
+    ),
+    ("test-failed", "the test command failed"),
+    ("static-check-failed", "a static check failed"),
+    ("check-failed", "a done-when check failed"),
+    ("lint-failed", "the lint failed"),
+    ("baseline-failed", "the test command fails without mutants"),
+    (
+        "mutants-pending",
+        "mutants were still pending when the step time limit ran out",
+    ),
+    (
+        "budget-exhausted",
+        "the step time limit ran out before the checks finished",
+    ),
+    ("tests-changed", "the tests changed while the checks ran"),
+    (
+        "code-changed",
+        "the change touched files that this step may not change",
+    ),
+    ("plan-rules", "the plan files break the plan rules"),
+    // The code of a refusal from the run's evidence, such as a failed push of its refs.
+    (
+        "evidence",
+        "the core could not publish the run's evidence to origin",
+    ),
+];
+
+/// The causes whose refusal holds the output of a failed command. Their handover shows the
+/// failed tests, a short excerpt and the log, not every line of the message.
+const OUTPUT_CAUSES: [&str; 12] = [
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    adlc_packs::steps::BEFORE_CHANGE_CAUSE,
+    adlc_packs::steps::STATIC_BASE_CAUSE,
+    "base-proof-base-red",
+    "test-timed-out",
+    "environment-timed-out",
+    "test-failed-outside-run",
+    "test-failed",
+    "static-check-failed",
+    "check-failed",
+    "lint-failed",
+    "baseline-failed",
+];
+
+/// The causes whose result depends only on the checkout. A repeat on the same checkout
+/// gives the same result, so the core does not run it again (contract §7.2, "Rules for
+/// `done`: an unchanged repeat").
+pub(crate) const REPEAT_CAUSES: [&str; 4] = [
+    adlc_packs::steps::TIMED_OUT_CAUSE,
+    "budget-exhausted",
+    "test-failed",
+    "check-failed",
+];
+
+/// The most failed tests that a handover names.
+const TESTS_SHOWN: usize = 10;
+/// The most output lines that a handover shows.
+const EXCERPT_LINES: usize = 20;
+
+/// The cause of a refusal with `code` at `step`. A request notes the causes of every check
+/// that it ran, so only a `not-ready` refusal of the step's own checks takes a noted one,
+/// and the plan rules count only at a plan step. An `evidence` refusal, such as a failed
+/// push, has its own cause. Any other refusal has no known cause.
+pub(crate) fn refusal_cause(step: &str, code: &str) -> Option<&'static str> {
+    if code == "evidence" {
+        return Some("evidence");
+    }
+    if code != "not-ready" {
+        return None;
+    }
+    let plan_step = matches!(step, "plan" | "questions" | "plan-approval");
+    CAUSES
+        .iter()
+        .map(|(cause, _)| *cause)
+        .filter(|cause| *cause != "evidence" && (plan_step || *cause != "plan-rules"))
+        .find(|cause| adlc_packs::trace::noted(cause))
+}
+
+/// What went wrong, as a clause for the owner, for a cause of [`CAUSES`].
+pub(crate) fn cause_clause(cause: Option<&str>) -> Option<&'static str> {
+    let cause = cause?;
+    CAUSES
+        .iter()
+        .find(|(known, _)| *known == cause)
+        .map(|(_, clause)| *clause)
+}
+
+/// The first sentence of a handover after the step's last try: the step and why it stopped.
+pub(crate) fn tries_sentence(step: &str, cause: Option<&str>, tries: u32) -> String {
+    match cause_clause(cause) {
+        Some(clause) => {
+            format!("The agent could not finish step `{step}` after {tries} tries: {clause}.")
+        }
+        None => format!("The agent could not finish step `{step}` after {tries} tries."),
+    }
+}
+
+/// The facts of the refusal of the current request at `step`, for the owner's handover.
+/// `owner_fix` is what only the owner can do about it.
+pub(crate) fn facts_now(
+    top: &Path,
+    run_dir: &Path,
+    step: &str,
+    code: &str,
+    owner_fix: Option<String>,
+    now: u64,
+) -> RefusalFacts {
+    let cause = refusal_cause(step, code);
+    let runs = adlc_packs::trace::failed_runs();
+    let mut logs: Vec<String> = Vec::new();
+    for run in &runs {
+        let Some(log) = run.log.as_deref().filter(|log| log.is_file()) else {
+            continue;
+        };
+        let shown = log
+            .strip_prefix(top)
+            .unwrap_or(log)
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        if !logs.contains(&shown) {
+            logs.push(shown);
+        }
+    }
+    let longest = runs
+        .iter()
+        .filter(|run| plain(&run.command))
+        .max_by_key(|run| run.took);
+    let tests = if cause.is_some_and(|cause| OUTPUT_CAUSES.contains(&cause)) {
+        failed_tests_on_head(top, run_dir, step)
+    } else {
+        Vec::new()
+    };
+    RefusalFacts {
+        cause: cause.map(str::to_owned),
+        at: now,
+        tree: adlc_packs::changes::checkout_fingerprint_in(top, Some(run_dir)),
+        owner_fix,
+        tests,
+        logs,
+        command: longest.map(|run| run.command.clone()),
+        command_ms: longest.map(|run| u64::try_from(run.took.as_millis()).unwrap_or(u64::MAX)),
+    }
+}
+
+/// The failed tests that the run folder's record names for `step` on the current HEAD.
+fn failed_tests_on_head(top: &Path, run_dir: &Path, step: &str) -> Vec<String> {
+    let Some(record) = adlc_packs::failed_tests::last(run_dir) else {
+        return Vec::new();
+    };
+    let head = adlc_evidence::subject(top, "HEAD", None)
+        .ok()
+        .map(|subject| subject.git_tree);
+    if record["step"] != step || head.is_none() || record["tree"].as_str() != head.as_deref() {
+        return Vec::new();
+    }
+    let mut tests: Vec<String> = Vec::new();
+    for name in record["commands"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|command| command["tests"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+    {
+        if !tests.iter().any(|known| known == name) {
+            tests.push(name.to_owned());
+        }
+    }
+    tests
+}
+
+/// A command or name that fits in backticks on one line.
+fn plain(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 300
+        && !text.contains('`')
+        && !text.chars().any(char::is_control)
+}
+
+/// A duration for the owner: seconds under a minute, else whole minutes.
+fn took_text(ms: u64) -> String {
+    let secs = ms / 1000;
+    if secs < 60 {
+        format!("{secs} s")
+    } else {
+        format!("{} min", (secs + 30) / 60)
+    }
+}
+
+/// How long ago `at` was, for the owner.
+pub(crate) fn ago_text(at: u64, now: u64) -> String {
+    let secs = now.saturating_sub(at) / 1000;
+    if secs < 60 {
+        "less than a minute ago".into()
+    } else {
+        format!("{} min ago", secs / 60)
+    }
+}
+
+/// The owner's handover question for a refusal with `message` and `facts`. `intro` is the
+/// cause sentence. `retry` says what the `retry` reply does; the text adds the command that
+/// it runs again and how long that took last time. The agent's next action is never part
+/// of it: only the owner's fix is.
+pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: &str) -> String {
+    let retry = match (&facts.command, facts.command_ms) {
+        (Some(command), Some(ms)) if plain(command) => format!(
+            "{retry} Retry runs `{command}` again. It took {} last time.",
+            took_text(ms)
+        ),
+        _ => retry.to_owned(),
+    };
+    let output = facts
+        .cause
+        .as_deref()
+        .is_some_and(|cause| OUTPUT_CAUSES.contains(&cause));
+    let fix = facts.owner_fix.as_deref().unwrap_or_default();
+    if !output {
+        return owner_text(intro, message, fix, &retry);
+    }
+    let mut text = format!("{intro}\n");
+    let names: Vec<&String> = facts.tests.iter().filter(|name| plain(name)).collect();
+    if !names.is_empty() {
+        let shown: Vec<String> = names
+            .iter()
+            .take(TESTS_SHOWN)
+            .map(|name| format!("`{name}`"))
+            .collect();
+        let more = names.len().saturating_sub(TESTS_SHOWN);
+        let more = if more > 0 {
+            format!(", and {more} more")
+        } else {
+            String::new()
+        };
+        text.push_str(&format!("\nFailed tests: {}{more}.\n", shown.join(", ")));
+    }
+    let (lines, left_out) = excerpt(message);
+    if !lines.is_empty() {
+        let heading = if left_out > 0 {
+            format!("Output, the last {} lines:", lines.len())
+        } else {
+            "Output:".to_owned()
+        };
+        text.push_str(&format!(
+            "\n{heading}\n\n{}\n",
+            text_block(&lines.join("\n"))
+        ));
+    }
+    for log in facts.logs.iter().filter(|log| plain(log)) {
+        text.push_str(&format!("\nFull log: `{log}`.\n"));
+    }
+    if !fix.is_empty() {
+        text.push_str(&format!("\nFix: {fix}\n"));
+    }
+    text.push_str(&format!(
+        "\nReply with one choice:\n\n- `retry`: {retry}\n- `stop`: end the run."
+    ));
+    text
+}
+
+/// The last [`EXCERPT_LINES`] lines of a refusal message that say something about the
+/// failure, and how many such lines are left out. Passing tests, slow-test notes, signing
+/// notes and the lines that only list failed tests or point to their record are left out.
+pub(crate) fn excerpt(message: &str) -> (Vec<&str>, usize) {
+    let kept: Vec<&str> = message
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| {
+            let trimmed = line.trim();
+            let passed = trimmed.starts_with("test ") && trimmed.ends_with(" ... ok");
+            let noise = trimmed.contains("has been running for over 60 seconds")
+                || [
+                    "Signing file ",
+                    "[Left out ",
+                    "Failed tests of `",
+                    "The core saved the failed tests",
+                ]
+                .iter()
+                .any(|start| trimmed.starts_with(start));
+            !trimmed.is_empty() && !passed && !noise
+        })
+        .collect();
+    let left_out = kept.len().saturating_sub(EXCERPT_LINES);
+    (kept[left_out..].to_vec(), left_out)
+}
+
+/// The sentence that dates a quoted refusal and says whether the checkout changed since.
+pub(crate) fn since_text(facts: &RefusalFacts, current: Option<&str>, now: u64) -> String {
+    let when = format!("The core refused it {}.", ago_text(facts.at, now));
+    match (facts.tree.as_deref(), current) {
+        (Some(then), Some(now)) if then == now => {
+            format!("{when} HEAD and the working tree did not change since then.")
+        }
+        (Some(_), Some(_)) => format!("{when} HEAD or the working tree changed since then."),
+        _ => when,
+    }
+}
 
 /// The owner's text for a handover question.
 ///
@@ -37,6 +366,14 @@ pub(crate) fn owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) 
             problems.trim_matches('\n'),
             fixes[0]
         ));
+    } else if fixes.is_empty() {
+        // Only the owner's fix is shown. Without one, the problems stand alone.
+        if !lines_of_problems.is_empty() {
+            text.push('\n');
+            for problem in &lines_of_problems {
+                text.push_str(&format!("- {problem}\n"));
+            }
+        }
     } else {
         if !lines_of_problems.is_empty() {
             text.push_str("\nProblems:\n\n");
@@ -64,7 +401,7 @@ pub(crate) fn owner_text(intro: &str, problems: &str, fixes: &str, retry: &str) 
 /// stops at the first accepted reply that names another step and at the owner's last answer to
 /// this step's handover, so only a refusal since then counts. An
 /// unreadable log reads as no refusal.
-pub(crate) fn latest_done_refusal(dir: &Path, step: &str) -> Option<(String, String)> {
+pub(crate) fn latest_done_refusal(dir: &Path, step: &str) -> Option<(String, String, u64)> {
     let log = crate::state::read_log_tail(dir).ok()?;
     for line in log.lines().rev() {
         let Ok(line) = serde_json::from_str::<Value>(line) else {
@@ -89,7 +426,11 @@ pub(crate) fn latest_done_refusal(dir: &Path, step: &str) -> Option<(String, Str
         let refusal = &reply["refusal"];
         if let (Some(message), Some(next)) = (refusal["message"].as_str(), refusal["next"].as_str())
         {
-            return Some((message.to_owned(), next.to_owned()));
+            return Some((
+                message.to_owned(),
+                next.to_owned(),
+                line["ts"].as_u64().unwrap_or_default(),
+            ));
         }
         // An accepted `done` at this step: any earlier refusal is settled.
         return None;
