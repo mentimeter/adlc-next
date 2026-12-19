@@ -12,7 +12,7 @@ use std::path::Path;
 pub const FILE: &str = "failed-tests.json";
 const SCHEMA: &str = "adlc.failed-tests/1";
 /// The most names that one command keeps.
-const NAMES_LIMIT: usize = 200;
+pub(crate) const NAMES_LIMIT: usize = 200;
 /// The most lines and bytes of the end of the output that one command keeps.
 const TAIL_LINES: usize = 40;
 const TAIL_BYTES: usize = 4096;

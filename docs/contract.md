@@ -2636,7 +2636,9 @@ proof. Other intent sources never use Run C.
 | Passes | Fails with a reported test failure | Proof, `test-report` |
 | Passes | Fails without a reported test failure, including a load or build failure | Proof that the tests need the change, `no-test-report`; not proof of an assertion failure |
 | Passes | Passes | Refused: "The tests pass on the base, so they prove nothing." Add or strengthen a failing test |
-| Fails with a reported test failure | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name the failed tests of Run A and its log |
+| Fails with a reported test failure, and its whole log names no failed test | Not run | Refused `base-proof-base-red`. The run opens `handover-base-proof` at once, with no try. The refusal and the question name the failed tests of Run A and its log |
+| Fails with a reported test failure, and its whole log names the failed tests | Fails each failed test of Run A and one more named test | Proof, `new-failure-on-red-base`; see [a red base](#base-proof-a-red-base) |
+| Fails with a reported test failure, and its whole log names the failed tests | Any other result | Refused `base-proof-base-red`, as above. The refusal says that Run B proves nothing |
 | Fails, and its output shows no sign that a test ran | Not run | Refused `base-proof-no-test-ran`: fix the test command or what it needs in the export; no conclusion that the base is red |
 | Fails without a reported test failure, and its output shows a sign of a test run | Not run | Refused: check the command and its environment; no conclusion that the base is red |
 | Times out or receives a signal | Not run | Refused; no proof |
@@ -2664,6 +2666,35 @@ logs stay under `<run dir>/output/base-proof/`. §9.2 describes the structured e
 
 [Base-proof vectors](../conformance/vectors/retroactive/base-proof.jsonl) and
 [pack scenarios](../crates/adlc-packs/tests/it/base_proof.rs) pin the outcomes and boundaries.
+
+#### `base-proof`: a red base
+
+A red base is a Run A that fails with a reported test failure. The core can still prove the change on a red base when
+the failed tests of Run A are known. These tests are the **base failures**.
+
+The base failures are known when all of these hold:
+
+- The step is `base-proof`. The exported base check at `test-first` never runs Run B on a red base.
+- The whole Run A log is there. A log cut at its size limit gives no base failures.
+- The log names at least one failed test, and fewer than 200. A name comes from a failed-test line of a built-in pack
+  (`mutation.stopAt`), as in [the failed tests of a step](#the-failed-tests-of-a-step).
+
+Then Run B runs. It proves the change, with kind `new-failure-on-red-base`, when all of these hold:
+
+- Run B fails at the same command as Run A, when the step selects several commands.
+- Its whole log names each base failure as failed.
+- Its log names one more failed test that is not a base failure.
+
+A test runner can stop at its first failed unit. When Run B fails each base failure, it ran no further than Run A. So
+the other failed test also ran on the base, and passed there, or the branch added it. The core compares names only.
+
+Any other Run B result refuses `base-proof-base-red`, and the run opens `handover-base-proof` at once. The refusal
+names the base failures and says that Run B proves nothing. Next: "Commit a test that fails without the change and is
+not one of these, then call done. Or rebase onto a green base and start a new run, or ask the owner to stop this run
+with the `confirm` action, kind `stop`." A Run B timeout or signal refuses as in the table above.
+
+The evidence records the base failures under `baseFailures` (§9.2). Run C, when it applies, decides as it does after a
+green base. Mutation counts this kind as a failing-test proof.
 
 #### `base-proof`: no recognized test run
 
@@ -20569,7 +20600,8 @@ A `base-proof` statement has `base-proof` evidence (`adlc.base-proof/1`) with th
 | `testPathCount` | The number of test paths |
 | `runA`, `runB` | Command exit codes, or null when not run |
 | `runC` | Optional. `{"base":<C1 exit>,"withTests":<C2 exit>}`, or null when not run |
-| `kind` | `test-report`, `no-test-report`, `no-tests-required` or `config-only-no-test` |
+| `kind` | `test-report`, `no-test-report`, `new-failure-on-red-base`, `no-tests-required` or `config-only-no-test` |
+| `baseFailures` | Only with kind `new-failure-on-red-base`. The failed tests of Run A, scrubbed ([a red base](#base-proof-a-red-base)) |
 
 - Raw command output is not in this JSON.
 - The statement records a selected `test-scope` entry and notice by the same rule as `test-first`, except for

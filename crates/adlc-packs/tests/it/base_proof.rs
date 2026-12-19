@@ -467,6 +467,10 @@ fn base_proof_vectors_run_in_process() {
             reported_test_failure: v["reportedTestFailure"] == true,
             no_test_ran: v["noTestRan"] == true,
         };
+        let failed = |v: &Value| -> Option<Vec<String>> {
+            serde_json::from_value(v.get("failedTests")?.clone()).ok()
+        };
+        let (failed_a, failed_b) = (failed(&v["runA"]), failed(&v["runB"]));
         assert_eq!(
             base_proof::decide_with_head(
                 v["testsRequired"].as_bool().unwrap(),
@@ -474,7 +478,11 @@ fn base_proof_vectors_run_in_process() {
                 run(&v["runA"]),
                 run(&v["runB"]),
                 v.get("runC")
-                    .map(|c| (run(&c["base"]), run(&c["withTests"])))
+                    .map(|c| (run(&c["base"]), run(&c["withTests"]))),
+                base_proof::Named {
+                    run_a: failed_a.as_deref(),
+                    run_b: failed_b.as_deref(),
+                }
             )
             .to_json(),
             v["expect"],
@@ -777,6 +785,56 @@ fn base_command_failure_without_test_report_quotes_first_stderr_line() {
         assert!(!error.next.contains("ebase"), "{name}: {error}");
         assert!(!s.state.join("output/base-proof/run-b.log").exists());
     }
+}
+
+/// On a red base whose failed tests the log names, Run B runs. It proves the change only when
+/// it fails each failed test of the base and one more named test.
+#[cfg(unix)]
+#[test]
+fn red_base_proves_a_new_failure_against_the_base_failures() {
+    let fail = |names: &str| {
+        format!(
+            "for name in {names}; do printf 'test %s ... FAILED\\n' \"$name\"; done\nprintf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101"
+        )
+    };
+    for (name, with_tests, proved) in [
+        ("a new failure", fail("old added"), true),
+        ("the same failures", fail("old"), false),
+        ("a base failure passes", fail("added"), false),
+        ("passes", "exit 0".to_owned(), false),
+    ] {
+        let s = scripted(&format!(
+            "if test -f tests/new.rs; then\n{with_tests}\nfi\n{}",
+            fail("old")
+        ));
+        s.change();
+        let result = base_proof::check(&s.ctx(), &s.base);
+        assert!(
+            s.state.join("output/base-proof/run-b.log").exists(),
+            "{name}"
+        );
+        if proved {
+            let evidence = result.unwrap().evidence();
+            assert_eq!(evidence["kind"], "new-failure-on-red-base", "{name}");
+            assert_eq!(evidence["baseFailures"], json!(["old"]), "{name}");
+            assert_eq!(evidence["runA"], 101, "{name}");
+            assert_eq!(evidence["runB"], 101, "{name}");
+        } else {
+            let error = result.unwrap_err();
+            assert_eq!(error.cause, Some("base-proof-base-red"), "{name}: {error}");
+            assert!(error.message.contains("`old`"), "{name}: {error}");
+            assert!(
+                error.next.contains("is not one of these"),
+                "{name}: {error}"
+            );
+        }
+    }
+    // A base log that names no failed test gives no proof, and Run B does not run.
+    let s = scripted("printf 'test result: FAILED. 0 passed; 1 failed\\n'\nexit 101");
+    s.change();
+    let error = base_proof::check(&s.ctx(), &s.base).unwrap_err();
+    assert_eq!(error.cause, Some("base-proof-base-red"), "{error}");
+    assert!(!s.state.join("output/base-proof/run-b.log").exists());
 }
 
 /// A jest failure of a test is a red base; a suite that fails to load is a failed command.

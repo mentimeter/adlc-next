@@ -1212,8 +1212,8 @@ impl Engine {
             )),
             "base-proof" if noted("base-proof-base-red") => Some(immediate(
                 "At step `base-proof`, the tests of the base commit fail without the change. Thus the core cannot find which failures the change causes. The agent cannot fix the base.",
-                "- If this branch fixes these tests, no green base exists. Reply `stop`, then check the branch without a retroactive run.\n- If not:\n  1. Fix the tests on the base branch.\n  2. Rebase this branch onto it.\n  3. Start a new run.",
-                "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine.",
+                "- If this branch fixes these tests, no green base exists. Then the core accepts a branch test that fails on the base and is not one of them. Reply `retry` so the agent commits one, or reply `stop`, then check the branch without a retroactive run.\n- If not:\n  1. Fix the tests on the base branch.\n  2. Rebase this branch onto it.\n  3. Start a new run.",
+                "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine or a new failing test.",
             )),
             "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(immediate(
                 "Mutation paused so you can decide whether the time that it still needs is acceptable. The run is saved, and no mutated file is left in the tree.",
