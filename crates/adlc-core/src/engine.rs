@@ -35,7 +35,8 @@ use start::lock_start;
 pub const FLAIL_LIMIT: u32 = 3;
 
 /// A refusal that goes to the owner at once, with no try: its cause sentence, what only the
-/// owner can do about it, and what `retry` does.
+/// owner can do about it, and what `retry` does. A fix of several steps or choices is a
+/// Markdown list: `-` items for choices, numbered items for steps in order.
 struct Immediate {
     cause: &'static str,
     owner_fix: &'static str,
@@ -1192,27 +1193,27 @@ impl Engine {
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The core stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
-                "Make the load on the machine lower. Or make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
+                "- Make the load on the machine lower.\n- Or make the test command run fewer tests. Set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the test command again.",
             )),
             "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
-                "Make the load on the machine lower. Or make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
+                "- Make the load on the machine lower.\n- Or make the test command run fewer tests. Set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the build checks again.",
             )),
             "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
                 "The test command of step `build` failed only in tests that already failed at test-first, before the change. The agent did not write or change them, so it has nothing to fix.",
-                "Fix the tests on the base branch in a separate pull request. If this machine or its setup is the cause, fix it.",
+                "- Fix the tests on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.",
                 "the agent calls done again, and the core runs the build checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "static-checks" if noted(adlc_packs::steps::STATIC_BASE_CAUSE) => Some(immediate(
                 "Step `static-checks` failed only in static checks that already fail the same way on the run base, before the change. The change did not cause them, so the agent has nothing to fix.",
-                "Fix the static checks on the base branch in a separate pull request. If this machine or its setup is the cause, fix it.",
+                "- Fix the static checks on the base branch in a separate pull request.\n- If this machine or its setup is the cause, fix it.",
                 "the agent calls done again, and the core runs the static checks again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "base-proof" if noted("base-proof-base-red") => Some(immediate(
                 "At step `base-proof`, the tests of the base commit fail without the change. Thus the core cannot find which failures the change causes. The agent cannot fix the base.",
-                "If this branch fixes these tests, no green base exists. Then reply `stop`, and check the branch without a retroactive run. If not, fix the tests on the base branch. Then rebase this branch onto it and start a new run.",
+                "- If this branch fixes these tests, no green base exists. Reply `stop`, then check the branch without a retroactive run.\n- If not:\n  1. Fix the tests on the base branch.\n  2. Rebase this branch onto it.\n  3. Start a new run.",
                 "the agent calls done again, and the core runs the base tests again. Choose it only when a fix reaches this run, such as a fixed machine.",
             )),
             "mutation" if noted(adlc_packs::mutation::RUNAWAY_CAUSE) => Some(immediate(

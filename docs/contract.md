@@ -14506,6 +14506,9 @@ internal names of the code, such as an enum name:
 4. The owner's fix, if the refusal has one. Only a refusal whose cause the agent cannot fix has an owner's fix. These
    are `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence push (code
    `evidence`) and changes outside the commit scope. The text never shows the agent's next action.
+   - A fix of one action stays on the `Fix:` line.
+   - A fix of several choices is a list below `Fix:`, one `-` item for each choice.
+   - Steps that the owner does in order are numbered items.
 5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
    how long it ran: "Retry runs `<command>` again. It took 23 min last time."
 
@@ -14524,14 +14527,15 @@ A review fix that fails its checks at its last try does not hand over. The core 
 tries reset (§6, "Review: a fix that fails its checks"). Only a revert that cannot happen hands over, with the exact
 restore action.
 
-A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
-"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries. A `test-first`
-refusal with the same cause opens `handover-test-first` in the same way (§6, "`test-first`: what passes through and
-what refuses"). A `base-proof` refusal with the cause `base-proof-base-red` opens `handover-base-proof` in the same
-way (§6, "`base-proof`: outcomes"). The cause
-`test-failed-before-change` does the same (§6, "Tests that failed before the change"). A `static-checks` refusal with
-the cause `static-check-failed-on-base` opens `handover-static-checks` in the same way (§6, "Static checks that failed
-on the base").
+Some refusals add no try and open `handover-<step>` at once. `retry` gives the agent the usual 3 tries.
+
+| Step | Cause | Rule in §6 |
+| --- | --- | --- |
+| `build` | `test-command-timed-out` | "`build`: a test command stopped at its time limit" |
+| `test-first` | `test-command-timed-out` | "`test-first`: what passes through and what refuses" |
+| `base-proof` | `base-proof-base-red` | "`base-proof`: outcomes" |
+| `build` | `test-failed-before-change` | "Tests that failed before the change" |
+| `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
 
 #### Rules for `done`: an unchanged repeat
 
@@ -14604,12 +14608,13 @@ The question text says what happened:
   The text says that the core refused it and that the agent then ended its turn three times without another try. It
   says how long ago the core refused it, and whether HEAD or the working tree changed since then. It shows that
   refusal as "the handover text" above says.
-- Otherwise, when the run log holds a refused `done` at the step, the agent did call `done`, but the core refused it
-  before it counted a try, such as for `uncommitted-changes`. Such a refusal saves no state, so the core reads it from
-  `log.jsonl`. The text says that the core refused `done` before it counted a try, and how long ago. It lists the
-  problems of the message of the latest such refusal. The read looks back from the end of the log. It stops at an
-  accepted reply that names another step, at an accepted `done`, and at the owner's last answer to `handover-<step>`
-  ([`latest_done_refusal`](../crates/adlc-core/src/engine/handover.rs)).
+- Otherwise, when the run log holds a refused `done` at the step, the agent did call `done`. But the core refused it
+  before it counted a try, such as for `uncommitted-changes`. The text says that the core refused `done` before it
+  counted a try, and how long ago. It lists the problems of the message of the latest such refusal.
+  - Such a refusal saves no state. Thus the core reads it from `log.jsonl`
+    ([`latest_done_refusal`](../crates/adlc-core/src/engine/handover.rs)).
+  - The read looks back from the end of the log. It stops at an accepted reply that names another step, at an
+    accepted `done`, and at the owner's last answer to `handover-<step>`.
 - Otherwise, the text says that the agent ended its turn three times without calling `done`.
 
 This happens only when all of these hold:
