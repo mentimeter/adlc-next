@@ -1040,11 +1040,14 @@ impl Engine {
                 // A passing check's time is the reference for the estimate in `status`.
                 if matches!(outcome, Outcome::Pass | Outcome::MutationPassed { .. }) {
                     let ms = checked_at.elapsed().as_millis();
-                    crate::check_times::record(
+                    crate::check_times::record_time(
                         &dir,
                         open.id,
-                        u64::try_from(ms).unwrap_or(u64::MAX),
-                        crate::host_load::busy_before_check(),
+                        &crate::check_times::Time {
+                            ms: u64::try_from(ms).unwrap_or(u64::MAX),
+                            busy: crate::host_load::busy_before_check(),
+                            commands: adlc_packs::trace::command_keys(),
+                        },
                     );
                 }
                 outcome

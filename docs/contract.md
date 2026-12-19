@@ -11041,9 +11041,9 @@ adapter"). Otherwise it reports an operation busy with an uncertain check state.
 | `since` | When the `done` call took the lock. |
 | `elapsedMs` | The time from `since` to this `status`. |
 | `command` | The command that the check runs now, or null between commands. |
-| `finished` | `{id, kind, ms, exit}` for each command that the check finished, at most 50, oldest first. |
+| `finished` | `{id, kind, ms, exit, key}` for each command that the check finished, at most 50, oldest first. `key` is the command's key (§13, "Timing in the log"). |
 | `mutants` | `{completed, total}` while the `mutation` check runs mutants: how many mutants have an outcome, of how many. It adds `leftMs`, the time that the pending mutants have left at the pace of this check, when the pace is known. Absent otherwise. |
-| `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time. Absent otherwise. |
+| `estimate` | `{ms, leftMs, samples}` when earlier passing checks of the same step in this repository have a recorded time, with `sameCommands` when the chosen times share commands with this check. Absent otherwise. |
 
 `command` holds these fields:
 
@@ -11060,21 +11060,28 @@ How the core keeps the record:
 - Each command that a check starts writes `check-command.json` in the run folder, and clears its entry when it ends.
   The file goes when the check ends. See [running.rs](../crates/adlc-packs/src/command/running.rs).
 - `check-command-times.json` keeps the time of the last run of each command text, at most 100 texts.
-- `adlc-next/check-times.json` in the shared git folder keeps the check time of the last 5 passing `done` calls of each
+- `adlc-next/check-times.json` in the shared git folder keeps the check time of the last 15 passing `done` calls of each
   step, at most 50 steps. Every run of the repository adds to it. The time runs from the start of the check to its
   result, as `elapsedMs` does. A check that does not pass adds nothing. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
 - A time of a check that started on a busy machine is marked `busy`: the sample before the check (§7.2, "Run
-  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository. A
-  busy time is `{"ms": <ms>, "busy": true}`; any other time is a number.
-- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run
-  logs: an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the
-  line. A line without that phase adds nothing. `status` never writes the file. See
+  conditions") shows a load of 1.0 or more for each CPU, or another live check of the repository.
+- A time keeps the keys of the commands that its check ran, at most 12, oldest first (§13, "Timing in the log").
+- A time is a number, or `{"ms": <ms>, "busy": true, "commands": [<key>, …]}` with `busy` and `commands` each present
+  only when they apply.
+- A new file starts with the check times of earlier runs. They are the passing `done` lines of the newest 20 run logs:
+  an accepted `done` whose reply opens another step or finishes the run. The time is the `check` phase of the line, and
+  the keys are those of its `commands`. A line without that phase adds nothing. `status` never writes the file. See
   [check_times.rs](../crates/adlc-core/src/check_times.rs).
-- `estimate.ms` is the median of the kept times of the running step. The busy times count only when the step has no
-  other kept time. With an even count, it is the mean of the two middle times, rounded down. `leftMs` is `ms` minus
-  `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that count. A missing,
-  unreadable or larger-than-64-KiB file gives no estimate. The core never guesses a time without a recorded one.
+- `estimate` chooses from the kept times of the running step. The keys of the running check are those of its finished
+  commands and of its running command.
+  - The chosen times share the most keys with the running check. A key counts once.
+  - Without a shared key, all kept times count. `sameCommands` gives the count of shared keys when it is above zero.
+  - Of the chosen times, the busy times count only when no other time is left.
+- `estimate.ms` is the median of the chosen times. With an even count, it is the mean of the two middle times, rounded
+  down. `leftMs` is `ms` minus `elapsedMs`, and 0 when the check runs longer. `samples` is the count of the times that
+  count. A missing, unreadable or larger-than-256-KiB file gives no estimate. The core never guesses a time without a
+  recorded one.
 - Two runs that record at the same time can lose one of the two times. The file is a measurement, never evidence.
 - `mutants.leftMs` starts from the first mutant that the check decides. The record `check-command.json` keeps it as
   `paceFrom: {at, completed}`: the time and the count of decided mutants then. `leftMs` is
@@ -27131,6 +27138,8 @@ A `done` line has these fields:
   - Only older cores wrote `machine-wait`: their wait before a heavy step (§13). The current core writes no such
     phase. In those logs, no other phase counts that wait.
 - `commands`: one `{step, id, kind, ms, exit}` for each command that its check started or refused.
+  - A command that ran also has `key`: the first 12 hex digits of the 64-bit FNV-1a hash of its text after the secret
+    scrub. [`key`](../crates/adlc-packs/src/command/running.rs) computes it. It tells texts apart and holds no text.
   - `commands` holds at most 1000 entries. Above that, the line has `commandsDropped`.
   - `kind` is `test`, `check`, `static`, `format`, `baseline`, `mutant`, `syntax` or `other`.
   - `exit` is a code, `"signal"`, `"timeout"` or `"not-run"`.

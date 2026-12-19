@@ -37,7 +37,13 @@ fn recording_lists_each_command_with_kind_id_ms_and_exit() {
         assert_eq!(record["kind"], kind);
         assert_eq!(record["exit"], exit);
         assert!(record["ms"].as_u64().unwrap() >= 100);
-        assert_eq!(record.as_object().unwrap().len(), 4);
+        // The key stands for the text, which the trace never holds.
+        assert_eq!(
+            record["key"],
+            adlc_packs::command::running::key(&format!("./check {exit}"))
+        );
+        assert_eq!(record.as_object().unwrap().len(), 5);
+        assert!(!record.to_string().contains("./check"));
     }
     assert_eq!(trace.commands_dropped, 0);
 }
