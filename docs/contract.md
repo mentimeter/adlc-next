@@ -9709,7 +9709,7 @@ does not guess a link from the branch name. JSON does not carry the page.
 - The widest selected cell sets the column width. In the live view, this includes rows selected before screen clipping.
   The header takes at least seven cells.
 - Finished rows use their finish time, or `--` without one.
-- Open-run time turns yellow at 20 minutes and red at 60 minutes, inclusive.
+- Open-run time turns yellow at 45 minutes and red at 75 minutes, inclusive.
 - When `session.gone` is true, the cell shows `session gone` instead. It is red only for an open run.
 - Done rows never use the urgent yellow or red.
 

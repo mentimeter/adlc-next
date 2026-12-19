@@ -568,7 +568,7 @@ fn colour_only_on_terminal_and_no_color() {
     // not just a header, with and without NO_COLOR in the subprocess environment.
     std::fs::write(
         dir.join("log.jsonl"),
-        format!("{}\n", serde_json::json!({"ts":now - 65 * 60_000,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}})),
+        format!("{}\n", serde_json::json!({"ts":now - 80 * 60_000,"request":{"op":"start"},"reply":{"ok":true,"step":"build"}})),
     ).unwrap();
     for no_color in [false, true] {
         let mut cmd = support::command();
@@ -591,7 +591,7 @@ fn colour_only_on_terminal_and_no_color() {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(text.contains("Phase") && text.contains("Started at"));
         assert!(text.contains("P4 (Build)"));
-        assert!(text.contains("1h 5m"));
+        assert!(text.contains("1h 20m"));
         assert!(text.lines().all(|line| width::display_width(line) <= 60));
     }
     #[cfg(unix)]
@@ -701,10 +701,10 @@ fn colour_only_ignores_the_session_variables_of_the_test_process() {
 fn time_in_step_yellow_then_red() {
     let mut view = snapshot();
     for (age, code) in [
-        (20 * 60_000 - 1, None),
-        (20 * 60_000, Some("33")),
-        (60 * 60_000 - 1, Some("33")),
-        (60 * 60_000, Some("31")),
+        (45 * 60_000 - 1, None),
+        (45 * 60_000, Some("33")),
+        (75 * 60_000 - 1, Some("33")),
+        (75 * 60_000, Some("31")),
     ] {
         for row in &mut view.runs {
             row.times.step_since = NOW - age;
