@@ -723,7 +723,7 @@ fn listener_vectors_name_only_processes_in_the_worktree() {
                 cwd: l["cwd"].as_str().unwrap().into(),
             })
             .collect();
-        let caller = case.get("caller").as_u64().unwrap() as u32;
+        let caller = u32::try_from(case.get("caller").as_u64().unwrap()).unwrap();
         let ports: Vec<u64> = inside(Path::new(case.str("root")), caller, listeners)
             .iter()
             .map(|l| u64::from(l.port))
@@ -739,18 +739,28 @@ fn listener_vectors_name_only_processes_in_the_worktree() {
     }
     // The machine reader finds a child's listener by its working directory, and only there. This
     // test process holds the same listener, and the reader never names it.
-    if cfg!(any(target_os = "linux", target_os = "macos")) {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        /// Stops the child even when the check panics.
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
         let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = socket.local_addr().unwrap().port();
         let cwd = std::env::current_dir().unwrap();
         let shared = std::os::fd::OwnedFd::from(socket.try_clone().unwrap());
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .current_dir(&cwd)
-            .stdin(shared)
-            .spawn()
-            .unwrap();
-        let child_pid = child.id();
+        let child = Child(
+            std::process::Command::new("sleep")
+                .arg("30")
+                .current_dir(&cwd)
+                .stdin(shared)
+                .spawn()
+                .unwrap(),
+        );
         let listeners = |root: &Path| {
             let mut pids: Vec<u32> = adlc_core::listeners::in_worktree(root)
                 .iter()
@@ -760,13 +770,13 @@ fn listener_vectors_name_only_processes_in_the_worktree() {
             pids.sort_unstable();
             pids
         };
-        let inside = listeners(&cwd);
         let outside = Repo::new();
-        let elsewhere = listeners(&outside.0);
-        child.kill().unwrap();
-        child.wait().unwrap();
-        drop(socket);
-        assert_eq!(inside, vec![child_pid], "port {port} in {}", cwd.display());
-        assert!(elsewhere.is_empty(), "port {port} outside: {elsewhere:?}");
+        assert_eq!(
+            listeners(&cwd),
+            vec![child.0.id()],
+            "port {port} in {}",
+            cwd.display()
+        );
+        assert!(listeners(&outside.0).is_empty(), "port {port} outside");
     }
 }

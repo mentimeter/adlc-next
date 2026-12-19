@@ -6,3 +6,4 @@
 {"id":"listeners.same-process-twice","section":"6","issue":1991,"root":"/w/rows","caller":1,"listeners":[{"port":3000,"pid":9,"command":"node","cwd":"/w/rows"},{"port":3000,"pid":9,"command":"node","cwd":"/w/rows"}],"expect":[3000]}
 {"id":"listeners.caller-alone","section":"6","issue":2099,"root":"/w/rows","caller":42,"listeners":[{"port":62651,"pid":42,"command":"adlc-next","cwd":"/w/rows"}],"expect":[]}
 {"id":"listeners.caller-beside-a-server","section":"6","issue":2099,"root":"/w/rows","caller":42,"listeners":[{"port":62651,"pid":42,"command":"adlc-next","cwd":"/w/rows"},{"port":3000,"pid":43,"command":"node","cwd":"/w/rows/web"}],"expect":[3000]}
+{"id":"listeners.caller-shares-a-port","section":"6","issue":2099,"root":"/w/rows","caller":42,"listeners":[{"port":62651,"pid":42,"command":"adlc-next","cwd":"/w/rows"},{"port":62651,"pid":43,"command":"node","cwd":"/w/rows"}],"expect":[62651]}
