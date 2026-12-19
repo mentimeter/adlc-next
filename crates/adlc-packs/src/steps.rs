@@ -4052,6 +4052,22 @@ fn related_tests_needed() -> PackError {
     error
 }
 
+/// The one command that the pack makes from the configured command `base` for exactly the
+/// test files `covered`, or `None` (contract §11.1, "Supported narrowing"). A Cargo command
+/// also keeps only the packages that own the files, so it builds only their targets.
+pub(crate) fn narrowed_for(top: &Path, base: &str, covered: &[String]) -> Option<String> {
+    let paths: Vec<&str> = covered.iter().map(String::as_str).collect();
+    crate::test_targets::cargo_test_targets(top, base, &paths)
+        .or_else(|| crate::test_targets::js_test_targets(top, base, &paths))
+        .or_else(|| crate::related_runners::with_test_files_in(top, base, covered))
+        .or_else(|| {
+            crate::related_cargo::nextest_targets(top, base, covered)
+                .or_else(|| crate::related_runners::with_minitest_files(base, covered))
+                .filter(|commands| commands.len() == 1)
+                .and_then(|commands| commands.into_iter().next())
+        })
+}
+
 /// Select only changed test files when every configured scope can be narrowed safely.
 fn deterministic_related_plan(
     ctx: &Ctx,
@@ -4094,18 +4110,7 @@ fn deterministic_related_plan(
         if covered.is_empty() {
             return Err(related_tests_needed());
         }
-        let paths: Vec<&str> = covered.iter().map(String::as_str).collect();
-        let direct = crate::test_targets::cargo_test_targets(ctx.top, base, &paths)
-            .or_else(|| crate::test_targets::js_test_targets(ctx.top, base, &paths))
-            .or_else(|| crate::related_runners::with_test_files_in(ctx.top, base, &covered));
-        let narrowed = direct
-            .or_else(|| {
-                crate::related_cargo::nextest_targets(ctx.top, base, &covered)
-                    .or_else(|| crate::related_runners::with_minitest_files(base, &covered))
-                    .filter(|commands| commands.len() == 1)
-                    .and_then(|commands| commands.into_iter().next())
-            })
-            .ok_or_else(related_tests_needed)?;
+        let narrowed = narrowed_for(ctx.top, base, &covered).ok_or_else(related_tests_needed)?;
         commands.push(crate::related_plan::PlannedCommand {
             command: narrowed,
             reason: "changed tests only".into(),
