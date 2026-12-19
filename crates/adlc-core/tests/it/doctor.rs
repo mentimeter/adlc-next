@@ -2483,6 +2483,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
             && gates.contains("unknown key humanGates.futureKey")
             && gates.contains("Fix: Do not remove the key. Update the core.")
             && gates.contains("Run adlc-next update in the shell")
+            && gates.contains("--yes")
             && !gates.contains("Remove it"),
         "{gates}"
     );
@@ -2491,6 +2492,7 @@ fn doctor_says_the_core_is_older_than_the_repository_for_a_newer_key() {
         .find(|line| line.starts_with("core: older than the repository: adlc-next "))
         .unwrap_or_else(|| panic!("{text}"));
     assert!(core.contains("Fix: Update the core."), "{core}");
+    assert!(core.contains("--yes"), "{core}");
     assert!(
         text.find("\ncore: older").unwrap() < text.find("\nsigning: note:").unwrap(),
         "{text}"

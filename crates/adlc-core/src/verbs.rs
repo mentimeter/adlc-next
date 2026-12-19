@@ -725,5 +725,9 @@ mod tests {
             }
         }
         assert!(!help().contains(COMPLETE_VERB));
+        let update = find("update").unwrap();
+        let yes = update.flag("--yes").expect("update has a --yes flag");
+        assert!(!yes.owner && yes.value.is_none());
+        assert!(update.help.contains("--yes"), "{}", update.help);
     }
 }
