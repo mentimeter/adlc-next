@@ -1558,6 +1558,11 @@ esac
             vec!["update", ""],
             vec!["--session", "s", "update"],
             vec!["--run", "T", "update", "main"],
+            vec!["update", "--yes", "--yes"],
+            vec!["update", "main", "--yes", "--yes"],
+            vec!["update", "--yes", "a", "b"],
+            vec!["update", "a", "--yes", "b"],
+            vec!["update", "--yes", ""],
         ] {
             assert_eq!(bed.run(&args).status.code(), Some(2), "{args:?}");
         }
@@ -1566,6 +1571,102 @@ esac
         assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: adlc-next"));
         assert!(bed.log().is_empty());
         assert!(bed.unchanged());
+    }
+
+    #[test]
+    fn on_a_terminal_yes_installs_without_a_question() {
+        for (name, args) in [
+            ("yes-newest", vec!["update", "--yes"]),
+            ("yes-named", vec!["update", "v9.9.9", "--yes"]),
+            ("yes-branch", vec!["update", "--yes", "main"]),
+        ] {
+            let bed = Bed::new(name);
+            let assets = bed.archive_release(NEW_VERSION);
+            bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &[])]);
+            let Some(output) = bed.run_on_terminal(&args, "") else {
+                return;
+            };
+            let text = shown(&output);
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
+            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(!text.contains("Nothing changed"), "{args:?}: {text}");
+            assert!(bed.replaced(), "{args:?}: {text}");
+            let log = bed.log();
+            assert!(log.contains("new doctor ran"), "{args:?}: {log}");
+            assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
+        }
+    }
+
+    #[test]
+    fn yes_installs_an_older_main_build() {
+        for (name, args, on_terminal) in [
+            ("older-main-a", vec!["update", "main", "--yes"], true),
+            ("older-main-b", vec!["update", "--yes", "main"], true),
+            ("older-main-c", vec!["update", "main", "--yes"], false),
+            ("older-main-d", vec!["update", "--yes", "main"], false),
+        ] {
+            let bed = Bed::new(name);
+            write_executable(
+                &bed.fixtures.join("new-adlc-next"),
+                &NEW_BINARY.replace(NEW_VERSION, "0.0.1"),
+                0o755,
+            );
+            let output = if on_terminal {
+                let Some(output) = bed.run_on_terminal(&args, "") else {
+                    return;
+                };
+                output
+            } else {
+                bed.run(&args)
+            };
+            let text = shown(&output);
+            assert_eq!(output.status.code(), Some(0), "{args:?}: {text}");
+            assert!(!text.contains("update-older"), "{args:?}: {text}");
+            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(bed.replaced(), "{args:?}: {text}");
+            let log = bed.log();
+            assert!(log.contains(&format!("--rev {COMMIT}")), "{args:?}: {log}");
+            assert!(log.contains("new doctor ran"), "{args:?}: {log}");
+        }
+    }
+
+    #[test]
+    fn on_a_terminal_yes_refuses_an_older_release_or_branch() {
+        for (name, args, logged) in [
+            (
+                "yes-older-release",
+                vec!["update", "v0.0.1", "--yes"],
+                "releases/tags/v0.0.1",
+            ),
+            (
+                "yes-older-branch",
+                vec!["update", "--yes", "some-branch"],
+                "--rev",
+            ),
+        ] {
+            let bed = Bed::new(name);
+            let assets = bed.archive_release(NEW_VERSION);
+            let older = bed.archive_release("0.0.1");
+            bed.releases(&[(NEW_VERSION, &assets), ("0.0.1", &older)]);
+            write_executable(
+                &bed.fixtures.join("new-adlc-next"),
+                &NEW_BINARY.replace(NEW_VERSION, "0.0.1"),
+                0o755,
+            );
+            let Some(output) = bed.run_on_terminal(&args, "") else {
+                return;
+            };
+            let text = shown(&output);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {text}");
+            assert!(text.contains("update-older"), "{args:?}: {text}");
+            assert!(!text.contains("[y/N]"), "{args:?}: {text}");
+            assert!(bed.unchanged(), "{args:?}: {text}");
+            let log = bed.log();
+            assert!(log.contains(logged), "{args:?}: {log}");
+            assert!(!log.contains("release download"), "{args:?}: {log}");
+            assert!(!log.contains("doctor ran"), "{args:?}: {log}");
+            assert!(bed.temp_left().is_empty(), "{:?}", bed.temp_left());
+        }
     }
 
     #[test]

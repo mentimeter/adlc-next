@@ -423,14 +423,18 @@ mod tests {
             )),
             "{behind}"
         );
-        // The notice names the supported way to a core built for the base.
-        assert!(behind.contains(
-            "For a core built from the run's base, update the core from main just before start, which bases the run on the newest main."
-        ));
+        // The notice ends with one sentence that names the supported way to a core built for the base.
         assert!(
-            behind.contains("Run adlc-next update in the shell"),
+            behind.ends_with(
+                "To match the base, run adlc-next update main --yes in the shell just before the next start."
+            ),
             "{behind}"
         );
+        assert!(
+            !behind.contains("Run adlc-next update in the shell"),
+            "{behind}"
+        );
+        assert!(!behind.contains("release tag"), "{behind}");
 
         let ahead = build_base_notice_with(dir, Some(&second), &first, true).unwrap();
         assert!(ahead.contains(&format!(
