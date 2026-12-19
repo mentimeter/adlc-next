@@ -1683,6 +1683,9 @@ impl Engine {
         if crate::links::hosts::is_question(&question.id) {
             return crate::links::hosts::resolve(question, text);
         }
+        if crate::run_models::is_question(&question.id) {
+            return crate::run_models::resolve(question, text);
+        }
         if crate::links::is_mcp_question(&question.id) {
             crate::links::validate_mcp_answer(text)?;
             return Ok(crate::answer_choice::Chosen {
@@ -1801,12 +1804,18 @@ impl Engine {
             let dir = state::run_dir(&repo.common_dir, &st.run);
             Self::save_links(st, repo, &dir)?;
         }
+        if crate::run_models::is_question(id) && choice != "stop" {
+            let step = state::step_id(&state::run_dir(&repo.common_dir, &st.run), st.open)
+                .unwrap_or_else(|| "start".into());
+            crate::run_models::apply(&mut st.overrides, crate::run_models::answered(text, &step));
+        }
         if (id.starts_with("not-run-")
             || id.starts_with(crate::advisory_step::QUESTION_PREFIX)
             || id == "pull-request-merged"
             || id == crate::named_issue::QUESTION
             || crate::links::is_mcp_question(id)
-            || crate::links::hosts::is_question(id))
+            || crate::links::hosts::is_question(id)
+            || crate::run_models::is_question(id))
             && choice == "stop"
         {
             st.status = RunStatus::Stopped;

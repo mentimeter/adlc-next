@@ -651,6 +651,42 @@ pub struct RunState {
         skip_serializing_if = "Option::is_none"
     )]
     pub plan_diagram: Option<String>,
+    /// The settings that the owner set for this run only (contract §7.2, "Models for one
+    /// run"). They win over the repository and personal values. Only `models.<role>` keys of
+    /// work roles exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overrides: Vec<RunOverride>,
+}
+
+/// One setting that the owner set for this run only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunOverride {
+    /// The setting, such as `models.builder`.
+    pub key: String,
+    /// The value for this run, such as a model id.
+    pub value: String,
+    /// `start` when `start` set it, `answer` when the owner's answer to a core question set it.
+    pub source: String,
+    /// The owner's words that named the value, when an agent passed them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    /// The step that was open when the value was set.
+    pub step: String,
+}
+
+impl RunState {
+    /// The model of each work role that the owner set for this run, by role name.
+    pub(crate) fn run_models(&self) -> std::collections::BTreeMap<String, String> {
+        self.overrides
+            .iter()
+            .filter_map(|o| {
+                o.key
+                    .strip_prefix("models.")
+                    .map(|role| (role.to_string(), o.value.clone()))
+            })
+            .collect()
+    }
 }
 
 fn is_adlc_namespace(namespace: &adlc_evidence::Namespace) -> bool {
@@ -1972,6 +2008,7 @@ pub(crate) mod tests {
             review_autofix: None,
             pull_request_artifacts: None,
             plan_diagram: None,
+            overrides: vec![],
         }
     }
 

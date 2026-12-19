@@ -10665,6 +10665,7 @@ it also says that `confirm` is a tool action, not a CLI verb. Extra arguments do
 | `start <request>` | Begin a run. See the retroactive rules below for how the core picks the kind of run. |
 | `start --grant <id> <request>` | Begin a run that holds the person's terminal grant `<id>` (§12, "Run grants"). Over the adapter, the `grant` field names it. |
 | `start --artifacts <level> <request>` | Begin a run with its own pull request artifacts level: `off`, `complex`, `most` or `every` (§6, "`pull-request`: artifacts"). Over the adapter, the `artifacts` field names it. |
+| `start --model [<role>=]<model> <request>` | Begin a run in which a work role uses the model that the owner named. The flag can repeat. `--set models.<role>=<model>` is the same. Over the adapter, the `models` field names them (see "Models for one run"). |
 | `start --context-file <path> <request>` | Begin a run with the agent's context of the chat, read from the file at `<path>` (see "The start context"). Over the adapter, the `context` field holds the text. |
 | `start` with no request | Begin a run for existing committed work. The reply holds `plan` and says to call `done`. On the command line, `adlc-next start` with no request text, or with only `--grant <id>`, sends it. |
 | `next` | Return the open step again. Safe to call at any time. |
@@ -13161,6 +13162,59 @@ holds the chat that agreed the plan, so the core never asks the owner what to bu
   request acts as a start with no request (§7.2, "Retroactive mode: selecting it").
 
 The vectors are in [`start-context.jsonl`](../conformance/vectors/planning/start-context.jsonl).
+
+#### Models for one run
+
+The owner can name the model of a **work role** for one run: `planner`, `builder` or `fixer`. The run base's models
+config (§12) still chooses every other role, such as reviewers, the verifier, `second-opinion`, the approver and the
+judge.
+
+- Over the adapter, the `models` field of `start` holds the owner's words for each model. Its keys are work roles,
+  or `*` when the owner named no role. Each value is one line of at most 200 characters. The adapter tells the agent to
+  pass the owner's words and not to pick a model id.
+- On the command line, `start --model <role>=<model>` names one role, and `start --model <model>` names no role.
+  `start --set models.<role>=<model>` is the same as `--model <role>=<model>`. Each flag can repeat, once for each
+  role.
+- Any other key refuses `bad-request`, and no run starts.
+- A harness without `modelPerDispatch` (§8) chooses its own models, so `models` refuses `bad-request` there. The next
+  action tells the agent to start again without `models` and to tell the owner why.
+- Eval runs ignore `models` and keep the models config.
+
+The core matches the owner's words with the model ids of the `harness` report (§8, "The `harness` report"):
+
+1. An id that equals the words, without case, is the only match.
+2. Otherwise the core splits the words at each character that is not an ASCII letter or digit. An id matches when
+   each part, in lower case, is part of the id's lower-case letters and digits. So `Big 2` matches `globex/big-2`.
+3. Without a reported list, only words that are a `family/name` id match, as written.
+
+A role with exactly one match takes that model for the run. Every other name waits for one owner question before the
+planner starts:
+
+| Field | Value |
+|---|---|
+| `id` | `model-`, then 8 hex characters from the names that wait |
+| `text` | Lists each name with its role and why it waits: no match, several matches, or no role |
+| `options` | `<role> <model id>` for each role and each match, at most 5 matches for each name; `default models`; `stop`. A name without a role offers each work role. |
+| `multiple` | `true` when more than one `<role> <model id>` option exists |
+
+- The owner picks options as for a `multiple` planner question. `stop` and `default models` stand alone. A role takes
+  at most one model. Any other reply refuses `not-an-answer`, and the question stays open.
+- `default models` keeps the models config for every waiting name. `stop` ends the run.
+- The question has no recommendation, so away answers (§12, "`owner.away`") never answer it.
+- While it is open, no planner starts. The packet instruction tells the agent only to relay the question.
+
+Run state keeps each model in `overrides`, as `{key, value, source, quote, step}`:
+
+- `key` is `models.<role>`, and `value` is the model id.
+- `source` is `start` for a match at `start`, or `answer` for the owner's pick.
+- `quote` holds the owner's words for a match at `start`.
+- `step` is the step that was open.
+
+A later value of a key replaces the earlier one. Each dispatch of a work role, at every step, names the run's model,
+without an effort and without fallback. A reviewer compares its family with the run's builder, and the approver with
+the run's planner (§7.4). The closing statement records them (§9.2, "Close evidence").
+
+The vectors are the `dispatch.run-model-` lines of [`dispatch.jsonl`](../conformance/vectors/adapter/dispatch.jsonl).
 
 #### A long chat at `start`
 
@@ -15910,6 +15964,9 @@ capabilities.
 - `defaultAgent` is optional text or null. A reported default must appear in `agents`.
 - `sessionModel` is optional text or null. It is the model that the harness session runs on. An adapter without
   `modelPerDispatch` reports it, so the run records the model that the harness used.
+- `models` is an optional list of the model ids that the harness can run, as `family/name` gateway ids, at most
+  2000. The core matches the models that the owner names for a run with it (§7.2, "Models for one run"). It does not
+  store the list. The OpenCode shim reports the keys of its provider's models that are `family/name` ids.
 
 - Names must be non-empty and contain no whitespace.
 - An effort value must be a single word without whitespace, `#` or `/`.
@@ -16854,7 +16911,8 @@ The Claude Code capabilities are `toolHook`, `subagents`, `turnEnded` and `nativ
 `adlc_next` MCP tool also reports `judgeDispatch`. A shell `start` does not, because a shell command has no field for
 the judge's replies. All others are `false`:
 
-- `modelPerDispatch`: Claude Code picks a model family per subagent, not an exact gateway model.
+- `modelPerDispatch`: Claude Code picks a model family per subagent, not an exact gateway model. So the `adlc_next` tool has no
+  `models` field, and its description tells the agent to tell the owner that a run cannot set a model.
 - `approvalPrompt`, `approvalPage`, `confirmPrompt`: a hook cannot replace a tool result, and a hook cannot keep a
   secret that the agent cannot read. The owner approves in a terminal or from another machine (§7.1).
 - `questions`: this names the OpenCode `question` form, whose answers the agent submits. Claude Code reports
@@ -20343,6 +20401,10 @@ A run that holds a grant (§12, "Run grants") also gets one `run-grant` evidence
 JSON is `{schema: "adlc.run-grant/1", id, grant, signature, commit}`: the grant's id, the grant file, the SSH signature
 of a launch grant, and the raw commit of a terminal grant, as text. A terminal grant has an empty `signature`. A launch
 grant has no `commit`.
+
+A run that holds `overrides` (§7.2, "Models for one run") also gets one `run-overrides` evidence entry on its closing
+statement. Its JSON is `{schema: "adlc.run-overrides/1", overrides}`, with the run state's entries in order. A run
+without overrides has no entry.
 
 A run without the section and without a policy decision has no `gate-record`, so its statements keep their bytes.
 A record without a grant decision keeps the bytes that it had before grants existed.

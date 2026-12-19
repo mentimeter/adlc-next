@@ -130,13 +130,19 @@ pub const VERBS: &[Verb] = &[
             valued("--grant", Values::Free),
             valued("--artifacts", Values::Fixed(&["off", "complex", "most", "every"])),
             valued("--diagram", Values::Fixed(&["off", "complex", "most", "every"])),
+            valued("--model", Values::Free),
+            valued("--set", Values::Free),
             valued("--context-file", Values::Free),
         ],
         args: &[Values::Free],
-        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--context-file PATH] [<request…>]
+        help: "  start [--grant ID] [--artifacts LEVEL] [--diagram LEVEL] [--model [ROLE=]MODEL]… [--set models.ROLE=MODEL]… [--context-file PATH] [<request…>]
                           begin a run, with an optional grant; --artifacts sets
                           the pull request artifacts level and --diagram the
-                          plan diagram level for this run only; --context-file
+                          plan diagram level for this run only; --model sets
+                          the model of planner, builder or fixer for this run
+                          only, and asks the owner when the role or the model
+                          is unclear; --set models.ROLE=MODEL is the same;
+                          --context-file
                           names a file with the agent's context of the chat:
                           the agreed plan, decisions with the owner's answers,
                           constraints, links and open questions;

@@ -1549,8 +1549,29 @@ fn dispatch_vectors_pass() {
         if let Some(harness) = v.get("harness") {
             request["harness"] = harness.clone();
         }
+        for (field, value) in v["start"].as_object().into_iter().flatten() {
+            request[field] = value.clone();
+        }
         let reply = ask(&e, "s-1", "start", request);
+        if let Some(code) = v.get("refusal") {
+            assert_eq!(reply["refusal"]["code"], *code, "{v}: {reply}");
+            continue;
+        }
         assert_eq!(reply["ok"], true, "{v}: {reply}");
+        let reply = match v.get("question") {
+            None => reply,
+            Some(asked) => {
+                let id = reply["questions"][0]["id"].clone();
+                let answered = ask(
+                    &e,
+                    "s-1",
+                    "answer",
+                    json!({"question":id,"text":asked["answer"]}),
+                );
+                assert_eq!(answered["ok"], true, "{v}: {answered}");
+                ask(&e, "s-1", "next", json!({}))
+            }
+        };
         let dispatch = &reply["dispatch"];
         let expected = &v["expect"];
         for field in ["gatewayModel", "role", "model", "agent", "effort", "title"] {

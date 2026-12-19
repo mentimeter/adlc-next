@@ -1131,6 +1131,34 @@ fn run(args: Vec<String>) -> Result<i32, Usage> {
                             "start --diagram needs a level: off, complex, most or every.",
                         ));
                     }
+                    // The model of a work role for this run (contract §7.2, "Models for one
+                    // run"). `--model WORDS` names no role. `--set models.ROLE=ID` is the same.
+                    [flag, value, more @ ..] if flag == "--model" || flag == "--set" => {
+                        let (role, words) = if flag == "--set" {
+                            value
+                                .strip_prefix("models.")
+                                .and_then(|rest| rest.split_once('='))
+                                .ok_or_else(|| {
+                                    usage("start --set takes models.<role>=<model>. Only models.<role> is a run setting.")
+                                })?
+                        } else {
+                            value
+                                .split_once('=')
+                                .unwrap_or((crate::run_models::ANY_ROLE, value.as_str()))
+                        };
+                        if request[crate::run_models::FIELD].get(role).is_some() {
+                            return Err(usage(&format!(
+                                "start names a model for {role} twice. Name one model for each role."
+                            )));
+                        }
+                        request[crate::run_models::FIELD][role] = json!(words);
+                        more
+                    }
+                    [flag] if flag == "--model" || flag == "--set" => {
+                        return Err(usage(&format!(
+                            "start {flag} needs a value, such as builder=acme/large."
+                        )));
+                    }
                     // The agent's context of the chat, from a file (contract §7.2, "The start
                     // context").
                     [flag, path, more @ ..]

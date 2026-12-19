@@ -35,7 +35,8 @@ pub use judge_endpoint::JudgeProvider;
 pub use key::ApiKey;
 pub use provider::{ModelReply, ModelRequest, Provider, ProviderError, ScriptedProvider, Usage};
 pub use resolve::{
-    Resolution, resolve, resolve_approver, resolve_reviewer, resolve_second_opinion,
+    Resolution, WORK_ROLES, resolve, resolve_approver, resolve_for_run, resolve_reviewer,
+    resolve_second_opinion,
 };
 pub use role::{ModelId, Role, Strength};
 pub use route::{Dispatch, Route, route};

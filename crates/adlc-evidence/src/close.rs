@@ -19,6 +19,7 @@ const NORMAL_RUN_EVIDENCE: &[&str] = &[
     "gate-record",
     FINDINGS,
     "run-grant",
+    "run-overrides",
     crate::SIGNER_DELEGATIONS_EVIDENCE,
 ];
 
@@ -336,6 +337,7 @@ mod tests {
             "gate-record",
             FINDINGS,
             "run-grant",
+            "run-overrides",
             crate::SIGNER_DELEGATIONS_EVIDENCE,
             "retroactive-proof",
             "synthetic-unknown",
@@ -386,6 +388,7 @@ mod tests {
                 "gate-record",
                 FINDINGS,
                 "run-grant",
+                "run-overrides",
                 crate::SIGNER_DELEGATIONS_EVIDENCE
             ]
         );
