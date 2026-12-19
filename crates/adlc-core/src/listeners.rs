@@ -1,6 +1,7 @@
 //! TCP listeners that a run may leave behind (contract §6, "The run end: local servers").
 //! The core reports a listener whose process works inside the run's worktree, such as a dev
-//! server that the agent started. It never stops one.
+//! server that the agent started. It never names the calling adlc-next process, which can hold
+//! a TCP listener of its own. It never stops one.
 use std::path::{Path, PathBuf};
 
 /// The most listeners that the run end names.
@@ -18,22 +19,22 @@ pub struct Listener {
 }
 
 /// The listeners whose working directory is `root` or a folder below it, once per process and
-/// port, in port order.
-pub fn inside(root: &Path, listeners: Vec<Listener>) -> Vec<Listener> {
+/// port, in port order. It leaves out the process `caller`, which is the core itself.
+pub fn inside(root: &Path, caller: u32, listeners: Vec<Listener>) -> Vec<Listener> {
     let mut found: Vec<Listener> = listeners
         .into_iter()
-        .filter(|listener| listener.cwd.starts_with(root))
+        .filter(|listener| listener.pid != caller && listener.cwd.starts_with(root))
         .collect();
     found.sort_by_key(|listener| (listener.port, listener.pid));
     found.dedup_by_key(|listener| (listener.port, listener.pid));
     found
 }
 
-/// The listeners that work inside the worktree at `top`. Empty on a system that the core
-/// cannot read, or outside Linux and macOS.
+/// The listeners that work inside the worktree at `top`, other than this process. Empty on a
+/// system that the core cannot read, or outside Linux and macOS.
 pub fn in_worktree(top: &Path) -> Vec<Listener> {
     let root = std::fs::canonicalize(top).unwrap_or_else(|_| top.to_path_buf());
-    inside(&root, all())
+    inside(&root, std::process::id(), all())
 }
 
 /// The run-end sentence that names the listeners in the worktree, or `None`.
