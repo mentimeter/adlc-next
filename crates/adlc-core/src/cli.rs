@@ -2223,6 +2223,12 @@ fn mcp_at_start(folder: Option<&std::path::Path>) -> crate::claude_code::McpAtSt
 #[cfg(unix)]
 fn stop_with_parent() {
     let parent = std::os::unix::process::parent_id();
+    // The hook's parent is `hook.mjs`, never the reaper. A parent that is already the reaper died before
+    // this core read its own parent id, so there is no change left to wait for.
+    if parent == 1 {
+        eprintln!("adlc-next: the hook process ended. Stopping.");
+        std::process::exit(1);
+    }
     std::thread::spawn(move || {
         while std::os::unix::process::parent_id() == parent {
             std::thread::sleep(std::time::Duration::from_millis(100));
