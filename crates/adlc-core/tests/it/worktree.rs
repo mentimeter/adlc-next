@@ -1608,7 +1608,7 @@ fn pr_link_routing_cases() {
     use std::os::unix::fs::PermissionsExt;
 
     const LINK: &str = "https://github.com/example/project/pull/7";
-    for (name, op, state, fork, stale, move_failed, request) in [
+    let rows = [
         ("open command", "command", "open", false, false, false, LINK),
         ("open start", "start", "open", false, false, false, LINK),
         (
@@ -1790,7 +1790,17 @@ fn pr_link_routing_cases() {
             false,
             "Review https://github.com/example/project/pull/7",
         ),
-    ] {
+    ];
+    // Each row has its own fixture, so the rows run on a few threads at once.
+    let row = |(name, op, state, fork, stale, move_failed, request): (
+        &str,
+        &str,
+        &str,
+        bool,
+        bool,
+        bool,
+        &str,
+    )| {
         let f = Fixture::new("worktree-pr-link");
         let home = f.main.parent().unwrap();
         let settings = home.join("settings.json");
@@ -2009,7 +2019,7 @@ fn pr_link_routing_cases() {
                     .unwrap();
             assert_eq!(state["retroactive"]["base"], base, "{state}");
             assert_eq!(state["retroactive"]["head"], head, "{state}");
-            continue;
+            return;
         }
         let no_run = !runs.exists() || std::fs::read_dir(&runs).unwrap().next().is_none();
         assert!(no_run && reply["run"].is_null(), "{name}: {reply}");
@@ -2486,5 +2496,17 @@ fn pr_link_routing_cases() {
                 );
             }
         }
-    }
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(&case) =
+                    rows.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    row(case);
+                }
+            });
+        }
+    });
 }
