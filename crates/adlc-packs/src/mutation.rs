@@ -767,6 +767,7 @@ fn baseline(
         crate::steps::STEP_BUDGET,
         packs,
         None,
+        None,
     )
     .map(|baseline| baseline.took)
 }
@@ -774,7 +775,10 @@ fn baseline(
 /// The failed-test line of the first pack that has one. A command with a `--` word passes
 /// options to the test binary, such as one that prints test output, so it has none.
 pub(crate) fn stop_at<'a>(packs: &'a [Pack], command: &str) -> Option<&'a manifest::StopAt> {
-    if command::words(command).iter().any(|word| word == "--") {
+    // A chain of selected commands has no one command that can run a test alone.
+    if command::chain_parts(command).is_some()
+        || command::words(command).iter().any(|word| word == "--")
+    {
         return None;
     }
     packs.iter().find_map(|pack| pack.mutation.stop_at.as_ref())
@@ -848,6 +852,7 @@ fn baseline_watched(
     budget: Duration,
     packs: &[(&Pack, Vec<String>)],
     stop: Option<&manifest::StopAt>,
+    run_dir: Option<&Path>,
 ) -> Result<Baseline, PackError> {
     baseline_syntax(top, deadline, packs)?;
     let budget_cut = || {
@@ -869,10 +874,33 @@ fn baseline_watched(
         Exit::Code(0) => {}
         Exit::TimedOut => return Err(budget_cut()),
         _ => {
-            return Err(PackError::new(
-                "The test command fails without mutants.",
-                "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.",
-            ).with_cause("baseline-failed"));
+            let mut message = "The test command fails without mutants.".to_owned();
+            let mut next = "Fix or remove the new test files, then call done. If it fails with no new tests, restore the implementation from build, then retry.".to_owned();
+            // The failed tests and the end of the output stay in the run folder, and the
+            // refusal names them (contract §6, "The failed tests of a step").
+            if let Some(run_dir) = run_dir {
+                let exit = match ran.exit {
+                    Exit::Code(code) => format!("exit code {code}"),
+                    Exit::Signal => "a signal".into(),
+                    Exit::TimedOut => "a timeout".into(),
+                };
+                let failed = [crate::failed_tests::Failed::of(command, &exit, &ran.tail)];
+                let tree = adlc_evidence::subject(top, "HEAD", None)
+                    .ok()
+                    .map(|subject| subject.git_tree);
+                crate::failed_tests::save(run_dir, "mutation", tree.as_deref(), &failed);
+                message.push('\n');
+                message.push_str(&crate::failed_tests::refusal_text(run_dir, &failed));
+                if crate::test_failure::before_change(run_dir).is_some_and(|before| {
+                    failed[0]
+                        .tests
+                        .iter()
+                        .any(|name| before.names().contains(name))
+                }) {
+                    next.push_str(crate::failed_tests::BASE_FAILURE_NEXT);
+                }
+            }
+            return Err(PackError::new(message, next).with_cause("baseline-failed"));
         }
     }
     Ok(Baseline {
@@ -896,6 +924,7 @@ fn run_classic(
         crate::steps::step_budget(ctx.top, ctx.run_dir),
         &[],
         stop_at(packs, command),
+        Some(ctx.run_dir),
     )?;
     baseline.took =
         Duration::from_millis(u64::try_from(baseline.took.as_millis()).unwrap_or(u64::MAX));
@@ -1211,6 +1240,7 @@ pub fn mutate_reply(input: &Value) -> Value {
                 crate::steps::STEP_BUDGET,
                 &[],
                 stop_at(packs, command),
+                None,
             )?;
             // A reused baseline gives the same limit as the run that it saved.
             baseline.took =
@@ -2845,9 +2875,35 @@ fn mutation_check(
         .ok_or_else(missing)?;
     // Mutation runs one command. Several selected commands or a derived related-test
     // command run test.command instead; the result and the summary name a fallback.
-    let choice = scope_fallback::choose(selected, || {
-        config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
-    })?;
+    // With `test.selection: "related"`, mutation runs build's related selection of this tree,
+    // or that selection extended to the test files that changed since (contract §11.1, "One
+    // selection per tree"). It never falls back to a broader command.
+    let selection = if config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+        Some(crate::related_selection::reuse(ctx, &before, false))
+    } else {
+        None
+    };
+    let choice = match &selection {
+        Some(Ok(reuse)) => scope_fallback::Choice {
+            command: command::chain(
+                &reuse
+                    .commands
+                    .iter()
+                    .map(|command| command.command.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            fallback: Value::Null,
+            scopes: Vec::new(),
+        },
+        _ => scope_fallback::choose(selected, || {
+            config::test_command(ctx.top, config::At::Run(ctx.run_dir))?.ok_or_else(missing)
+        })?,
+    };
+    let selection_unavailable = match &selection {
+        Some(Err(reason)) => Some(reason.clone()),
+        _ => None,
+    };
+    let selection = selection.and_then(Result::ok);
     let command = choice.command.clone();
     // Reuse the integrity snapshot instead of repeating the Git setup and base
     // hashing before the baseline can start.
@@ -2994,7 +3050,7 @@ fn mutation_check(
         // same command (contract, "Mutation: the build's test run as the classic baseline").
         let from_build = (saved_baseline.is_none() && !generated.mutants.is_empty())
             .then(|| {
-                build_baseline::load(
+                build_baseline::load_command(
                     ctx.top,
                     ctx.run_dir,
                     &base,
@@ -3245,7 +3301,12 @@ fn mutation_check(
             "noMutantLines":no_mutants.as_ref().map(|_| &generated.code_lines),"noMutants":no_mutants,
             "relatedUnavailable":related_unavailable,"classicNeeded":classic_needed,
             "runawayAllowedMs":runaway_allowed,"checksFirst":checks_first,
-            "syntaxPassed":syntax_passed,"syntaxFromStaticChecks":syntax_from_static,"baselineFromBuild":classic_from_build
+            "syntaxPassed":syntax_passed,"syntaxFromStaticChecks":syntax_from_static,"baselineFromBuild":classic_from_build,
+            "selection":selection.as_ref().map(|reuse| json!({
+                "selectedAt":reuse.tree,"source":reuse.source,"selection":reuse.how(),
+                "extended":reuse.extended,"commands":crate::related_selection::commands_json(&reuse.commands),
+            })),
+            "selectionUnavailable":selection_unavailable
         });
         // The baseline is saved before the stages of the switched build, so a call that the
         // time cuts in a stage does not run the baseline again.
@@ -3701,6 +3762,25 @@ fn mutation_check(
                 + &related::summary(&result)
         ),
     )?;
+    // The run record names the commands that mutation ran and why (contract §7.2).
+    if result["selection"].is_object() {
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .map_err(|e| PackError::new(e.message, e.next))?
+            .git_tree;
+        let mut record = result["selection"].clone();
+        record["schema"] = json!("adlc.step-tests/1");
+        record["step"] = json!("mutation");
+        record["tree"] = json!(tree);
+        record["baseline"] = json!(if result["baselineFromBuild"] == true {
+            "build"
+        } else if result["baselineMs"].is_u64() {
+            "ran"
+        } else {
+            "not run"
+        });
+        record["broadTests"] = json!("ci");
+        crate::steps::remember_step_tests(ctx.run_dir, "mutation", record);
+    }
     changes::save_built(ctx.run_dir, &before)?;
     save_explained(&state, &explained)?;
     // The step passed. Until then, a call with new tests builds on the switched build.

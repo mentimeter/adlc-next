@@ -129,6 +129,31 @@ static CHECKED_SELECTED_SCOPE: std::sync::Mutex<Vec<SelectedScopeRecord>> =
 static CHECKED_RELATED_TESTS: std::sync::Mutex<Vec<RelatedTestsRecord>> =
     std::sync::Mutex::new(Vec::new());
 
+/// The test commands that a later step ran from build's related selection, by run folder
+/// and step, for the run record (contract §7.2, "The run record").
+static STEP_TESTS: std::sync::Mutex<Vec<(PathBuf, String, serde_json::Value)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Keep the step-tests record of `step` until the core takes it after the step passes.
+pub(crate) fn remember_step_tests(run_dir: &Path, step: &str, value: serde_json::Value) {
+    let mut records = STEP_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    records.retain(|(dir, _, _)| dir != run_dir);
+    records.push((run_dir.to_path_buf(), step.to_owned(), value));
+}
+
+/// Take the step-tests record that `step` kept in this process, if any.
+pub fn take_step_tests(run_dir: &Path, step: &str) -> Option<serde_json::Value> {
+    let mut records = STEP_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let at = records
+        .iter()
+        .position(|(dir, kept, _)| dir == run_dir && kept == step)?;
+    Some(records.remove(at).2)
+}
+
 fn clear_related_tests(run_dir: &Path) {
     CHECKED_RELATED_TESTS
         .lock()
@@ -2191,6 +2216,9 @@ fn run_checks_with(
     let mut base_tree = None;
     let mut test_index = 0usize;
     let mut ran_command = false;
+    // The test commands that failed, with their failed tests and the end of their output
+    // (contract §6, "The failed tests of a step").
+    let mut failed_tests: Vec<crate::failed_tests::Failed> = Vec::new();
     for check in checks {
         let index = if matches!(check.source, CheckSource::Test { .. }) {
             let index = test_index;
@@ -2382,6 +2410,13 @@ fn run_checks_with(
                 {
                     targeted.push(rerun);
                 }
+                if matches!(check.source, CheckSource::Test { .. }) && ran.exit != Exit::TimedOut {
+                    failed_tests.push(crate::failed_tests::Failed::of(
+                        command,
+                        &exit,
+                        &full_output(ctx, step, &check, &ran),
+                    ));
+                }
                 let mut failure = format!(
                     "{label} (`{command}`) failed with {exit}.\n{}",
                     shown_output(ctx, step, &check, &ran)
@@ -2455,6 +2490,23 @@ fn run_checks_with(
             "The core did not run the test {} {}, because a done-when check failed. The test commands run once every check passes.",
             if skipped.len() == 1 { "command" } else { "commands" },
             skipped.join(", ")
+        ));
+    }
+    let mut base_failure = false;
+    if !failed_tests.is_empty() {
+        let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+            .ok()
+            .map(|subject| subject.git_tree);
+        crate::failed_tests::save(ctx.run_dir, step, tree.as_deref(), &failed_tests);
+        let names: Vec<String> = failed_tests
+            .iter()
+            .flat_map(|failed| failed.tests.iter().cloned())
+            .collect();
+        base_failure = crate::test_failure::before_change(ctx.run_dir)
+            .is_some_and(|before| names.iter().any(|name| before.names().contains(name)));
+        failures.push(crate::failed_tests::refusal_text(
+            ctx.run_dir,
+            &failed_tests,
         ));
     }
     if !timed_out.is_empty() && !failures.is_empty() {
@@ -2531,6 +2583,9 @@ fn run_checks_with(
         }
         if outside && unclassified.is_empty() {
             next.push_str(UNTOUCHED_NEXT);
+        }
+        if base_failure {
+            next.push_str(crate::failed_tests::BASE_FAILURE_NEXT);
         }
         if !unclassified.is_empty() {
             next.push_str(UNCLASSIFIED_NEXT);
@@ -2765,6 +2820,41 @@ pub fn review_tests(ctx: &Ctx, step: &str, commands: &[String]) -> Result<(), Pa
         })
         .collect();
     run_checks(ctx, step, checks)
+}
+
+/// With `test.selection: "related"`, the selection that a review rerun runs: build's selection,
+/// extended to the test files that changed since and carried over other changed files, or why
+/// there is none. `None` when the run's config does not select related tests.
+pub fn review_selection(
+    ctx: &Ctx,
+) -> Result<Option<Result<crate::related_selection::Reuse, String>>, PackError> {
+    if !config::related_selection(ctx.top, config::At::Run(ctx.run_dir))? {
+        return Ok(None);
+    }
+    let snapshot = changes::snapshot(ctx.top, ctx.run_dir)?;
+    Ok(Some(crate::related_selection::reuse(ctx, &snapshot, true)))
+}
+
+/// Run the commands of a related selection after a review fix, without a broader command,
+/// and keep the step-tests record for the run record.
+pub fn review_selected_tests(
+    ctx: &Ctx,
+    step: &str,
+    selection: &crate::related_selection::Reuse,
+) -> Result<(), PackError> {
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|e| PackError::new(e.message, e.next))?
+        .git_tree;
+    remember_step_tests(ctx.run_dir, step, selection.record(step, &tree, None));
+    review_tests(
+        ctx,
+        step,
+        &selection
+            .commands
+            .iter()
+            .map(|command| command.command.clone())
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// Capture the already-checked minimal change for the subsequent static checks.
@@ -3611,6 +3701,49 @@ fn selected_from_plan(
         .filter(|file| file.sha256 != "deleted")
         .map(|file| file.path.clone())
         .collect();
+    if plan.commands.is_empty() {
+        return Err(invalid_selection("The related-test plan has no commands."));
+    }
+    parse_plan_again(plan, &required)?;
+    for test in plan.commands.iter().flat_map(|command| &command.tests) {
+        if !ctx.top.join(&test.path).is_file() {
+            return Err(invalid_selection(format!(
+                "The selected test file `{}` does not exist or is not a regular file.",
+                test.path
+            )));
+        }
+    }
+    narrow_commands_only(ctx, &plan.commands)?;
+    let mut commands = plan.commands.iter();
+    let first = commands.next().expect("nonempty selection checked above");
+    let paths = |command: &crate::related_plan::PlannedCommand| {
+        command
+            .tests
+            .iter()
+            .map(|test| test.path.clone())
+            .collect::<Vec<_>>()
+    };
+    Ok(config::SelectedTest {
+        command: first.command.clone(),
+        paths: Some(paths(first)),
+        more: commands
+            .map(|command| config::SelectedScope {
+                command: command.command.clone(),
+                paths: paths(command),
+                derived: deterministic,
+            })
+            .collect(),
+        uncovered: Vec::new(),
+        derived: deterministic,
+    })
+}
+
+/// Parse `plan` again with the rules of a reply: its limits, its paths, its tree and the
+/// frozen test files that it must list.
+fn parse_plan_again(
+    plan: &crate::related_plan::Plan,
+    required: &[String],
+) -> Result<(), PackError> {
     let commands: Vec<_> = plan
         .commands
         .iter()
@@ -3636,41 +3769,41 @@ fn selected_from_plan(
     if let Some(uncertainty) = &plan.uncertainty {
         value["uncertainty"] = serde_json::json!(uncertainty);
     }
-    if plan.commands.is_empty() {
-        return Err(invalid_selection("The related-test plan has no commands."));
-    }
-    crate::related_plan::parse(&value.to_string(), &plan.tree, Some(&required))
-        .map_err(invalid_selection)?;
-    for test in plan.commands.iter().flat_map(|command| &command.tests) {
-        if !ctx.top.join(&test.path).is_file() {
-            return Err(invalid_selection(format!(
-                "The selected test file `{}` does not exist or is not a regular file.",
-                test.path
-            )));
-        }
-    }
+    crate::related_plan::parse(&value.to_string(), &plan.tree, Some(required))
+        .map(|_| ())
+        .map_err(invalid_selection)
+}
+
+/// The words of a command with the assignments before its program marked, to compare commands.
+fn command_identity(text: &str) -> Option<Vec<(String, bool)>> {
+    crate::command::parse(text).ok().map(|words| {
+        let mut before_program = true;
+        words
+            .into_iter()
+            .map(|word| {
+                let assignment = before_program && word.assignment_ok;
+                if !assignment {
+                    before_program = false;
+                }
+                (word.text, assignment)
+            })
+            .collect::<Vec<_>>()
+    })
+}
+
+/// Refuse a selected command that is broad, cannot be parsed, or runs a program that the
+/// selection rules refuse ("Related test selection").
+fn narrow_commands_only(
+    ctx: &Ctx,
+    commands: &[crate::related_plan::PlannedCommand],
+) -> Result<(), PackError> {
     let configured = config::test_commands(ctx.top, config::At::Run(ctx.run_dir))?;
-    let identity = |text: &str| {
-        crate::command::parse(text).ok().map(|words| {
-            let mut before_program = true;
-            words
-                .into_iter()
-                .map(|word| {
-                    let assignment = before_program && word.assignment_ok;
-                    if !assignment {
-                        before_program = false;
-                    }
-                    (word.text, assignment)
-                })
-                .collect::<Vec<_>>()
-        })
-    };
-    for command in &plan.commands {
-        let words = identity(&command.command)
+    for command in commands {
+        let words = command_identity(&command.command)
             .ok_or_else(|| invalid_selection("The selected command cannot be parsed."))?;
         if configured
             .iter()
-            .any(|base| identity(base).as_ref() == Some(&words))
+            .any(|base| command_identity(base).as_ref() == Some(&words))
             || known_broad_runner(&command.command)
         {
             return Err(invalid_selection(format!(
@@ -3680,28 +3813,44 @@ fn selected_from_plan(
         }
         validate_selected_program(ctx, &command.command)?;
     }
-    let mut commands = plan.commands.iter();
-    let first = commands.next().expect("nonempty selection checked above");
-    let paths = |command: &crate::related_plan::PlannedCommand| {
-        command
-            .tests
-            .iter()
-            .map(|test| test.path.clone())
-            .collect::<Vec<_>>()
+    Ok(())
+}
+
+/// Check a saved selection again before a later step runs it, with the rules of a fresh agent
+/// reply: each command is narrow, its program is allowed, and a package script that it runs is
+/// the script at the run base. A saved selection authorizes nothing that a reply could not.
+pub(crate) fn recheck_saved_selection(
+    ctx: &Ctx,
+    tree: &str,
+    commands: &[crate::related_plan::PlannedCommand],
+) -> Result<(), PackError> {
+    if commands.is_empty() {
+        return Err(invalid_selection("The saved selection has no commands."));
+    }
+    let required: Vec<String> = Record::at(ctx)?
+        .files()
+        .iter()
+        .filter(|file| file.sha256 != "deleted")
+        .map(|file| file.path.clone())
+        .collect();
+    let plan = crate::related_plan::Plan {
+        tree: tree.to_owned(),
+        commands: commands.to_vec(),
+        uncertainty: None,
     };
-    Ok(config::SelectedTest {
-        command: first.command.clone(),
-        paths: Some(paths(first)),
-        more: commands
-            .map(|command| config::SelectedScope {
-                command: command.command.clone(),
-                paths: paths(command),
-                derived: deterministic,
-            })
-            .collect(),
-        uncovered: Vec::new(),
-        derived: deterministic,
-    })
+    parse_plan_again(&plan, &required)?;
+    for test in commands.iter().flat_map(|command| &command.tests) {
+        if !ctx.top.join(&test.path).is_file() {
+            return Err(invalid_selection(format!(
+                "The selected test file `{}` does not exist or is not a regular file.",
+                test.path
+            )));
+        }
+    }
+    narrow_commands_only(ctx, commands)?;
+    let base = changes::base(ctx.run_dir)?;
+    let words: Vec<&str> = commands.iter().map(|c| c.command.as_str()).collect();
+    agent_selected_scripts(ctx, &base, &words)
 }
 
 /// Names the frozen Rust tests only for a pack-constructed command for one target or module.
@@ -4073,7 +4222,25 @@ fn deterministic_related_plan(
             files.push(file.path.clone());
         }
     }
-    let selected = selected_test(ctx.top, ctx.run_dir, &files)?;
+    let commands = narrowed_test_commands(ctx, &files)?;
+    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
+        .map_err(|error| PackError::new(error.message, error.next))?
+        .git_tree;
+    Ok(crate::related_plan::Plan {
+        tree,
+        commands,
+        uncertainty: None,
+    })
+}
+
+/// The pack's narrowed form of each selected configured command for the test files `files`,
+/// with the reason `changed tests only`. A file or command that the pack cannot narrow gives
+/// [`related_tests_needed`].
+pub(crate) fn narrowed_test_commands(
+    ctx: &Ctx,
+    files: &[String],
+) -> Result<Vec<crate::related_plan::PlannedCommand>, PackError> {
+    let selected = selected_test(ctx.top, ctx.run_dir, files)?;
     let mut commands = Vec::new();
     for (base, scope) in selected.runs() {
         let covered: Vec<String> = files
@@ -4111,14 +4278,7 @@ fn deterministic_related_plan(
                 .collect(),
         });
     }
-    let tree = adlc_evidence::subject(ctx.top, "HEAD", None)
-        .map_err(|error| PackError::new(error.message, error.next))?
-        .git_tree;
-    Ok(crate::related_plan::Plan {
-        tree,
-        commands,
-        uncertainty: None,
-    })
+    Ok(commands)
 }
 
 fn build_checked<'a>(
@@ -4161,6 +4321,7 @@ fn build_checked<'a>(
     }
     crate::static_overlap::clear(ctx.run_dir);
     crate::mutation::build_baseline::clear(ctx.run_dir);
+    crate::related_selection::clear(ctx.run_dir);
     // Frozen tests whose pack names a result format need per-test proof.
     let packs = manifest::builtin()?;
     let chosen = crate::config::test_results(ctx.top, crate::config::At::Run(ctx.run_dir), packs)?;
@@ -4410,6 +4571,20 @@ fn build_checked<'a>(
             &before,
             &reruns.baselines,
         );
+        // Later steps on this tree run the same related tests ("One selection per tree").
+        if let Some(plan) = plan {
+            crate::related_selection::save(
+                ctx.run_dir,
+                &changes::base(ctx.run_dir)?,
+                &before,
+                plan,
+                if generated.is_some() {
+                    "deterministic"
+                } else {
+                    "agent"
+                },
+            );
+        }
         save_flaky(ctx, step, reruns.flaky)?;
         save_unproven(ctx, step, std::mem::take(&mut runner.unproven))?;
         crate::static_overlap::save(ctx.top, ctx.run_dir, &before, &passed);

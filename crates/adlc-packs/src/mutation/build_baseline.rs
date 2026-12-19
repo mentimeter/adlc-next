@@ -126,3 +126,23 @@ pub(crate) fn load(
     let passed = passed.filter(|names| !names.is_empty() && run["stopAt"] == stop_json(stop));
     Some(Baseline { took, passed })
 }
+
+/// As [`load`], for a chain of selected commands too: a chain is kept when build kept each of
+/// its commands, and its time is their sum. A chain's passed tests stop no mutant early.
+pub(crate) fn load_command(
+    top: &Path,
+    run_dir: &Path,
+    base: &str,
+    snapshot: &Value,
+    command: &str,
+    stop: Option<&manifest::StopAt>,
+) -> Option<Baseline> {
+    let Some(parts) = crate::command::chain_parts(command) else {
+        return load(top, run_dir, base, snapshot, command, stop);
+    };
+    let mut took = Duration::ZERO;
+    for part in &parts {
+        took += load(top, run_dir, base, snapshot, part, None)?.took;
+    }
+    Some(Baseline { took, passed: None })
+}
