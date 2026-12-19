@@ -52,6 +52,9 @@ pub(crate) struct Report {
     pub signals: Vec<(String, String, String)>,
     /// `(id, question, answer, by)`.
     pub decisions: Vec<(String, String, String, String)>,
+    /// The run's own values of settings and models, from run state (contract §7.2, "Models for
+    /// one run", and §12, "Settings for one run").
+    pub overrides: Vec<crate::state::RunOverride>,
     /// `(step, result)`, in chain order.
     pub steps: Vec<(String, String)>,
     pub caveats: Vec<String>,
@@ -173,6 +176,7 @@ impl Report {
     /// Read the page of the run in `dir` at `commit`. A part that cannot be read stays empty.
     pub(crate) fn read(top: &Path, dir: &Path, run: &str, commit: &str) -> Self {
         let folder = crate::state::folder_in_dir(dir, run);
+        let state = crate::state::load_from_dir(dir, run).ok();
         let show = |name: &str| {
             git(
                 top,
@@ -187,10 +191,11 @@ impl Report {
             scope_missing: true,
             commit_url: commit_url(top, commit),
             pull_url: super::artifacts::open_pull(dir).map(|(_, url)| url),
-            issue: crate::state::load_from_dir(dir, run)
-                .ok()
-                .and_then(|state| state.named_issue)
+            issue: state
+                .as_ref()
+                .and_then(|state| state.named_issue.clone())
                 .map(|issue| (issue.reference, issue.url)),
+            overrides: state.map(|state| state.overrides).unwrap_or_default(),
             ..Self::default()
         };
         let spec_path = super::guide::spec_path(&folder);
@@ -699,6 +704,26 @@ impl Report {
             out.push_str("</tbody></table></div></section>");
         }
 
+        if !self.overrides.is_empty() {
+            out.push_str("<section><h2>Settings for this run</h2><div class=\"table\"><table><thead><tr><th>Setting</th><th>Value</th><th>Asked as</th><th>Step</th></tr></thead><tbody>");
+            for o in &self.overrides {
+                let asked = match (&o.quote, o.source.as_str()) {
+                    (Some(quote), _) => format!("“{quote}”"),
+                    (None, "flag") => "--set".to_string(),
+                    (None, source) => source.to_string(),
+                };
+                let _ = write!(
+                    out,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+                    e(&o.key),
+                    e(&o.value),
+                    e(&asked),
+                    e(&o.step)
+                );
+            }
+            out.push_str("</tbody></table></div></section>");
+        }
+
         if !self.caveats.is_empty() {
             out.push_str("<section><h2>Caveats</h2><ul>");
             for caveat in &self.caveats {
@@ -900,6 +925,22 @@ mod tests {
             ],
             signals: vec![("behavior-change".into(), "request".into(), hostile.into())],
             decisions: vec![("D1".into(), hostile.into(), hostile.into(), "owner".into())],
+            overrides: vec![
+                crate::state::RunOverride {
+                    key: "questions.level".into(),
+                    value: "every-choice".into(),
+                    source: "owner".into(),
+                    quote: Some(hostile.into()),
+                    step: "start".into(),
+                },
+                crate::state::RunOverride {
+                    key: "pullRequest.draft".into(),
+                    value: "true".into(),
+                    source: "flag".into(),
+                    quote: None,
+                    step: "build".into(),
+                },
+            ],
             steps: vec![
                 ("build".into(), "pass".into()),
                 ("test-first".into(), "pass, no failing test needed".into()),
@@ -955,6 +996,15 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("\">spec</a> holds the intent"), "{html}");
+        // The run's own settings show with the owner's words, or the flag that set them.
+        assert!(
+            html.contains("<td><code>questions.level</code></td><td><code>every-choice</code></td><td>“&lt;script&gt;"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<td><code>pullRequest.draft</code></td><td><code>true</code></td><td>--set</td><td>build</td>"),
+            "{html}"
+        );
         // Nothing loads from outside the page.
         for attribute in ["src=", "<link", "@import", "url("] {
             assert!(!html.contains(attribute), "{attribute}");

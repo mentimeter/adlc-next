@@ -6883,6 +6883,7 @@ report from run data only, and no model writes any of it:
 | Files changed, with added and deleted lines | `git diff --numstat` from the run base to the commit |
 | Planned or unplanned, for each file | The ticket's `scope`. A path, a folder, a glob or `.` plans a file. The run's own folder is always planned |
 | Signals and decisions | `ticket.json` at the commit, and the signals that the run found later |
+| Settings for this run: each key, its value, the owner's words or `--set`, and the step | `overrides` in run state (§7.2, "Models for one run", and §12, "Settings for one run"). A run without overrides has no section |
 | Steps | The statements of the certificate chain, with their results |
 | Caveats | The check caveats of the guide file (see "`pull-request`: the guide file"). When `relatedTests` in run state has an unverified command or a command that ran zero tests, one more line: `Related tests: <n> commands unverified, <m> ran zero tests.` (§11.1, "Related test selection") |
 | Review findings and explained mutants | The records that the description lists |
