@@ -36,6 +36,8 @@ text. Remove a section that does not apply. Never invent data.
   URL. When you do not know the URL, show the reference as plain text. Never invent a URL.
 - **Stats.** Keep file, addition and deletion counts small and subtle. Use thousands separators, as in `1,234`.
 - **Flow first.** Start with an inline SVG flow diagram, with a text alternative and a legend.
+- **Conditions.** Draw each condition as a diamond. Its yes branch exits early to an outcome, and its no branch
+  continues on the main path. Do not write "condition? yes → outcome" in a box.
 - **Before and after.** Use real screenshots when you have them, as data URLs. Label a conceptual drawing or a mockup
   as one.
 - **Code tour.** Use cards that link each stop to exact lines at the head SHA. For deleted code, link the base SHA
