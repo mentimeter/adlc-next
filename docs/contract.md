@@ -2831,6 +2831,8 @@ The core refuses the step when:
 
 - the tree changes,
 - the changed tests change during a check (cause `tests-changed`),
+- the failed test command names failed tests and none of them is a run test (cause `test-failed-outside-run`, see
+  "`test-first`: only a run test is proof"),
 - the step budget runs out.
 
 A skipped `test-first` runs none of these checks.
@@ -2882,6 +2884,33 @@ The core finds these tests in the output of Rust's test harness, libtest.
 The pinning tests are `test_first_refuses_tests_that_timed_out_without_a_record` in
 [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs) and `a_test_that_timed_out_in_run_b_is_not_proof` in
 [`base_proof.rs`](../crates/adlc-packs/tests/it/base_proof.rs).
+
+#### `test-first`: only a run test is proof
+
+A wide test command, such as a whole shared test target, can fail in a test that already failed before the run. That
+failure proves nothing about the missing behavior. So at `test-first` in the working checkout, a failed test command
+is proof only when one of the run's tests failed, or when the output names no failed test.
+
+- The core reads the failed tests from libtest's `test <name> ... FAILED` lines in the output tail or the full log.
+- A failed test is a run test when a part of its name between `::` is a function name from the run's changed test
+  files, or when its name starts with `<module>::` for a standalone test module of the run ("A test outside the change
+  fails"). So a test that a macro makes from a run function counts. Text after ` - `, such as ` - should panic`, does
+  not count.
+- When the output names at least one failed test and none is a run test, the core refuses with cause
+  `test-failed-outside-run`. The refusal names the failed tests, at most 20. It writes no `failed-before-change.json`.
+  The next action tells the builder to make one of the run's tests fail for the missing behavior, and not to change
+  the unrelated tests.
+
+The failure stays proof, as before, when:
+
+- the output names no failed test, such as a compile error for code that does not exist yet;
+- the test runner is not libtest, so no line has that shape;
+- a test of test-first is a test data file ([test data files](#test-data-files)), which no test name can match;
+- a test of test-first is a Rust file under a `tests/` folder that is neither a test target of its own nor a
+  standalone test module, so any test can use it.
+
+The [test-outside-run vectors](../conformance/vectors/test-first/test-outside-run.jsonl) pin which names count. The
+pinning test is `test_first_proof_needs_a_failed_run_test` in [`steps.rs`](../crates/adlc-packs/tests/it/steps.rs).
 
 #### The tests of test-first
 
@@ -3010,8 +3039,20 @@ hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs
   `name = "<target>"` and `path = "tests/<target>/main.rs"`.
 - The file holds no `macro_export`, `macro_use` or `include!`.
 - `<target>/main.rs` holds only blank lines, `//` comments, `mod <name>;` lines and `#[path = …]` lines.
-- No other Rust file of the repository names the module, and none uses `include!`. No other `Cargo.toml` names it.
-  The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
+- No other file of the repository can include the file by its path
+  ([`module_paths.rs`](../crates/adlc-packs/src/module_paths.rs)). A source module with the same name, such as
+  `pub mod <module>;` in `src/lib.rs`, does not include it. Another file includes it when it holds one of these:
+  - a `mod <module>;` line in a Rust file whose folder holds the folder of the file. An inline module can move the
+    line into a subfolder, so the core does not follow inline modules. The line `mod <module>;` in
+    `<target>/main.rs` is the module's own declaration and does not count;
+  - a `path = "…"` value in a Rust file, such as `#[path = "…"]`, that names the file or a folder that holds it, or
+    that ends in the file's name. The core resolves it against the folder of the Rust file;
+  - an `include!` with a literal path that names the file, resolved against the folder of the Rust file;
+  - an `include!` whose argument is not a literal path, because the core cannot tell where it points. The one
+    exception is `include!(concat!(env!("OUT_DIR"), "…"))`: that file is in the build output folder, which holds no
+    source file of the repository;
+  - a `path = "…"` entry in a `Cargo.toml` that names the file, resolved against the folder of the `Cargo.toml`.
+- The search skips `.git`, `.adlc` and `target`. A symbolic link or more than 4096 Rust files means no.
 - Each `build` check removes the old record before its commands run and again after them, so a file that a command
   wrote never counts. A record with a target name that is not letters, digits, `_` and `-` counts as no record.
 - The record names failures only. It makes no check pass, and the gate does not read it.
@@ -3019,9 +3060,10 @@ hold (`standalone_test_module` in [`steps.rs`](../crates/adlc-packs/src/steps.rs
 When the record has `unclassified`, the refusal of the failed test command says that the core cannot tell which
 failed tests are outside the change, names the files and says that the core reruns no failed test and calls none of
 them outside the change. Its next action says that a report cannot reach the owner while the core cannot tell. It
-tells the builder to read each failure, and to give a test that reads state of this machine, such as personal
-settings, the home folder or an environment variable, its own fixture. It says not to ask the owner to change their
-settings or machine so that tests pass. The text is `unclassified_text` and `UNCLASSIFIED_NEXT` in
+tells the builder to read each failure and to fix only a failure that the change causes, in the change or in a test
+that the run wrote or changed. It says not to change a test that the run did not write or change, because that test is
+outside the approved plan. When such a test still fails, the builder ends its turn and names the test and the cause,
+so that the owner can decide. It says not to ask the owner to change their settings or machine so that tests pass. The text is `unclassified_text` and `UNCLASSIFIED_NEXT` in
 [`steps.rs`](../crates/adlc-packs/src/steps.rs).
 
 When a failed target or a failed unit test is untouched, the refusal names those targets and tests and says that they
@@ -3167,6 +3209,9 @@ The check still fails.
   target, or `null` for a library or binary target, at most 200 tests.
 - Each `test-first` check removes the old record first. A command whose failed tests the pack cannot name, and a
   base proof in an exported tree, record none.
+- A test of test-first that is a Rust file under a `tests/` folder and no test target of its own records none, unless
+  it is a standalone test module ("A test outside the change fails"). For a standalone test module, each `failures:`
+  list of the output must have the count of its `test result: FAILED` line.
 - The `build` instruction names the recorded tests. It says that they failed before the change and that the builder
   does not change or skip them.
 
@@ -3179,7 +3224,8 @@ rerun of "`build`: a failed test command", and all of these hold:
 - The pack names the failed tests by §11.1, "Rerun of failed tests by name". So a command with a test target, a name
   filter or `--`, such as a narrowed command of a related-test plan, does not qualify.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of
-  its own.
+  its own, other than a standalone test module ("A test outside the change fails"). With a standalone test module, the
+  command's report is complete, as that section says.
 
 Then the refusal has the cause `test-failed-before-change`, and:
 
@@ -3286,8 +3332,9 @@ The core reruns a failed test command only when all of these hold:
   change fails". A failure of the run's own tests is always a real failure.
 - The run's change and the tests of test-first hold no Rust file under a `tests/` folder that is no test target of its
   own, such as `tests/common/mod.rs`. Any target can use such a file, so each failed target can be the run's own.
-  This also holds for a standalone test module ("A test outside the change fails"): a rerun of its target could
-  turn its failure into a pass.
+- With a standalone test module ("A test outside the change fails"), the core never reruns failed test files: a rerun
+  of its target could turn its failure into a pass. It reruns the failed tests alone, by name, only when the report of
+  the command is complete, as that section says, and no failed test is in the module.
 - The whole output of the command agrees with the failed test files that the pack selected (§11.1, "Rerun: the whole
   output must agree"). The tests of the run print into that output, so its last lines alone prove nothing.
 - The command is not from a related-test plan (§11.1, "Related test selection"). A failed command of such a plan is
@@ -22886,8 +22933,10 @@ A **test module of a target** is a file `<crate>/tests/<name>/<module>.rs` for w
 - `<crate>/tests/<name>/main.rs` exists and declares the module with a plain `mod <module>;` line at the start of a
   line. An attribute on that line or on the line above, such as `#[path]` or `#[cfg]`, means no.
 - No other Rust file of the target names the module as `<module>::` at the start of a path, or as `crate::<module>`,
-  `super::<module>` or `self::<module>`. Such a module is a shared support module. A path segment after another name,
-  such as `demo::<module>::item`, names a module of another crate and does not count.
+  `super::<module>` or `self::<module>`. A group after `crate::`, `super::` or `self::` that holds the word
+  `<module>`, such as `use crate::{<module>, other};` over one line or more, names it too. Such a module is a shared
+  support module. A path segment after another name, such as `demo::<module>::item`, names a module of another crate
+  and does not count.
 
 A file in a deeper folder, such as `<crate>/tests/<name>/<folder>/<module>.rs`, is not a test module of a target.
 

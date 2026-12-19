@@ -2017,6 +2017,32 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "test-first/test-outside-run.jsonl",
+        id_prefix: "test-outside-run.",
+        fields: &[
+            req("output", Ty::StrList),
+            // The function names in the run's changed test files.
+            req("runTests", Ty::StrList),
+            // The names of the run's standalone test modules.
+            opt("modules", Ty::StrList),
+            // The `test-first` judgment: proof, or the cause of the refusal.
+            req("expect", Ty::OneOf(&["pass", "test-failed-outside-run"])),
+            // Text that the refusal message and next action include.
+            opt("messageIncludes", Ty::StrList),
+            opt("nextIncludes", Ty::StrList),
+        ],
+        check: |v| {
+            let texts = ["messageIncludes", "nextIncludes"]
+                .iter()
+                .any(|field| v.get(field).is_some());
+            if texts && v["expect"] == "pass" {
+                Err("refusal text needs an expect that refuses".into())
+            } else {
+                Ok(())
+            }
+        },
+    },
+    Spec {
         file: "test-first/test-data.jsonl",
         id_prefix: "test-data.",
         fields: &[

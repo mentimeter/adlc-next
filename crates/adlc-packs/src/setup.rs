@@ -414,6 +414,43 @@ impl RunTests {
     }
 }
 
+impl RunTests {
+    /// Whether a part between `::` of the libtest name `name` is a function name of the
+    /// run. A test that a macro makes from a run function, such as `case::first`, counts.
+    fn named_in(&self, name: &str) -> bool {
+        let name = name.split(" - ").next().unwrap_or(name);
+        name.split("::").any(|part| self.0.contains(part.trim()))
+    }
+}
+
+/// The `test-first` refusal for failing libtest output in which no run test failed
+/// (contract §6, "`test-first`: only a run test is proof"), or `None` when the output is
+/// proof. A failed test is a run test when [`RunTests`] names a part of it, or when `own`
+/// says so. Output that names no failed test, such as a compile error, is proof.
+pub(crate) fn outside_run_refusal(
+    text: &str,
+    label: &str,
+    run: &RunTests,
+    own: impl Fn(&str) -> bool,
+) -> Option<PackError> {
+    let mut failed = failed_tests(text);
+    if failed.is_empty() || failed.iter().any(|name| run.named_in(name) || own(name)) {
+        return None;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    failed.retain(|name| seen.insert(name.clone()));
+    Some(
+        PackError::new(
+            format!(
+                "{label} failed, but no test that this run wrote or changed failed. Only these tests failed, and they are not part of this run: {}. Their failure does not prove that the behaviour is missing.",
+                shown_names(&failed)
+            ),
+            "Make one of the run's tests fail for the missing behaviour. Do not change the unrelated tests. Commit only the test files, then call done.",
+        )
+        .with_cause("test-failed-outside-run"),
+    )
+}
+
 /// The identifiers that follow the keyword `fn` in Rust source.
 fn fn_names(text: &str) -> Vec<String> {
     let ident = |c: char| c.is_alphanumeric() || c == '_';

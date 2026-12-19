@@ -9,6 +9,7 @@ pub mod external;
 pub mod failed_tests;
 pub mod learned_lint;
 pub mod manifest;
+mod module_paths;
 pub mod related_cargo;
 pub mod related_plan;
 pub mod related_preflight;
@@ -141,6 +142,22 @@ pub fn timed_out_tests(output: &str) -> Vec<String> {
 pub fn test_first_timeout_refusal(output: &str, run_tests: &[String]) -> Option<PackError> {
     let run = setup::RunTests::from_names(run_tests.iter().cloned());
     setup::timeout_refusal(output, "The test command", Some(&run))
+}
+
+/// The `test-first` refusal for failing test output in which no run test failed, or `None`
+/// when the output is proof. `run_tests` are the function names in the run's changed test
+/// files, and `modules` the names of its standalone test modules.
+pub fn test_first_outside_run_refusal(
+    output: &str,
+    run_tests: &[String],
+    modules: &[String],
+) -> Option<PackError> {
+    let run = setup::RunTests::from_names(run_tests.iter().cloned());
+    setup::outside_run_refusal(output, "The test command", &run, |name| {
+        modules
+            .iter()
+            .any(|module| name.starts_with(&format!("{module}::")))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
