@@ -1558,23 +1558,31 @@ fn blank_line_before_nonempty_groups_but_not_footer() {
 
 #[test]
 fn cost_cell_formats_dollars_or_not_available() {
-    for (cost, text) in [
-        (Some(0.0), "$0.00"),
-        (Some(0.004), "$0.00"),
-        (Some(0.005), "$0.01"),
-        (Some(12.5), "$12.50"),
-        (Some(999.999), "$1,000.00"),
-        (Some(1200.43), "$1,200.43"),
-        (Some(1_234_567.891), "$1,234,567.89"),
-        (None, "N/A"),
-        (Some(-1.0), "N/A"),
-        (Some(f64::NAN), "N/A"),
-        (Some(f64::INFINITY), "N/A"),
-        (Some(999_999_999.99), "$999,999,999.99"),
-        (Some(1e9), "N/A"),
-        (Some(1e16), "N/A"),
+    for (cost, complete, text) in [
+        (Some(0.0), true, "$0.00"),
+        (Some(0.004), true, "$0.00"),
+        (Some(0.005), true, "$0.01"),
+        (Some(12.5), true, "$12.50"),
+        (Some(999.999), true, "$1,000.00"),
+        (Some(1200.43), true, "$1,200.43"),
+        (Some(1_234_567.891), true, "$1,234,567.89"),
+        (None, true, "N/A"),
+        (Some(-1.0), true, "N/A"),
+        (Some(f64::NAN), true, "N/A"),
+        (Some(f64::INFINITY), true, "N/A"),
+        (Some(999_999_999.99), true, "$999,999,999.99"),
+        (Some(1e9), true, "N/A"),
+        (Some(1e16), true, "N/A"),
+        (Some(2.41), false, "$2.41+"),
+        (Some(1200.43), false, "$1,200.43+"),
+        (None, false, "N/A"),
+        (Some(1e9), false, "N/A"),
     ] {
-        assert_eq!(render::cost_cell(cost), text, "{cost:?}");
+        assert_eq!(
+            render::cost_cell(cost, complete),
+            text,
+            "{cost:?} {complete}"
+        );
     }
 }
 

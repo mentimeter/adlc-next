@@ -201,6 +201,10 @@ pub struct Session {
     pub gone: Option<bool>,
     pub busy: Option<bool>,
     pub cost: Option<f64>,
+    /// True when `cost` is a lower bound of the spend for the run: the run is open and an
+    /// OpenCode child session holds it, so its spend so far is not in the open session's cost.
+    #[serde(rename = "costPartial", skip_serializing_if = "std::ops::Not::not")]
+    pub cost_partial: bool,
     /// The session name. Claude Code sessions only: the live view gets OpenCode names from
     /// the OpenCode server.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -607,6 +611,8 @@ pub(crate) fn row(
     let mut session = Session {
         holder: st.session.clone(),
         open: open_session.clone(),
+        // A Claude Code session's cost already holds the spend of its subagents.
+        cost_partial: !claude && st.status == RunStatus::Open && open_session != st.session,
         ..Session::default()
     };
     let mut remote = false;

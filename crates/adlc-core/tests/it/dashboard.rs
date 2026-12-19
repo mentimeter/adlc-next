@@ -566,7 +566,7 @@ fn json_shape_has_every_field() {
     }
     assert_eq!(
         row["session"],
-        json!({"holder":"child","open":"root","gone":null,"busy":null,"cost":null})
+        json!({"holder":"child","open":"root","gone":null,"busy":null,"cost":null,"costPartial":true})
     );
     assert_eq!(
         row["step"],
