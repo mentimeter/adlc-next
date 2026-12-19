@@ -144,12 +144,26 @@ fn runner<'a>(args: &'a [&'a str]) -> Option<(Runner, &'a [&'a str])> {
         {
             Some((Runner::Rails, rest))
         }
-        [
-            "playwright" | "node_modules/.bin/playwright" | "./node_modules/.bin/playwright",
-            "test",
-            rest @ ..,
-        ] if wrapper.is_empty() || wrapper == "node" => Some((Runner::Playwright, rest)),
+        [program, "test", rest @ ..]
+            if is_playwright(program) && (wrapper.is_empty() || wrapper == "node") =>
+        {
+            Some((Runner::Playwright, rest))
+        }
         _ => None,
+    }
+}
+
+/// A bare `playwright`, or the executable a package manager links into a `.bin` directory.
+fn is_playwright(program: &str) -> bool {
+    let parts: Vec<&str> = program
+        .strip_prefix("./")
+        .unwrap_or(program)
+        .split('/')
+        .collect();
+    match parts.as_slice() {
+        ["playwright"] => true,
+        [dir, ".bin", "playwright"] => !dir.is_empty() && *dir != "." && *dir != "..",
+        _ => false,
     }
 }
 
