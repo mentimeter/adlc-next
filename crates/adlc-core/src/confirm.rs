@@ -429,7 +429,15 @@ fn pending_fields(pending: &Value) -> Option<(&str, u64, u64)> {
     let page = pending.get("page")?;
     page.get("action")?.as_str()?;
     let parameters = page.get("parameters")?;
-    parameters.get("html")?.as_str()?;
+    // The page of a question that the agent asked is built from the chat's controls.
+    if agent {
+        parameters
+            .get("ui")
+            .or_else(|| parameters.get("html"))?
+            .as_str()?;
+    } else {
+        parameters.get("html")?.as_str()?;
+    }
     parameters.get("title")?.as_str()?;
     parameters.get("awaitAnswer")?.as_bool()?;
     pending.get("yes")?.as_str()?;
@@ -1582,21 +1590,20 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
     if question {
         return prompt_result(repo, request).map(Some);
     }
+    let agent_page = crate::agent_question::is_page(input);
     let is_page = input["action"] == "render.page"
         && input["parameters"]["title"] == "Owner confirmation"
-        && input["parameters"]["html"]
-            .as_str()
-            .is_some_and(|html| html.contains("Confirmation C-"));
+        && (agent_page
+            || input["parameters"]["html"]
+                .as_str()
+                .is_some_and(|html| html.contains("Confirmation C-")));
     if !is_page {
         return Ok(None);
     }
     if crate::eval::process_env().is_some() {
         return Err(crate::approve::eval_refusal());
     }
-    if !input["parameters"]["html"]
-        .as_str()
-        .is_some_and(|html| html.contains(crate::agent_question::MARKER))
-    {
+    if !agent_page {
         away_off()?;
     }
     let matches = request["tool"]
@@ -1626,11 +1633,7 @@ fn chat_result(repo: &Repo, request: &Value) -> Result<Option<Value>, Refusal> {
             RETRY,
         )
     })?;
-    if !input["parameters"]["html"]
-        .as_str()
-        .is_some_and(|html| html.contains(crate::agent_question::MARKER))
-        && has_page_note(data, answer_note)
-    {
+    if !agent_page && has_page_note(data, answer_note) {
         return Err(refused(
             "confirmation-note",
             "A page note does not confirm an action.",
@@ -1741,9 +1744,7 @@ fn relay_session_allowed(repo: &Repo, pending: &Value, answerer: &str) -> Result
 /// Whether a page or form looks like the core's confirmation of a question that the agent
 /// asked. Only the away check reads it early; the pending confirmation's kind decides.
 fn agent_question_input(input: &Value) -> bool {
-    input["parameters"]["html"]
-        .as_str()
-        .is_some_and(|html| html.contains(crate::agent_question::MARKER))
+    crate::agent_question::is_page(input)
         || input["questions"][0]["question"]
             .as_str()
             .is_some_and(|text| text.contains(crate::agent_question::HEADING))

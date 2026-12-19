@@ -1,6 +1,6 @@
 //! Page-bound answers to questions marked as previously asked by the agent.
 use crate::{
-    confirm::{self, html_escape},
+    confirm,
     git::Repo,
     refusal::Refusal,
     state::{self, Question, RunState, RunStatus},
@@ -157,26 +157,19 @@ pub(crate) fn prepare(repo: &Repo, st: &RunState, id: &str) -> Result<(Question,
     ))
 }
 
-/// A JavaScript string literal that cannot end its enclosing script element.
-fn script_string(text: &str) -> String {
-    let json = serde_json::to_string(text).expect("text serializes");
-    let mut safe = String::new();
-    for c in json.chars() {
-        if c == '<' || c == '>' || c == '&' || !c.is_ascii() {
-            let mut units = [0u16; 2];
-            for unit in c.encode_utf16(&mut units) {
-                use std::fmt::Write;
-                write!(safe, "\\u{unit:04x}").expect("writing to a string succeeds");
-            }
-        } else {
-            safe.push(c);
-        }
-    }
-    safe
-}
+/// The page field that holds the picked option or options.
+pub(crate) const FIELD_ANSWER: &str = "answer";
+/// The page field that holds an answer the owner types instead of an option.
+pub(crate) const FIELD_OTHER: &str = "other";
+/// The page field that holds the owner's conditions or notes.
+pub(crate) const FIELD_CONDITION: &str = "condition";
 
-/// The page owns its choices, other answer and conditions. A click sends their values.
+/// The page, built from the chat's own controls like the `Planner questions` page. The earlier
+/// answer is selected, and each option shows its effect and its tags. A click on a button
+/// sends the field values.
 pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
+    let quote = |text: &str| serde_json::to_string(text).expect("text serializes");
+    let shown = |text: &str| crate::remote_run::one_line(text);
     let earlier = q
         .earlier_answer
         .as_deref()
@@ -188,62 +181,192 @@ pub(crate) fn page(nonce: &str, run: &str, q: &Question) -> Value {
     } else {
         vec![earlier]
     };
-    let earlier_is_option = !earlier_labels.is_empty()
+    let earlier_is_option = !q.options.is_empty()
+        && !earlier_labels.is_empty()
         && earlier_labels
             .iter()
             .all(|label| q.options.iter().any(|option| option == label));
-    let kind = if q.multiple { "checkbox" } else { "radio" };
-    let shown = |text: &str| html_escape(&crate::remote_run::one_line(text));
+    let recommendation = if q.scope_only {
+        "Smallest scope"
+    } else {
+        "Recommended"
+    };
     let reason = shown(q.reason.as_deref().unwrap_or_default());
-    let rationale = if q.earlier_answer.is_some() && q.recommended.as_deref() != Some(earlier) {
+    let mut intro = format!(
+        "Confirmation C-{nonce} · {HEADING} · Run {}\n\n{REPORTED_EARLIER}: **{}**",
+        shown(run),
+        shown(&earlier_labels.join(", "))
+    );
+    if let Some(recommended) = q.recommended.as_deref().filter(|r| *r != earlier) {
         let label = if q.scope_only {
             "Smallest scope"
         } else {
             "Planner recommendation"
         };
+        intro.push_str(&format!("\n\n{label}: {}", shown(recommended)));
+    }
+    intro.push_str(&format!(
+        "\n\nWhy: {reason}\n\nOnly the answer and conditions you confirm here are recorded."
+    ));
+    let field = if q.options.is_empty() {
         format!(
-            "{label}: {}\nWhy: {reason}",
-            shown(q.recommended.as_deref().unwrap_or_default())
+            "Input({}, \"Your answer\", \"Type your answer\", true, {})",
+            quote(FIELD_ANSWER),
+            quote(earlier)
         )
     } else {
-        format!("Why: {reason}")
+        let options: Vec<String> = q
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, option)| {
+                let mut tags = Vec::new();
+                if earlier_labels.contains(&option.as_str()) {
+                    tags.push(REPORTED_EARLIER);
+                }
+                if q.recommended.as_deref() == Some(option.as_str()) {
+                    tags.push(recommendation);
+                }
+                let effect = shown(q.effects.get(i).map_or("", String::as_str));
+                let description = if tags.is_empty() {
+                    effect
+                } else {
+                    format!("{}. {effect}", tags.join(" · "))
+                };
+                format!(
+                    "{{label: {}, description: {}}}",
+                    quote(option),
+                    quote(description.trim())
+                )
+            })
+            .collect();
+        let value = if !earlier_is_option {
+            String::new()
+        } else if q.multiple {
+            format!(
+                ", [{}]",
+                earlier_labels
+                    .iter()
+                    .map(|label| quote(label))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        } else {
+            format!(", {}", quote(earlier))
+        };
+        format!(
+            "Choice({}, [{}], \"Your answer\", {}{value})\nother = Input({}, \"Other answer\", \"Type another answer instead\", true, {})",
+            quote(FIELD_ANSWER),
+            options.join(", "),
+            q.multiple,
+            quote(FIELD_OTHER),
+            quote(if earlier_is_option { "" } else { earlier })
+        )
     };
-    let controls = if q.options.is_empty() {
-        "<label>Your answer <textarea id=\"answer\" aria-label=\"Your answer\" rows=\"4\"></textarea></label>".to_string()
+    let fields = if q.options.is_empty() {
+        "answer, condition"
     } else {
-        let mut controls = q.options.iter().enumerate().map(|(i, option)| {
-            let effect = q.effects.get(i).map_or("", String::as_str);
-            format!("<label><input type=\"{kind}\" name=\"answer\" value=\"{i}\"{} aria-label=\"{}\"> {} <span>{}</span></label>", if earlier_is_option && earlier_labels.contains(&option.as_str()) { " checked" } else { "" }, shown(option), shown(option), shown(effect))
-        }).collect::<Vec<_>>().join("");
-        controls.push_str(&format!("<label><input type=\"{kind}\" name=\"answer\" value=\"other\"{} aria-label=\"Other answer\"> Other answer</label><label>Other answer <textarea id=\"answer\" aria-label=\"Other answer\" rows=\"3\"></textarea></label>", if earlier_is_option { "" } else { " checked" }));
-        controls
+        "answer, other, condition"
     };
-    let initial = script_string(if earlier_is_option { "" } else { earlier });
-    let html = format!(
-        r#"<!doctype html><html><head><meta charset="utf-8"><style>body{{font:1rem sans-serif}}pre{{white-space:pre-wrap;font:inherit}}label{{display:block;margin:.6rem 0}}textarea{{display:block;max-width:100%;width:100%;box-sizing:border-box}}button{{margin:.5rem .5rem 0 0}}</style></head><body><!--{}--><pre>Confirmation C-{}
-
-{}
-Run: {}
-Question {}: {}
-
-{}: {}
-{}
-Only the answer and conditions you confirm here are recorded.</pre>{}<label>Conditions or notes <textarea id="condition" aria-label="Conditions or notes" rows="3"></textarea></label><button id="confirm">{}</button><button id="cancel">{}</button><script>const initial={};const input=document.getElementById('answer');input.value=initial;const other=document.querySelector('input[name=answer][value=other]');let edited=false;input.addEventListener('input',()=>{{edited=true;if(other)other.checked=true}});for(const button of document.querySelectorAll('button'))button.addEventListener('click',async()=>{{let data={{button:button.textContent}};if(button.id==='confirm'){{const selected=[...document.querySelectorAll('input[name=answer]:checked')];data.condition=document.getElementById('condition').value;if(selected.length&&!selected.some(s=>s.value==='other')){{data.choice='option';data.index=selected.map(s=>s.value).join(',')}}else{{data.choice='text';data.answer=edited?input.value:initial}}}}await openchamber.submit(data,button.textContent);for(const b of document.querySelectorAll('button'))b.disabled=true}})</script></body></html>"#,
-        MARKER,
-        html_escape(nonce),
-        HEADING,
-        shown(run),
-        shown(&q.id),
-        shown(&q.text),
-        REPORTED_EARLIER,
-        shown(earlier),
-        rationale,
-        controls,
-        YES,
-        NO,
-        initial
+    let ui = format!(
+        "root = Stack([card, confirm, wait])\ncard = Card({}, [intro, {fields}])\nintro = Text({})\nanswer = {field}\ncondition = Input({}, \"Conditions or notes\", \"Optional\", true)\nconfirm = Button({}, \"primary\", \"confirm\")\nwait = Button({}, \"secondary\", \"wait\")",
+        quote(&format!("{} · {}", shown(&q.id), shown(&q.text))),
+        quote(&intro),
+        quote(FIELD_CONDITION),
+        quote(YES),
+        quote(NO),
     );
-    json!({"action":"render.page","parameters":{"html":html,"title":"Owner confirmation","awaitAnswer":true}})
+    json!({"action":"render.page","parameters":{"ui":ui,"title":"Owner confirmation","awaitAnswer":true}})
+}
+
+/// Whether `input` is a page of this module: the chat's controls, or the HTML of a page
+/// issued before them.
+pub(crate) fn is_page(input: &Value) -> bool {
+    input["parameters"]["ui"]
+        .as_str()
+        .is_some_and(|ui| ui.contains(HEADING) && ui.contains("Confirmation C-"))
+        || input["parameters"]["html"]
+            .as_str()
+            .is_some_and(|html| html.contains(MARKER))
+}
+
+/// Reads a page made of the chat's controls: `{button, value, values, notes, note}`.
+fn ui_submission(
+    data: &Value,
+    envelope_note: Option<&Value>,
+    q: &Question,
+) -> Result<String, Refusal> {
+    let fields = data.as_object().ok_or_else(invalid_answer)?;
+    if fields
+        .keys()
+        .any(|key| !["button", "value", "values", "notes", "note"].contains(&key.as_str()))
+    {
+        return Err(invalid_answer());
+    }
+    let values = data["values"].as_object().ok_or_else(invalid_answer)?;
+    if values
+        .keys()
+        .any(|key| ![FIELD_ANSWER, FIELD_OTHER, FIELD_CONDITION].contains(&key.as_str()))
+    {
+        return Err(invalid_answer());
+    }
+    let text = |key: &str| match values.get(key) {
+        None | Some(Value::Null) => Ok(""),
+        Some(Value::String(text)) => Ok(text.as_str()),
+        _ => Err(invalid_answer()),
+    };
+    let other = text(FIELD_OTHER)?;
+    let page = if q.options.is_empty() || !other.trim().is_empty() {
+        let answer = if q.options.is_empty() {
+            text(FIELD_ANSWER)?
+        } else {
+            other
+        };
+        json!({"choice":"text","answer":answer})
+    } else {
+        let picked: Vec<&str> = match values.get(FIELD_ANSWER) {
+            Some(Value::String(label)) => vec![label.as_str()],
+            Some(Value::Array(labels)) => labels
+                .iter()
+                .map(|label| label.as_str().ok_or_else(invalid_answer))
+                .collect::<Result<_, _>>()?,
+            _ => return Err(invalid_answer()),
+        };
+        if picked.len() > 1 && !q.multiple {
+            return Err(invalid_answer());
+        }
+        let index = picked
+            .iter()
+            .map(|label| {
+                q.options
+                    .iter()
+                    .position(|option| option == label)
+                    .map(|i| i.to_string())
+                    .ok_or_else(invalid_answer)
+            })
+            .collect::<Result<Vec<_>, _>>()?
+            .join(",");
+        json!({"choice":"option","index":index})
+    };
+    // A note on the choice field is the owner's words too, so it goes with the conditions.
+    let mut condition = text(FIELD_CONDITION)?.trim().to_string();
+    if let Some(notes) = data.get("notes").filter(|notes| !notes.is_null()) {
+        for note in notes.as_object().ok_or_else(invalid_answer)?.values() {
+            let note = note.as_str().ok_or_else(invalid_answer)?.trim();
+            if !note.is_empty() {
+                if !condition.is_empty() {
+                    condition.push_str("\n\n");
+                }
+                condition.push_str(note);
+            }
+        }
+    }
+    let mut page = page;
+    page["condition"] = json!(condition);
+    if let Some(note) = data.get("note") {
+        page["note"] = note.clone();
+    }
+    submission(&page, envelope_note, q)
 }
 
 fn invalid_answer() -> Refusal {
@@ -269,6 +392,9 @@ fn submission(
     envelope_note: Option<&Value>,
     q: &Question,
 ) -> Result<String, Refusal> {
+    if data.get("values").is_some() {
+        return ui_submission(data, envelope_note, q);
+    }
     let fields = data.as_object().ok_or_else(invalid_answer)?;
     if fields.keys().any(|key| {
         !["button", "choice", "index", "answer", "condition", "note"].contains(&key.as_str())

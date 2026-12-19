@@ -1301,11 +1301,13 @@ pub(crate) fn page_answer(request: &Value) -> Result<(Option<&Value>, Option<&Va
             .get("data")
             .filter(|data| data.is_object())
             .ok_or(())?;
-        // Neither core page declares form fields. Do not ignore an unexpected
-        // value that might carry a condition or note.
-        if data
-            .get("values")
-            .is_some_and(|values| !values.as_object().is_some_and(|values| values.is_empty()))
+        // Only the page of a question that the agent asked declares form fields, and it
+        // reads them itself. Do not ignore an unexpected value that might carry a condition
+        // or note.
+        if !crate::agent_question::is_page(&request["input"])
+            && data
+                .get("values")
+                .is_some_and(|values| !values.as_object().is_some_and(|values| values.is_empty()))
         {
             return Err(());
         }

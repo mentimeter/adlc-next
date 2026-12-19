@@ -1428,70 +1428,37 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             .or_else(|| questions[0]["recommended"].as_str())
             .unwrap()
             .to_owned();
+        // What the page sends: the button and the values of its fields.
+        let pick = |answer: Value, other: &str, condition: &str| json!({"button":"Confirm answer","value":"confirm","values":{"answer":answer,"other":other,"condition":condition}});
         let (data, selected) = match case {
-            "away" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "CSV",
-            ),
-            "number" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "#2 ",
-            ),
+            "away" | "custom-change" | "explicit-option" => (pick(json!("CSV"), "", ""), "CSV"),
+            "number" => (pick(json!("#2 "), "", ""), "#2 "),
             "legacy-number" => (json!({"button":"Confirm answer","answer":"#2 "}), "#2 "),
-            "free" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"archive.csv","condition":""}),
-                "archive.csv",
-            ),
-            "multiline" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"rows\r\nlast.csv","condition":""}),
-                "rows\r\nlast.csv",
-            ),
+            "free" => (pick(json!("archive.csv"), "", ""), "archive.csv"),
+            "multiline" => (pick(json!("rows\r\nlast.csv"), "", ""), "rows\r\nlast.csv"),
             "script-value" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"first</script><b>last</b>","condition":""}),
+                pick(json!("first</script><b>last</b>"), "", ""),
                 "first</script><b>last</b>",
             ),
             "other" => (
-                json!({"button":"Confirm answer","choice":"text","answer":"Use a different format","condition":"Only on Tuesdays."}),
+                pick(json!("TSV"), "Use a different format", "Only on Tuesdays."),
                 "Use a different format\n\nOnly on Tuesdays.",
             ),
-            "custom-earlier" | "custom-scope" | "custom-away" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "TSV",
-            ),
-            "custom-change" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "CSV",
-            ),
-            "multiple" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0,1","condition":""}),
-                "CSV\nTSV",
-            ),
-            "explicit-option" => (
-                json!({"button":"Confirm answer","choice":"option","index":"0","condition":""}),
-                "CSV",
-            ),
+            "multiple" => (pick(json!(["CSV", "TSV"]), "", ""), "CSV\nTSV"),
             "condition" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"Only when it is safe."}),
+                pick(json!("TSV"), "", "Only when it is safe."),
                 "TSV\n\nOnly when it is safe.",
             ),
-            "external-note" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":"","note":"Keep the header."}),
-                "TSV\n\nKeep the header.",
-            ),
-            "envelope-note" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "TSV\n\nKeep the header.",
-            ),
+            "external-note" => {
+                let mut data = pick(json!("TSV"), "", "");
+                data["note"] = json!("Keep the header.");
+                (data, "TSV\n\nKeep the header.")
+            }
+            "envelope-note" => (pick(json!("TSV"), "", ""), "TSV\n\nKeep the header."),
             "legacy" => (json!({"button":"Confirm answer","answer":"TSV"}), "TSV"),
             // The owner types another answer on the core's form.
-            "form-typed" => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "Use JSON",
-            ),
-            _ => (
-                json!({"button":"Confirm answer","choice":"option","index":"1","condition":""}),
-                "TSV",
-            ),
+            "form-typed" => (pick(json!("TSV"), "", ""), "Use JSON"),
+            _ => (pick(json!("TSV"), "", ""), "TSV"),
         };
         option_questions(&mut model, &run, questions);
         if case == "agent-answer" {
@@ -1637,17 +1604,19 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         assert_eq!(old["ok"], true, "{old}");
         let current = ask(&mut model);
         assert_eq!(current["ok"], true, "{current}");
-        let html = current["confirmPage"]["parameters"]["html"]
-            .as_str()
-            .unwrap();
+        // The page is built from the chat's own controls.
+        let ui = current["confirmPage"]["parameters"]["ui"].as_str().unwrap();
         assert!(
-            html.contains("Earlier answer, as the agent reports it:"),
-            "{html}"
+            current["confirmPage"]["parameters"].get("html").is_none(),
+            "{ui}"
         );
-        assert!(!html.contains("\nYour earlier choice:"), "{html}");
         assert!(
-            html.contains("Only the answer and conditions you confirm here are recorded."),
-            "{html}"
+            ui.contains("Earlier answer, as the agent reports it: **"),
+            "{ui}"
+        );
+        assert!(
+            ui.contains("Only the answer and conditions you confirm here are recorded."),
+            "{ui}"
         );
         let prompt = current["confirmPrompt"]["args"]["questions"][0]["question"]
             .as_str()
@@ -1657,63 +1626,62 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
             "{prompt}"
         );
         assert!(!prompt.contains("Your earlier choice:"), "{prompt}");
+        // The earlier answer is the field's starting value.
         assert!(
-            html.contains(if case == "multiline" {
-                r#"const initial="rows\r\nlast.csv""#
+            ui.contains(if case == "multiline" {
+                r#"true, "rows\r\nlast.csv")"#
             } else if case == "script-value" {
-                r#"const initial="first\u003c/script\u003e\u003cb\u003elast\u003c/b\u003e""#
+                r#"true, "first</script><b>last</b>")"#
             } else if free {
-                r#"const initial="rows.csv""#
-            } else if matches!(case, "number" | "legacy-number" | "explicit-option") {
-                "value=\"0\" checked"
-            } else if matches!(
-                case,
-                "custom-earlier"
-                    | "custom-scope"
-                    | "custom-change"
-                    | "custom-away"
-                    | "custom-native"
-            ) {
-                "type=\"radio\" name=\"answer\" value=\"1\" checked"
+                r#"true, "rows.csv")"#
+            } else if matches!(case, "number" | "legacy-number") {
+                r##""Your answer", false, "#2 ")"##
+            } else if matches!(case, "explicit-option") {
+                r#""Your answer", false, "CSV")"#
             } else if case == "multiple" {
-                "type=\"checkbox\" name=\"answer\" value=\"0\" checked"
+                r#""Your answer", true, ["CSV", "TSV"])"#
             } else {
-                "value=\"1\" checked"
+                r#""Your answer", false, "TSV")"#
             }),
-            "{html}"
+            "{ui}"
         );
-        assert!(html.contains("Conditions or notes"), "{html}");
+        assert!(ui.contains("Conditions or notes"), "{ui}");
+        assert!(ui.contains(r#"Button("Confirm answer", "primary""#), "{ui}");
+        assert!(ui.contains(r#"Button("Keep waiting", "secondary""#), "{ui}");
         if !free {
-            assert!(html.contains("Other answer"), "{html}");
+            assert!(ui.contains("Other answer"), "{ui}");
         }
         if matches!(
             case,
             "custom-earlier" | "custom-scope" | "custom-change" | "custom-away" | "custom-native"
         ) {
-            assert!(html.contains(r#"const initial="""#), "{html}");
             assert!(
-                html.contains("Earlier answer, as the agent reports it: TSV"),
-                "{html}"
+                ui.contains("Earlier answer, as the agent reports it: **TSV**"),
+                "{ui}"
             );
-            if case == "custom-scope" {
-                assert!(html.contains("Smallest scope: CSV\nWhy:"), "{html}");
-                assert!(!html.contains("Planner recommendation:"), "{html}");
+            let tag = if case == "custom-scope" {
+                assert!(ui.contains("Smallest scope: CSV"), "{ui}");
+                assert!(!ui.contains("Planner recommendation:"), "{ui}");
+                "Smallest scope"
             } else {
-                assert!(html.contains("Planner recommendation: CSV\nWhy:"), "{html}");
-                assert!(!html.contains("Smallest scope:"), "{html}");
-            }
-            assert!(html.contains("value=\"0\" aria-label=\"CSV\""), "{html}");
+                assert!(ui.contains("Planner recommendation: CSV"), "{ui}");
+                assert!(!ui.contains("Smallest scope:"), "{ui}");
+                "Recommended"
+            };
             assert!(
-                html.contains("value=\"1\" checked aria-label=\"TSV\""),
-                "{html}"
+                ui.contains(&format!(r#"{{label: "CSV", description: "{tag}. "#)),
+                "{ui}"
             );
-        }
-        if case == "script-value" {
-            assert_eq!(html.matches("</script>").count(), 1, "{html}");
+            assert!(
+                ui.contains(
+                    r#"{label: "TSV", description: "Earlier answer, as the agent reports it. "#
+                ),
+                "{ui}"
+            );
         }
         if free {
-            assert!(html.contains("\\u{202E}&lt;b&gt;text&lt;/b&gt;"), "{html}");
-            assert!(!html.contains('\u{202e}'), "{html}");
+            assert!(ui.contains("\\\\u{202E}<b>text</b>"), "{ui}");
+            assert!(!ui.contains('\u{202e}'), "{ui}");
         }
         let guard = model.one(Call::send_with(
             "tool-before",
@@ -1772,7 +1740,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         let stale = click(&model, &old["confirmPage"], json!(model.nonces()), &data);
         assert_eq!(stale["refusal"]["code"], "confirmation-stale", "{stale}");
         let mut wrong_page = current["confirmPage"].clone();
-        wrong_page["parameters"]["html"] = json!(format!("{html} "));
+        wrong_page["parameters"]["ui"] = json!(format!("{ui} "));
         let wrong = click(&model, &wrong_page, json!(model.nonces()), &data);
         assert_eq!(wrong["refusal"]["code"], "confirmation-stale", "{wrong}");
         assert!(
@@ -1844,7 +1812,7 @@ fn the_owner_confirms_a_question_that_the_agent_asked_before() {
         }
         if case == "number" {
             let mut invalid = data.clone();
-            invalid["index"] = json!("9");
+            invalid["values"]["answer"] = json!("Not an option");
             let refused = click(
                 &model,
                 &current["confirmPage"],

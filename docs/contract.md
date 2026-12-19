@@ -1023,19 +1023,23 @@ confirm it.
 - The form and the page bind the open question, run state and `questions.json`. A stale form or page, or a result
   without the forwarded proof, records nothing. If neither tool is available, or the owner does not confirm, the run
   waits.
-- A clicked option records its exact label, not a number interpreted as another option. The page can also send an
-  `Other answer`. The core appends confirmed conditions and page notes to the answer. A note without a confirmation
-  click records nothing.
+- The page is built from the chat's own controls, like the `Planner questions` page: one card with the question, a
+  choice field, an `Other answer` field, a `Conditions or notes` field, and the buttons `Confirm answer` and
+  `Keep waiting`. Each option shows its effect, and the tags `Earlier answer, as the agent reports it` and
+  `Recommended` where they apply.
+- The page sends the picked labels, not numbers. The core records the exact label of each pick. A typed
+  `Other answer` wins over the picks. The core appends confirmed conditions, notes on the choice and the page note to
+  the answer. A note without a click on `Confirm answer` records nothing.
 - `askedByAgent` is `true` or `false`. Any other value refuses the question. `earlierAnswer` needs
   `askedByAgent: true`. With options, it is one label as a string, or, with `multiple: true`, a non-empty array of
   different labels. The core keeps a list as the labels in option order, one per line. On a free-text question it is a
   non-empty string. Anything else refuses the question.
-- `earlierAnswer` takes precedence over `recommended` for the form and the page. On a free-text question, the page fills the text
-  field with its exact words. On a `multiple` question, the page shows check boxes, with each earlier label checked;
-  a click sends the checked options, and the core records them as a list. When it
-  differs from `recommended`, the page names the planner's recommendation separately with its reason. With
-  `scopeOnly: true`, it names that recommendation `Smallest scope`. A free-text answer may have multiple lines.
-  The page escapes line breaks and hidden characters in displayed question text.
+- `earlierAnswer` takes precedence over `recommended` for the form and the page. On a free-text question, the page fills
+  the answer field with its exact words. On a `multiple` question, the choice field takes more than one pick, with
+  each earlier label picked, and the core records the picks as a list. When it differs from `recommended`, the page
+  names the planner's recommendation separately with its reason. With `scopeOnly: true`, it names that recommendation
+  `Smallest scope`. A free-text answer may have multiple lines. The page escapes line breaks and hidden characters in
+  displayed question text.
 - A run that reported `nativeQuestion` has no page-proof route. The packet says to wait, or ask the owner to stop
   that run and start a new one in OpenCode with OpenChamber. Another chat cannot confirm that run.
 - The agent supplies the marker. The core cannot detect an earlier external question when the agent omits it. Ordinary
