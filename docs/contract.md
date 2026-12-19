@@ -9452,6 +9452,15 @@ current repository.
 - Table output prints the warning before its header. The warning wraps to the available width.
 - A successful snapshot without warnings has `warnings:[]`.
 
+**Heavy load.** Each snapshot reads the machine's one-minute load and CPU count, as run conditions do (§7.2, "Run
+conditions"). At a load of 1.0 or more for each CPU, `warnings` contains `{code:"heavy-load",message,next:""}`. The
+message gives the load as a percentage of the CPUs, rounded: "Your machine is under heavy load (CPU at 160%). ADLC may
+be slower than usual." An unknown load, as on Windows, gives no warning.
+
+- The live view shows it in place of the filter line, after "⚠️", or after "Warning:" when emoji are off.
+- Once shown, the live view keeps it until the load falls below 0.8 for each CPU, so it does not flicker.
+- It is a note only. It changes no run.
+
 **The live view.** The live view refreshes about every two seconds. It keeps unchanged runs in their prior order. When
 it scrolls, waiting runs stay at the top when space permits.
 

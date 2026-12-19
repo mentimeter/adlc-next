@@ -34,6 +34,14 @@ pub const DONE_AFTER: u64 = 24 * 60 * 60 * 1000;
 pub const STEP_TYPICAL: u64 = 10 * 60 * 1000;
 /// How long the dashboard keeps the step times that it reads from a repository's logs.
 const STEP_TIMES_KEPT: u64 = 60 * 1000;
+/// The load for each CPU at which the dashboard warns that the machine is under heavy load. It
+/// is the threshold of the run report's note (contract §7.2, "Run conditions").
+pub const HEAVY_LOAD: f64 = 1.0;
+/// Once shown, the live view keeps the heavy-load warning until the load falls below this, so
+/// it does not flicker around [`HEAVY_LOAD`].
+pub const HEAVY_LOAD_CLEARS: f64 = 0.8;
+/// The code of the heavy-load warning.
+pub const HEAVY_LOAD_CODE: &str = "heavy-load";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -86,6 +94,10 @@ pub struct Dashboard {
     pub groups: Vec<Group>,
     pub hidden: Hidden,
     pub runs: Vec<Row>,
+    /// The load for each CPU of the machine when the snapshot was taken, not rounded. Only the
+    /// live view uses it, to keep the heavy-load warning between refreshes.
+    #[serde(skip)]
+    pub load: Option<f64>,
 }
 #[derive(Debug, Serialize)]
 pub struct Warning {
@@ -427,6 +439,10 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
             count: runs.iter().filter(|r| r.group == *id).count(),
         })
         .collect();
+    let load = crate::host_load::load_per_cpu_now();
+    if heavy_load(load, false) {
+        warnings.push(heavy_load_warning(load));
+    }
     Ok(Dashboard {
         ok: true,
         version: 1,
@@ -436,7 +452,29 @@ pub fn collect(cwd: &Path, list: Option<&Path>, all: bool, now: u64) -> Result<D
         groups,
         hidden,
         runs,
+        load,
     })
+}
+
+/// Whether the machine counts as under heavy load at the load for each CPU `load`. It does from
+/// [`HEAVY_LOAD`]. When it did already (`was`), it still does down to [`HEAVY_LOAD_CLEARS`].
+pub fn heavy_load(load: Option<f64>, was: bool) -> bool {
+    load.is_some_and(|load| load >= if was { HEAVY_LOAD_CLEARS } else { HEAVY_LOAD })
+}
+
+/// The heavy-load warning for the load for each CPU `load`, as a percentage of the machine's
+/// CPUs: a load of 1.6 for each CPU reads "CPU at 160%".
+pub fn heavy_load_warning(load: Option<f64>) -> Warning {
+    let percent = load.map_or(String::new(), |load| {
+        format!(" (CPU at {}%)", (load * 100.0).round() as u64)
+    });
+    Warning {
+        code: HEAVY_LOAD_CODE,
+        message: format!(
+            "Your machine is under heavy load{percent}. ADLC may be slower than usual."
+        ),
+        next: String::new(),
+    }
 }
 
 /// The time the open step has run. The clock runs while the run works or waits. In every

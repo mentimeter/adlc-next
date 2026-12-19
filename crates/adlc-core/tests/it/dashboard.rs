@@ -1964,3 +1964,47 @@ mod opencode_data {
         assert_eq!(heads.lock().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn collect_warns_about_heavy_load_as_a_cpu_percentage() {
+    use adlc_core::host_load::{self, Sample};
+    let (path, _, _) = fixture("dashboard-heavy-load");
+    let rows: [(&str, Option<Sample>, Option<&str>); 4] = [
+        ("unknown", None, None),
+        (
+            "below 100%",
+            Some(Sample {
+                load1: Some(3.9),
+                cpus: Some(4),
+                ..Sample::default()
+            }),
+            None,
+        ),
+        (
+            "at 100%",
+            Some(Sample {
+                load1: Some(4.0),
+                cpus: Some(4),
+                ..Sample::default()
+            }),
+            Some("Your machine is under heavy load (CPU at 100%). ADLC may be slower than usual."),
+        ),
+        (
+            "at 160%",
+            Some(Sample {
+                load1: Some(6.4),
+                cpus: Some(4),
+                ..Sample::default()
+            }),
+            Some("Your machine is under heavy load (CPU at 160%). ADLC may be slower than usual."),
+        ),
+    ];
+    for (name, sample, message) in rows {
+        host_load::inject(sample.map(|s| Box::new(move || Some(s)) as Box<dyn Fn() -> _>));
+        let view = dashboard::collect(&path, None, false, NOW).unwrap();
+        host_load::inject(None);
+        let warning = view.warnings.iter().find(|w| w.code == "heavy-load");
+        assert_eq!(warning.map(|w| w.message.as_str()), message, "{name}");
+        assert_eq!(view.runs.len(), 1, "{name}");
+    }
+}

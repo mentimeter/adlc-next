@@ -126,6 +126,7 @@ fn snapshot() -> Dashboard {
             abandoned: 3,
         },
         runs,
+        load: None,
     }
 }
 
