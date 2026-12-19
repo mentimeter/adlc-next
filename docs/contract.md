@@ -2878,9 +2878,9 @@ The core refuses the step when:
 - the failed test command names failed tests and none of them is a run test (cause `test-failed-outside-run`, see
   "`test-first`: only a run test is proof"),
 - the core stops the test command at its time limit (cause `test-command-timed-out`). The agent cannot change the
-  command or its limit, so the refusal adds no try and opens `handover-test-first` at once (§7.2). It names the
-  command, how long it ran and, for Cargo, how far it got,
-- the test command is stopped by a signal,
+  command or its limit. Thus the refusal adds no try and opens `handover-test-first` at once (§7.2). The refusal
+  names the command and how long it ran. For Cargo, it also says how far the command got,
+- a signal stops the test command,
 - the step budget runs out.
 
 A skipped `test-first` runs none of these checks.
@@ -3491,8 +3491,8 @@ show the failure, not the passes.
 - A note above the text says how many passing lines, and how many earlier lines, it left out. It names the full log,
   `output/build/<id>.log` in the run folder, by its path from the repository root.
 - Output with no passing line stays as it is, with no note. So does the output of a check that is no test command.
-- The `build` handover shows less: the failed tests, at most 20 lines of this text and the log (§7.2, "Rules for
-  `done`: the handover text").
+- The `build` handover shows less. It shows the failed tests, at most 20 lines of this text and the log (§7.2,
+  "Rules for `done`: the handover text").
 
 When the Cargo pack names the failed integration test targets of a test command (as in "A test outside the change
 fails"), the refusal's next action names those targets and the command that reruns only them. That command is the test
@@ -3756,8 +3756,8 @@ Each reply with pending mutants ends with an estimate of the time left, so the a
 `progress_estimates_the_time_left_from_the_mutants_that_finished` in
 [`mutation_step_packs.rs`](../crates/adlc-packs/tests/support/mutation_step_packs.rs) pins this.
 
-A call that the budget cuts in a stage of a switched build adds no try when it finished a part of the stages, also on
-the first call of a cache key (see "Mutation: switched build").
+A call that the budget cuts in a stage of a switched build adds no try when it finished a part of the stages. This
+rule also applies to the first call of a cache key (see "Mutation: switched build").
 
 Unless the [runaway pause](#mutation-runaway-pause) applies, these calls count as a try:
 
@@ -4578,11 +4578,11 @@ over:
 - Every command on the copy runs with the form's `env`. The Rust `env` builds into `switched/build`, so the switched
   build never replaces the build of the builder's tree.
 - The build keeps what it finished. A call that the budget cuts in the build, the baseline or the reach map replies
-  `not-ready` and asks for `done` again. It adds no try when it finished a part, also on the first call of a cache
-  key. A build or a baseline that the budget cuts in more than 2 calls is not used. That limit is below the 3 tries
-  of §7.2, so the classic baseline runs before a handover.
-- In the call where the switched build is given up for its cut limit, the classic baseline runs. When the budget
-  cuts that baseline, the call adds no try, and the next call runs the baseline with the whole step budget.
+  `not-ready` and asks for `done` again. It adds no try when it finished a part. This rule also applies to the first
+  call of a cache key. The core does not use a build or a baseline that the budget cuts in more than 2 calls. That
+  limit is below the 3 tries of §7.2. Thus the classic baseline runs before a handover.
+- When the core stops the switched build at its cut limit, the classic baseline runs in the same call. If the budget
+  cuts that baseline, the call adds no try. The next call runs the baseline with the whole step budget.
 - A new cache key gets a new name and a new copy, and keeps the build folder. So a call after new tests builds only
   what changed. The core removes the `switched` folder when the mutation step passes.
 
@@ -14467,7 +14467,7 @@ A refusal that counts as a flail adds one to the open step's try count. At 3, th
 `handover-<step>` and options `retry` and `stop`.
 
 - The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
-  refusal's next action, which is for the agent.
+  refusal's next action. The next action is for the agent.
 - The refusal's next action holds the question text unchanged.
 - `retry` clears the count and gives the agent 3 more tries. The question says so.
 - `stop` stops the run.
@@ -14492,19 +14492,21 @@ The question text for a handover is for the owner. It holds no instructions for 
 internal names of the code, such as an enum name:
 
 1. One plain sentence first: the step and the cause. The cause comes from the refusal's trace cause, such as
-   `test-failed` or `test-command-timed-out`. A refusal with no known cause says only the step and the tries.
-2. For a cause that holds the output of a failed command (a failed test command, check, static check or lint, a
-   failed mutation baseline, a stop at the time limit, tests that failed before the change or on the base):
-   - the failed tests that the run folder's record names for the step on the current HEAD, at most 10, then
-     "and N more";
-   - an excerpt of the message of at most 20 lines, in a text block. It leaves out passing `test … ok` lines,
-     "has been running for over 60 seconds" lines, `Signing file` lines and the lines that only list failed tests or
-     point to their record;
+   `test-failed` or `test-command-timed-out`. A refusal with no known cause names only the step and the tries.
+2. Some causes hold the output of a failed command. These are a failed test command, check, static check or lint, a
+   failed mutation baseline, a stop at the time limit, and tests that failed before the change or on the base. For
+   these causes, the text shows:
+   - the failed tests that the run folder's record names for the step on the current HEAD. It shows at most 10,
+     then "and N more";
+   - an excerpt of the message, in a text block of at most 20 lines. The excerpt leaves out these lines: passing
+     `test … ok` lines, "has been running for over 60 seconds" lines, `Signing file` lines, and lines that only list
+     failed tests or point to their record;
    - the log of each failed test command, by its path from the repository root.
-3. For any other cause, the problems of the message as a list.
-4. The owner's fix, when the refusal has one. Only a refusal whose cause the agent cannot fix has one: `setup`, the
-   immediate handovers below, a missing test command at `test-first`, a failed evidence push (code `evidence`) and
-   changes outside the commit scope. The agent's next action never appears.
+3. For all other causes, the text shows the problems of the message as a list.
+4. The owner's fix, if the refusal has one. Only a refusal whose cause the agent cannot fix has an owner's fix. These
+   are `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence push (code
+   `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-` for choices,
+   numbered for ordered steps). The text never shows the agent's next action.
 5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
    how long it ran: "Retry runs `<command>` again. It took 23 min last time."
 
@@ -14523,28 +14525,30 @@ A review fix that fails its checks at its last try does not hand over. The core 
 tries reset (§6, "Review: a fix that fails its checks"). Only a revert that cannot happen hands over, with the exact
 restore action.
 
-A `build` refusal with the cause `test-command-timed-out` adds no try. It opens `handover-build` at once (§6,
-"`build`: a test command stopped at its time limit"). `retry` gives the agent the usual 3 tries. A `test-first`
-refusal with the same cause opens `handover-test-first` in the same way (§6, "`test-first`: what passes through and
-what refuses"). A `base-proof` refusal with the cause `base-proof-base-red` opens `handover-base-proof` in the same
-way (§6, "`base-proof`: outcomes"). The cause
-`test-failed-before-change` does the same (§6, "Tests that failed before the change"). A `static-checks` refusal with
-the cause `static-check-failed-on-base` opens `handover-static-checks` in the same way (§6, "Static checks that failed
-on the base").
+Some refusals add no try and open `handover-<step>` at once. `retry` gives the agent the usual 3 tries.
+
+| Step | Cause | Rule in §6 |
+| --- | --- | --- |
+| `build` | `test-command-timed-out` | "`build`: a test command stopped at its time limit" |
+| `test-first` | `test-command-timed-out` | "`test-first`: what passes through and what refuses" |
+| `base-proof` | `base-proof-base-red` | "`base-proof`: outcomes" |
+| `build` | `test-failed-before-change` | "Tests that failed before the change" |
+| `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
 
 #### Rules for `done`: an unchanged repeat
 
 Some causes depend only on the checkout: `test-command-timed-out`, `budget-exhausted`, `test-failed` and
-`check-failed`. The core saves the checkout, the cause and the time with each counted refusal.
+`check-failed`. The core saves the checkout, the cause and the time with each counted refusal. The checkout is HEAD
+and the Git-visible working tree.
 
-- A later `done` at the same step on the same checkout (HEAD and the Git-visible working tree) runs no check. It
-  adds no try. The core opens `handover-<step>` at once. Its text starts with "Nothing changed since the last try"
-  and names the cause and the time of the last try.
+- A later `done` at the same step on the same checkout runs no check. It adds no try. The core opens
+  `handover-<step>` at once. Its text starts with "Nothing changed since the last try". It names the cause and the
+  time of the last try.
 - A `done` on a changed checkout runs the checks as usual.
 - An owner's answer clears the saved refusal, so `done` after `retry` runs the checks as usual.
 - `mutation` keeps its progress between calls, so this rule does not apply there.
-- A review fix keeps its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").
-  So this rule does not apply at a review-like step, or at a proof step that checks a review fix.
+- A review fix keeps all its tries, because its last try reverts the fix (§6, "Review: a fix that fails its checks").
+  So this rule does not apply at a review-like step. It also does not apply at a proof step that checks a review fix.
 - Turn ends never change the saved checkout of the refusal.
 
 A missing pack tool or an unavailable program (§11.1) refuses with code `setup`.
@@ -14604,9 +14608,9 @@ The question text says what happened:
   refusal as "the handover text" above says.
 - Otherwise, when the run log holds a refused `done` at the step, the agent did call `done`, but the core refused it
   before it counted a try, such as for `uncommitted-changes`. Such a refusal saves no state, so the core reads it from
-  `log.jsonl`. The text says that the core refused `done` before it counted a try and how long ago, and lists the
-  problems of the latest such refusal's message. The read looks back from the end of the log. It stops at an accepted reply
-  that names another step, at an accepted `done`, and at the owner's last answer to `handover-<step>`
+  `log.jsonl`. The text says that the core refused `done` before it counted a try, and how long ago. It lists the
+  problems of the message of the latest such refusal. The read looks back from the end of the log. It stops at an
+  accepted reply that names another step, at an accepted `done`, and at the owner's last answer to `handover-<step>`
   ([`latest_done_refusal`](../crates/adlc-core/src/engine/handover.rs)).
 - Otherwise, the text says that the agent ended its turn three times without calling `done`.
 

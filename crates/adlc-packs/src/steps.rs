@@ -684,10 +684,10 @@ fn run_test_first_at_head(
             Exit::Signal => {
                 return Err(PackError::new(
                     format!(
-                        "The test command `{command}` was stopped by a signal before it ended, so its failure proves nothing.\n{}",
+                        "A signal stopped the test command `{command}` before it ended. Thus its failure proves nothing.\n{}",
                         ran.tail
                     ),
-                    "Find what stopped the test command, such as a crash of a test program or a lack of memory, then call done.",
+                    "Find what stopped the test command, for example a crash of a test program or too little memory. Then call done.",
                 )
                 .with_cause("test-failed"));
             }
@@ -2742,8 +2742,8 @@ pub const TIMED_OUT_CAUSE: &str = "test-command-timed-out";
 const TIMED_OUT_CAUSE_TEXT: &str = "No test failed. The likely cause is load on the machine, or a test suite that needs more time than the step time limit. The change has nothing to fix for this.";
 /// The fact that ends a `test-first` refusal whose test command the core stopped at its
 /// time limit.
-const TEST_FIRST_TIMED_OUT_TEXT: &str = "A test command that the core stops at its time limit proves no failing test. The likely cause is load on the machine, or a test suite that needs more time than the step time limit.";
-const TEST_FIRST_TIMED_OUT_NEXT: &str = "Do not change the tests or the test command for this: the core stopped the command at its time limit. The owner decides whether to run it again.";
+const TEST_FIRST_TIMED_OUT_TEXT: &str = "A test command that the core stops at its time limit proves no failing test. The likely cause is high load on the machine. Or the test suite needs more time than the step time limit.";
+const TEST_FIRST_TIMED_OUT_NEXT: &str = "Do not change the tests or the test command for this. The core stopped the command at its time limit. The owner decides if it runs again.";
 const TIMED_OUT_NEXT: &str = "Do not change code for this: no test failed. Lower the load on the machine, or narrow the test command with test.scopes in .adlc/config.json on the base branch, then run the build checks again.";
 
 /// The next action of a `static-checks` refusal that the builder can fix.

@@ -28,11 +28,11 @@ const CAUSES: [(&str, &str); 18] = [
     ),
     (
         "test-timed-out",
-        "tests of this run waited for their own time limit",
+        "tests of this run ran until their own time limit",
     ),
     (
         "environment-timed-out",
-        "tests outside this run waited for their own time limit",
+        "tests outside this run ran until their own time limit",
     ),
     (
         "test-failed-outside-run",
@@ -54,7 +54,7 @@ const CAUSES: [(&str, &str); 18] = [
     ("tests-changed", "the tests changed while the checks ran"),
     (
         "code-changed",
-        "the change touched files that this step may not change",
+        "the change touched files that this step must not change",
     ),
     ("plan-rules", "the plan files break the plan rules"),
     // The code of a refusal from the run's evidence, such as a failed push of its refs.
@@ -275,7 +275,7 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
     let (lines, left_out) = excerpt(message);
     if !lines.is_empty() {
         let heading = if left_out > 0 {
-            format!("Output, the last {} lines:", lines.len())
+            format!("The last {} lines of the output:", lines.len())
         } else {
             "Output:".to_owned()
         };
@@ -287,7 +287,9 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
     for log in facts.logs.iter().filter(|log| plain(log)) {
         text.push_str(&format!("\nFull log: `{log}`.\n"));
     }
-    if !fix.is_empty() {
+    if fix.contains('\n') {
+        text.push_str(&format!("\nFix:\n\n{fix}\n"));
+    } else if !fix.is_empty() {
         text.push_str(&format!("\nFix: {fix}\n"));
     }
     text.push_str(&format!(
