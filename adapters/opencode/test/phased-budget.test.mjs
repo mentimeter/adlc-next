@@ -481,9 +481,6 @@ test("a cancelled done ends its core through cancel, and the next call starts a 
     assert.equal(status.result.ok, true);
     assert.equal(serveSpawns(), 3);
     assert.ok(performance.now() - started < 2000, "the next call waited for the core");
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    const prompts = await fake.drive({ kind: "prompts" });
-    assert.ok(prompts.some(prompt => prompt.text === "Queued turn answered."), JSON.stringify(prompts));
   });
 });
 

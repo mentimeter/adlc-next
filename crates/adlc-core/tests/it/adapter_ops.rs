@@ -3424,7 +3424,12 @@ fn turn_end_spends_no_reminder_while_the_owner_decides() {
 fn quick_turn_ends_wait_for_the_spacing_wake() {
     let (repo, e) = engine();
     let run = started(&e);
-    let first = ask(&e, "s-1", "turn-ended", json!({"turnId":"t-1"}));
+    let first = ask(
+        &e,
+        "s-1",
+        "turn-ended",
+        json!({"turnId":"t-1","harness":"opencode"}),
+    );
     let text = first["nudge"].as_str().unwrap_or_else(|| panic!("{first}"));
     assert!(
         !text.contains(adlc_core::engine::adapter::OWN_QUESTION),
@@ -3433,7 +3438,12 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
     // Each quick repeat gets the tracked spacing wake. The wake is the turn end: it reminds, and
     // after the last reminder it opens the handover.
     let quick_then_wake = |turn: &str| {
-        let quick = ask(&e, "s-1", "turn-ended", json!({"turnId":turn}));
+        let quick = ask(
+            &e,
+            "s-1",
+            "turn-ended",
+            json!({"turnId":turn,"harness":"opencode"}),
+        );
         assert!(quick["nudge"].is_null(), "{quick}");
         let wait = quick["wakeAfterMs"]
             .as_u64()
@@ -3444,7 +3454,7 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
             &e,
             "s-1",
             "turn-ended",
-            json!({"turnId":turn,"wake":true,"wakeGeneration":quick["wakeGeneration"]}),
+            json!({"turnId":turn,"wake":true,"wakeGeneration":quick["wakeGeneration"],"harness":"opencode"}),
         )
     };
     for count in 2..=adlc_core::engine::adapter::NUDGE_LIMIT {
@@ -3465,18 +3475,31 @@ fn quick_turn_ends_wait_for_the_spacing_wake() {
     // A wake that the core did not set for the spacing is no turn end.
     let (repo, e) = engine();
     let run = started(&e);
-    assert!(ask(&e, "s-1", "turn-ended", json!({"turnId":"t-1"}))["nudge"].is_string());
+    assert!(
+        ask(
+            &e,
+            "s-1",
+            "turn-ended",
+            json!({"turnId":"t-1","harness":"opencode"})
+        )["nudge"]
+            .is_string()
+    );
     let other = ask(&e, "s-1", "turn-ended", json!({"wake":true}));
     assert!(other["nudge"].is_null(), "{other}");
     let (_, state) = nudge_state(&repo, &run);
     assert_eq!(state.nudges.get("plan"), Some(&1));
-    // Claude Code and an adapter without turn identities keep one reminder per turn end.
+    // Claude Code, an adapter without turn identities and one without a harness keep one
+    // reminder per turn end.
     let (repo, e) = engine();
     let run = started(&e);
-    for harness in [json!({}), json!({"turnId":"t-1","harness":"claude-code"})] {
+    for harness in [
+        json!({}),
+        json!({"turnId":"t-1","harness":"claude-code"}),
+        json!({"turnId":"t-2"}),
+    ] {
         let reply = ask(&e, "s-1", "turn-ended", harness);
         assert!(reply["nudge"].is_string(), "{reply}");
     }
     let (_, state) = nudge_state(&repo, &run);
-    assert_eq!(state.nudges.get("plan"), Some(&2));
+    assert_eq!(state.nudges.get("plan"), Some(&3));
 }

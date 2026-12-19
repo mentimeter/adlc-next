@@ -16318,12 +16318,12 @@ lists an idle event but never emits it.
 - A `turn-ended` with `aborted: true` is silent. The harness or the person stopped the session. When the session is
   the bound child of a planner or builder record, the record ends. OpenCode sends it for the
   `session.execution.interrupted` and `session.execution.failed` events, and clears a wake that it set for the session.
-- An identified turn end (with `turnId`) from a harness other than Claude Code that comes less than 60 s after the last
-  reminder to the session, with no verb of the session in the run log between, gets no reminder. Turn ends and
-  adapter reports such as `tool-before` are not verbs. Its reply has `wakeAfterMs` for the rest of the 60 s and 1 s
+- An identified turn end (with `turnId`) that names a harness other than Claude Code and comes less than 60 s after
+  the last reminder to the session, with no verb of the session in the run log between, gets no reminder. Turn ends
+  and adapter reports such as `tool-before` are not verbs. Its reply has `wakeAfterMs` for the rest of the 60 s and 1 s
   more. The core marks that wake as a spacing wake. When it comes, it counts as the turn end: it gets the reminder and
   spends one, so an agent that does not act still reaches the handover. Other scheduled wakes keep their own rules.
-  Claude Code and an adapter that sends no `turnId` get one reminder for each turn end.
+  Claude Code, and an adapter that sends no `turnId` or no `harness`, get one reminder for each turn end.
 - Each reminder after the first for a try at a step adds: "A question that you ask the owner in your own words does
   not pause the run. Only the core's questions and confirmations wait for the owner."
 - A refused `done` that counts as a flail (§7.2) starts a new count.

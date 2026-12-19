@@ -1720,12 +1720,16 @@ impl Engine {
             return Ok(reply);
         }
         // A quick repeat waits for a wake that the adapter tracks by turn identity. Claude Code
-        // sets no wakes, and an older adapter sends no `turnId`: both keep the plain rules.
+        // sets no wakes, and an older adapter sends no `turnId` or no `harness`: they keep the
+        // plain rules.
         let spaced_wakes = obj
             .get("turnId")
             .and_then(Value::as_str)
             .is_some_and(|id| !id.trim().is_empty())
-            && obj.get("harness").and_then(Value::as_str) != Some(crate::claude_code::HARNESS);
+            && obj
+                .get("harness")
+                .and_then(Value::as_str)
+                .is_some_and(|harness| harness != crate::claude_code::HARNESS);
         let since_nudge = spaced_wakes
             .then(|| handover::since_last_nudge(&log, session, now))
             .flatten();
