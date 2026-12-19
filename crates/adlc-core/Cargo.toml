@@ -20,6 +20,8 @@ path = "src/main.rs"
 
 [features]
 fixture-tables = []
+# A test build samples no run conditions unless the test injects a sample.
+quiet-host = []
 
 [dependencies]
 adlc-gate = { path = "../adlc-gate" }
@@ -64,8 +66,8 @@ ed25519-compact = { version = "2.6.1", default-features = false }
 # Synthetic PNG files for the visual-check scenarios; the same pinned version as adlc-evidence.
 png = "=0.18.1"
 adlc-evidence = { path = "../adlc-evidence", features = ["test-trace"] }
-# Enable fixture step tables for tests, not normal builds.
-adlc-core = { path = ".", features = ["fixture-tables"] }
+# Enable fixture step tables for tests, not normal builds, and keep the machine load out of tests.
+adlc-core = { path = ".", features = ["fixture-tables", "quiet-host"] }
 # The model disk for Windows long names; never enabled in normal builds.
 adlc-paths = { path = "../adlc-paths", features = ["model-disk"] }
 # Loopback HTTP fixture for the provider command; never enabled in normal builds.

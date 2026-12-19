@@ -60,7 +60,14 @@ pub(crate) struct Report {
     pub mutants: Vec<Value>,
     /// The advisory note on large source files that the change makes longer.
     pub large_files: Option<adlc_review::large_files::Advisory>,
+    /// The machine was under heavy load at the start of a step: a load of at least 1.0 for
+    /// each CPU (contract §7.2, "Run conditions"). A note, not an exception.
+    pub heavy_load: bool,
 }
+
+/// The note on the page when the machine was under heavy load during the run.
+pub(crate) const HEAVY_LOAD: &str =
+    "⚠️ Your machine was under heavy load during this run. Timings may be slower than usual.";
 
 /// Whether `path` is planned: the run's own folder, or a file that a `scope` entry names. An
 /// entry is a path, a folder or a glob; `.` names the whole repository.
@@ -309,6 +316,15 @@ impl Report {
         }
         report.findings = crate::review_findings::groups(dir);
         report.mutants = crate::mutation_explanations::list(dir);
+        let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| serde_json::from_str(line).ok())
+            .collect();
+        report.heavy_load =
+            crate::run_stats::start_loads(dir, &entries, crate::engine::now_millis())
+                .into_iter()
+                .any(|ratio| ratio >= 1.0);
         report
     }
 
@@ -462,6 +478,9 @@ impl Report {
         }
         out.push_str("</section>");
 
+        if self.heavy_load {
+            let _ = write!(out, "<p class=\"note\">{}</p>", e(HEAVY_LOAD));
+        }
         out.push_str("<section class=\"exceptions-panel\"><h2>What is unusual</h2>");
         let exceptions = self.exceptions();
         if exceptions.is_empty() {
@@ -1101,6 +1120,84 @@ mod tests {
             match expected {
                 Some(line) => assert!(page.contains(line), "{page}"),
                 None => assert!(!page.contains("Related tests:"), "{page}"),
+            }
+        }
+    }
+
+    #[test]
+    fn heavy_load_at_a_step_start_shows_a_note_and_publishes_nothing_alone() {
+        use crate::settings::ArtifactsLevel;
+        use serde_json::json;
+        let repo = crate::testutil::temp_repo("run-report-load");
+        let run = "T-0000000000000000000000000B";
+        let dir = repo.join(".git/adlc-next/runs").join(run);
+        std::fs::create_dir_all(&dir).unwrap();
+        let line = |ts: u64, op: &str, step: Option<&str>| match step {
+            Some(step) => {
+                json!({"ts":ts,"request":{"op":op},"reply":{"ok":true,"step":step},"ms":1})
+            }
+            None => {
+                json!({"ts":ts,"request":{"op":op},"reply":{"ok":true,"status":"finished"},"ms":1})
+            }
+        };
+        let first = vec![
+            line(1000, "start", Some("build")),
+            line(2000, "done", Some("review")),
+            line(3000, "done", None),
+        ];
+        let mut with_round = first.clone();
+        with_round.extend([
+            json!({"ts":4000,"event":"feedback-round","source":"chat","round":1,"items":["R1"]}),
+            line(4100, "next", Some("build")),
+            line(5000, "done", Some("review")),
+            line(6000, "done", None),
+        ]);
+        let sample = |ts: u64, step: &str, load: f64| json!({"ts":ts,"op":"start","step":step,"load1":load,"cpus":4});
+        for (name, log, host, heavy) in [
+            (
+                "a ratio of 0.95",
+                &first,
+                vec![sample(1000, "build", 3.8)],
+                false,
+            ),
+            (
+                "a ratio of 1.0",
+                &first,
+                vec![sample(2000, "review", 4.0)],
+                true,
+            ),
+            ("a missing sample", &first, vec![], false),
+            (
+                "high load only in a feedback round",
+                &with_round,
+                vec![sample(1000, "build", 0.4), sample(4100, "build", 8.0)],
+                true,
+            ),
+        ] {
+            let text = |lines: &[serde_json::Value]| -> String {
+                lines.iter().map(|line| format!("{line}\n")).collect()
+            };
+            std::fs::write(dir.join("log.jsonl"), text(log)).unwrap();
+            std::fs::write(dir.join(crate::host_load::FILE), text(&host)).unwrap();
+            let report = Report::read(&repo, &dir, run, "HEAD");
+            assert_eq!(report.heavy_load, heavy, "{name}");
+            assert_eq!(
+                report.render().contains(&escape(HEAVY_LOAD)),
+                heavy,
+                "{name}"
+            );
+            // The note is not an exception, so it alone publishes nothing below `every`.
+            assert!(report.exceptions().is_empty(), "{name}");
+            for (level, publish) in [
+                (ArtifactsLevel::Complex, false),
+                (ArtifactsLevel::Most, false),
+                (ArtifactsLevel::Every, true),
+            ] {
+                assert_eq!(
+                    super::super::artifacts::wants_run_report(level, &report),
+                    publish,
+                    "{name}"
+                );
             }
         }
     }

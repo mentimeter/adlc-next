@@ -5,6 +5,7 @@
 //! [`run_usage`](crate::run_usage) reads `usage.jsonl` and `spend.jsonl`. This module only
 //! arranges them. It holds no session id and no person's name.
 
+use crate::host_load::{Sample, Samples};
 use crate::pull_request_step::follow_ups::{one_line, plain};
 use crate::state::RunState;
 use crate::timing::{self, StepStats};
@@ -34,6 +35,7 @@ fn usage_entry(
     cost: (Option<f64>, bool),
     tokens: Map<String, Value>,
     tokens_complete: bool,
+    speed: Option<&Value>,
 ) -> Value {
     let mut entry = Map::new();
     entry.insert("role".into(), json!(role));
@@ -58,6 +60,9 @@ fn usage_entry(
     entry.insert("tokens".into(), Value::Object(tokens));
     if !tokens_complete {
         entry.insert("tokensComplete".into(), json!(false));
+    }
+    if let Some(speed) = speed {
+        entry.insert("speed".into(), speed.clone());
     }
     Value::Object(entry)
 }
@@ -92,6 +97,11 @@ fn step_usage(step: &Value, calls: &[(&CallKey, &Totals)]) -> Vec<Value> {
         for kind in TOKEN_KINDS {
             tokens.insert(kind.into(), totals[kind]["value"].clone());
         }
+        // Speed only for an entry that names one model: a sum over two models says nothing.
+        let speed = (alias.is_some() && named.len() <= 1)
+            .then(|| totals.get("speed"))
+            .flatten()
+            .filter(|speed| speed.is_object());
         entries.push(usage_entry(
             role,
             false,
@@ -104,6 +114,7 @@ fn step_usage(step: &Value, calls: &[(&CallKey, &Totals)]) -> Vec<Value> {
             TOKEN_KINDS
                 .iter()
                 .all(|kind| totals[*kind]["complete"] == true),
+            speed,
         ));
     }
     for ((_, role, model), totals) in calls {
@@ -117,6 +128,7 @@ fn step_usage(step: &Value, calls: &[(&CallKey, &Totals)]) -> Vec<Value> {
             (Some(totals.cost_usd), totals.cost_complete),
             tokens,
             true,
+            None,
         ));
     }
     entries
@@ -205,8 +217,14 @@ fn usage_status(usage: &Value) -> &'static str {
     }
 }
 
-/// The timing of one step, with its defaults left out.
-fn step_timing(stats: &StepStats, phase: u8) -> Map<String, Value> {
+/// The run conditions when `stats` opened its first round: the sample of the line that opened
+/// it, from `host.jsonl` only (contract §7.2, "Run conditions").
+fn start_sample<'a>(stats: &StepStats, samples: &'a Samples) -> Option<&'a Sample> {
+    samples.at(stats.rounds.first()?.started_at, &stats.step)
+}
+
+/// The timing of one step, with its defaults left out, and its run conditions when known.
+fn step_timing(stats: &StepStats, phase: u8, samples: &Samples) -> Map<String, Value> {
     let mut step = Map::new();
     step.insert("step".into(), json!(stats.step));
     step.insert("phase".into(), json!(phase));
@@ -231,6 +249,9 @@ fn step_timing(stats: &StepStats, phase: u8) -> Map<String, Value> {
                 .collect(),
         );
     }
+    if let Some(start) = start_sample(stats, samples).and_then(Sample::conditions) {
+        step.insert("conditions".into(), json!({ "start": start }));
+    }
     step
 }
 
@@ -241,13 +262,14 @@ fn step_json(
     phase: u8,
     usage: &Value,
     core: Option<&BTreeMap<CallKey, Totals>>,
+    samples: &Samples,
 ) -> Value {
     let calls: Vec<_> = core
         .into_iter()
         .flatten()
         .filter(|((step, _, _), _)| *step == stats.step)
         .collect();
-    let mut step = step_timing(stats, phase);
+    let mut step = step_timing(stats, phase, samples);
     step.insert(
         "usage".into(),
         if usage.is_null() {
@@ -272,13 +294,33 @@ fn phase_steps(entries: &[Value], now: u64) -> Vec<(StepStats, u8)> {
 
 /// The feedback rounds of the log, each with the timing of its steps of P1 to P5. A round that
 /// is open at `now` runs to `now`.
-fn feedback_rounds(entries: &[Value], now: u64) -> Vec<Value> {
+fn feedback_rounds(entries: &[Value], now: u64, samples: &Samples) -> Vec<Value> {
     parts::feedback_rounds(entries, |lines| {
         phase_steps(lines, now)
             .iter()
-            .map(|(stats, phase)| Value::Object(step_timing(stats, *phase)))
+            .map(|(stats, phase)| Value::Object(step_timing(stats, *phase, samples)))
             .collect()
     })
+}
+
+/// The unrounded load for each CPU at the start of each step that the `stats` section covers:
+/// the steps up to the first feedback round and the steps of each round. A step without a
+/// known ratio is left out. The run report page reads this, so it agrees with `conditions`.
+pub(crate) fn start_loads(dir: &Path, entries: &[Value], now: u64) -> Vec<f64> {
+    let samples = crate::host_load::read(dir);
+    let starts = parts::round_starts(entries);
+    let mut parts: Vec<&[Value]> = Vec::new();
+    let mut from = 0;
+    for &start in &starts {
+        parts.push(&entries[from..start]);
+        from = start + 1;
+    }
+    parts.push(&entries[from.min(entries.len())..]);
+    parts
+        .into_iter()
+        .flat_map(|lines| phase_steps(lines, now))
+        .filter_map(|(stats, _)| start_sample(&stats, &samples)?.load_per_cpu())
+        .collect()
 }
 
 /// The `stats` section for a run whose log is `entries`, up to `now`. `None` when the log holds
@@ -298,9 +340,10 @@ pub fn build(
         .unwrap_or(entries.len());
     let usage = crate::run_usage::summary(dir, &entries[..first], st, now);
     let core = adlc_models::spend::by_call(&dir.join("spend.jsonl")).ok();
+    let samples = crate::host_load::read(dir);
     let steps: Vec<Value> = phase_steps(&entries[..first], now)
         .iter()
-        .map(|(stats, phase)| step_json(stats, *phase, &usage, core.as_ref()))
+        .map(|(stats, phase)| step_json(stats, *phase, &usage, core.as_ref(), &samples))
         .collect();
     if steps.is_empty() {
         return None;
@@ -368,7 +411,7 @@ fn set_rounds(
     st: &RunState,
     now: u64,
 ) {
-    let mut rounds = feedback_rounds(entries, now);
+    let mut rounds = feedback_rounds(entries, now, &crate::host_load::read(dir));
     let previous = section
         .remove("feedbackRounds")
         .and_then(|rounds| match rounds {

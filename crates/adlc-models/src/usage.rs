@@ -468,9 +468,47 @@ impl Context {
     }
 }
 
+/// The output speed of a role's messages: complete, finished, not failed messages with a
+/// known time and at least [`SPEED_MIN_TOKENS`] output and reasoning tokens.
+#[derive(Default)]
+struct Speed {
+    messages: u64,
+    tokens: u64,
+    ms: u64,
+}
+
+/// The fewest output and reasoning tokens of a message that counts for [`Speed`]. A shorter
+/// message is mostly latency, not speed.
+const SPEED_MIN_TOKENS: u64 = 50;
+
+impl Speed {
+    fn add(&mut self, r: &UsageRecord) {
+        if !r.complete || r.failed {
+            return;
+        }
+        let Some(ms) = r.completed.and_then(|done| done.checked_sub(r.created)) else {
+            return;
+        };
+        let Some(tokens) = r
+            .output
+            .zip(r.reasoning)
+            .map(|(out, think)| out.saturating_add(think))
+        else {
+            return;
+        };
+        if tokens < SPEED_MIN_TOKENS || ms == 0 {
+            return;
+        }
+        self.messages += 1;
+        self.tokens = self.tokens.saturating_add(tokens);
+        self.ms = self.ms.saturating_add(ms);
+    }
+}
+
 #[derive(Default)]
 struct RoleTotals {
     aggregate: Aggregate,
+    speed: Speed,
     attribution: BTreeMap<&'static str, u64>,
     context: Context,
     /// The models that the role's messages name, such as `provider/id`.
@@ -480,6 +518,7 @@ struct RoleTotals {
 impl RoleTotals {
     fn add(&mut self, record: &UsageRecord, role: AssignedRole<'_>) {
         self.aggregate.add(record);
+        self.speed.add(record);
         self.context.add(record);
         if let Some(model) = &record.model {
             self.models.insert(model.clone());
@@ -495,6 +534,11 @@ impl RoleTotals {
         result["context"] = self.context.json();
         result["attribution"] = json!(self.attribution);
         result["models"] = json!(self.models);
+        if self.speed.messages > 0 {
+            let speed = &self.speed;
+            result["speed"] =
+                json!({"messages": speed.messages, "tokens": speed.tokens, "ms": speed.ms});
+        }
         result
     }
 }

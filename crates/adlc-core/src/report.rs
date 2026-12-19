@@ -122,6 +122,15 @@ fn render(cwd: &Path, run_id: Option<&str>, known: &[&str]) -> Result<String, St
         } else {
             text.push_str("last refusal: none\n");
         }
+        let conditions = run_conditions(&dir, run);
+        if conditions.is_empty() {
+            text.push_str("run conditions: unknown\n");
+        } else {
+            text.push_str("run conditions:\n");
+            for line in conditions {
+                writeln!(text, "  {line}").unwrap();
+            }
+        }
         writeln!(text, "log (last {EVENT_LIMIT} events):").unwrap();
         for event in events {
             writeln!(text, "  {event}").unwrap();
@@ -301,6 +310,71 @@ fn read_log(dir: &Path, hide: &Hide) -> (Option<[String; 3]>, VecDeque<String>) 
         events.push_back(event);
     }
     (last_refusal, events)
+}
+
+/// The run conditions of each step, from `host.jsonl` and the usage log (contract §7.2, "Run
+/// conditions"): the load for each CPU and the other runs when the step opened, and the
+/// output speed of its model messages. Only numbers and known step ids: no model name, role
+/// or other text from the files.
+fn run_conditions(dir: &Path, run: &state::RunState) -> Vec<String> {
+    let entries: Vec<Value> = std::fs::read_to_string(dir.join("log.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let now = crate::engine::now_millis();
+    let samples = crate::host_load::read(dir);
+    // A stopped run has no finish, so read its usage as for an open run: up to now.
+    let mut open = run.clone();
+    open.status = RunStatus::Open;
+    let usage = crate::run_usage::summary(dir, &entries, &open, now);
+    let known = state::step_ids(dir).unwrap_or_default();
+    let mut lines = Vec::new();
+    for stats in crate::timing::step_stats(&entries, now) {
+        // Only a step of the run's table: the log is text, and a report prints no text from it.
+        if !known.contains(&stats.step) {
+            continue;
+        }
+        let mut parts = Vec::new();
+        let start = samples.at(
+            stats.rounds.first().and_then(|round| round.started_at),
+            &stats.step,
+        );
+        if let Some(start) = start.and_then(crate::host_load::Sample::conditions) {
+            if let Some(ratio) = start["loadPerCpu"].as_f64() {
+                parts.push(format!("load per CPU {ratio:.1}"));
+            }
+            for (key, label) in [
+                ("otherChecks", "other checks"),
+                ("otherActive", "other active runs"),
+            ] {
+                if let Some(count) = start[key].as_u64() {
+                    parts.push(format!("{label} {count}"));
+                }
+            }
+        }
+        let mut speed = [0u64; 3];
+        for totals in usage["harness"]["byStep"][&stats.step]["byRole"]
+            .as_object()
+            .into_iter()
+            .flat_map(|roles| roles.values())
+        {
+            for (sum, key) in speed.iter_mut().zip(["messages", "tokens", "ms"]) {
+                *sum = sum.saturating_add(totals["speed"][key].as_u64().unwrap_or(0));
+            }
+        }
+        if let [messages, tokens, ms] = speed
+            && messages > 0
+        {
+            parts.push(format!(
+                "speed {messages} messages, {tokens} tokens in {ms} ms"
+            ));
+        }
+        if !parts.is_empty() {
+            lines.push(format!("{}: {}", stats.step, parts.join(", ")));
+        }
+    }
+    lines
 }
 
 fn harness(hide: &Hide) -> String {

@@ -416,3 +416,55 @@ fn detects_harness_and_reads_only_the_first_version_line() {
     fs::remove_file(opencode).unwrap();
     assert_lines(&run("", "set"), &["harness: OpenCode (version unknown)"]);
 }
+
+#[test]
+fn reports_run_conditions_as_numbers_only_for_open_and_stopped_runs() {
+    let hostile = "<b>synthetic-hostile</b>";
+    let alias = "synthetic-alias";
+    for status in ["open", "stopped"] {
+        let (root, dir, _) = setup("report-conditions", "Conditions request");
+        let t0 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            - 60_000;
+        let log = [
+            json!({"ts":t0,"request":{"op":"start"},"reply":{"ok":true,"step":"stub-one","waitingFor":"agent"},"ms":5}),
+            json!({"ts":t0 + 1000,"request":{"op":"done"},"reply":{"ok":true,"step":"stub-two","waitingFor":"agent","dispatch":{"role":"builder","model":alias}},"ms":5}),
+        ];
+        let text: String = log.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(dir.join("log.jsonl"), text).unwrap();
+        let host = [
+            json!({"ts":t0,"op":"start","step":"stub-one","load1":2.0,"cpus":4,"otherChecks":0,"otherActive":1}),
+            json!({"ts":t0 + 1000,"op":"done","step":"stub-two","when":"before","load1":99.0,"cpus":1}),
+            json!({"ts":t0 + 1000,"op":"done","step":"stub-two","when":"after","load1":5.0,"cpus":4,"otherChecks":hostile}),
+            json!({"ts":t0 + 1000,"op":"next","step":hostile,"load1":1.0,"cpus":1,"label":hostile}),
+        ];
+        let text: String = host.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(dir.join(adlc_core::host_load::FILE), text).unwrap();
+        adlc_core::run_usage::record(&dir, &json!({
+            "op":"usage","session":"fixture","parentSession":null,"source":"opencode","semantics":"opencode-v2","dispatch":null,
+            "messages":[{"id":"m1","model":{"providerID":"team","id":alias},"agent":"agent","time":{"created":t0 + 1100,"completed":t0 + 1600},"finish":"stop","error":false,"tokens":{"input":10,"output":300,"reasoning":100,"cache":{"read":0,"write":0}},"cost":0.01}]
+        }))
+        .unwrap_or_else(|e| panic!("{}", e.message));
+        if status == "stopped" {
+            let path = dir.join("state.json");
+            let mut st: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            st["status"] = json!("stopped");
+            fs::write(&path, st.to_string()).unwrap();
+        }
+        let text = bundle(report(&root, &["report"]));
+        assert_lines(
+            &text,
+            &[
+                &format!("status: {status}"),
+                "run conditions:",
+                "  stub-one: load per CPU 0.5, other checks 0, other active runs 1",
+                "  stub-two: load per CPU 1.3, speed 1 messages, 400 tokens in 500 ms",
+            ],
+        );
+        for hidden in ["synthetic-hostile", alias, "builder"] {
+            assert!(!text.contains(hidden), "{status}: {hidden}\n{text}");
+        }
+    }
+}

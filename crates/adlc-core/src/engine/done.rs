@@ -971,6 +971,7 @@ impl Engine {
                     );
                 }
                 let check = || {
+                    crate::host_load::before_check(&dir);
                     timing::phase("check", || {
                         adlc_evidence::check_boundary(|| (open.check)(&ctx))
                     })

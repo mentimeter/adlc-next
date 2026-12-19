@@ -454,3 +454,72 @@ fn session_ancestry_excludes_unrelated_runs() {
         1
     );
 }
+
+#[test]
+fn speed_counts_each_finished_long_message_once() {
+    let long = json!({"output":40,"reasoning":10});
+    let with = |extra: Value| {
+        let mut fields = long.clone();
+        fields
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        fields
+    };
+    for (name, messages, expected) in [
+        (
+            "one long message",
+            vec![message("holder", "m", long.clone())],
+            json!({"messages":1,"tokens":50,"ms":20}),
+        ),
+        (
+            "a repeated message counts once",
+            vec![
+                message("holder", "m", long.clone()),
+                message("holder", "m", long.clone()),
+            ],
+            json!({"messages":1,"tokens":50,"ms":20}),
+        ),
+        (
+            "mixed models sum in the summary",
+            vec![
+                message("holder", "a", long.clone()),
+                message(
+                    "holder",
+                    "b",
+                    with(
+                        json!({"model":{"providerID":"pool","id":"other"},"created":50,"completed":80}),
+                    ),
+                ),
+            ],
+            json!({"messages":2,"tokens":100,"ms":50}),
+        ),
+        (
+            "too few tokens",
+            vec![message("holder", "m", json!({"output":40,"reasoning":9}))],
+            Value::Null,
+        ),
+        (
+            "failed",
+            vec![message("holder", "m", with(json!({"error":true})))],
+            Value::Null,
+        ),
+        (
+            "not finished",
+            vec![message("holder", "m", with(json!({"completed":null})))],
+            Value::Null,
+        ),
+        (
+            "unknown reasoning",
+            vec![message("holder", "m", with(json!({"reasoning":null})))],
+            Value::Null,
+        ),
+    ] {
+        let v = summarize(messages, &[]);
+        assert_eq!(v["byRole"]["main"]["speed"], expected, "{name}");
+        assert_eq!(
+            v["byStep"]["build"]["byRole"]["main"]["speed"], expected,
+            "{name}"
+        );
+    }
+}

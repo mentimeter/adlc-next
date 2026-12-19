@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use std::io;
 use std::path::{Path, PathBuf};
 
-const FILE: &str = "done-running.json";
+pub(crate) const FILE: &str = "done-running.json";
 const INTERRUPTED_FILE: &str = "done-interrupted.json";
 
 fn path(dir: &Path) -> PathBuf {

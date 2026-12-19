@@ -26,6 +26,8 @@ pub(crate) fn scope<T>(f: impl FnOnce() -> T) -> T {
             ACTIVE.with(|active| *active.borrow_mut() = self.0.take());
         }
     }
+    // A sample that an earlier request took and did not log is not this request's.
+    crate::host_load::forget();
     let _restore = Restore(ACTIVE.with(|active| {
         active.replace(Some(Timing {
             started: Instant::now(),
