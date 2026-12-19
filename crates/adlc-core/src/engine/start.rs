@@ -597,12 +597,11 @@ impl Engine {
                     crate::eval::check_process(self.eval.as_ref(), repo, &open)?;
                     policy.record(&open, session)?;
                     policy.save(&dir)?;
-                    // Separate work moves to its own worktree and leaves the open run alone. A
-                    // start with a captured message keeps the refusal: Undo cannot follow a move.
+                    // Separate work moves to its own worktree and leaves the open run alone. The
+                    // move wins over Undo: an Undo during the move may not stop the new run.
                     if approved_work.is_none()
                         && let Some(text) = request.as_deref()
-                        && let Some(target) =
-                            self.separate_work_target(repo, &open, text, start_message.is_some())
+                        && let Some(target) = self.separate_work_target(repo, &open, text)
                     {
                         drop(policy_lock);
                         if phased {
@@ -616,13 +615,15 @@ impl Engine {
                                 "git",
                             ));
                         }
-                        // After a failed OpenChamber move, the core makes the worktree itself.
+                        // After a failed OpenChamber move, the core makes the worktree itself and
+                        // the agent opens a new session there.
                         let host = if move_failed {
                             worktree::Host::Other
                         } else {
                             host
                         };
-                        let mut reply = Self::hand_off_open_run(repo, &open, &target, host, text)?;
+                        let mut reply =
+                            Self::hand_off_open_run(repo, &open, &target, host, text, move_failed)?;
                         adapter::keep_start_fields(
                             &mut reply,
                             text,
@@ -1565,7 +1566,7 @@ pub(super) struct SeparateWork {
 /// The next action when a different request from outside an open run meets it.
 pub(super) fn blocked_next(run: &str) -> String {
     format!(
-        "Ask the owner whether to resume {run}, or to start this request as separate work in its own worktree. To resume, request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor. For separate work, the owner sends `/adlc-next Start new unrelated work: <request>` while `worktree.mode` is `reuse` or `new`."
+        "Ask the owner whether to resume {run}, or to start this request as separate work in its own worktree. To resume, request confirm in the session whose start was refused, with kind `resume-run`, params containing that run id, and a reason. A child session must relay the page to an eligible ancestor. For separate work, the owner sends the request from a new session that is not part of {run}."
     )
 }
 
@@ -1578,9 +1579,8 @@ impl Engine {
         repo: &Repo,
         open: &RunState,
         request: &str,
-        start_message: bool,
     ) -> Option<SeparateWork> {
-        if self.eval.is_some() || open.eval || start_message {
+        if self.eval.is_some() || open.eval {
             return None;
         }
         let mode = crate::settings::effective_worktree_mode(&repo.top).ok()?;
@@ -1594,13 +1594,15 @@ impl Engine {
     }
 
     /// Hands `request` off to its own worktree from origin's default branch. It never starts
-    /// here: a failed hand-off refuses `run-open` and names why.
+    /// here: a failed hand-off refuses `run-open` and names why. After a failed OpenChamber
+    /// move, `new_session` makes the agent open a new session in the worktree instead.
     pub(super) fn hand_off_open_run(
         repo: &Repo,
         open: &RunState,
         target: &SeparateWork,
         host: worktree::Host,
         request: &str,
+        new_session: bool,
     ) -> Result<Value, Refusal> {
         let branch = repo.branch.as_deref().unwrap_or_default();
         let why = match worktree::hand_off_default_branch(
@@ -1610,14 +1612,17 @@ impl Engine {
             target.mode,
             worktree::now_secs(),
         ) {
-            worktree::Decision::Move(planned) => {
-                let text = worktree::open_run_move_text(&planned, request);
-                let mut reply = Self::decision_reply(worktree::Decision::Move(planned), request);
-                reply["text"] = json!(text);
-                return Ok(reply);
-            }
-            decision @ worktree::Decision::HandOff(_) => {
+            decision @ worktree::Decision::Move(_) => {
                 return Ok(Self::decision_reply(decision, request));
+            }
+            worktree::Decision::HandOff(hand_off) => {
+                let text = new_session.then(|| worktree::new_session_text(&hand_off, request));
+                let mut reply =
+                    Self::decision_reply(worktree::Decision::HandOff(hand_off), request);
+                if let Some(text) = text {
+                    reply["text"] = json!(text);
+                }
+                return Ok(reply);
             }
             worktree::Decision::Here(_, Some(why)) => why,
             _ => "the worktree mode does not hand off".into(),
@@ -1645,7 +1650,7 @@ impl Engine {
         let open = state::find_run(&repo.common_dir, branch)
             .filter(|run| run.status == RunStatus::Open)?;
         // A quick check first, so a request that stays here takes no lock.
-        self.separate_work_target(repo, &open, request, false)?;
+        self.separate_work_target(repo, &open, request)?;
         let (open, target) = match self.claim_separate_work(repo, &open.run, session, request) {
             Ok(Some(claimed)) => claimed,
             Ok(None) => return None,
@@ -1659,7 +1664,7 @@ impl Engine {
         }
         let host = worktree::Host::detect();
         Some(
-            Self::hand_off_open_run(repo, &open, &target, host, request)
+            Self::hand_off_open_run(repo, &open, &target, host, request, false)
                 .unwrap_or_else(|refusal| refusal.to_json()),
         )
     }
@@ -1684,7 +1689,7 @@ impl Engine {
         if crate::adoption::related(&repo.common_dir, &open, session).unwrap_or(true) {
             return Ok(None);
         }
-        let target = match self.separate_work_target(repo, &open, request, false) {
+        let target = match self.separate_work_target(repo, &open, request) {
             Some(target) => target,
             None => return Ok(None),
         };

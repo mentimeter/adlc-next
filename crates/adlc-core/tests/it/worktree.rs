@@ -390,14 +390,9 @@ fn only_plain_directions_say_what_a_request_is_for() {
         assert_eq!(worktree::about(request), None, "{request}");
     }
     // Separate work on a branch with an open run (contract §7.1, "A branch with an open run").
-    let occupied = |branch, default, main_checkout| worktree::Occupied {
-        branch,
-        default,
-        main_checkout,
-    };
-    let main = occupied("main", Some("main"), true);
-    let linked = occupied("main", Some("main"), false);
-    let topic = occupied("topic", Some("main"), true);
+    let occupied = |branch, default| worktree::Occupied { branch, default };
+    let main = occupied("main", Some("main"));
+    let topic = occupied("topic", Some("main"));
     let new_work = "Start new unrelated work: add csv export";
     let open = "Fix the login form";
     use WorktreeMode::{Ask, New, Off, Reuse};
@@ -444,11 +439,18 @@ fn only_plain_directions_say_what_a_request_is_for() {
         ),
         ("new-work direction on default", main, Reuse, new_work, true),
         (
-            "topic branch, unclear",
+            "topic branch, plain request",
             topic,
             Reuse,
             "Add CSV export",
-            false,
+            true,
+        ),
+        (
+            "topic branch, long new-work request",
+            topic,
+            Reuse,
+            "Start new unrelated work: switch the default level of pr artifacts and plan artifacts to two of three",
+            true,
         ),
         (
             "topic branch, new-work direction",
@@ -465,22 +467,8 @@ fn only_plain_directions_say_what_a_request_is_for() {
             false,
         ),
         (
-            "linked default branch, unclear",
-            linked,
-            Reuse,
-            "Add CSV export",
-            false,
-        ),
-        (
-            "linked worktree, new-work direction",
-            linked,
-            New,
-            "new work",
-            true,
-        ),
-        (
             "no origin ref",
-            occupied("main", None, true),
+            occupied("main", None),
             Reuse,
             new_work,
             false,
@@ -1035,7 +1023,7 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         json!({"request":"continue this branch"}),
     );
     assert_eq!(continued["refusal"]["code"], "run-open", "{continued}");
-    // A start with a captured message keeps the refusal; Undo cannot follow a session move.
+    // A start with a captured message hands off too: the move wins over Undo.
     let captured = serve_as(
         &f.main,
         settings,
@@ -1043,15 +1031,9 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         "captured",
         json!({"request":"Add JSON export","startMessage":"msg-1"}),
     );
-    assert_eq!(captured["refusal"]["code"], "run-open", "{captured}");
-    assert!(
-        captured["refusal"]["next"]
-            .as_str()
-            .is_some_and(|next| next.contains("resume-run") && next.contains("separate work")),
-        "{captured}"
-    );
+    assert!(is_hand_off(&captured), "{captured}");
 
-    // A failed move stops: OpenCode's start carries a captured message, which keeps the refusal.
+    // After a failed move, start makes the worktree and a new session there gets the request.
     let env = [("OPENCHAMBER_RUNTIME", "desktop")];
     let planned = serve_with(
         &f.main,
@@ -1064,23 +1046,30 @@ fn open_run_cases(f: &Fixture, settings: &Path) {
         "{planned}"
     );
     assert!(
-        !planned["text"]
+        planned["text"]
             .as_str()
             .unwrap()
             .contains("worktreeMoveFailed"),
         "{planned}"
     );
-    let request = |params: Value, message: Option<&str>| json!({"id":"c-1","session":"chamber","op":"start","request":"Add XML export","params":params,"startMessage":message});
-    let failed = json!({"worktreeMoveFailed":true});
-    let refused = serve_with(
-        &f.main,
-        settings,
-        request(failed.clone(), Some("msg-2")),
-        &env,
-    );
-    assert_eq!(refused["refusal"]["code"], "run-open", "{refused}");
-    let fallback = serve_with(&f.main, settings, request(failed, None), &env);
-    assert!(is_hand_off(&fallback), "{fallback}");
+    let request = |message: Option<&str>| json!({"id":"c-1","session":"chamber","op":"start","request":"Add XML export","params":{"worktreeMoveFailed":true},"startMessage":message,"context":"Agreed: keep the owner's columns."});
+    for message in [Some("msg-2"), None] {
+        let fallback = serve_with(&f.main, settings, request(message), &env);
+        assert!(is_hand_off(&fallback), "{fallback}");
+        let text = fallback["text"].as_str().unwrap();
+        let path = fallback["worktree"]["path"].as_str().unwrap();
+        let prompt = text
+            .split_once("Prompt for the new session:\n\n")
+            .map(|(_, prompt)| prompt)
+            .unwrap_or_default();
+        assert!(
+            text.contains("session.create")
+                && text.contains(path)
+                && prompt.contains("keep the owner's columns")
+                && prompt.ends_with("Add XML export"),
+            "{fallback}"
+        );
+    }
 
     // An unreadable policy refuses with its cause, in `command` too.
     let policy = run.join("adoption-policy.json");
