@@ -21,6 +21,7 @@ install its own guard: Claude Code can deny the write to `.claude/settings.json`
 | [`commands/adlc-next-update.md`](commands/adlc-next-update.md) | `~/.claude/commands/adlc-next-update.md` |
 | The [`adlc-next-report-issue`](../opencode/skills/adlc-next-report-issue/SKILL.md) skill, to report a problem | `~/.claude/skills/adlc-next-report-issue/SKILL.md` |
 | The `adlc-next-user-config` skill, to change your [personal settings](../../docs/configuration.md) | `~/.claude/skills/adlc-next-user-config/SKILL.md` |
+| The [`adlc-pr-artifact`](../opencode/skills/adlc-pr-artifact/SKILL.md) skill and its starter page, to publish a pull request artifact | `~/.claude/skills/adlc-pr-artifact/` |
 | The `hooks` of [`settings.json`](settings.json) | Merged into `~/.claude/settings.json` |
 | The MCP server of [`mcp.json`](mcp.json) | Merged into `~/.claude.json` |
 

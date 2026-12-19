@@ -7512,6 +7512,11 @@ place of `plugin: updated (<folder>)`.
 **Report skill.** While OpenCode is set up, doctor installs the `adlc-next-report-issue` skill next to the plugin.
 It prints a `skill:` line. When OpenCode is off, doctor respects that state and does not reinstall the plugin or skills.
 
+**Pull request artifact skill.** While OpenCode is set up, doctor also installs the `adlc-pr-artifact` skill:
+`skills/adlc-pr-artifact/SKILL.md` and its starter page `skills/adlc-pr-artifact/assets/starter.html`. It
+prints one `pr-artifact-skill:` line for each file. The skill builds an HTML page for the Artifacts tab of a GitHub
+pull request, and runs only when someone asks for an artifact on a pull request.
+
 **Shell completion.** Doctor installs the completion script (see Shell completion below) for the shell that `SHELL`
 names. It prints one `completion:` line before the signing-key limit note. The line does not fail doctor.
 
@@ -7611,16 +7616,19 @@ files alone. Disabling is not `stop`: it does not stop an existing run.
 it asks whether to remove the binary: `y` or `yes` opts in, and the default is no. Without a terminal it keeps the
 binary. For a package-managed binary, it uses the package manager when safe, or gives removal instructions instead.
 
-**OpenCode.** `setup opencode` installs the `adlc-next-report-issue` and `adlc-next-user-config` skills, then the
-plugin, so that OpenCode never loads a plugin whose skills are missing. When the plugin install fails, the record
-keeps its old entry. `disable opencode` and `uninstall` remove the plugin files and both skills.
+**OpenCode.** `setup opencode` installs the `adlc-next-report-issue`, `adlc-next-user-config` and
+`adlc-pr-artifact` skills, then the plugin, so that OpenCode never loads a plugin whose skills are missing. When
+the plugin install fails, the record keeps its old entry. `disable opencode` and `uninstall` remove the plugin files
+and the skills.
 
 **Claude Code.** The Claude Code folder is `CLAUDE_CONFIG_DIR`, or `.claude` in the home folder. The adapter files are
 `adlc-next/hook.mjs`, `adlc-next/binary.json`, `commands/adlc-next.md`, `commands/adlc-next-update.md`,
-`skills/adlc-next-report-issue/SKILL.md` and `skills/adlc-next-user-config/SKILL.md` in that folder. `binary.json`
-holds the absolute path of the core that the OpenCode pin names (§7.1, "Plugin binary"). The two skills are the
-OpenCode skills of the same names: the report skill reads the pin at `../../adlc-next/binary.json` relative to its
-folder, and the settings skill runs the pinned core by its absolute path. Removal removes a skill folder only when it
+`skills/adlc-next-report-issue/SKILL.md`, `skills/adlc-next-user-config/SKILL.md`,
+`skills/adlc-pr-artifact/SKILL.md` and `skills/adlc-pr-artifact/assets/starter.html` in that folder.
+`binary.json` holds the absolute path of the core that the OpenCode pin names (§7.1, "Plugin binary"). The skills are
+the OpenCode skills of the same names: the report skill reads the pin at `../../adlc-next/binary.json` relative to its
+folder, the settings skill runs the pinned core by its absolute path, and the pull request artifact skill is the same
+text. Removal removes a skill folder only when it
 is then empty. Doctor prints `claude-code-adapter: up to date (<folder>)`, or `claude-code-adapter: updated; start a
 new Claude Code session to load it (<folder>)` when it rewrote a file.
 

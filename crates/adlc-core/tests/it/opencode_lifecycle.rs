@@ -14,6 +14,8 @@ const MANAGED: &[&str] = &[
     "skills/adlc-next-user-config/SKILL.md",
     "plugins/adlc-next/undo.mjs",
     "plugins/adlc-next/lifecycle.mjs",
+    "skills/adlc-pr-artifact/SKILL.md",
+    "skills/adlc-pr-artifact/assets/starter.html",
 ];
 
 struct Bed {
@@ -590,6 +592,8 @@ fn lifecycle_commands_refuse_symlinked_integration_directories() {
             "skills",
             "skills/adlc-next-report-issue",
             "skills/adlc-next-user-config",
+            "skills/adlc-pr-artifact",
+            "skills/adlc-pr-artifact/assets",
         ] {
             let bed = Bed::new("opencode-lifecycle-symlink");
             let external = bed.root.join("outside");
@@ -609,6 +613,10 @@ fn lifecycle_commands_refuse_symlinked_integration_directories() {
                 "adlc-next/binary.json",
                 "adlc-next-report-issue/SKILL.md",
                 "adlc-next-user-config/SKILL.md",
+                "starter.html",
+                "assets/starter.html",
+                "adlc-pr-artifact/SKILL.md",
+                "adlc-pr-artifact/assets/starter.html",
             ] {
                 let path = external.join(name);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
