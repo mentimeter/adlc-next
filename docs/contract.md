@@ -14505,10 +14505,8 @@ internal names of the code, such as an enum name:
 3. For all other causes, the text shows the problems of the message as a list.
 4. The owner's fix, if the refusal has one. Only a refusal whose cause the agent cannot fix has an owner's fix. These
    are `setup`, the immediate handovers below, a missing test command at `test-first`, a failed evidence push (code
-   `evidence`) and changes outside the commit scope. The text never shows the agent's next action.
-   - A fix of one action stays on the `Fix:` line.
-   - A fix of several choices is a list below `Fix:`, one `-` item for each choice.
-   - Steps that the owner does in order are numbered items.
+   `evidence`) and changes outside the commit scope. A multi-line fix sits below `Fix:` as a list (`-` for choices,
+   numbered for ordered steps). The text never shows the agent's next action.
 5. The choices as a list: `retry` and `stop`. When a test command failed, the `retry` item names the longest one and
    how long it ran: "Retry runs `<command>` again. It took 23 min last time."
 
@@ -14608,13 +14606,12 @@ The question text says what happened:
   The text says that the core refused it and that the agent then ended its turn three times without another try. It
   says how long ago the core refused it, and whether HEAD or the working tree changed since then. It shows that
   refusal as "the handover text" above says.
-- Otherwise, when the run log holds a refused `done` at the step, the agent did call `done`. But the core refused it
-  before it counted a try, such as for `uncommitted-changes`. The text says that the core refused `done` before it
-  counted a try, and how long ago. It lists the problems of the message of the latest such refusal.
-  - Such a refusal saves no state. Thus the core reads it from `log.jsonl`
-    ([`latest_done_refusal`](../crates/adlc-core/src/engine/handover.rs)).
-  - The read looks back from the end of the log. It stops at an accepted reply that names another step, at an
-    accepted `done`, and at the owner's last answer to `handover-<step>`.
+- Otherwise, when the run log holds a refused `done` at the step, the agent did call `done`, but the core refused it
+  before it counted a try, such as for `uncommitted-changes`. Such a refusal saves no state, so the core reads it from
+  `log.jsonl`. The text says that the core refused `done` before it counted a try, and how long ago. It lists the
+  problems of the message of the latest such refusal. The read looks back from the end of the log. It stops at an
+  accepted reply that names another step, at an accepted `done`, and at the owner's last answer to `handover-<step>`
+  ([`latest_done_refusal`](../crates/adlc-core/src/engine/handover.rs)).
 - Otherwise, the text says that the agent ended its turn three times without calling `done`.
 
 This happens only when all of these hold:

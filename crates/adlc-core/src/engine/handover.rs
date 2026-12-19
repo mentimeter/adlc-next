@@ -288,7 +288,6 @@ pub(crate) fn question(intro: &str, message: &str, facts: &RefusalFacts, retry: 
         text.push_str(&format!("\nFull log: `{log}`.\n"));
     }
     if fix.contains('\n') {
-        // A fix of several steps or choices is a list of its own.
         text.push_str(&format!("\nFix:\n\n{fix}\n"));
     } else if !fix.is_empty() {
         text.push_str(&format!("\nFix: {fix}\n"));

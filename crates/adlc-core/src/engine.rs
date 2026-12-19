@@ -35,8 +35,7 @@ use start::lock_start;
 pub const FLAIL_LIMIT: u32 = 3;
 
 /// A refusal that goes to the owner at once, with no try: its cause sentence, what only the
-/// owner can do about it, and what `retry` does. A fix of several steps or choices is a
-/// Markdown list: `-` items for choices, numbered items for steps in order.
+/// owner can do about it, and what `retry` does.
 struct Immediate {
     cause: &'static str,
     owner_fix: &'static str,
@@ -1193,12 +1192,12 @@ impl Engine {
         match step {
             "test-first" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The core stopped the test command of step `test-first` at its time limit. A stopped command proves no failing test. The agent cannot change the command or its time limit.",
-                "- Make the load on the machine lower.\n- Or make the test command run fewer tests. Set `test.scopes` in `.adlc/config.json` on the base branch.",
+                "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the test command again.",
             )),
             "build" if noted(adlc_packs::steps::TIMED_OUT_CAUSE) => Some(immediate(
                 "The test command of step `build` stopped at its time limit before any test failed, so the agent has nothing to fix.",
-                "- Make the load on the machine lower.\n- Or make the test command run fewer tests. Set `test.scopes` in `.adlc/config.json` on the base branch.",
+                "- Make the load on the machine lower.\n- Make the test command run fewer tests: set `test.scopes` in `.adlc/config.json` on the base branch.",
                 "the agent calls done again, and the core runs the build checks again.",
             )),
             "build" if noted(adlc_packs::steps::BEFORE_CHANGE_CAUSE) => Some(immediate(
