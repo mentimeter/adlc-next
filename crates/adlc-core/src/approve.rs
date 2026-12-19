@@ -854,6 +854,7 @@ pub(crate) fn prompt_notices(repo: &Repo, st: &state::RunState) -> Result<String
         + &crate::away::notice(st)
         + &crate::proxy_answer::notice(st)
         + &crate::agent_question::notice(st)
+        + &crate::recommended::notice(st)
         + &crate::signals::late_signal_notice(repo, st)?
         + &crate::human_gates::lapsed_notice(repo, st)
         + &crate::signals::why_person_notice(repo, st)?)
@@ -1343,7 +1344,9 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
         ))
     };
     let questions = request["input"]["questions"].as_array();
-    let Some([question]) = questions.map(Vec::as_slice) else {
+    // The approval question comes first. The fields of recommended answers follow it
+    // (contract §7.2, "Recommended answers").
+    let Some([question, fields @ ..]) = questions.map(Vec::as_slice) else {
         return json!({"ok": true, "text": null});
     };
     if question["header"] != PROMPT_HEADER {
@@ -1394,17 +1397,41 @@ fn chat_question(repo: &Repo, request: &Value) -> Value {
             approval.id
         ))
     };
-    let answer = match request["answers"].as_array().map(Vec::as_slice) {
-        Some([]) => "",
-        Some([Value::Array(picked)]) => match picked.as_slice() {
-            [] => "",
-            [Value::String(picked)] => picked.as_str(),
-            [_, _, ..] => return malformed(&format!("{} answers", picked.len())),
-            _ => return malformed("an unreadable answer"),
-        },
-        Some(answers @ [_, _, ..]) => return malformed(&format!("{} answers", answers.len())),
+    fn pick(picked: &Value) -> Result<&str, String> {
+        match picked {
+            Value::Array(picked) => match picked.as_slice() {
+                [] => Ok(""),
+                [Value::String(picked)] => Ok(picked.as_str()),
+                [_, _, ..] => Err(format!("{} answers", picked.len())),
+                _ => Err("an unreadable answer".to_string()),
+            },
+            _ => Err("an unreadable answer".to_string()),
+        }
+    }
+    let picks: Vec<&str> = match request["answers"].as_array().map(Vec::as_slice) {
+        Some([]) => vec![""],
+        // A field without an answer keeps its selected option.
+        Some(answers) if answers.len() <= 1 + fields.len() => {
+            match answers.iter().map(pick).collect::<Result<Vec<_>, _>>() {
+                Ok(picks) => picks,
+                Err(problem) => return malformed(&problem),
+            }
+        }
+        Some(answers) => return malformed(&format!("{} answers", answers.len())),
         _ => return malformed("an unreadable answer"),
     };
+    let answer = picks[0];
+    let changed = crate::recommended::changed_fields(fields, picks.get(1..).unwrap_or_default());
+    if !changed.is_empty() {
+        let list: Vec<String> = changed
+            .iter()
+            .map(|(id, option)| format!("question {id} with text `{}`", chat_quote(option)))
+            .collect();
+        return text(format!(
+            "The owner chose other options for recommended answers in the approval prompt, so nothing was signed. Call answer once for each: {}. Then dispatch the planner as the packet says. The owner approves the changed plan one more time.",
+            list.join(", ")
+        ));
+    }
     let word = answer
         .trim_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation())
         .to_ascii_lowercase();

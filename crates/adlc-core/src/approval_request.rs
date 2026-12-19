@@ -49,7 +49,7 @@ pub(crate) fn build(
     if earlier == 0 {
         let question = first_question(repo, st, covered, &spec);
         return Ok(Request {
-            args: approve::prompt_args(&question),
+            args: with_fields(approve::prompt_args(&question), st),
             id,
             open: spec,
         });
@@ -65,10 +65,19 @@ pub(crate) fn build(
         approve::link("See full spec", &spec)
     );
     Ok(Request {
-        args: approve::prompt_args(&question),
+        args: with_fields(approve::prompt_args(&question), st),
         id,
         open: changes,
     })
+}
+
+/// The prompt with a field for each recommended answer that the owner can still change, after
+/// the approval question (contract §7.2, "Recommended answers").
+fn with_fields(mut args: Value, st: &state::RunState) -> Value {
+    if let Some(questions) = args["questions"].as_array_mut() {
+        questions.extend(crate::recommended::fields(st));
+    }
+    args
 }
 
 fn write_if_changed(path: &Path, text: &str) -> Result<(), Refusal> {

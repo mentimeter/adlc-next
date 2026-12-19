@@ -147,8 +147,9 @@ published JSON Schema.
   - `confirms` without `specSection`, or with `noChange`, is refused.
   - When the owner picks a planner option by its number, the answer is that option's text, byte for byte. The run
     state keeps the owner's words as the answer's `reply` (§7.2).
-  - `by` is `owner`, `away`, `eval`, `policy`, `proxy` or `agent`.
+  - `by` is `owner`, `away`, `eval`, `policy`, `proxy`, `agent` or `recommended`.
   - `away` records a recommendation taken under the personal setting `owner.away` (§7.2).
+  - `recommended` records a recommendation that the core took for the plan approval (§7.2, "Recommended answers").
   - `eval` records a process-owned simulated answer (§7.5).
   - `policy` records a recommendation that the human gate policy took (§12).
   - `proxy` records a relayed proxy's answer under `humanGates.proxyAnswers` (§12, "Proxy answers").
@@ -9756,11 +9757,12 @@ of the `question` arguments that it issued. The binding is hidden: the prompt sh
 - The session holds the run or is an ancestor of the holder, within the same depth limit as the tool guard. A sibling
   or an unrelated session signs nothing.
 - The run's approval question for the current covered plan is open.
-- The `question` arguments are exactly the `approvalPrompt` arguments that the core issued last: one question, the
-  header `Plan approval`, the question text and the two options. The core compares a hash of the arguments with the
-  hash stored with the nonce. It does not build the question again, because the text of a repeat approval depends on
-  the run's diff. A changed question, header or option, or a second question, signs nothing, and so does an answer to a
-  prompt that a later `next` replaced. Its text asks the agent to call the `question` tool with the `approvalPrompt`
+- The `question` arguments are exactly the `approvalPrompt` arguments that the core issued last. The first question is
+  the approval question: the header `Plan approval`, the question text and the two options. The fields of the
+  recommended answers can follow it, at most 3 (§7.2, "Recommended answers"). The core compares a hash of the arguments
+  with the hash stored with the nonce. It does not build the questions again, because the text of a repeat approval
+  depends on the run's diff. A changed question, header or option, or a question that the core did not issue, signs
+  nothing, and so does an answer to a prompt that a later `next` replaced. Its text asks the agent to call the `question` tool with the `approvalPrompt`
   arguments unchanged, and says that this overrides harness advice to draw a page.
 - The owner picks `Approve` or gives a typed approval inside that prompt.
 - A forwarded nonce matches the stored hash for the current prompt.
@@ -12457,9 +12459,66 @@ A failed take keeps the answers it already saved.
 - `next`, `done`, `answer` and `status` return the failure and keep the saved answers.
 - An older run that is missing the original question refuses replacement and asks for a new run.
 
+#### Recommended answers
+
+In a run with a `plan-approval` step, the owner sees the plan and its open choices together, in one request. This
+holds when the run's question level is `default` (§12, `questions.level`).
+
+- At `questions`, the core takes the recommendation of each open planner question that qualifies, with
+  `by: recommended`. The owner does not see these questions at `questions`. The core does this on `next`, `done` and
+  `answer`, never on `status` or `why`.
+- A question qualifies as for away answers. The planner's checked `questions.json` lists it with a recommendation. It
+  is not marked `askedByAgent`.
+- The core takes no recommendation when one of these holds. Then the questions wait for the owner, or for the rule
+  that answers them, as before:
+  - the run is an eval run;
+  - no `plan-approval` step comes after `questions`;
+  - the run base has a `humanGates` section, or it allows proxy answers;
+  - the run is retroactive, so a GitHub approval can settle its plan approval (§6, "Who settles `plan-approval`");
+  - the personal setting `owner.away` is not `off`, or the personal settings cannot be read;
+  - the run's question level is `close-calls` or `every-choice`. The owner sets it in the personal settings, or for
+    one run in their own words (§12, "Settings for one run");
+  - the personal setting `approval.express` is on, or team review is on for the run.
+- A question that does not qualify waits for the owner at `questions`, as before. A run without `plan-approval` keeps
+  one batch of questions.
+- The run log gets `recommended-answer` with `question` and `answer`. If the log cannot be written, the question stays
+  open for the owner.
+- The planner links the answers as for other answers. The covered plan holds the decisions with their answers, so the
+  approval covers them. The approval digest does not change.
+- The approval request lists the answers under `Recommended answers`. Each line names the question id, the selected
+  option and the other options. The text tells the owner how to choose another option.
+- The approval prompt (§7.2, "Packet field: `approvalPrompt`") shows each choice as a field after the approval
+  question. The field has the question id as `header`, and the selected option comes first. Only a choice with 2 to 4
+  options and one answer gets a field, and at most 3 choices get one. The approval text lists the others.
+- When the owner approves the plan, the approval accepts these answers. No other step is necessary. A field without an
+  answer, or with the selected option, accepts that option.
+- When the owner chooses another option, the agent sends it with `answer`. From the approval prompt, the core signs
+  nothing and tells the agent which answers to send. The core replaces the answer, as for an away answer: see
+  "Replacing an away answer" below. The planner changes the plan, and the next approval request shows the difference.
+- The first other option opens a change round and dispatches the planner. Each later other option in the same round
+  adds its line to the change request.
+- When the approval opens again after the change round, the other recommended answers are final. The approval shows
+  no fields for them and no way to change them. An `answer` for one of them refuses with code
+  `recommended-answer-final`, also in a batch. So planning wakes the owner at most twice for its questions and its
+  approval.
+- The planner's revision in the change round can add a planner question. The core takes its recommendation at once,
+  with `by: recommended`, as at `questions`. The next approval shows it with the other answers, and it is final too.
+  The owner can still choose `change` at that approval.
+- A changed answer has `by: owner`. A later change goes through `change`.
+- The rules of "Questions the agent asked" do not change.
+
+These can wake the owner one more time in planning:
+
+- a question that the agent asked, when the owner must confirm the agent's earlier answer;
+- the core's own planning questions: `pr-description`, `link-*`, `named-issue` and `test-command`;
+- the owner's own `change` at an approval.
+
+The `the_plan_approval_carries_the_recommended_answers_and_the_owner_wakes_at_most_twice` table in
+[`planning.rs`](../crates/adlc-core/tests/it/planning.rs) pins these rules.
+
 #### Replacing an away answer
 
-Before the owner approves the plan, a late `answer <id> <text>` replaces an away answer.
+Before the owner approves the plan, a late `answer <id> <text>` replaces an away answer or a recommended answer.
 
 - It sets `by: owner` and resets the answer's spec link.
 - It must match the original options, by the normal answer check.
@@ -12467,6 +12526,10 @@ Before the owner approves the plan, a late `answer <id> <text>` replaces an away
 - In `questions`, the planner links the answer again.
 - In `plan-approval`, it opens the normal change path with `The owner answered ` followed by the quoted id and
   answer. The planner revises, and the next approval request shows the difference.
+- For a recommended answer, the first replacement opens one change round. A later replacement in the same round adds
+  its line to the change request of that round. The planner reads all of them in one revision.
+- When the plan approval opens again after that round, each recommended answer that is left is final. The core then
+  refuses its replacement with code `recommended-answer-final` (§7.2, "Recommended answers").
 - After approval, the core refuses replacement.
 
 #### Several answers in one call
@@ -12482,8 +12545,8 @@ The owner can answer several planner questions in one form or one chat reply. Th
   - `answers` is not a non-empty list of such entries (`bad-request`);
   - an entry names a question twice (`bad-request`);
   - an entry names a question that is not a planner question (`bad-request`);
-  - an entry names a question that has an away answer (`bad-request`). The agent sends that answer in its own
-    `answer` call, because a replaced away answer changes the sealed ticket files;
+  - an entry names a question that has an away answer or a recommended answer (`bad-request`). The agent sends that
+    answer in its own `answer` call, because a replaced answer changes the sealed ticket files;
   - an entry names a question that is not open (`unknown-question`);
   - an entry names a question asked by the agent (`bad-request`);
   - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
@@ -12575,7 +12638,7 @@ has these fields:
 |---|---|
 | `id` | The question id, or `stop` for the stop entry |
 | `kind` | `planning` for a planner question, `approval` for plan approval, `handover` for a handover, `stop` for the stop entry, `rebase` for a move onto a newer base, `repin` for an owner re-pin of the routes, else `core` |
-| `source` | `owner`, `away`, `express`, `policy`, `proxy` or `agent`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
+| `source` | `owner`, `away`, `express`, `policy`, `proxy`, `agent` or `recommended`: who gave the answer (`by` in run state). `agent` for a `rebase` entry, or `owner` for one that an owner's `adlc-next move` made (§7.1). Always `owner` for a `repin` entry |
 | `proxy` | The proxy's name. Only for `source: proxy` |
 | `proxyNote` | The proxy's own note on its answer, in its words. Only for `source: proxy` with a note |
 | `question` | The planner's question text. Only for `planning` |
@@ -14297,6 +14360,9 @@ approval through the prompt.
 Its shape is `{"tool": "question", "id": "<prompt id>", "args": {"questions": [{"question", "header", "options"}]}}`.
 
 - The header is `Plan approval`.
+- The approval question comes first. A field for each recommended answer that the owner can still change can follow
+  it, with `header`, `options` and `multiple: false` (§7.2, "Recommended answers"). The core builds the fields. The
+  adapter shows them as they are.
 - The question explains itself. The core writes it, so the owner can decide when the agent did not post the reply
   text. It has blank lines between its parts, and its bullets start with `- `, so it reads well as plain text and as
   Markdown. The `question` tool accepts a multi-line text with no length limit.
@@ -14538,7 +14604,8 @@ A **refusal** always names the next action and its audience:
   owner for a decision or action. A handover refusal tells the agent to show the separate owner question.
 - After plan approval, the agent asks the owner no question of its own about an `audience: agent` refusal. A failed
   check stays with the agent until the tries run out. The core then asks the owner with the handover question ("Rules
-  for `done`: tries and handover").
+  for `done`: tries and handover"). The first time at a step, the core retries it itself ("Rules for `done`: the
+  automatic retry").
 - `audience: owner` means the refusal is for the owner. The agent relays it when it receives it.
 - Refusals from the settings command are for the owner. The terminal's cancelled plan approval and terminal or
   dashboard stop refusals are also for the owner.
@@ -14556,7 +14623,8 @@ A **refusal** always names the next action and its audience:
 #### Rules for `done`: tries and handover
 
 A refusal that counts as a flail adds one to the open step's try count. At 3, the run hands over with question
-`handover-<step>` and options `retry` and `stop`.
+`handover-<step>` and options `retry` and `stop`. After planning, the core retries the first such handover at a step
+itself ("the automatic retry" below).
 
 - The question text keeps the last refusal's message, as "the handover text" below says. It never holds the
   refusal's next action. The next action is for the agent.
@@ -14626,6 +14694,81 @@ Some refusals add no try and open `handover-<step>` at once. `retry` gives the a
 | `base-proof` | `base-proof-base-red` | "`base-proof`: outcomes" |
 | `build` | `test-failed-before-change` | "Tests that failed before the change" |
 | `static-checks` | `static-check-failed-on-base` | "Static checks that failed on the base" |
+
+#### Rules for `done`: the automatic retry
+
+After planning, the first try handover at a step does not wait for the owner. The core retries the step itself.
+**After planning** means at a step other than `plan`, `questions` and `plan-approval`. The rule uses the step name, so
+it applies to every run, also to a run without a `plan-approval` step.
+
+- The rule applies only to the handover that a counted refusal opens at the try limit.
+- At that handover, the core clears the try count and gives the agent 3 more tries, as the owner's `retry` does. It
+  opens no question and keeps the run with the agent.
+- The refusal's next action ends with a sentence that tells the agent about the new tries.
+- The run log gets `auto-retry` with `by: "core"`, `step`, `code`, `cause` and `tries`. It is an action of the core,
+  not of a person. The core writes no answer and no statement for it. If the log cannot be written, the core refuses
+  with code `state-io`.
+- The core keeps the saved counted refusal. So a `done` on an unchanged checkout still hands over at once ("an
+  unchanged repeat" below).
+- The core retries once for each step in a run. Run state lists the step in `auto_retried`. The next try handover at
+  the step waits for the owner as usual. `retry` gives 3 more tries, and no new plan approval is necessary.
+- A feedback round clears `auto_retried` for each step that it queues again (§6, "`pull-request`: a feedback round").
+  A move onto a newer base clears all of it, together with the try counts. So each new round of a step gets its own
+  automatic retry.
+- An eval run gets the automatic retry too (§7.5).
+
+These handovers always wait for the owner:
+
+- a handover that the core opens at once, such as a test command stopped at its time limit, a red base at
+  `base-proof`, or tests that failed before the change;
+- a handover for a time-out that the same checks would repeat: `test-command-timed-out`, `test-timed-out`,
+  `environment-timed-out` or `budget-exhausted`;
+- a handover for a cause that waits for an owner decision (§8, "Turn ended and nudges"): `rebase-too-late`,
+  `rebase-approved`, `base-proof-base-red`, `move-step` or `rebase-rules-changed`. For example, a red base at
+  `test-first` after a `minimal` start;
+- an unchanged repeat;
+- a `done` with the builder's report that a test outside the change fails (`--test-report`);
+- a handover after 3 `setup` refusals;
+- a handover after spent reminders;
+- a counted refusal with an owner fix, such as a failed evidence push, a missing test command or changes outside the
+  commit scope;
+- every handover in `plan`, `questions` and `plan-approval`.
+
+`the_core_retries_only_the_first_try_handover_after_planning` in [`engine.rs`](../crates/adlc-core/src/engine.rs)
+pins these rows. It checks run state `auto_retried` and the `auto-retry` log event.
+
+#### Owner waits after planning
+
+After planning, the core may ask only the owner questions and save only the wait states in this list. The list is
+[`owner_waits.rs`](../crates/adlc-core/src/owner_waits.rs). A run is after planning in each of these cases, in every
+run:
+
+- the open step is not `plan`, `questions` or `plan-approval`;
+- the open step comes after the first `plan-approval` step, such as a `plan-approval` step that a late signal adds
+  (§5). This is a reopened approval;
+- the open step is past the run's last step.
+
+| Question id | When |
+| --- | --- |
+| `handover-<step>` | A handover at the open step: after the tries, for an immediate cause, after setup refusals or after spent reminders. When the open step is past the last step, it can be any step of the run |
+| `not-run-<step>` | A step that could not run, such as review without a provider key. The step is one of `test-first`, `base-proof`, `build`, `static-checks`, `removal-check`, `advisory-check`, `mutation`, `review`, `second-opinion` and `visual-check`. It can also be a step that the signals want and the run's step table does not have (§5), but not `premortem`: the core never asks about it |
+| `advisory-<id>` | An advisory that blocks the run |
+| `approval-<digest>` | A plan approval that a lapsed policy decision or a late signal opens again |
+| `settle-first` | The settle question before an approval that opens again |
+| `D<n>` | A planner question that a new plan adds after the owner chose `change` |
+| `pull-request-merged` | The pull request was merged before the run finished |
+| `link-<id>`, `named-issue`, `pr-description`, `test-command` | Only at a reopened approval: after the owner chose `change` there, the planner can ask its planning questions again |
+
+- A run waits for the agent or for the owner. It never waits for CI or an engineer after planning.
+- A stopped run has no limit.
+- A debug build checks each question when the core asks it, at a handover and when a step asks questions. It also
+  checks what each save of the core adds to the state: a new question id or a changed wait state. If `state.json` is
+  not a regular file, all of the state counts as added. Any other question or wait state after planning fails. So a
+  test of a new owner question after planning fails until the list names it. A release build does not check.
+- The [post-plan owner-wait vectors](../conformance/vectors/run-state/post-plan-owner-waits.jsonl) name each entry of
+  the list, and ids that it refuses. `post_plan_owner_wait_vectors` in
+  [`owner_waits.rs`](../crates/adlc-core/src/owner_waits.rs) checks that the vectors and the list agree.
+  `a_save_fails_only_for_what_it_adds_after_planning` checks the save.
 
 #### Rules for `done`: an unchanged repeat
 
@@ -15878,6 +16021,7 @@ reaching that limit stops the run terminally.
 | `questions` (`D<n>`) | `recommended` takes the single recommended answer. A missing or invalid recommendation stops. `script` searches exact question ids first, then case-insensitive `contains` matches on the question text. The first match within each kind wins. A missing match or an answer outside the options uses `otherwise`. Its recommendation must also be valid, or the run stops. Free-text questions accept a string. `stop` ends the run. |
 | `plan-approval` (`approval-…`) | `approve` runs the same plan and decision checks as owner approval, only when the process and the run are eval. `stop` ends the run. |
 | `handover` (`handover-<step>`) | `retry` answers `retry`, up to `retries` times per step. Saved eval answers count across process restarts. These end the run: an exhausted budget (reason `retry-budget-exhausted`), a stop-only handover (reason `stop-only-handover`), policy `stop`. The policy never answers the owner-only review decisions `accept` and `restart`. |
+| Automatic retry (no question) | An eval run gets the automatic retry of a real run (§7.2, "Rules for `done`: the automatic retry"). The first try handover at a step after planning opens no question, so the `handover` policy does not see it and spends no `retries`. The policy sees only the second one, a normal `handover`. So a step can get the core's retry and the policy's `retries` before the run stops. `full_lifecycle` in [`full_lifecycle.rs`](../crates/adlc-core/tests/it/full_lifecycle.rs) pins this for an eval run. |
 | `design-loop` | `accept` maps to `accept`. `stop` ends the run. |
 | `not-run` (`not-run-<step>`) | `continue` takes the offered continuation and writes an eval-marked `not-run-waiver` of the step's latest `not-run` statement, if it has one. `stop` ends the run. |
 | `pull-request-merged`, unknown questions | Always stop, with reason `no-policy`. |
@@ -25666,7 +25810,7 @@ The human gates, in the order of the table, with the value of each level preset:
 |---|---|---|---|---|
 | `questions` | Planning questions | `person` | `policy` | `policy` |
 | `planApproval.unclear-request` | Plan approval for `unclear-request` | `person` | `policy` | `policy` |
-| `handover` | A handover to a person | `person` | `policy` | `policy` |
+| `handover` | A handover to a person. After planning, the core first retries a step itself, so this gate sees only the second try handover at a step (§7.2, "Rules for `done`: the automatic retry"). At `standard`, a step can thus get the core's retry and the policy's retry before a person decides | `person` | `policy` | `policy` |
 | `planApproval.sensitive-code` | Plan approval for `sensitive-code` | `person` | `person` | `grant` |
 | `planApproval.retroactive` | Plan approval for `retroactive` | `person` | `person` | `grant` |
 | `planApproval.existing-test-change` | None: `existing-test-change` asks for no plan approval. The key stays valid so older files parse | `person` | `person` | `grant` |
@@ -26180,6 +26324,9 @@ policies (§7.5). Eval runs use the built-in session title rule, whatever the pe
   - `close-calls`: the planner asks only questions without a clear recommended answer. It records the other choices
     in the spec.
   - `every-choice`: the planner asks about each choice that the spec makes.
+  - The level also sets when the owner answers the planner questions in a run with `plan-approval`. With `default`,
+    the plan approval shows them with the recommended answers selected (§7.2, "Recommended answers"). With
+    `close-calls` or `every-choice`, the owner answers them at the `questions` step, before the plan approval.
 - `questions.agentAnswers`: `true` records the earlier answer of a question that the agent asked as the agent's answer,
   without the owner's confirmation. `false` asks the owner to confirm it (§4, "Questions the agent asked").
 - `notify.waiting`: turns on notifications, below.
@@ -26742,8 +26889,14 @@ place up to the open step differs.
 
 - `asked` in `state.json` maps each planning question id to the Unix milliseconds when the core first asked it.
 - Each answer holds `by` and `at`.
-  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy` or `agent`. Older state without `by` defaults to `owner`.
+  - `by` is `owner`, `away`, `eval`, `express`, `policy`, `proxy`, `agent` or `recommended`. Older state without `by`
+    defaults to `owner`.
   - `at` is in Unix milliseconds.
+- `auto_retried` lists the steps after planning where the core retried the first handover itself (§7.2, "Rules for
+  `done`: the automatic retry"). Older state without it stays readable.
+- `recommended_changes` lists the owner's other options for recommended answers in the change round, one line each.
+  `recommended_frozen` is `true` when the plan approval opened again after that round. Then the recommended answers
+  are final (§7.2, "Recommended answers"). Older state without them stays readable.
 - An answer may also have `reply`: the owner's own words, when they differ from the recorded answer. A number that
   picked an option keeps the submitted words when the agent sent no `reply`. Older state without `reply` stays
   readable.
@@ -26760,6 +26913,8 @@ The log records these answer events:
 |---|---|
 | `away-answer` | `ts`, `question`, `answer` and `setting` |
 | `away-answer-replaced` | The time, the question and the replacement answer |
+| `recommended-answer` | `ts`, `question` and `answer`: the recommended option that the core recorded (§7.2, "Recommended answers") |
+| `recommended-answer-replaced` | `ts`, `question` and `answer`: the owner's other option, which replaced a recommended answer |
 | `eval-answer` | `ts`, `moment`, `policy`, `question` and `answer`. An eval approval adds `commit` and `planCommit`. An eval waiver adds `waiver`, its commit |
 | `not-run-waived` | `ts`, `by` (`person`), `source` (`terminal`), `step`, `waived` (the digest of the waived statement) and `commit` |
 | `eval-stop` | `ts` and the terminal `stopped` record (§7.5) |
@@ -26769,6 +26924,8 @@ The log records these answer events:
   - For answers and stops, `interventions` is keyed by moment and policy.
   - For tool denials, it is keyed by `harness-question` and `deny`.
 - `owner-model` answers also record `cause`. `cause` is null on success.
+- The log also records `auto-retry` when the core retries a step itself: `ts`, `by` (`core`), `step`, `code`, `cause`
+  and `tries` (§7.2, "Rules for `done`: the automatic retry"). It is not an answer: no question is open.
 - A fallback stop names the cause in `stopped.reason`.
 
 #### Retroactive mode in the state

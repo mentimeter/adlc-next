@@ -120,6 +120,14 @@ fn handover_after_invalid_notes_names_the_problem_and_retry_grants_fresh_tries()
         json!({"survivors":[{"location":"x","reason":"y"}]}).to_string(),
     )
     .unwrap();
+    // The first set of tries ends in the automatic retry, with no owner question.
+    for _ in 0..FLAIL_LIMIT {
+        assert_refusal(&s.done(), "not-ready");
+    }
+    assert_eq!(crate::support::auto_retries(&s.top, &s.run, "mutation"), 1);
+    let packet = s.ask("next", json!({}));
+    assert_eq!(packet["waitingFor"], "agent", "{packet}");
+    assert_eq!(s.ask("status", json!({}))["flail"]["count"], 0);
     for round in 0..2 {
         for count in 1..=FLAIL_LIMIT {
             let reply = s.done();

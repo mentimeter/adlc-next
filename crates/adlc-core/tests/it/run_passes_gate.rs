@@ -472,7 +472,18 @@ impl Run {
             )
             .unwrap();
         }
-        let mut packet = run.call(&["done"]);
+        // The owner of this run answers the planner question before the plan approval.
+        let mut packet = if start == Start::Answered {
+            let asking = run.repo.0.join(".git/asking-first.json");
+            std::fs::write(
+                &asking,
+                support::planning::asking_first(json!({"pullRequest":{"hold":true}})),
+            )
+            .unwrap();
+            run.call_with_env(&["done"], Some(("ADLC_NEXT_SETTINGS", asking.as_os_str())))
+        } else {
+            run.call(&["done"])
+        };
         if !minimal {
             assert_eq!(packet["step"], "questions");
             if start == Start::Answered {
@@ -1341,6 +1352,8 @@ fn test_first_after_minimal_hands_over_when_the_delayed_proof_starts_red() {
         packet["questions"][0]["id"], "handover-test-first",
         "{packet}"
     );
+    // A red base waits for an owner decision, so the core does not retry it itself.
+    assert_eq!(support::auto_retries(&run.repo.0, &run.id, "test-first"), 0);
     assert!(
         packet["questions"][0]["text"]
             .as_str()
@@ -5838,6 +5851,11 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
     // A pull request head that is neither the certified commit nor HEAD is not adopted.
     let other = reopen(&run, &"e".repeat(40), &["review-comment-61"], true).unwrap_err();
     assert_eq!(other.code, "head-moved", "{other:?}");
+    // The core retried some steps itself before the certificate. A round gives each step that
+    // it queues again its own automatic retry, and keeps the mark of the other steps.
+    let mut state = run.state();
+    state["auto_retried"] = json!(["build", "review", "test-first"]);
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
     let reply = reopen(
         &run,
         &adopted,
@@ -5845,6 +5863,24 @@ fn feedback_round_reopens_a_certified_run_and_passes_gate() {
         true,
     )
     .unwrap();
+    let queued: Vec<&str> = reply["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step.as_str().unwrap())
+        .collect();
+    let retried = run.state()["auto_retried"].clone();
+    for step in ["build", "review", "test-first"] {
+        assert_eq!(
+            retried
+                .as_array()
+                .is_some_and(|steps| steps.contains(&json!(step))),
+            !queued.contains(&step),
+            "{step}: {queued:?} {retried}"
+        );
+    }
+    assert!(queued.contains(&"build"), "{queued:?}");
+    assert!(!queued.contains(&"test-first"), "{queued:?}");
     assert_eq!(reply["adopted"][0]["sha"], adopted.as_str(), "{reply}");
     assert_eq!(reply["ok"], true, "{reply}");
     assert_eq!(reply["round"], 1);
@@ -7316,8 +7352,14 @@ fn moved_run_case(name: &str, open: &str, config: bool, newer: &str) {
         "{name}: {rebase}"
     );
     assert_eq!(run.repo.head(), head);
+    // A move clears the automatic retries with the try counts: each step runs again on the
+    // newer base with its own automatic retry.
+    let mut state = run.state();
+    state["auto_retried"] = json!([open]);
+    std::fs::write(run.dir().join("state.json"), state.to_string()).unwrap();
     let moved = move_run(&run.repo.0);
     assert_eq!(moved["moved"], true, "{name}: {moved}");
+    assert!(run.state().get("auto_retried").is_none(), "{name}");
     assert_eq!(moved["to"], to.as_str(), "{moved}");
     let worktree = std::path::PathBuf::from(moved["worktree"].as_str().unwrap());
     let boundary = moved["boundary"].as_str().unwrap().to_owned();

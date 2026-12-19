@@ -531,6 +531,52 @@ pub const SPECS: &[Spec] = &[
         },
     },
     Spec {
+        file: "run-state/post-plan-owner-waits.jsonl",
+        id_prefix: "post-plan-owner-waits.",
+        fields: &[
+            // `question` checks one question id; `state` checks one saved run state.
+            req("kind", Ty::OneOf(&["question", "state"])),
+            // `question` only: the list entry that the sample matches. Only allowed rows have
+            // one, and together they name every entry of the list.
+            opt("pattern", Ty::NonEmptyStr),
+            // `question` only: the question id.
+            opt("sample", Ty::Str),
+            // The run's step list.
+            req("steps", Ty::StrList),
+            // The open step's index. A `question` row without it is at a step after planning
+            // that the row does not name.
+            opt("open", Ty::Count),
+            // `state` only: the run status, the wait state and the ids of the open questions.
+            opt("status", Ty::OneOf(&["open", "finished", "stopped"])),
+            opt(
+                "waitingFor",
+                Ty::OneOf(&["agent", "owner", "ci", "engineer"]),
+            ),
+            opt("questions", Ty::StrList),
+            req("expect", Ty::Obj),
+        ],
+        check: |v| {
+            let question = v["kind"] == "question";
+            for (field, wanted) in [
+                ("sample", question),
+                ("status", !question),
+                ("waitingFor", !question),
+                ("questions", !question),
+            ] {
+                if v.get(field).is_some() != wanted {
+                    return Err(format!("{field} does not fit kind {}", v["kind"]));
+                }
+            }
+            if !question && v.get("open").is_none() {
+                return Err("a state row needs open".into());
+            }
+            if v.get("pattern").is_some() && !(question && v["expect"]["allowed"] == true) {
+                return Err("pattern is only for an allowed question".into());
+            }
+            check_fields(&v["expect"], &[req("allowed", Ty::Bool)], "expect")
+        },
+    },
+    Spec {
         file: "run-state/spend-line.jsonl",
         id_prefix: "spend-line.",
         fields: &[
@@ -992,7 +1038,14 @@ pub const SPECS: &[Spec] = &[
                         opt("reply", Ty::Str),
                         req(
                             "by",
-                            Ty::OneOf(&["owner", "away", "eval", "express", "policy"]),
+                            Ty::OneOf(&[
+                                "owner",
+                                "away",
+                                "eval",
+                                "express",
+                                "policy",
+                                "recommended",
+                            ]),
                         ),
                         req("at", Ty::Count),
                     ],
@@ -1029,7 +1082,14 @@ pub const SPECS: &[Spec] = &[
                         ),
                         req(
                             "source",
-                            Ty::OneOf(&["owner", "away", "express", "policy", "agent"]),
+                            Ty::OneOf(&[
+                                "owner",
+                                "away",
+                                "express",
+                                "policy",
+                                "agent",
+                                "recommended",
+                            ]),
                         ),
                         opt("question", Ty::Str),
                         opt("options", Ty::StrList),
