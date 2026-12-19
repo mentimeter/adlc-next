@@ -23,7 +23,7 @@ pub const STEP_BUDGET: Duration = Duration::from_secs(1500);
 /// base, so a change cannot raise its own limit. Without a readable run base, or with a
 /// base config that the reader refuses, it is [`STEP_BUDGET`].
 pub fn step_budget(top: &Path, run_dir: &Path) -> Duration {
-    changes::base(run_dir)
+    changes::config_base(run_dir)
         .and_then(|base| config::step_budget(top, Some(&base)))
         .unwrap_or(STEP_BUDGET)
 }

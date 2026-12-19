@@ -10,9 +10,10 @@ pub const MISSING_TEST_COMMAND: &str = "The repository has no test.command.";
 pub enum At<'a> {
     /// The file in the working tree, as `doctor` and the planning steps read it.
     Worktree,
-    /// The run's config (contract §6, "The run's config"): the file at the run base, whose
-    /// run folder this is. When that file has no test command, the file committed at HEAD
-    /// counts instead, so a test command that an older run repaired at `test-first` counts.
+    /// The run's config (contract §6, "The run's config"): the file at the run's config
+    /// commit ([`crate::changes::config_base`]), whose run folder this is. When that file has
+    /// no test command, the file committed at HEAD counts instead, so a test command that an
+    /// older run repaired at `test-first` counts.
     Run(&'a Path),
 }
 
@@ -37,8 +38,8 @@ fn config_text(top: &Path, at: At<'_>) -> Result<Option<String>, std::io::Error>
             }
         }
         At::Run(run_dir) => {
-            let base =
-                crate::changes::base(run_dir).map_err(|e| std::io::Error::other(e.message))?;
+            let base = crate::changes::config_base(run_dir)
+                .map_err(|e| std::io::Error::other(e.message))?;
             let read = |commit: &str| {
                 crate::team_rules::base_text(top, commit, ".adlc/config.json")
                     .map_err(std::io::Error::other)
@@ -328,11 +329,11 @@ pub fn test_results_from(
 }
 
 /// Whether the run opts in to related-test selection. A run reads this setting only from
-/// its base commit, even when a later commit repairs a missing `test.command`.
+/// its config commit, even when a later commit repairs a missing `test.command`.
 pub fn related_selection(top: &Path, at: At<'_>) -> Result<bool, PackError> {
     let text = match at {
         At::Run(run_dir) => {
-            let base = crate::changes::base(run_dir)?;
+            let base = crate::changes::config_base(run_dir)?;
             crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(|message| {
                 PackError::new(message, "Restore the run base and call done again.")
             })?
@@ -1179,11 +1180,11 @@ pub fn mutation_runaway_minutes(top: &Path, run_dir: &Path) -> Result<Option<u64
         PackError::new(
             message,
             format!(
-                "Set mutation.runawayMinutes in .adlc/config.json at the run base to a whole number from 0 to {MAX_MINUTES}, or remove it for the default of two step budgets."
+                "Set mutation.runawayMinutes in .adlc/config.json on the default branch to a whole number from 0 to {MAX_MINUTES}, or remove it for the default of two step budgets."
             ),
         )
     };
-    let base = crate::changes::base(run_dir)?;
+    let base = crate::changes::config_base(run_dir)?;
     let Some(text) =
         crate::team_rules::base_text(top, &base, ".adlc/config.json").map_err(error)?
     else {

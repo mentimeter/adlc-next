@@ -7017,6 +7017,95 @@ fn move_at_build() -> Run {
     run
 }
 
+/// A run at build follows the config of origin's default branch, with no question and no
+/// move (contract §6, "The run's config"). Its base, commits and evidence stay as they are.
+#[test]
+fn a_run_follows_the_newer_config_of_the_default_branch() {
+    if fixture::isolated("run_passes_gate::a_run_follows_the_newer_config_of_the_default_branch") {
+        return;
+    }
+    let run = move_at_build();
+    let base = std::fs::read_to_string(run.dir().join("base")).unwrap();
+    let at_build = Snapshot::take(&run);
+    let config: Value = serde_json::from_str(
+        &std::fs::read_to_string(run.repo.0.join(".adlc/config.json")).unwrap(),
+    )
+    .unwrap();
+    let with_command = |command: &str| {
+        let mut config = config.clone();
+        config["test"]["command"] = json!(command);
+        serde_json::to_string_pretty(&config).unwrap()
+    };
+    // A command that fails, so the reply of build shows which config the check read.
+    let newer = "git adlc-newer-config-check";
+    // (case, config on main, fetch, whether the run follows it, words of the notice)
+    let cases: [(&str, String, bool, bool, Option<&str>); 3] = [
+        (
+            "a newer test command",
+            with_command(newer),
+            true,
+            true,
+            Some("The run's checks now read .adlc/config.json at"),
+        ),
+        (
+            "a newer config that the checks cannot read",
+            with_command(" "),
+            true,
+            false,
+            Some("The run keeps its check settings from .adlc/config.json at"),
+        ),
+        (
+            "a newer config that the clone has not fetched",
+            with_command(newer),
+            false,
+            false,
+            None,
+        ),
+    ];
+    for (name, text, fetch, follows, notice) in cases {
+        at_build.restore(&run);
+        let tip = advance_main(&run, &[(".adlc/config.json", &text)]);
+        if fetch {
+            git(&run.repo.0, &["fetch", "--quiet", "origin"]);
+        }
+        let head = run.repo.head();
+        let packet = run.call(&["next"]);
+        assert_eq!(packet["step"], "build", "{name}: {packet}");
+        match notice {
+            Some(words) => assert!(
+                packet["notice"]
+                    .as_str()
+                    .is_some_and(|notice| notice.contains(words)),
+                "{name}: {packet}"
+            ),
+            None => assert!(
+                !packet["notice"]
+                    .as_str()
+                    .is_some_and(|notice| notice.contains(".adlc/config.json")),
+                "{name}: {packet}"
+            ),
+        }
+        let recorded = std::fs::read_to_string(run.dir().join("config-base")).ok();
+        assert_eq!(
+            recorded.as_deref().map(str::trim),
+            follows.then_some(tip.as_str()),
+            "{name}"
+        );
+        // The run does not move: its base and branch stay.
+        assert_eq!(
+            std::fs::read_to_string(run.dir().join("base")).unwrap(),
+            base
+        );
+        assert_eq!(run.repo.head(), head);
+        let done = run.call(&["done"]);
+        assert_eq!(
+            done.to_string().contains(newer),
+            follows,
+            "{name}: build reads the newer test command only when the run follows it: {done}"
+        );
+    }
+}
+
 fn on_branch(dir: &std::path::Path) -> bool {
     adlc_conformance::test_env::git()
         .args(["symbolic-ref", "-q", "HEAD"])

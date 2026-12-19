@@ -2897,8 +2897,26 @@ the ticket that waives tests, before it can use a cache or a skip.
 
 #### The run's config
 
-The run's checks read the test commands and the checks from `.adlc/config.json` at the run base (`At::Run` in
-[`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree.
+The run's checks read the test commands and the checks from `.adlc/config.json` at the run's **config commit**
+(`At::Run` in [`config.rs`](../crates/adlc-packs/src/config.rs)). They never read the working tree. The config commit
+also gives `test.budgetSeconds`, `test.selection` and `mutation.runawayMinutes`.
+
+- The config commit starts as the run base.
+- The run follows origin's default branch. At each `next`, `done` and `answer`, before any check, the core reads the
+  clone's tracking ref of the branch that the run base came from, for example `refs/remotes/origin/main`. When its tip
+  contains the config commit and has a different `.adlc/config.json`, that tip becomes the config commit. The core asks
+  no question. It does not fetch, so the tip is the one of the last fetch.
+- The core writes the config commit to `<run dir>/config-base`, logs a `config-followed` event with `from` and `to`, and
+  adds a `notice` to the reply: "The run's checks now read .adlc/config.json at `<commit>`, the tip of
+  `<branch>`...".
+- The core keeps the config commit when the newer config has no file, or a test, budget, CI or repository check
+  setting that the checks refuse. The `notice` then names the problem.
+- The run base, the branch, the signals, the steps and the evidence do not change. Signals, approvers, signers and
+  gates keep the config at the run base. `test.dataFiles` also comes from the run base.
+- A new run base (`rebase`, `adlc-next move`) resets the config commit to that base.
+- An eval run and a retroactive run keep the run base as the config commit.
+- The config commit comes from origin's default branch, never from the run's branch, so a run cannot loosen its own
+  checks. The gate reads the config at the pull request's base, which is on that same branch (§10).
 
 - When the config at the run base has no test command, the config committed at HEAD counts instead. So a test command
   that the owner adds at `test-first` counts ("`test-first` without a test command").
@@ -3615,8 +3633,8 @@ also adds to.
 - The checks run after the covering-tests measurement and before the first mutant of the call.
 
 The limit defaults to two step budgets (50 minutes with the default step budget). The repository can set
-[`mutation.runawayMinutes`](configuration.md#other-repository-settings) at the run base to a whole number from 0 to
-1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero, and then sets no
+[`mutation.runawayMinutes`](configuration.md#other-repository-settings) at the run's config commit (§6, "The run's
+config") to a whole number from 0 to 1440. A value of 0 pauses every fresh run with pending mutants, even if the estimate is zero, and then sets no
 wall-time cap.
 
 The core saves the baselines and pending mutants, then refuses `not-ready` with cause `mutation-runaway`. No mutated
