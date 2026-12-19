@@ -759,7 +759,14 @@ pub fn block(stats: &Value) -> String {
     let status = read::usage_status(stats);
     let mut rows: BTreeMap<u64, Row> = BTreeMap::new();
     for step in stats["steps"].as_array().into_iter().flatten() {
-        let Some(phase) = step["phase"].as_u64() else {
+        // The phase comes from the step id through the current table, so records saved
+        // under an earlier table show current phases. The stored phase is for unknown ids.
+        let Some(phase) = step["step"]
+            .as_str()
+            .and_then(adlc_signals::steps::phase)
+            .map(u64::from)
+            .or_else(|| step["phase"].as_u64())
+        else {
             continue;
         };
         rows.entry(phase).or_default().add(step, status);

@@ -1563,7 +1563,7 @@ impl Engine {
             {
                 return Err(bad_request(
                     &format!("Question `{id}` already has an away answer. Nothing was recorded."),
-                    "Send that answer in its own answer call.",
+                    "Send that answer in its own answer call, then send the others as a batch.",
                 ));
             }
             let Some(question) = st.questions.iter().find(|q| q.id == id) else {

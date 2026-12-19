@@ -76,9 +76,6 @@ pub(crate) fn instruction(line: &str) -> String {
     format!(" {OWNER_TEXT_RULE} End your turn with this line, word for word: {line}")
 }
 
-/// Records the questions of `reply` that a packet gives `session` to show the owner, and marks
-/// those that an earlier packet already gave the same session with the same text and options
-/// (contract §7.2, "Packet field: `shown`"). Records of questions that are no longer open go.
 /// Drops the `shown` records of questions that are not open, and of `closed`: questions
 /// that closed during this call, even if they opened again.
 pub(crate) fn prune_shown(st: &mut RunState, closed: &[&str]) {
@@ -87,6 +84,9 @@ pub(crate) fn prune_shown(st: &mut RunState, closed: &[&str]) {
         .retain(|shown| open.contains(&shown.id) && !closed.contains(&shown.id.as_str()));
 }
 
+/// Records the questions of `reply` that a packet gives `session` to show the owner, and marks
+/// those that an earlier packet already gave the same session with the same text and options
+/// (contract §7.2, "Packet field: `shown`"). Records of questions that are no longer open go.
 pub(crate) fn mark_shown(st: &mut RunState, session: &str, reply: &mut Value) {
     prune_shown(st, &[]);
     if reply["ok"] != true || reply["waitingFor"] != "owner" {

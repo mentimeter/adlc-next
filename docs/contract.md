@@ -12105,7 +12105,7 @@ The owner can answer several planner questions in one form or one chat reply. Th
   - an entry names a question asked by the agent (`bad-request`);
   - one answer is refused by its own rules. The refusal keeps its code and names the question. The run record keeps
     the refused reply, as for a single `answer`;
-  - an answer other than the last ends the run (`bad-request`).
+  - an answer other than the last ends the run (`bad-request`). This is a guard only: no planner answer ends a run.
 - The `questions` instruction asks the agent to send all answers from one form or reply in one call.
 
 #### Reading an answer
