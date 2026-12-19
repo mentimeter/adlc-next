@@ -236,7 +236,7 @@ fn owner_words_change_settings_for_one_run() {
             #[cfg(unix)]
             std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o700))
                 .unwrap();
-            let status = std::process::Command::new("git")
+            let status = adlc_conformance::test_env::git()
                 .args([
                     "remote",
                     "add",
