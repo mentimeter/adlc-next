@@ -34,3 +34,6 @@
 {"id":"check-lines.evidence-and-command","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 1: pull-request: Cold build time\nCheck 2: `EMPTY_INPUT=1 cargo test`","expect":"missing","outcome":1}
 {"id":"check-lines.evidence-only-behavior-change","section":"4","issue":2131,"checks":"Check 1: pull-request: Rows in the export\nCheck 2: pull-request: Empty export","expect":"evidence-only"}
 {"id":"check-lines.evidence-only-without-behavior-change","section":"4","issue":2131,"signals":[],"checks":"Check 1: pull-request: Rows in the export\nCheck 2: pull-request: Empty export","expect":"accept"}
+{"id":"check-lines.evidence-record-without-words","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 2: pull-request: ---","expect":"missing","outcome":2,"near":"no-record"}
+{"id":"check-lines.evidence-capital-p","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 2: Pull-request: Cold build time","expect":"missing","outcome":2,"near":"evidence-form"}
+{"id":"check-lines.evidence-dash","section":"4","issue":2131,"checks":"Check 1: `cargo test`\nCheck 2: pull-request - Cold build time","expect":"missing","outcome":2,"near":"evidence-form"}

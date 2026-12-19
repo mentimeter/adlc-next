@@ -466,7 +466,8 @@ number, after an optional list marker. The refusal gives one reason for each suc
 | No command in backticks after the `:` | the command is not in one pair of backticks |
 | A backtick inside the command | the command holds a backtick |
 | Text after the closing backtick | text follows the closing backtick |
-| `pull-request:` with no text after it | `pull-request:` names nothing for the description to record |
+| `pull-request:` with no letter or digit after it | `pull-request:` names no words for the description to record |
+| Another spelling of `pull-request:`, such as `Pull-request:` or `pull-request -` | an evidence check is written `pull-request: <record>` |
 
 The core gives the first reason of the table that applies. [`NearMissKind`](../crates/adlc-ticket/src/spec.rs) holds the
 reasons.
@@ -481,7 +482,7 @@ Some outcomes are a measurement or a report, such as build times before and afte
 them. An evidence check ties such an outcome to the pull request description instead.
 
 - The form is `Check N: pull-request: <record>`, with an optional `- ` before it. `<record>` says what the
-  description records. It is not in backticks.
+  description records. It is not in backticks, and it holds at least one letter or digit.
 - An evidence check counts as the one check of outcome N. An outcome with a command check and an evidence check has
   two checks, and is refused.
 - `plan`, `questions` and `plan-approval` refuse a spec whose checks are all evidence checks when the ticket names
@@ -6194,9 +6195,12 @@ reply names each process that listens on a TCP port and whose working directory 
 is true. Eval runs use the `pullRequest` policy instead (§7.5). The core silently omits an unavailable tail step.
 
 The agent reads the guide file, writes the title and the description, checks the description with `done`, and opens
-the pull request with the body file. When the spec has evidence checks, the instruction names the record of each one,
-and asks for a heading with its words and the result under it. The step writes no file in the worktree. The step's read-only check requires an
-open pull request that meets all of these. A draft counts.
+the pull request with the body file. The step writes no file in the worktree.
+
+When the spec has evidence checks, the instruction names the record of each one. It asks for a heading with exactly
+the words of the record, and the result under it.
+
+The step's read-only check requires an open pull request that meets all of these. A draft counts.
 
 - Its head repository matches the selected repository, ignoring case.
 - Its head branch is the run's branch.
@@ -6358,7 +6362,7 @@ in the reply of `done` with `text`; the check of the open pull request does not 
 | `unclosed-details` | A `<details>` block never closes. |
 | `test-command` | A visible code span or fence line runs tests: `pnpm`, `npm`, `npx`, `yarn`, `bun`, `node`, `vitest`, `jest` or `pytest` with an argument, or `go test`, `cargo test`, `cargo nextest` or `make test`. Environment assignments and a `cd … &&` before it do not count. |
 | `test-file-list` | More than two distinct test file names are under a Testing or Evidence heading. A line that names a review finding id does not count. |
-| `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading with the words of its record has text under it. Headings match as above. Text in a folded block under the heading counts; a comment does not. The refusal names each missing record. |
+| `evidence` | The spec at the certified commit has an evidence check (§4, "Evidence checks"), and no visible heading whose whole text is its record has content under it. Headings match as above. Content is a line with a letter or a digit outside tags and a `<summary>` label. A folded block counts; a comment, a rule or a fence line does not. The refusal names each missing record. |
 | `review-findings` | The run has a review finding that it did not fix, and no visible line or entry in a core follow-up section names its id as a whole word. A run with no such finding needs no group. |
 | `core-sections` | The agent's `text` holds a section that has the title of one of the core's follow-up sections, or a `<summary>` titled `ADLC run stats` outside a code fence. Only `done` with `text` runs this rule. |
 
@@ -20490,8 +20494,11 @@ records.
 - The `approval-schema` entry names the schema of the `approved-plan` digest (§4, "Approval schema"). Its `digest`
   field holds the schema name, not a hash.
 - The checks digest is [`checks_hash`](../crates/adlc-ticket/src/approval.rs) of `spec.md` at approval. It is SHA-256
-  over `adlc.approved-checks/1`, the number of checks, and each check's number and command in number order. Each part
-  is prefixed with its length.
+  over `adlc.approved-checks/1`, the number of command checks, and each command check's number and command in number
+  order. Each number and command is prefixed with its length.
+- A spec with evidence checks (§4, "Evidence checks") adds one more part: `evidence:`, the number of evidence checks,
+  then each evidence check's number and record in number order. Each number and record is prefixed with its length.
+  A spec without evidence checks keeps its digest.
 - The first approval after the owner answers the settle question (§7.1, "The settle question") has one more entry
   after `approval-schema`: `{name: "settle-answer", digest: "settle-first"}` or `{..., digest: "go-on"}`. Its
   `digest` field holds the answer, not a hash. Any other value is not a plan approval.

@@ -430,6 +430,7 @@ pub const SPECS: &[Spec] = &[
                     "inner-backtick",
                     "no-backticks",
                     "no-record",
+                    "evidence-form",
                     "lowercase",
                     "no-colon",
                     "other-marker",

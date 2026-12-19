@@ -101,14 +101,15 @@ pub(crate) fn evidence_sentence(records: &[String]) -> Option<String> {
         .map(|(index, record)| format!("{}. \"{record}\"", index + 1))
         .collect();
     Some(format!(
-        " The approved spec checks these outcomes in the pull request, not by a command. In the description, give each one its own heading with these words, and put the measured result or the report under it: {}.",
+        " The approved spec checks these outcomes in the pull request, not by a command. In the description, give each one its own heading whose whole text is exactly these words, and put the measured result or the report under it: {}.",
         items.join(" ")
     ))
 }
 
-/// Each evidence record that has no visible heading of its words with text under it, in
-/// order. `content` holds each line without comments and core sections, so text in a folded
-/// block under the heading counts.
+/// Each evidence record that has no visible heading of its words with content under it, in
+/// order. `content` holds each line without comments, core sections and fence markers, so
+/// text in a folded block under the heading counts. A line counts as content only when it
+/// holds a letter or a digit outside tags and a `<summary>` label.
 fn missing_evidence<'a>(content: &[&str], visible: &[&str], records: &'a [String]) -> Vec<&'a str> {
     records
         .iter()
@@ -126,7 +127,7 @@ fn missing_evidence<'a>(content: &[&str], visible: &[&str], records: &'a [String
                     .unwrap_or(visible.len());
                 content[index + 1..end]
                     .iter()
-                    .any(|line| !line.trim().is_empty() && !is_heading(line))
+                    .any(|line| !is_heading(line) && has_content(line))
             })
         })
         .map(String::as_str)
@@ -137,6 +138,14 @@ fn missing_evidence<'a>(content: &[&str], visible: &[&str], records: &'a [String
 fn names_an_id(line: &str, ids: &[String]) -> bool {
     line.split(|ch: char| !ch.is_ascii_alphanumeric())
         .any(|word| ids.iter().any(|id| id == word))
+}
+
+/// Whether a line holds a letter or a digit once its tags and its `<summary>` label are gone.
+fn has_content(line: &str) -> bool {
+    let without_label = SUMMARY.replace_all(line, "");
+    TAG.replace_all(&without_label, "")
+        .chars()
+        .any(char::is_alphanumeric)
 }
 
 /// The problems as one line: `1. \`rule\` (line N): fix 2. …`.
@@ -174,6 +183,7 @@ static LINK_LABEL: LazyLock<Regex> = LazyLock::new(|| regex(r"!?(\[[^\]]*\])\([^
 static ANGLE_URL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<https?://[^>]+>"));
 static BARE_URL: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)\b(?:https?|ftp)://\S+"));
 static TAG: LazyLock<Regex> = LazyLock::new(|| regex(r"<[^>]+>"));
+static SUMMARY: LazyLock<Regex> = LazyLock::new(|| regex(r"(?i)<summary[^>]*>.*?</summary>"));
 static LEAD_MARK: LazyLock<Regex> = LazyLock::new(|| regex(r"^\s*(?:#{1,6}|[-*+]|\d+[.)]|>)\s+"));
 static MARKS: LazyLock<Regex> = LazyLock::new(|| regex(r"[|\[\]_*~]+"));
 static WORD: LazyLock<Regex> = LazyLock::new(|| regex(r"[\p{L}\p{N}][\p{L}\p{N}.'’-]*"));
@@ -688,7 +698,13 @@ pub(crate) fn check(body: &str, rules: &Rules) -> Report {
     let content: Vec<&str> = states
         .iter()
         .zip(&core)
-        .map(|(state, core)| if *core { "" } else { state.text.as_str() })
+        .map(|(state, core)| {
+            if *core || state.fence_marker {
+                ""
+            } else {
+                state.text.as_str()
+            }
+        })
         .collect();
     let missing = missing_evidence(&content, &visible, &rules.evidence);
     if !missing.is_empty() {
@@ -1142,6 +1158,20 @@ mod tests {
             (
                 "evidence heading in a fold",
                 with_section("<details>\n<summary>More</summary>\n\n### Cold and warm build times\n\nCold: 60 s.\n\n</details>"),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence over an empty fold and a rule",
+                with_section("### Cold and warm build times\n\n<details>\n<summary>Times</summary>\n\n</details>\n\n---\n\n```\n```"),
+                with_evidence(&["Cold and warm build times"]),
+                &["evidence"],
+                &[],
+            ),
+            (
+                "evidence heading with more words",
+                with_section("### Cold and warm build times today\n\nCold: 60 s."),
                 with_evidence(&["Cold and warm build times"]),
                 &["evidence"],
                 &[],

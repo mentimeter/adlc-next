@@ -258,6 +258,11 @@ fn approval_freezes_the_appendix_checks() {
         approval::checks_hash(&swapped),
         approval::checks_hash(&approved)
     );
+    // The evidence part of the checks digest is pinned (contract §9.3, "The checks digest").
+    assert_eq!(
+        approval::checks_hash(&swapped),
+        "sha256:6839e28a0e479c8e6c30f2a5c656fe22a9b1ee608c90fe41eecb246e2c0e7cde"
+    );
     assert_ne!(
         approval::covered(&swapped, &[]).hash(),
         approval::covered(&approved, &[]).hash()

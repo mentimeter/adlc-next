@@ -112,17 +112,19 @@ pub enum NearMissKind {
     InnerBacktick,
     NoBackticks,
     NoRecord,
+    EvidenceForm,
     Lowercase,
     NoColon,
     OtherMarker,
 }
 
 impl NearMissKind {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::TextAfterCommand,
         Self::InnerBacktick,
         Self::NoBackticks,
         Self::NoRecord,
+        Self::EvidenceForm,
         Self::Lowercase,
         Self::NoColon,
         Self::OtherMarker,
@@ -135,6 +137,7 @@ impl NearMissKind {
             Self::InnerBacktick => "inner-backtick",
             Self::NoBackticks => "no-backticks",
             Self::NoRecord => "no-record",
+            Self::EvidenceForm => "evidence-form",
             Self::Lowercase => "lowercase",
             Self::NoColon => "no-colon",
             Self::OtherMarker => "other-marker",
@@ -146,7 +149,8 @@ impl NearMissKind {
             Self::TextAfterCommand => "text follows the closing backtick",
             Self::InnerBacktick => "the command holds a backtick",
             Self::NoBackticks => "the command is not in one pair of backticks",
-            Self::NoRecord => "`pull-request:` names nothing for the description to record",
+            Self::NoRecord => "`pull-request:` names no words for the description to record",
+            Self::EvidenceForm => "an evidence check is written `pull-request: <record>`",
             Self::Lowercase => "`Check` needs a capital C",
             Self::NoColon => "a `:` must follow the number",
             Self::OtherMarker => "the only list marker allowed is `- `",
@@ -985,9 +989,7 @@ impl Spec {
                 let number = number.parse().ok()?;
                 let rest = rest.trim();
                 let body = match rest.strip_prefix(EVIDENCE_MARK) {
-                    Some(record) if !record.trim().is_empty() => {
-                        CheckBody::Evidence(record.trim().into())
-                    }
+                    Some(record) if has_words(record) => CheckBody::Evidence(record.trim().into()),
                     Some(_) => return None,
                     None => {
                         let command = rest.strip_prefix('`')?.strip_suffix('`')?;
@@ -1224,8 +1226,9 @@ fn near_miss(line: &str) -> Option<(usize, NearMissKind)> {
             let command = command.trim();
             match command.strip_prefix('`') {
                 None => match command.strip_prefix(EVIDENCE_MARK) {
-                    Some(record) if record.trim().is_empty() => Some(NearMissKind::NoRecord),
+                    Some(record) if !has_words(record) => Some(NearMissKind::NoRecord),
                     Some(_) => None,
+                    None if evidence_spelling(command) => Some(NearMissKind::EvidenceForm),
                     None => Some(NearMissKind::NoBackticks),
                 },
                 Some(inner) => match inner.strip_suffix('`') {
@@ -1238,6 +1241,24 @@ fn near_miss(line: &str) -> Option<(usize, NearMissKind)> {
         }
     };
     Some((number, marker.or(case).or(shape)?))
+}
+
+/// A record with at least one letter or digit. The description check matches a heading
+/// on these, so a record without them could never be found.
+fn has_words(record: &str) -> bool {
+    record.chars().any(char::is_alphanumeric)
+}
+
+/// Text that starts like `pull-request:` in another spelling, such as `Pull-request:`,
+/// `pull request:` or `pull-request -`.
+fn evidence_spelling(text: &str) -> bool {
+    let head: String = text
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect();
+    head.starts_with("pullrequest")
 }
 
 /// Two commands are the same when they split into the same words. A command that does not
