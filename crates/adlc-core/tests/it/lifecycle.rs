@@ -894,7 +894,13 @@ fn done_line_has_phases_and_commands() {
         assert_eq!(command["id"], id);
         assert_eq!(command["exit"], 0);
         assert!(command["ms"].as_u64().is_some());
-        assert_eq!(command.as_object().unwrap().len(), 5);
+        // A command that ran has the key of its text, never the text.
+        let key = command["key"].as_str().unwrap();
+        assert!(
+            key.len() == 12 && key.chars().all(|c| c.is_ascii_hexdigit()),
+            "{command}"
+        );
+        assert_eq!(command.as_object().unwrap().len(), 6);
     }
 }
 
