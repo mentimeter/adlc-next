@@ -48,12 +48,19 @@ text. Remove a section that does not apply. Never invent data.
   dependency graph only when the evidence supports it.
 - **Self-contained.** Keep all HTML, CSS, SVG and script inline: no outside fonts, scripts, styles or images. Use
   `prefers-color-scheme` for light and dark, and `prefers-reduced-motion`. The evidence must not need JavaScript.
+- **Narrow screens.** GitHub shows the page in a frame, and media queries apply to the width of the frame. Design
+  for desktop first, and do not change the desktop view for mobile. At `max-width: 720px`, stack grids into one
+  column. For a wide horizontal diagram, add a vertical SVG of the same diagram: diamonds, yes exits to the side, no
+  continues down. Swap the two with the media query (`.hflow` and `.vflow`, `display: none` or `block`), as the
+  starter does. Give each SVG its own `<defs>` and marker ids, because a marker inside a hidden SVG does not render.
+  Sideways scrolling must not be the only answer for mobile.
 
 ## 3. Check the page
 
-Open the file in a browser. Take screenshots in the light theme, the dark theme and a narrow width, and look at
-each one. Check the links, the collapsible sections, the contrast, the diagram labels, overflow and the console. When
-you cannot do a check, say so. Do not say that it passed.
+Open the file in a browser. Take screenshots in the light theme and the dark theme, at desktop width and at about
+520px, and look at each one. Headless Chrome cannot make a window much narrower than 500px, so a narrower capture
+is cropped. Check the links, the collapsible sections, the contrast, the diagram labels, overflow and the console.
+When you cannot do a check, say so. Do not say that it passed.
 
 ## 4. Publish
 
