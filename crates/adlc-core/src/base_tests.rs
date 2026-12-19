@@ -535,12 +535,16 @@ fn doctor_with_limit(
     };
     let failed = match outcome {
         Outcome::Passed => Some(Vec::new()),
-        Outcome::Failed => adlc_packs::test_targets::cargo_failed_test_targets(ended, &ran.tail)
-            .filter(|names| {
-                names
-                    .iter()
-                    .all(|name| adlc_packs::test_failure::target_name(name))
-            }),
+        Outcome::Failed => adlc_packs::test_targets::cargo_failed_test_targets(
+            ended,
+            ran.stderr.as_deref(),
+            &ran.tail,
+        )
+        .filter(|names| {
+            names
+                .iter()
+                .all(|name| adlc_packs::test_failure::target_name(name))
+        }),
         Outcome::Stopped => None,
     };
     // Only the packages of failed targets count, and only a failed run names a cause.

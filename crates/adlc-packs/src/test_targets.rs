@@ -644,7 +644,23 @@ pub fn cargo_named_failures(output: &str) -> NamedFailures {
 /// of [`cargo_failed_targets`], or the one target that a fail-fast run names in its last line,
 /// `error: test failed, to rerun pass `<target>``. Any other output, or a failed library,
 /// binary or doc test target, gives `None`.
-pub fn cargo_failed_test_targets(command: &str, output: &str) -> Option<Vec<String>> {
+///
+/// Cargo prints these lines on standard error. The core reads the two streams of a command on
+/// two threads, so in the mixed `output` a line of standard output can come after Cargo's last
+/// line. So this reads the end of `stderr` first, when the core holds it, and then the end of
+/// `output`.
+pub fn cargo_failed_test_targets(
+    command: &str,
+    stderr: Option<&str>,
+    output: &str,
+) -> Option<Vec<String>> {
+    stderr
+        .and_then(|stderr| cargo_failed_test_targets_at_end(command, stderr))
+        .or_else(|| cargo_failed_test_targets_at_end(command, output))
+}
+
+/// [`cargo_failed_test_targets`] for one text, which must end with Cargo's lines.
+fn cargo_failed_test_targets_at_end(command: &str, output: &str) -> Option<Vec<String>> {
     if let Some(targets) = cargo_failed_targets(command, output) {
         return Some(targets);
     }
@@ -1166,14 +1182,18 @@ pub struct Trimmed {
 /// `cargo test` run, with those targets, or `None` when the pack cannot name them
 /// (contract §6, "`build`: the failure text"). A command with `--` gets none: a
 /// `--test` after it would go to the test binaries.
-pub fn cargo_failed_rerun(command: &str, output: &str) -> Option<(Vec<String>, String)> {
+pub fn cargo_failed_rerun(
+    command: &str,
+    stderr: Option<&str>,
+    output: &str,
+) -> Option<(Vec<String>, String)> {
     if crate::command::words(command)
         .iter()
         .any(|word| word == "--")
     {
         return None;
     }
-    let targets = cargo_failed_test_targets(command, output)?;
+    let targets = cargo_failed_test_targets(command, stderr, output)?;
     let rerun = cargo_rerun(command, &targets);
     Some((targets, rerun))
 }
@@ -1925,7 +1945,7 @@ mod tests {
     #[test]
     fn cargo_failed_rerun_names_the_targets_and_the_command() {
         assert_eq!(
-            cargo_failed_rerun("cargo test --workspace --no-fail-fast", FAILED_TWO),
+            cargo_failed_rerun("cargo test --workspace --no-fail-fast", None, FAILED_TWO),
             Some((
                 vec!["api".to_string(), "slow".to_string()],
                 "cargo test --workspace --no-fail-fast --test api --test slow".to_string()
@@ -1933,19 +1953,19 @@ mod tests {
         );
         let fail_fast = "error: test failed, to rerun pass `-p demo --test report`\n";
         assert_eq!(
-            cargo_failed_rerun("cargo test --workspace", fail_fast),
+            cargo_failed_rerun("cargo test --workspace", None, fail_fast),
             Some((
                 vec!["report".to_string()],
                 "cargo test --workspace --test report".to_string()
             ))
         );
         assert_eq!(
-            cargo_failed_rerun("cargo test -- --nocapture", fail_fast),
+            cargo_failed_rerun("cargo test -- --nocapture", None, fail_fast),
             None
         );
         let library = "error: test failed, to rerun pass `-p demo --lib`\n";
-        assert_eq!(cargo_failed_rerun("cargo test", library), None);
-        assert_eq!(cargo_failed_rerun("npm test", fail_fast), None);
+        assert_eq!(cargo_failed_rerun("cargo test", None, library), None);
+        assert_eq!(cargo_failed_rerun("npm test", None, fail_fast), None);
     }
 
     const FAILED_TWO: &str = "test result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p demo --test slow`\nerror: 2 targets failed:\n    `-p demo --test slow`\n    `--test api`\n";
@@ -1972,37 +1992,74 @@ mod tests {
 
     #[test]
     fn cargo_failed_test_targets_names_the_failed_target_of_a_fail_fast_run() {
-        assert_eq!(
-            cargo_failed_test_targets("cargo test --workspace --no-fail-fast", FAILED_TWO),
-            Some(vec!["api".to_string(), "slow".to_string()])
-        );
         let fail_fast = "test result: FAILED. 0 passed; 1 failed\n\nerror: test failed, to rerun pass `-p demo --test report`\n\n";
-        for command in [
-            "cargo test --workspace --offline",
-            "cargo +stable test -p demo",
-        ] {
-            assert_eq!(
-                cargo_failed_test_targets(command, fail_fast),
-                Some(vec!["report".to_string()]),
-                "{command}"
-            );
-        }
-        for (command, output) in [
-            ("npm test", fail_fast),
-            ("cargo build", fail_fast),
+        let rerun_line = "error: test failed, to rerun pass `-p demo --test report`\n";
+        // The reader thread of the standard output delivered libtest's lines after Cargo's.
+        let late_stdout = "running 1 test\nerror: test failed, to rerun pass `-p demo --test report`\ntest report ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed\n";
+        let report = || Some(vec!["report".to_string()]);
+        for (command, stderr, output, expected) in [
             (
-                "cargo test",
-                "error: test failed, to rerun pass `-p demo --lib`\n",
-            ),
-            (
-                "cargo test",
-                "error: test failed, to rerun pass `--test api`\nmore output\n",
-            ),
-        ] {
-            assert_eq!(
-                cargo_failed_test_targets(command, output),
+                "cargo test --workspace --no-fail-fast",
                 None,
-                "{command}"
+                FAILED_TWO,
+                Some(vec!["api".to_string(), "slow".to_string()]),
+            ),
+            (
+                "cargo test --workspace --offline",
+                None,
+                fail_fast,
+                report(),
+            ),
+            ("cargo +stable test -p demo", None, fail_fast, report()),
+            // Cargo's line ends the standard error, so a late line of standard output in
+            // the mixed output hides nothing.
+            (
+                "cargo test --offline",
+                Some(rerun_line),
+                late_stdout,
+                report(),
+            ),
+            ("cargo test --offline", None, late_stdout, None),
+            // The end of the mixed output still counts when the standard error does not
+            // end with Cargo's line.
+            (
+                "cargo test --offline",
+                Some("more output\n"),
+                fail_fast,
+                report(),
+            ),
+            ("npm test", None, fail_fast, None),
+            ("cargo build", None, fail_fast, None),
+            ("npm test", Some(rerun_line), fail_fast, None),
+            (
+                "cargo test",
+                None,
+                "error: test failed, to rerun pass `-p demo --lib`\n",
+                None,
+            ),
+            (
+                "cargo test",
+                Some("error: test failed, to rerun pass `-p demo --lib`\n"),
+                late_stdout,
+                None,
+            ),
+            (
+                "cargo test",
+                None,
+                "error: test failed, to rerun pass `--test api`\nmore output\n",
+                None,
+            ),
+            (
+                "cargo test",
+                Some("error: test failed, to rerun pass `--test api`\nmore output\n"),
+                "more output\n",
+                None,
+            ),
+        ] {
+            assert_eq!(
+                cargo_failed_test_targets(command, stderr, output),
+                expected,
+                "{command}: {stderr:?}: {output}"
             );
         }
     }

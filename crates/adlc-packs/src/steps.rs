@@ -1822,20 +1822,21 @@ impl Reruns {
             return (Vec::new(), Vec::new());
         }
         let mut untouched = Vec::new();
-        if let Some(failed) =
-            crate::test_targets::cargo_failed_test_targets(&check.command, &ran.tail).or_else(
-                || {
-                    (!self.allow_rerun)
-                        .then(|| {
-                            crate::test_targets::cargo_identified_failed_test_targets(
-                                &check.command,
-                                &output,
-                            )
-                        })
-                        .flatten()
-                },
-            )
-        {
+        if let Some(failed) = crate::test_targets::cargo_failed_test_targets(
+            &check.command,
+            ran.stderr.as_deref(),
+            &ran.tail,
+        )
+        .or_else(|| {
+            (!self.allow_rerun)
+                .then(|| {
+                    crate::test_targets::cargo_identified_failed_test_targets(
+                        &check.command,
+                        &output,
+                    )
+                })
+                .flatten()
+        }) {
             for target in failed {
                 let frozen = self.frozen.contains(&target);
                 let changed = self.changed.contains(&target);
@@ -2377,8 +2378,11 @@ fn run_checks_with(
                 }
                 if matches!(check.source, CheckSource::Test { .. })
                     && matches!(ran.exit, Exit::Code(_))
-                    && let Some(rerun) =
-                        crate::test_targets::cargo_failed_rerun(&check.command, &ran.tail)
+                    && let Some(rerun) = crate::test_targets::cargo_failed_rerun(
+                        &check.command,
+                        ran.stderr.as_deref(),
+                        &ran.tail,
+                    )
                 {
                     targeted.push(rerun);
                 }
